@@ -149,7 +149,7 @@ export function dailyTokenCap(loop: LoopDef, loops: Pick<LoopsCfg, "dailyTokenCa
   return caps.length > 0 ? Math.min(...caps) : undefined;
 }
 
-function overCap(loop: LoopDef, tokenCap: number | undefined, spend: { fires: number; tokens: number }): boolean {
+export function overCap(loop: LoopDef, tokenCap: number | undefined, spend: { fires: number; tokens: number }): boolean {
   const b = loop.bounds;
   return (b.dailyFires !== undefined && spend.fires >= b.dailyFires) || (tokenCap !== undefined && spend.tokens >= tokenCap);
 }

@@ -12,9 +12,10 @@ import type { Ledger, TodoRow } from "./ledger";
 import type { IncidentState } from "./incidents";
 import type { CauseStatus } from "./cause";
 import { futureReset, type UsageMeter, type UsageSnapshot, type RateLimitInfo } from "./usage";
-import type { SpendBook } from "./spend-book";
+import type { SpendBook, SourceReading } from "./spend-book";
+import { attributedSource } from "./spend-sink";
 import { currentPace, type Pace } from "./pace";
-import type { UsageCfg } from "./usage-cfg";
+import { USAGE_DEFAULTS, type UsageCfg } from "./usage-cfg";
 import { SPEND_DEFAULTS, type WindowGuardMode } from "./efficiency-cfg";
 import type { Provider } from "../types";
 import { listLoops, type LoopInfo } from "./loops";
@@ -196,7 +197,7 @@ export interface DashContextEvent {
 /** The ledger event the window guard writes when it would have held work (observe mode). */
 export const WINDOW_GUARD_HOLD_EVENT = "window_guard_would_hold";
 /** The book queries the spend views use. `freshByCarrier` is optional: without it the fresh-start split has no carrier part. */
-export type SpendViewBook = Pick<SpendBook, "window" | "inLimitWindow"> & Partial<Pick<SpendBook, "freshByCarrier" | "topRuns">>;
+export type SpendViewBook = Pick<SpendBook, "window" | "inLimitWindow"> & Partial<Pick<SpendBook, "freshByCarrier" | "topRuns" | "observations">>;
 
 /** One limit window of Neo's own spend (spec 11.1, 11.2). Shares are worked out by the renderer from these totals. */
 export interface SpendWindowView {
@@ -215,6 +216,8 @@ export interface SpendWindowView {
 /** What the usage views show of the spend journal. Absent parts have no data. */
 export interface SpendView {
   windows: SpendWindowView[];
+  /** Inclusive journal span, even without a provider reset or a direct-session meter. */
+  observed?: { since: number; until: number; maxAgeMs: number; rows: SourceReading[] };
   /** Shares are 0..1; a share with no input is left out. */
   cache?: {
     readShare?: number; freshShare?: number; freshStarts: number; days: number;
@@ -266,6 +269,7 @@ export function spendView(d: {
   now: number;
   /** cfg.spend.viewDays: the span of the cache figures and the guard count. */
   days: number;
+  maxAgeMs?: number;
   ledger?: Pick<Ledger, "countEvents">;
   windowGuard?: WindowGuardMode;
   since?: number;
@@ -282,7 +286,7 @@ export function spendView(d: {
       const w = d.book.inLimitWindow(type, resetsAt ?? 0);
       if (w.entries === 0) continue;
       const direct = w.bySource.direct ?? 0;
-      if (type === "seven_day" && resetsAt !== undefined && direct > 0) {
+      if (type === "seven_day" && resetsAt !== undefined && direct > 0 && Object.keys(w.bySource).every(attributedSource)) {
         split = { neo: w.total - direct, direct, top: d.book.topRuns ? d.book.topRuns(resetsAt, 3) : [] };
       }
       windows.push({
@@ -294,6 +298,10 @@ export function spendView(d: {
     }
     const out: SpendView = { windows };
     const since = d.now - d.days * 86_400_000;
+    if (d.book.observations) {
+      const maxAgeMs = d.maxAgeMs ?? USAGE_DEFAULTS.pace.maxSampleAgeMs;
+      out.observed = { since, until: d.now, maxAgeMs, rows: d.book.observations(since, d.now, maxAgeMs) };
+    }
     const span = d.book.window({ since, until: d.now }, { excludeSources: ["direct"] });
     if (span.entries > 0 && span.inputSide > 0) {
       out.cache = {
@@ -310,7 +318,7 @@ export function spendView(d: {
     if (split) out.split = split;
     if (d.pace?.length) out.pace = [...d.pace];
     if (d.since !== undefined) out.since = d.since;
-    return windows.length || out.cache || out.pace ? out : undefined;
+    return windows.length || out.cache || out.pace || out.observed ? out : undefined;
   } catch {
     return undefined;
   }
@@ -664,6 +672,7 @@ export function dashboardSnapshot(opts: {
   reposRoot?: string;
   sdkProvider?: Provider;
   claudeBilling?: "subscription" | "api";
+  soloEnabled?: boolean;
   signals?: (folder: string, sdkSessionId: string, opts?: { windowTokensByModel?: Record<string, number> }) => ContextSignals;
   /** Per-model context-window overrides (cfg.contextPolicy.windowTokensByModel), threaded into the
    *  SAME sessionContext call the gates use — so the dashboard's ctxPct agrees with the
@@ -763,7 +772,7 @@ export function dashboardSnapshot(opts: {
   }
   const usageSnap = opts.usage ? opts.usage.snapshot(now) : null;
   const spend = opts.spendBook
-    ? spendView({ book: opts.spendBook, days: opts.spendViewDays ?? SPEND_DEFAULTS.viewDays, limits: usageSnap?.rateLimits ?? [], now, ledger: opts.ledger, windowGuard: opts.windowGuard, since: opts.spendSince, pace: paceView({ ledger: opts.ledger, limits: usageSnap?.rateLimits ?? [], cfg: opts.usageCfg, now }) })
+    ? spendView({ book: opts.spendBook, days: opts.spendViewDays ?? SPEND_DEFAULTS.viewDays, maxAgeMs: opts.usageCfg?.pace.maxSampleAgeMs, limits: usageSnap?.rateLimits ?? [], now, ledger: opts.ledger, windowGuard: opts.windowGuard, since: opts.spendSince, pace: paceView({ ledger: opts.ledger, limits: usageSnap?.rateLimits ?? [], cfg: opts.usageCfg, now }) })
     : undefined;
   return {
     todos,
@@ -773,7 +782,7 @@ export function dashboardSnapshot(opts: {
     ...(opts.build ? { build: opts.build } : {}),
     running: runningCalls(opts.registry),
     projects,
-    sdk: { ...workerSdkState(selectedSdk, opts.claudeBilling), switching },
+    sdk: { ...workerSdkState(selectedSdk, opts.claudeBilling, opts.soloEnabled), switching },
     usage: usageSnap,
     ...(spend ? { spend } : {}),
     loops: listLoops(opts.ledger),

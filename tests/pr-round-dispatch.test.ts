@@ -9,7 +9,7 @@ import { createRegistry } from "../src/engine/registry";
 import { createMeter } from "../src/engine/budget";
 import { openTrustStore } from "../src/engine/trust";
 import { dispatchToProject, SIDE_CHAT, type DispatchDeps } from "../src/engine/dispatch";
-import type { RunDeps, RunResult } from "../src/engine/session-runner";
+import type { RunDeps, RunHandlers, RunResult } from "../src/engine/session-runner";
 import { createTodoQueue } from "../src/engine/todo-queue";
 import { DEFAULT_LANES_CFG, type LanesCfg } from "../src/engine/lanes";
 import { DEFAULT_PR_CFG } from "../src/engine/pr-cfg";
@@ -63,11 +63,11 @@ function setup(over: { deps?: Partial<DispatchDeps>; pr?: typeof DEFAULT_PR_CFG 
     ledger, registry, meter: createMeter({ windowBudgetUsd: 100, reservePct: 0.2 }), trust: openTrustStore(":memory:"),
     reply: (_c, text) => void replies.push(text), askApproval: async () => "deny", workRoot: f.root, lanes, ...over.deps,
   };
-  const runs: Array<{ task: string; folder: string; chatId: number; deps: RunDeps; finish: (r: RunResult) => void }> = [];
-  const start = (order: { task: string; folder: string; chatId: number }, _h: unknown, d: RunDeps) => {
+  const runs: Array<{ task: string; folder: string; chatId: number; deps: RunDeps; handlers: RunHandlers; finish: (r: RunResult) => void }> = [];
+  const start = (order: { task: string; folder: string; chatId: number }, handlers: RunHandlers, d: RunDeps) => {
     let finish!: (r: RunResult) => void;
     const done = new Promise<RunResult>((res) => (finish = res));
-    runs.push({ task: order.task, folder: order.folder, chatId: order.chatId, deps: d, finish });
+    runs.push({ task: order.task, folder: order.folder, chatId: order.chatId, deps: d, handlers, finish });
     return { followUp: () => {}, queued: () => 0, active: () => true, closed: () => false, close: () => {}, interrupt: async () => {}, done };
   };
   const queue = createTodoQueue({
@@ -326,6 +326,23 @@ describe("W.7 the owner's session", () => {
     expect(s.runs[1]!.deps.resume).toBeUndefined();
     expect(s.runs[1]!.deps.forkSession).toBeFalsy();
   });
+  for (const evidence of ["tool", "approval", "cold restart"] as const) {
+    test(`a missing fork with evidence of prior work (${evidence}) is held for review`, async () => {
+      const s = setup({ pr: fork, deps: { providers: { ownWork: "subscription", customerWork: "gemini" } as never } });
+      await s.round(1);
+      await settle();
+      const run = s.runs[0]!;
+      const t = s.ledger.todoForRound(s.link.id, 1)!;
+      if (evidence === "tool") run.handlers.onToolUse?.("call", "Edit", {});
+      if (evidence === "approval") s.ledger.recordAutoApproval(t.orderId!, "approved");
+      if (evidence === "cold restart") run.handlers.onEvent?.("resume_missing", {});
+      run.finish({ ok: false, sessionId: "", summary: "No conversation found", costUsd: 0, resumeMissing: true });
+      await settle(120);
+      expect(s.ledger.todoById(t.id)).toMatchObject({ status: "failed", failure: "effect_unknown", attempts: 0 });
+      expect(s.ledger.pendingDispatcherReports().some((r) => r.text.includes("re-runs by itself"))).toBe(false);
+      expect(s.runs).toHaveLength(1);
+    });
+  }
 });
 
 describe("F.7 dispatch level: a pr lane records heads from its worktree", () => {

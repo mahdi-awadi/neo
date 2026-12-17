@@ -157,6 +157,45 @@ test("a held brief to an idle project is refused as before (cooldown) and create
   expect(ledger.listTodos({})).toHaveLength(0);
 });
 
+test("a signed todo stays retryable on cooldown, then queues once without clearing an operator pause", async () => {
+  const { root, ledger, deps, queue, registry, runs } = setup();
+  const { createWebApp } = await import("../src/frontends/web");
+  const { loadConfig } = await import("../src/config");
+  const { openAdminStore } = await import("../src/engine/admin");
+  const { createSessionStore } = await import("../src/engine/web-session");
+  const { readTriggersCfg } = await import("../src/engine/triggers");
+  const { createHash } = await import("node:crypto");
+  const token = crypto.randomUUID();
+  const triggers = readTriggersCfg({ enabled: true, list: [{
+    name: "incoming", kind: "email", tokenSha256: createHash("sha256").update(token).digest("hex"),
+    senders: ["ops@example.test"], action: { todo: { project: "eticket-v3" } },
+  }] });
+  const app = createWebApp({
+    engine: { cfg: { ...loadConfig(root), triggers }, registry, ledger, meter: deps.meter, trust: deps.trust, todo: queue },
+    botToken: "1:x", botUsername: "neo_bot", sessions: createSessionStore({ secret: crypto.randomUUID(), ttlSec: 100 }),
+    admin: openAdminStore(":memory:"),
+  });
+  const post = () => app.fetch(new Request("http://fixture/hooks/incoming", {
+    method: "POST", body: JSON.stringify({ from: "ops@example.test", messageId: "<signed@fixture>", subject: "Do not copy" }),
+    headers: { authorization: "Bearer " + token },
+  }));
+  deps.cooldown = createApiCooldown({ cooldownMs: 60_000 });
+  deps.cooldown.note("rate_limit", 1000);
+  expect((await post()).status).toBe(503);
+  expect(ledger.listEvents({ kind: "trigger_failed" })).toHaveLength(1);
+  expect(ledger.listTodos({})).toHaveLength(0);
+  deps.cooldown = undefined;
+  const folder = join(root, "eticket-v3");
+  ledger.setTodoPaused(folder, "operator pause", 1000);
+  expect((await post()).status).toBe(202);
+  expect((await post()).status).toBe(200);
+  expect(ledger.todoPaused(folder)?.reason).toBe("operator pause");
+  expect(ledger.listTodos({ folder })).toHaveLength(1);
+  expect(ledger.listTodos({ folder })[0]?.brief).not.toContain("Do not copy");
+  expect(ledger.listEvents({ kind: "trigger_fired" })[0]?.data?.result).toBe("accepted todo #1");
+  expect(runs.length).toBe(0);
+});
+
 // --- AC3: release on completion ------------------------------------------------------------------
 
 test("when the running todo completes, its result goes out first, then the next todo starts with one line", async () => {

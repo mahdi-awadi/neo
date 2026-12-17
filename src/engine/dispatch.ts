@@ -29,6 +29,9 @@ import { DEFAULT_CHANGESETS_CFG } from "./changeset-cfg";
 import type { ProjectGraph } from "./project-graph";
 import { anchoredVerdict } from "./history/firewall";
 import { createVerifyFinish, type VerifyFinish } from "./verify-finish";
+import { HELPER_SPAWN_TOOL_NAMES } from "./fork-call";
+import { HELPER_STOP, helperWatch } from "./helper-progress";
+import { markApprovedEffect } from "./todo-recovery";
 import { acceptanceFor, projectVerifyCfg, testerFor, DEFAULT_VERBATIM_ORDER_CFG, DEFAULT_VERIFY_CFG, type NoProgressCfg, type VerbatimOrderCfg, type VerifyCfg, type VerifyMode } from "./verify-cfg";
 import { lintLine } from "./diff-lint";
 import { ACCEPTANCE_GUIDE, codeEdited, governorAllows, mergeProposal, parseAcceptance, type AcceptanceItem } from "./acceptance";
@@ -80,6 +83,7 @@ import type { UsageMeter } from "./usage";
 import { noteProjectStart, type TrustStore } from "./trust";
 import { engineTimeouts, stopHookTimeoutS } from "./limits";
 import { runOrder, startOrder, type RunDeps, type RunResult, type RunTokens } from "./session-runner";
+import { soloEnabled, SoloHold } from "./solo-worker";
 import { createHash } from "node:crypto";
 import {
   gitState,
@@ -87,6 +91,7 @@ import {
   formatStopPoint,
   lastCommitIn,
   liveCompanyLink,
+  soloDeliveryHold,
   flushDispatcherInbox,
   progressDigest,
   digestFingerprint,
@@ -654,6 +659,8 @@ export function briefForSize(size: OrderSize, task: string): string {
 
 /** How the todo queue (ADR-0008) follows one dispatch. All optional; absent → today's behaviour. */
 export interface DispatchHooks {
+  /** Bounded state labels only. The queue owns the clock and the attempt identity. */
+  onQueuePhase?: (phase: "started" | "held" | "resumed" | "verifying" | "retry" | "verified" | "closed") => void;
   /** The brief was accepted: `run` = a fresh dispatch run started (its end calls `onEnd`), `delivered`
    *  = pushed into an already-live session (no end the engine can observe). Called synchronously,
    *  after any required worker-transition preflight, so held orders stay queued. */
@@ -826,6 +833,11 @@ export async function dispatchToProject(
 ): Promise<string> {
   const now = opts.now ?? (() => Date.now());
   const hooks = opts.hooks ?? {};
+  const queuePhase = (phase: Parameters<NonNullable<DispatchHooks["onQueuePhase"]>>[0]): void => {
+    if (hooks.onQueuePhase) faults.guard("dispatch.queuePhase", () => hooks.onQueuePhase!(phase));
+  };
+  let approvals = 0;
+  let effectApproved = false;
   const cause = opts.cause;
   // Every event this dispatch writes carries its cause (events.msg_id); none → NULL, as before.
   const event = (kind: string, input: { orderId?: string; sessionId?: string; folder?: string; data?: Record<string, unknown> } = {}) =>
@@ -1383,9 +1395,9 @@ export async function dispatchToProject(
     }
   } else recordDispatchOrder();
   const dispatchAttempt: TodoAttempt | undefined = privateAttempt ?? (!wasRunning && !replay && todoId !== undefined && hooks.onFinalized ? {todoId,orderId:order.id} : undefined);
-  if (!prepared) recordRunHeads.start(deps.ledger, order.id, order.folder); // the start HEAD of the run's folder (a lane: its worktree), ADR-0097
+  const startObservation = prepared ? undefined : recordRunHeads.start(deps.ledger, order.id, order.folder); // the start HEAD of the run's folder (a lane: its worktree), ADR-0097
   // Run commits (W7 spec §8.1): contained inside; marked at the run's end below. Customer lanes keep out of the operator's history.
-  let runCommits = prepared || customer || replay ? undefined : faults.guard("dispatch.runCommits", () => createRunCommitsRecorder(deps.ledger, runCommitsEnv(deps.historyCfg, basename(folder)), { orderId: order.id, folder: order.folder, ...(todoId !== undefined ? { todoId } : {}) }), { folder });
+  let runCommits = prepared || customer || replay ? undefined : faults.guard("dispatch.runCommits", () => createRunCommitsRecorder(deps.ledger, runCommitsEnv(deps.historyCfg, basename(folder)), { orderId: order.id, folder: order.folder, observed: startObservation, ...(todoId !== undefined ? { todoId } : {}) }), { folder });
   // Verified done (WCCA W1, spec §2 and §6.1): the mode is read ONCE, here, and recorded on the order, so a config
   // change during the run never changes it. No hub (the customer/ingress path strips it) or a customer chat → off.
   if (todoId !== undefined) faults.guard("dispatch.orderStart", () => deps.ledger.setOrderStart(order.id, { todoId }), { folder });
@@ -1517,9 +1529,22 @@ export async function dispatchToProject(
       // The brief carries its cause into the session, so the turn that runs it is filed under it.
       // After the turn, never mid-turn: an engine brief must not steer the operator's in-flight work.
       // Notes from main and answers held for this session go in front of it (ADR-0050 §4).
-      const brief = withLiveNotes(deps, existing.id, folder, order.task, now());
-      if (cause) control.followUp(brief, "after-turn", cause);
-      else control.followUp(brief, "after-turn");
+      const send = () => {
+        const brief = withLiveNotes(deps, existing.id, folder, order.task, now());
+        if (cause) control.followUp(brief, "after-turn", cause);
+        else control.followUp(brief, "after-turn");
+      };
+      try {
+        const hold = soloDeliveryHold(existing, workClass, control, requestedOwnWork);
+        if (hold) throw new SoloHold(hold);
+        if (soloEnabled()) deps.ledger.transaction(send);
+        else send();
+      } catch (error) {
+        if (!(error instanceof SoloHold)) throw error;
+        event("dispatch_refused", { orderId: order.id, folder, data: { project: name, workClass, reason: "budget" } });
+        hooks.onRefused?.("budget");
+        return error.message;
+      }
       if (forcedWhy) forceBig(forcedWhy, name);
       hooks.onLaunched?.(order.id, "delivered");
       deps.registry.touch(existing.id, now());
@@ -1765,6 +1790,9 @@ export async function dispatchToProject(
       }
     }
     let lastSessionId = gatedResume ?? "";
+    // Only a rejected owner-session fork can safely retry cold. The SDK may already have
+    // retried internally, or the worker may have reached a tool before reporting the error.
+    let pristineFork = !!forkResume && gatedResume === forkResume;
     // Safe checkpoints (ADR-0021) need somewhere to continue: only a todo-queue dispatch has one
     // (onEnd), and only a Claude worker can be steered (the PreToolUse hook).
     let noteAtArm: string | undefined;
@@ -2117,7 +2145,7 @@ export async function dispatchToProject(
           event("no_progress", { orderId: order.id, folder, data: { project: name, signature: hit.signature, count: hit.count, consulted: diagnosis !== undefined } });
           if (!runRef || runRef.closed?.() === true || deps.lifecycle?.draining()) return;
           lastActivityAt = now();
-          runRef.followUp(noProgressNote({ command: hit.command, count: hit.count, line: hit.line, ...(diagnosis ? { diagnosis } : {}), noteMaxChars: npCfg.noteMaxChars }), worker === "codex" ? "after-turn" : "steer");
+          sendFollowUp(noProgressNote({ command: hit.command, count: hit.count, line: hit.line, ...(diagnosis ? { diagnosis } : {}), noteMaxChars: npCfg.noteMaxChars }), worker === "codex" ? "after-turn" : "steer");
         })().catch(() => {});
       }, { folder });
     };
@@ -2168,6 +2196,7 @@ export async function dispatchToProject(
           }, {
             hub: finishHub, headOf: (f) => privateRuntime?.commitFinishGit.head(f) ?? (prepared ? undefined : headOf(f)), skip: verifySkip, now,
             event: (kind, data) => event(kind, { orderId: order.id, folder, data }),
+            onChecking: verifyMode === "enforce" ? (busy) => queuePhase(busy ? "verifying" : "resumed") : undefined,
             inFlight: () => runRef?.active?.() === true || (runRef?.queued?.() ?? 0) > 0,
             treeClean, ownPaths, workClass, signal: verifyAbort.signal,
           }), { folder })
@@ -2210,7 +2239,7 @@ export async function dispatchToProject(
             verifyBrief = ask.brief;
             event("verify_followup_sent", { orderId: order.id, folder, data: { project: name, why: ask.why } });
             lastActivityAt = now();
-            runRef.followUp(ask.brief, "after-turn");
+            sendFollowUp(ask.brief, "after-turn");
             return;
           }
         } while (settleAgain);
@@ -2255,6 +2284,28 @@ export async function dispatchToProject(
     const loopLimit = Math.max(2, deps.toolLoopLimit ?? TOOL_LOOP_LIMIT_DEFAULT);
     const loopExempt = new Set(deps.toolLoopExempt ?? TOOL_LOOP_EXEMPT_DEFAULT);
     const spin = createSpinWatch({ digests: spinDigests, toolLoopLimit: loopLimit });
+    const helper = todoId !== undefined && hooks.onEnd ? helperWatch(deps.ledger, todoId, order.id, loopLimit, now) : undefined;
+    type EarlyStop = { failure: "no_progress" | "effect_unknown" | "solo_hold" | "retry_refused"; summary: string };
+    const early: { stop?: EarlyStop } = {};
+    const stoppedRun = Promise.withResolvers<RunResult>();
+    const stopEarly = (failure: EarlyStop["failure"], summary: string): void => {
+      if (early.stop) return;
+      early.stop = { failure, summary };
+      wrappingUp = true;
+      // Interrupt the SDK and owned helper tree immediately. Even a wedged SDK must finish
+      // bookkeeping when the existing grace window expires.
+      const stopped = () => stoppedRun.resolve({ ok: false, sessionId: "", summary, costUsd: 0 });
+      void stopLiveRun().then(stopped, stopped);
+    };
+    const holdEffect = () => stopEarly("effect_unknown", "This attempt may already have applied a sensitive change. Check the work already done before retrying.");
+    const sendFollowUp = (text: string, timing: FollowUpTiming) => {
+      if (early.stop || sdkSettled) return;
+      try { runRef?.followUp(text, timing); }
+      catch (error) {
+        if (error instanceof SoloHold) stopEarly("solo_hold", error.message);
+        else stopEarly("retry_refused", "The worker refused a follow-up. Review the last attempt before retrying.");
+      }
+    };
     // A digest counts toward a spin only when the worker did real work since the last one (a tool
     // call or a message) — heartbeats of one long tool call, or a wait on the operator or an API
     // retry, refresh the activity clock but are not the worker repeating itself.
@@ -2285,7 +2336,7 @@ export async function dispatchToProject(
         .catch(() => {}); // best-effort, like a digest
       if (deps.dispatchSpinPolicy === "wrapup") {
         wrappingUp = true;
-        runRef?.followUp(wrapUpBrief(`noticed this dispatch is repeating itself (${label})`, graceMs), "after-turn");
+        sendFollowUp(wrapUpBrief(`noticed this dispatch is repeating itself (${label})`, graceMs), "after-turn");
       }
     };
     // A dispatch is single-brief: once the session is SETTLED with nothing queued, the sub-run IS
@@ -2309,7 +2360,7 @@ export async function dispatchToProject(
         event("commit_finish_sent", { orderId: order.id, folder, data: { project: name, files } });
         void say(`📝 ${name} ended with uncommitted changes — asked it once to commit them`, undefined, { cause: liveCause() });
         lastActivityAt = now();
-        runRef.followUp(brief, "after-turn");
+        sendFollowUp(brief, "after-turn");
         return true;
       }, { folder }) === true;
     /** At a settled end: when the final message asks the operator for something and no decision card is
@@ -2324,7 +2375,7 @@ export async function dispatchToProject(
         questionNudged = true;
         event("question_finish_sent", { orderId: order.id, folder, data: { project: name, quote: quote.slice(0, 300) } });
         lastActivityAt = now();
-        runRef.followUp(unaskedQuestionBrief(quote), "after-turn");
+        sendFollowUp(unaskedQuestionBrief(quote), "after-turn");
         return true;
       }, { folder }) === true;
     /** At a settled end, after the commit finish: send the trailer follow-up when own, unpushed commits lack Neo's
@@ -2339,7 +2390,7 @@ export async function dispatchToProject(
       trailerBrief = trailerFinishBrief(verdict.missing, trailerSet, trailerStart);
       event("trailer_finish_sent", { orderId: order.id, folder, data: { project: name, missing: verdict.missing } });
       lastActivityAt = now();
-      runRef.followUp(trailerBrief, "after-turn");
+      sendFollowUp(trailerBrief, "after-turn");
       return true;
     };
     /** The settle sequence after the follow-ups of the engine: enforce verification, else close. */
@@ -2376,6 +2427,7 @@ export async function dispatchToProject(
     const archiveCtx = (sessionId: string): ArchiveCtx => ({
       sessionId, folder: order.folder, project: name, orderId: order.id, source: archiveSource, ...(todoId !== undefined ? { todoId } : {}),
     });
+    queuePhase("started");
     const run = start(
       order,
       {
@@ -2408,10 +2460,11 @@ export async function dispatchToProject(
         // An escalation SUSPENDS the worker mid-tool with no SDK events at all, so without marking
         // it the stall monitor would abort a worker that is doing exactly what it was told to do.
         onEscalation: async (reason, signal, call) => {
+          if (++approvals === 1) queuePhase("held");
           noteRegistry(() => deps.registry.noteBlocked(session.id, { kind: "approval", label: reason, since: now() }));
           try {
             const asking = liveCause();
-            return await patientApproval((signal) => deps.askApproval(replyChat, reason, signal, asking, { project: name, folder, sessionId: session.id }), reason, {
+            const answer = await patientApproval((signal) => deps.askApproval(replyChat, reason, signal, asking, { project: name, folder, sessionId: session.id }), reason, {
               patience: deps.governor ?? DEFAULT_GOVERNOR_CFG,
               say: (text, priority) => void say(text, priority, { cause: asking }),
               record: (kind, data) => event(kind, { orderId: order.id, folder, data: { project: name, ...data } }),
@@ -2432,19 +2485,32 @@ export async function dispatchToProject(
                     )
                 : undefined,
             });
+            if (answer === "allow" && todoId !== undefined && hooks.onEnd) {
+              markApprovedEffect(deps.ledger, todoId, order.id, now());
+              effectApproved = true;
+            }
+            return answer;
           } finally {
             lastActivityAt = now(); // the wait was the operator's, not the worker's
-            noteRegistry(() => deps.registry.noteBlocked(session.id, undefined));
+            if (--approvals === 0) {
+              queuePhase("resumed");
+              noteRegistry(() => deps.registry.noteBlocked(session.id, undefined));
+            }
           }
         },
         onRateLimit: (info) => deps.usage?.noteRateLimit(info),
         // ask_operator is attached exactly when postDecision is wired; the native ask is redirected to it (ADR-0049).
         askOperator: !!deps.postDecision || (replay !== undefined && !!deps.replayHooks),
-        onEvent: (kind, data) => { if (kind === "worker_context_launch" && data) recordSessionContextLaunch(deps.ledger, data); event(kind, { orderId: order.id, folder, data }); },
+        onEvent: (kind, data) => {
+          if (kind === "resume_missing" || kind === "worker_context_launch") pristineFork = false;
+          if (kind === "worker_context_launch" && data) recordSessionContextLaunch(deps.ledger, data);
+          event(kind, { orderId: order.id, folder, data });
+        },
         onContextWindow: (model, tokens, sid) => { if (sid) { lastSessionId = sid; recordSessionWindow(deps.ledger, sid, model, tokens); } },
         autoApprove: () => deps.trust.isTrusted(folder),
         onAutoApprove: (reason) => {
           deps.ledger.recordAutoApproval(order.id, reason);
+          if (todoId !== undefined && hooks.onEnd) effectApproved = true;
           void say(`🔓 auto-approved: ${reason}`, undefined, { cause: liveCause() });
         },
         // One row per governed tool call, under the order and the cause (spec §3.4). Trace only.
@@ -2460,6 +2526,7 @@ export async function dispatchToProject(
           if (mainThread !== false) probe?.onUsage();
         },
         onToolUse: (id, toolName, input, shellFolder, mainThread) => {
+          pristineFork = false;
           workSinceDigest = true;
           if (!deps.lifecycle?.draining()) finishedBeforeDrain = false; // the task's work went on
           const inputHash = createHash("sha256").update(JSON.stringify(input ?? null)).digest("hex");
@@ -2491,7 +2558,10 @@ export async function dispatchToProject(
           if (call && id !== undefined) {
             pendingCalls.delete(id);
             const seen = createHash("sha256").update(`${call.inputHash}\u0000${text ?? ""}`).digest("hex");
-            if (spin.tool(call.toolName, seen)) {
+            const spawn = HELPER_SPAWN_TOOL_NAMES.includes(call.toolName);
+            const fingerprint = spawn ? `${call.toolName}:${Number(isError)}:${seen}` : undefined;
+            if (helper && !early.stop && (spawn || mainThread !== false) && helper(fingerprint)) stopEarly("no_progress", HELPER_STOP);
+            if (!early.stop && spin.tool(call.toolName, seen)) {
               spinning(`${name} ran the same ${call.toolName} call ${loopLimit} times in a row in one turn, with the same output each time`, call.toolName, {
                 reason: "tool_loop",
                 tool: call.toolName,
@@ -2509,10 +2579,11 @@ export async function dispatchToProject(
         // never steers (ADR-0037); the guard still does (its commit point measures the change).
         // A big run's guard has no opinion (it only measures at the end): it is not a steer.
         contextSteer:
-          watch || planWatch || steering
-            ? (tool, input, call) => (modelTransitionPending && !watch && !steerAllows(folder, tool, input, call?.shellFolder) ? checkpointSteer(0, folder) : undefined) ?? (commitBrief || trailerBrief ? undefined : watch?.steer(tool, input, call)) ?? planWatch?.steer(tool, input, call) ?? steering?.steer(tool, input, call)
+          watch || planWatch || steering || helper
+            ? (tool, input, call) => early.stop ? early.stop.summary : (modelTransitionPending && !watch && !steerAllows(folder, tool, input, call?.shellFolder) ? checkpointSteer(0, folder) : undefined) ?? (commitBrief || trailerBrief ? undefined : watch?.steer(tool, input, call)) ?? planWatch?.steer(tool, input, call) ?? steering?.steer(tool, input, call)
             : undefined,
         onTurnComplete: (result) => {
+          if (early.stop) return;
           privateTurns++;privateWarm?.onTurnComplete(result);
           lastActivityAt = now();
           spin.turnEnd();
@@ -2533,6 +2604,7 @@ export async function dispatchToProject(
             // Same rule as the gate above: the reserve may cut a BACKGROUND sub-run's retries
             // short, never an operator-originated one — that retry is their own turn still trying.
             if (shouldRetryApi({ kind, attempt, maxRetries, draining: deps.lifecycle?.draining(), throttled: heldByReserve(workClass, deps.meter, now()) })) {
+              if (effectApproved) return holdEffect();
               apiRetries = attempt;
               const { delayMs, resetsAt, source } = resolveApiRetryDelayMs({
                 attempt,
@@ -2552,8 +2624,10 @@ export async function dispatchToProject(
               retryingUntil = now() + delayMs;
               pausedMs += delayMs;
               retryPending = true;
+              queuePhase("retry");
               void say(apiRetryNotice(name, attempt, delayMs, resetsAt, maxRetries), undefined, { cause: liveCause() });
               const resend = (reason: WaitEndReason = "timer"): void => {
+                if (early.stop) return;
                 // An early end (ADR-0060) gives back the rest of the wait: the stall clock and the spin
                 // count work again at once, and the wait is not counted as paused time it never was.
                 pausedMs -= Math.max(0, retryingUntil - now());
@@ -2563,8 +2637,10 @@ export async function dispatchToProject(
                 if (reason !== "timer") apiRetries = Math.max(0, apiRetries - 1);
                 lastActivityAt = now();
                 retryPending = false;
+                if (effectApproved) return holdEffect();
+                queuePhase("resumed");
                 // Inside the commit finish, the retry re-sends the commit request — never the whole task.
-                runRef?.followUp(verifyBrief ?? trailerBrief ?? commitBrief ?? apiRetryFollowUp(task), "after-turn");
+                sendFollowUp(verifyBrief ?? trailerBrief ?? commitBrief ?? apiRetryFollowUp(task), "after-turn");
               };
               const delay = (opts.sleep ?? realSleep)(delayMs);
               // ADR-0060: the wait has a handle — `todo retry` ends it now; the re-send happens once.
@@ -2591,6 +2667,7 @@ export async function dispatchToProject(
         // The brief is done only when the session is settled (no background work left) and nothing
         // is queued — and not while an API retry is about to re-send it.
         onSettled: () => {
+          if (early.stop) return;
           lastActivityAt = now();
           if (privateWarm || retryPending || watch?.pending() || (runRef?.queued() ?? 1) !== 0) return;
           if (commitFinishNow()) return; // one follow-up into this same run (ADR-0037); the next settle closes it
@@ -2647,16 +2724,17 @@ export async function dispatchToProject(
       },
     );
     runRef = run;liveRun=run;
+    if (early.stop) void stopLiveRun(); // A synchronous worker can emit results before start returns.
     void run.done.then(()=>{sdkSettled=true;},()=>{sdkSettled=true;});
     // The registry's handle delivers a brief's cause with it (spec §4.2), like the pipeline's own.
     const control = {
       ...run,
       followUp: (text: string, timing: FollowUpTiming, c?: Cause) => {
+        run.followUp(text, timing);
         if (c) {
           deps.registry.deliver(session.id, c);
           refreshThread(deps, c.threadId);
         }
-        run.followUp(text, timing);
       },
       held: () => planWatch?.held(),
       interrupt: async () => {
@@ -2677,7 +2755,8 @@ export async function dispatchToProject(
     // the CLI's tool_progress heartbeat during a long tool — so a worker busy for hours stays alive.
     // The same tick sends the progress digest.
     const sleep = (ms: number) => new Promise<"tick">((res) => setTimeout(() => res("tick"), ms));
-    const doneOrTick = (ms: number) => Promise.race([run.done.then((r) => ({ done: r })), sleep(ms)]);
+    const monitored = Promise.race([run.done, stoppedRun.promise]);
+    const doneOrTick = (ms: number) => Promise.race([monitored.then((r) => ({ done: r })), sleep(ms)]);
     // The tick follows the stall limit and the digest interval that are ON (0 = off). Both off: no tick at all.
     const checkMs = livenessCheckMs({ stallMs, progressMs, drainWindowMs: deps.drainWindowMs, lifecycle: deps.lifecycle !== undefined });
     let result: RunResult;
@@ -2685,7 +2764,7 @@ export async function dispatchToProject(
     try {
       let limit: "stall" | undefined;
       for (;;) {
-        const settled = checkMs > 0 ? await doneOrTick(checkMs) : { done: await run.done };
+        const settled = checkMs > 0 ? await doneOrTick(checkMs) : { done: await monitored };
         if (settled !== "tick") {
           result = settled.done;
           break;
@@ -2769,7 +2848,7 @@ export async function dispatchToProject(
         // Graceful wrap-up: give the worker a short grace window to commit green work and leave
         // a WIP note (the commit-per-task recovery we used to do by hand), then hard-abort.
         wrappingUp = true;
-        run.followUp(wrapUpBrief(`dispatch stall limit reached (no activity for ${Math.round(stallMs / 60000)}m)`, graceMs), "after-turn");
+        sendFollowUp(wrapUpBrief(`dispatch stall limit reached (no activity for ${Math.round(stallMs / 60000)}m)`, graceMs), "after-turn");
         const graced = await doneOrTick(graceMs);
         if (graced !== "tick") {
           result = graced.done; // wrapped up in time — keep the worker's own result
@@ -2787,12 +2866,16 @@ export async function dispatchToProject(
       await stopLiveRun();
       result = {ok:false,sessionId:'',summary:e instanceof Error?e.message:String(e),costUsd:0,instructionObservation:'unavailable'};
     }
+    if (early.stop) {
+      await stopLiveRun();
+      result = { ...result, ok: false, summary: early.stop.summary };
+    }
     if (result.instructionObservation === 'unavailable') privateConsumerFailed=true;
     // The run is over: a hold it still has can never re-send into it (ADR-0060).
     deps.apiWaits?.drop(order.id);
     // The commit finish's outcome (ADR-0037 §5): the run's end is its FIRST end — the follow-up only
     // adds one line, and a stall or failure inside the follow-up never turns the finished task bad.
-    if (privateWarm) { privateWarmComplete=(await privateWarm.done).complete;if(privateWarmComplete && privateTaskEnd) result={...privateTaskEnd,sessionId:result.sessionId,costUsd:result.costUsd,...(result.tokens?{tokens:result.tokens}:{})}; }
+    if (privateWarm) { privateWarmComplete=(await privateWarm.done).complete;if(privateWarmComplete && privateTaskEnd && !early.stop) result={...privateTaskEnd,sessionId:result.sessionId,costUsd:result.costUsd,...(result.tokens?{tokens:result.tokens}:{})}; }
     if (privateRuntime) { await privateRuntime.drain(result.ok ? 'complete' : 'abort'); await privateRuntime.runDeps.beforeInstructionEnd?.(); await privateRuntime.refresh(); }
     const finished = commitFinish ? faults.guard("dispatch.commitFinish", () => commitFinish.end(), { folder }) : undefined;
     const ownDirty = commitFinish ? faults.guard("dispatch.ownDirty", () => commitFinish.ownDirty(), { folder }) : undefined;
@@ -2801,7 +2884,7 @@ export async function dispatchToProject(
     // The trailer finish is a follow-up of the same kind: the run's end stays its first end.
     const tailFollowed = !!finished || trailerSent;
     const finishLine = finished ? `\n${commitFinishLine(finished)}` : "";
-    if (tailFollowed && firstEnd && !verifyFollowed) {
+    if (tailFollowed && firstEnd && !verifyFollowed && !early.stop) {
       result = { ...firstEnd, sessionId: result.sessionId || firstEnd.sessionId, costUsd: result.costUsd, summary: `${firstEnd.summary}${finishLine}`, ...(result.tokens ? { tokens: result.tokens } : {}) };
       timedOut = false;
     } else if (finished) {
@@ -2845,9 +2928,12 @@ export async function dispatchToProject(
     // Why it ended badly, from facts only (ADR-0027) — the todo queue decides retry vs failed from this.
     const good = ok && !timedOut && !reloading;
     const finalObservationUnavailable = !!dispatchAttempt && result.instructionObservation === 'unavailable';
-    const failure = good
+    const forkFailure = result.resumeMissing && forkResume
+      ? pristineFork && !result.sessionId && !effectApproved && result.costUsd === 0 ? "resume_missing" : "effect_unknown"
+      : undefined;
+    const failure = early.stop ? early.stop.failure : good
       ? undefined
-      : result.sessionConflict ? SESSION_CONFLICT_FAILURE : finalObservationUnavailable ? 'observation' : reloading ? "reload" : timedOut ? "stall" : checkpointLost ? "checkpoint" : !result.ok && result.apiError ? `api:${result.apiError}` : !result.ok && result.resumeMissing && forkResume ? "resume_missing" : undefined;
+      : result.sessionConflict ? SESSION_CONFLICT_FAILURE : finalObservationUnavailable ? 'observation' : reloading ? "reload" : timedOut ? "stall" : checkpointLost ? "checkpoint" : !result.ok && result.apiError ? `api:${result.apiError}` : forkFailure;
     const sized = (text: string): string => (good && sizeEnd?.planWaits ? `${text}\n${PLAN_WAITS_TEXT}` : text);
     const summary = atCheckpoint
       ? `handed off at a safe checkpoint (${Math.round(armed!.occupancy * 100)}% of the context window) — the task continues in a fresh session`
@@ -2919,8 +3005,10 @@ export async function dispatchToProject(
       }
       deps.ledger.recordOutcome(order.id, ok ? "done" : "error", ok ? result.summary : summary);
       if (privateRuntime) deps.ledger.setOrderEnd(order.id,{headSha:privateRuntime.commitFinishGit.head(order.folder)});
-      else if (!prepared) recordRunHeads.end(deps.ledger, order.id, order.folder); // before the verification head below, which may replace it
-      if (!privateRuntime) commitsMarked = runCommits?.mark(cause); // the commits this run made, under the main folder (read before a lane's worktree goes)
+      else {
+        const endObservation = prepared ? undefined : recordRunHeads.end(deps.ledger, order.id, order.folder);
+        commitsMarked = runCommits?.mark(cause, endObservation);
+      } // the commits this run made, under the main folder (read before a lane's worktree goes)
       // AFTER recordOutcome (it is INSERT OR REPLACE and would wipe these columns), in the same synchronous step as `dispatch_end`.
       if (verifying) {
         deps.ledger.setOrderEnd(order.id, {
@@ -3072,13 +3160,19 @@ export async function dispatchToProject(
     releaseObserve();
     if (vEnd?.observe) {
       const pending = vEnd.observe;
+      const checking = vEnd.claim?.status === "ready" || vEnd.claim?.status === "no_change_needed";
+      if (checking) queuePhase("verifying");
       const observeLine = async (o: Awaited<typeof pending>): Promise<void> => {
         if (o.verdict?.unavailable || o.last?.result==='unavailable') privateConsumerFailed=true;
-        if (!o.verdict) return;
+        if (!o.verdict) {
+          if (checking) queuePhase("closed");
+          return;
+        }
         deps.ledger.setOrderEnd(order.id, {
           verdict: o.verdict.verdict, verdictReason: o.verdict.reason,
           ...(o.last ? { headSha: o.last.headSha } : {}), ...(o.last?.id !== undefined ? { verificationId: o.last.id } : {}),
         });
+        if (checking) queuePhase(o.verdict.verdict === "ready" || o.verdict.verdict === "no_change_needed" ? "verified" : "closed");
         // The result line already said "report: none — unreported" (ADR-0115 1.6): no second line for the same fact.
         if (silentEnd && o.verdict.verdict === "unreported" && !vEnd.claim) return;
         const text = verdictLine({ verdict: o.verdict.verdict, reason: o.verdict.reason, ...(vEnd.claim ? { claim: vEnd.claim.status } : {}), ...(o.last ? { headSha: o.last.headSha } : {}) }, "observe");

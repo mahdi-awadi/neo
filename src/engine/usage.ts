@@ -31,6 +31,10 @@ export type WindowUsage = {
  * SECONDS) are what Claude itself reports — far better than a guessed cap. */
 export type RateLimitInfo = {
   status?: string; // allowed | allowed_warning | rejected
+  isUsingOverage?: boolean;
+  overageInUse?: boolean;
+  overageEnabled?: boolean;
+  overageStatus?: string;
   rateLimitType?: string; // five_hour | seven_day | seven_day_opus | seven_day_sonnet | overage
   resetsAt?: number; // epoch seconds
   utilization?: number; // present as you approach the limit
@@ -40,9 +44,24 @@ export type RateLimitInfo = {
 
 /** The newer info for one window type (ADR-0113 §5): for the same reset, a sample without a number keeps the held
  *  number (and its age); a new reset replaces everything. */
-export function mergeRateLimit(held: RateLimitInfo | undefined, next: RateLimitInfo): RateLimitInfo {
+export function mergeRateLimit(held: RateLimitInfo | undefined, next: RateLimitInfo, solo = false): RateLimitInfo {
+  // Plan readings supply numbers without the SDK's extra-billing flags. A read of the
+  // same window cannot silently erase evidence that the provider allows overages.
+  if (solo && held && held.resetsAt === next.resetsAt) {
+    for (const key of ["isUsingOverage", "overageInUse", "overageEnabled", "overageStatus"] as const) {
+      if (held[key] !== undefined && next[key] === undefined) next = { ...next, [key]: held[key] };
+    }
+  }
   if (!held || typeof next.utilization === "number" || typeof held.utilization !== "number" || held.resetsAt !== next.resetsAt) return next;
   return { ...next, utilization: held.utilization, ...(held.sampledAt !== undefined ? { sampledAt: held.sampledAt } : {}) };
+}
+
+/** The SDK can send an account-level signal without naming a limit window. */
+export function reportsOverage(info: RateLimitInfo): boolean {
+  return !!(info.isUsingOverage || info.overageInUse || info.overageEnabled
+    || info.overageStatus === "allowed" || info.overageStatus === "allowed_warning"
+    || info.rateLimitType === "overage"
+    || (info.rateLimitType === "extra_usage" && typeof info.utilization === "number" && info.utilization > 0));
 }
 
 /** A reported utilization as a fraction: a value over 1 is a percent (spec 4.7). The one normaliser for the guard and `/usage`. */
@@ -202,11 +221,13 @@ export interface UsageMeter {
  * prunes turns older than a week, and produces the snapshot /usage renders. */
 export function createUsageMeter(opts: {
   projectsDir: string;
+  solo?: boolean;
   claudeJsonPath?: string;
   caps?: UsageCaps;
 }): UsageMeter {
   const files = new Map<string, { offset: number; turns: UsageTurn[] }>();
   const rateLimits = new Map<string, RateLimitInfo>(); // latest per rateLimitType
+  let accountRisk: RateLimitInfo | undefined;
 
   function listTranscripts(): string[] {
     const out: string[] = [];
@@ -277,9 +298,14 @@ export function createUsageMeter(opts: {
         rateLimits: [...rateLimits.values()],
       });
     },
-    rateLimits: () => [...rateLimits.values()],
+    rateLimits: () => accountRisk ? [...rateLimits.values(), accountRisk] : [...rateLimits.values()],
     noteRateLimit(info) {
-      if (info.rateLimitType) rateLimits.set(info.rateLimitType, mergeRateLimit(rateLimits.get(info.rateLimitType), info));
+      if (opts.solo) {
+        // Never invent a window, quota or reset for an account-level warning.
+        if (!info.rateLimitType && reportsOverage(info)) accountRisk = info;
+        else if (info.overageEnabled === false) accountRisk = undefined;
+      }
+      if (info.rateLimitType) rateLimits.set(info.rateLimitType, mergeRateLimit(rateLimits.get(info.rateLimitType), info, opts.solo));
     },
     seed(samples) {
       for (const info of samples) {

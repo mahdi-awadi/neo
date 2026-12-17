@@ -19,10 +19,12 @@
 //
 // Auth: Claude uses the selected subscription/API-credit mode; Codex uses SDK/CLI auth (e.g.
 // CODEX_API_KEY or saved local auth). See README + docs/CONFIG.md.
+import { nativeHold } from "./native-lock";
 import { createSleepPollWatch, type SleepPollWatch } from "./sleep-poll";
 import { createReadWatch, type ReadWatch } from "./read-guard";
 import { MAX_TIMER_MS, engineTimeouts, limitMs, startLimitTimer, stopHookTimeoutS } from "./limits";
 import { randomUUID } from "node:crypto";
+import { SoloHold, assertSoloWorker, soloDeniedKeys, soloEnabled, soloRateLimitSink, verifySoloLaunch } from "./solo-worker";
 import { assertClaudeAuthSource, ClaudeAuthMismatch, currentClaudeAuth, prepareClaudeAuth, type ClaudeAuthCfg, type ClaudeBillingMode } from "./claude-auth";
 import { codexReading, createStreamTally, modelUsageReading, partialDelta, spendDelta, sumReadings, type Delta, type Reading, type SpendRule, type StreamTally, type TallySpan } from "./spend";
 import { dayKey } from "./local-day";
@@ -1017,6 +1019,7 @@ function readPlanAfterResult(queryObj: QueryObject, handlers: RunHandlers, deps:
       observe(() => (toLedger ? toLedger(sample) : handlers.onEvent?.("rate_limit_sample", sample)));
       observe(() => handlers.onRateLimit?.({
         rateLimitType: w.type, sampledAt: now,
+        ...(w.overageEnabled !== undefined ? { overageEnabled: w.overageEnabled } : {}),
         ...(w.utilization !== null ? { utilization: w.utilization } : {}), ...(w.resetsAt !== null ? { resetsAt: w.resetsAt } : {}),
       }));
     }
@@ -1477,7 +1480,7 @@ async function prepareCodexTurn(order: Order, deps: RunDeps): Promise<{ deps: Ru
       env: { ...(deps.env ?? {}), ...workspace.env },
       ...(role ? { codexPlannerConfig: role.config } : {}),
     };
-    if (!workspace.config) return { deps: withWorkspaceEnv, close: async () => { await role?.close(); } };
+    if (!workspace.config && !soloEnabled()) return { deps: withWorkspaceEnv, close: async () => { await role?.close(); } };
     if (deps.codexFactory) return {
       deps: { ...withWorkspaceEnv, codexWorkspaceConfig: workspace.config, codexWorkspaceProfile: true },
       close: async () => { await role?.close(); },
@@ -1510,6 +1513,9 @@ export function mergedSdkEnv(
     if (value !== undefined) merged[key] = value;
   }
   const filtered = filterSdkEnv(provider, { ...merged, ...env });
+  if (soloEnabled()) {
+    for (const key of soloDeniedKeys(currentClaudeAuth().apiKeyEnv)) delete filtered[key];
+  }
   if (provider === "codex") {
     delete filtered.NEO_CLAUDE_API_KEY;
     delete filtered[currentClaudeAuth().apiKeyEnv];
@@ -1524,7 +1530,8 @@ function codexClientOptions(deps: RunDeps): CodexOptions {
   return c;
 }
 
-async function makeCodexClient(deps: RunDeps, cwd: string, handlers: RunHandlers, bridges: Array<Awaited<ReturnType<typeof startCodexMcpBridge>>> = []): Promise<CodexClientLike> {
+async function makeCodexClient(deps: RunDeps, order: Order, handlers: RunHandlers, bridges: Array<Awaited<ReturnType<typeof startCodexMcpBridge>>> = [], interrupted?: () => boolean): Promise<CodexClientLike> {
+  const cwd = order.folder;
   const factory = deps.codexFactory ?? ((options: CodexOptions) => new Codex(options));
   const options = codexClientOptions(deps);
   const servers = Object.assign({}, ...bridges.map((bridge) => bridge.codexConfig.mcp_servers));
@@ -1555,7 +1562,13 @@ async function makeCodexClient(deps: RunDeps, cwd: string, handlers: RunHandlers
     ? { "features.hooks": false, "features.plugins": false, "features.multi_agent": false }
     : {};
   options.config = { ...workspaceConfig, ...disabled, ...(deps.codexPlannerConfig ?? {}), ...sideRestrictions, ...(bridges.length ? { mcp_servers: servers } : {}) };
-  if (bridges.length || options.env) options.env = env;
+  if (soloEnabled()) {
+    options.config = { ...options.config, forced_login_method: "chatgpt", model_provider: "openai",
+      "features.multi_agent": false, "features.plugins": false, "features.hooks": false };
+    await verifySoloLaunch(order, deps, env);
+    if (interrupted?.() || deps.abortController?.signal.aborted) throw new SoloHold("interrupted");
+  }
+  if (bridges.length || options.env || soloEnabled()) options.env = env;
   return factory(options);
 }
 
@@ -1916,6 +1929,7 @@ function beginInstructionCheck(order: Order, handlers: RunHandlers, deps: RunDep
 /** The runs live in each folder right now. Two runs whose lives overlap see each other (`overlap`). */
 interface LiveRun { startedAt: number; overlap: Set<LiveRun>; leave(): void }
 const liveRuns = new Map<string, Set<LiveRun>>();
+export function liveWorkerFolders(): string[] { return [...liveRuns.keys()]; }
 function enterFolder(folder: string): LiveRun {
   const key = resolve(folder);
   const set = liveRuns.get(key) ?? new Set<LiveRun>();
@@ -1942,6 +1956,21 @@ function governedRunDeps(order: Order, deps: RunDeps, handlers: RunHandlers): Ru
   const requested = deps.requestedProvider ?? deps.provider ?? "subscription";
   const provider = effectiveWorkerProvider(order, deps);
   const d: RunDeps = { ...deps, provider };
+  if (soloEnabled()) {
+    assertSoloWorker(order, { ...d, requestedProvider: requested });
+    // Only Neo's in-process tools and individually admitted helper runs are eligible.
+    d.mcpServers = Object.fromEntries(Object.entries(d.mcpServers ?? {}).filter(([, server]) =>
+      (server as { type?: string } | null)?.type === "sdk"));
+    delete d.codexPlanner;
+    if (provider === "subscription") {
+      d.settingSources = [];
+      d.strictMcpConfig = true;
+      d.plugins = [];
+      d.disallowedTools = [...new Set([...(d.disallowedTools ?? []), "Agent", "Task"])];
+      delete d.agents;
+      delete d.advisorModel;
+    }
+  }
   const previous = deps.provider ?? "subscription";
   if (requested !== provider || previous !== provider) handlers.onEvent?.("worker_provider_route", { requested, previous, provider, reason: "worker-network-capability" });
   if (requested === "codex" && provider === "subscription") {
@@ -1979,6 +2008,9 @@ export async function runOrder(
   deps: RunDeps = {},
 ): Promise<RunResult> {
   assertMainWorkspaceLaunch(order, deps);
+  const hold = nativeHold(order.folder);
+  if (hold) return { ok: false, sessionId: "", summary: hold, costUsd: 0 };
+  if (soloEnabled() && !handlers.onRateLimit) handlers = { ...handlers, onRateLimit: soloRateLimitSink() };
   deps = sealMainWorkspaceDeps(governedRunDeps(order, deps, handlers));
   const provider = deps.provider === "codex" ? "codex" : "subscription";
   if (provider === "subscription") deps = captureClaudeAuth(deps);
@@ -1998,13 +2030,15 @@ async function runClaudeOrder(
 ): Promise<RunResult> {
   deps = resolvedRunDeps(deps, "subscription", handlers);
   const query: QueryFn = deps.query ?? (realQuery as unknown as QueryFn);
-  const run = (d: RunDeps) => {
+  const run = async (d: RunDeps) => {
     if (d.claudeAuth?.mode === "api") handlers.onEvent?.("worker_claude_auth", { mode: "api", apiKeyEnv: d.claudeAuth.apiKeyEnv });
     handlers.onEvent?.("session_start", { folder: order.folder, resume: !!d.resume });
     const shells = createShellFolderLog();
     const h = withShellFolders(handlers, shells, order.folder);
     const options = sdkOptions(order, h, withLaunchSkills(runConfig(d), d.mainWorkspace?.sdkCwd ?? order.folder),d.outOfFolderWrites, d.projectFence, d.lane, d.causeGate, { shells, blockOutsideWrites: d.blockOutsideWrites, sandbox: claudeWorkerSandbox(order, d), ...runExtras(d), ...(d.instructionFiles ? { instructionFiles: d.instructionFiles, approvedInstructions: d.approvedInstructions } : {}) });
     if (d.abortController) options.abortController = d.abortController;
+    if (soloEnabled()) await verifySoloLaunch(order, d, options.env as Record<string, string>);
+    if (soloEnabled() && d.abortController?.signal.aborted) throw new SoloHold("interrupted");
     return consumeStream(query({ prompt: order.task, options }), h, d);
   };
   const first = await run(deps);
@@ -2037,7 +2071,7 @@ async function runCodexOrder(
   try {
     const bridges = await codexMcpBridges(turn.deps);
     try {
-      const client = await makeCodexClient(turn.deps, order.folder, handlers, bridges);
+      const client = await makeCodexClient(turn.deps, order, handlers, bridges);
       const options = codexThreadOptions(order, turn.deps);
       const thread = turn.deps.resume ? client.resumeThread(turn.deps.resume, options) : client.startThread(options);
       return await consumeCodexTurn(thread, codexTurnInput(order.task, turn.deps), handlers, createSpendRun("codex", turn.deps, handlers), turn.deps.abortController?.signal);
@@ -2053,6 +2087,19 @@ async function runCodexOrder(
   }
 }
 
+// Live callers release the project admission, registry control and pending turn when
+// done resolves. An authorization hold has the same lifecycle as a failed turn.
+function heldResult(summary: string): RunResult {
+  return { ok: false, sessionId: "", summary, costUsd: 0 };
+}
+function heldSession(summary: string): SessionRun {
+  return {
+    followUp: () => {}, interrupt: async () => {}, close: () => {},
+    queued: () => 0, active: () => false, closed: () => true,
+    done: Promise.resolve(heldResult(summary)),
+  };
+}
+
 /** Live session: open `order.folder` and keep it warm for streamed follow-ups. */
 export function startOrder(
   order: Order,
@@ -2060,7 +2107,15 @@ export function startOrder(
   deps: RunDeps = {},
 ): SessionRun {
   assertMainWorkspaceLaunch(order, deps);
-  deps = sealMainWorkspaceDeps(governedRunDeps(order, deps, handlers));
+  const hold = nativeHold(order.folder);
+  if (hold) return heldSession(hold);
+  if (soloEnabled() && !handlers.onRateLimit) handlers = { ...handlers, onRateLimit: soloRateLimitSink() };
+  try {
+    deps = sealMainWorkspaceDeps(governedRunDeps(order, deps, handlers));
+  } catch (err) {
+    if (err instanceof SoloHold) return heldSession(err.message);
+    throw err;
+  }
   const provider: Provider = deps.provider === "codex" ? "codex" : "subscription";
   if (provider === "subscription") deps = captureClaudeAuth(deps);
   const tracked = { ...handlers, onTurnComplete: (result: RunResult) => handlers.onTurnComplete?.({ ...result, provider }) };
@@ -2266,12 +2321,23 @@ function startClaudeOrder(
   let closeRequested = false;
   let ended = false; // the run is over: its query has no session left to ask
 
-  const open = (d: RunDeps) => {
+  const open = async (d: RunDeps) => {
     handlers.onEvent?.("session_start", { folder: order.folder, resume: !!d.resume });
     // Long-running sessions need the CLI's settled signal (see tracked.onSessionState above).
     const withState: RunDeps = { ...d, env: { ...(d.env ?? {}), [SESSION_STATE_EVENTS_ENV]: "1" } };
     shells = createShellFolderLog();
-    queryObj = query({ prompt: channel.iterator, options: sdkOptions(order, tracked, withLaunchSkills(runConfig(withState), withState.mainWorkspace?.sdkCwd ?? order.folder), withState.outOfFolderWrites, withState.projectFence, withState.lane, withState.causeGate, { shells, blockOutsideWrites: withState.blockOutsideWrites, sandbox: claudeWorkerSandbox(order, withState), ...runExtras(withState), ...(withState.instructionFiles ? { instructionFiles: withState.instructionFiles, approvedInstructions: withState.approvedInstructions } : {}) }) });
+    const options = sdkOptions(order, tracked, withLaunchSkills(runConfig(withState), withState.mainWorkspace?.sdkCwd ?? order.folder), withState.outOfFolderWrites, withState.projectFence, withState.lane, withState.causeGate, { shells, blockOutsideWrites: withState.blockOutsideWrites, sandbox: claudeWorkerSandbox(order, withState), ...runExtras(withState), ...(withState.instructionFiles ? { instructionFiles: withState.instructionFiles, approvedInstructions: withState.approvedInstructions } : {}) });
+    if (soloEnabled()) {
+      try { await verifySoloLaunch(order, d, options.env as Record<string, string>); }
+      catch (err) {
+        if (!(err instanceof SoloHold)) throw err;
+        closeRequested = true;
+        channel.close();
+        return heldResult(err.message);
+      }
+      if (closeRequested) return heldResult("interrupted");
+    }
+    queryObj = query({ prompt: channel.iterator, options });
     return consumeStream(queryObj, tracked, d);
   };
 
@@ -2305,7 +2371,10 @@ function startClaudeOrder(
     claudeBilling: deps.claudeAuth!.mode,
     // "steer" → priority "next" (attached at the running turn's next tool boundary); "after-turn" →
     // "later". The replay path above re-pushes these same messages, priority included.
-    followUp: (text, timing) => channel.push(userMessage(text, timing === "steer" ? "next" : "later")),
+    followUp: (text, timing) => {
+      assertSoloWorker(order, deps);
+      channel.push(userMessage(text, timing === "steer" ? "next" : "later"));
+    },
     steersMidTurn: true,
     interrupt: async () => {
       closeRequested = true;
@@ -2411,7 +2480,7 @@ function startCodexOrder(
         try {
           const bridges = await codexMcpBridges(turnDeps.deps);
           try {
-            const client = await makeCodexClient(turnDeps.deps, order.folder, handlers, bridges);
+            const client = await makeCodexClient(turnDeps.deps, order, handlers, bridges, () => interruptRequested);
             if (interruptRequested) break;
             const options = codexThreadOptions(order, turnDeps.deps);
             const thread = threadId ? client.resumeThread(threadId, options) : client.startThread(options);
@@ -2451,7 +2520,7 @@ function startCodexOrder(
   })();
 
   return {
-    followUp: (text) => queue.push(text), // Codex runs one turn per input: the timing does not apply
+    followUp: (text) => { assertSoloWorker(order, deps); queue.push(text); }, // Codex runs one turn per input: the timing does not apply
     interrupt: async () => {
       interruptRequested = true;
       closeRequested = true;

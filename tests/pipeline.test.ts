@@ -5,6 +5,9 @@ import { mkdtempSync, mkdirSync, writeFileSync, appendFileSync, rmSync } from "n
 import { basename, dirname, join, relative } from "node:path";
 import { tmpdir, homedir } from "node:os";
 import { handleMessage, deliverToCompany } from "../src/engine/pipeline";
+import { configureSoloWorkers, SoloHold } from "../src/engine/solo-worker";
+import { flushDispatcherInbox, liveCompanyLink } from "../src/engine/dispatch-report";
+import { DEFAULT_CLAUDE_AUTH } from "../src/engine/claude-auth";
 import { openLedger } from "../src/engine/ledger";
 import { createRegistry } from "../src/engine/registry";
 import { createMeter, type Meter } from "../src/engine/budget";
@@ -1189,6 +1192,64 @@ test("deliverToCompany with wake resumes an idle company with the report, quietl
   expect(f.resumeSeen()).toBe("sdk-def");
   expect(seen).toEqual(["[dispatch result] eticket-v3: done"]);
   expect(h.replies).toHaveLength(0); // no "resuming…" chatter per report
+});
+
+test("solo keeps automatic reports in the inbox while background turns lack reserve, live or idle", async () => {
+  for (const provider of ["subscription", "codex"] as const) {
+    const f = fakeStart();
+    const h = harness({ start: f.start });
+    h.base.cfg.providers.ownWork = provider;
+    h.base.cfg.claudeAuth = DEFAULT_CLAUDE_AUTH;
+    h.base.cfg.solo = { enabled: true, overageDisabledUntil: { [provider]: new Date(Date.now() + 60_000).toISOString() } };
+    const def = idleCompany(h);
+    h.registry.setSdkSessionId(def.id, "fixture", provider);
+    configureSoloWorkers({ cfg: h.base.cfg, limits: () => [] });
+    try {
+      expect(await deliverToCompany("result", 9, h.base, { wake: true })).toBe(false);
+      expect(f.resumeSeen()).toBeUndefined();
+      const seen: string[] = [];
+      h.registry.setStatus(def.id, "running");
+      h.registry.attachControl(def.id, { followUp: t => void seen.push(t), interrupt: async () => {} });
+      h.ledger.queueDispatcherReport("sample", "result", 2);
+      expect(await flushDispatcherInbox(h.ledger, liveCompanyLink(h.registry), 3)).toBe(false);
+      expect(h.ledger.pendingDispatcherReports()).toHaveLength(1);
+      expect(await deliverToCompany("progress", 9, h.base, { wake: false })).toBe(false);
+      expect(seen).toEqual([]);
+    } finally { configureSoloWorkers(undefined); }
+  }
+});
+
+test("solo allows an automatic company wake with fresh readings and labels its work as background", async () => {
+  const started: string[] = [];
+  const f = fakeStart();
+  const h = harness({ start: (order, handlers, d) => {
+    started.push((d as import("../src/engine/session-runner").RunDeps | undefined)?.spend?.labels.workClass ?? "");
+    return f.start(order, handlers, d);
+  } });
+  idleCompany(h);
+  const now = Date.now();
+  h.base.cfg.claudeAuth = DEFAULT_CLAUDE_AUTH;
+  h.base.cfg.solo = { enabled: true, overageDisabledUntil: { subscription: new Date(now + 60_000).toISOString() } };
+  configureSoloWorkers({ cfg: h.base.cfg, limits: () => ["five_hour", "seven_day"].map(rateLimitType =>
+    ({ rateLimitType, sampledAt: now, resetsAt: now / 1000 + 1200, utilization: .25 })) });
+  try {
+    expect(await deliverToCompany("result", 9, h.base, { wake: true })).toBe(true);
+    expect(started).toEqual(["background"]);
+  } finally {
+    f.finish({ ok: true, summary: "", costUsd: 0, sessionId: "" });
+    configureSoloWorkers(undefined);
+  }
+});
+
+test("a held follow-up tells the operator and keeps company reports for later delivery", async () => {
+  const h = harness();
+  const company = idleCompany(h);
+  h.registry.setStatus(company.id, "running");
+  h.registry.attachControl(company.id, { followUp() { throw new SoloHold("Solo mode held this worker."); }, interrupt: async () => {} });
+  expect(await deliverToCompany("result", 9, h.base, { wake: true })).toBe(false);
+  expect(liveCompanyLink(h.registry).deliver("result", { wake: true })).toBe(false);
+  await handleMessage("are you there?", 9, h.base);
+  expect(h.replies.join(" ")).toMatch(/solo mode held/i);
 });
 
 test("deliverToCompany without wake does not start an idle company", async () => {

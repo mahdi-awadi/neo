@@ -585,6 +585,16 @@ export interface SpendSumRow {
   freshCacheRead: number;
   freshInputSide: number;
 }
+/** Totals only. Reading these never loads transcripts, run keys or individual spend entries. */
+export interface SpendOrigin {
+  provider: string;
+  source: string;
+  agentKind: AgentKind | null;
+  tokens: number;
+  lastAt: number;
+  helperCalls: number;
+  partial: number;
+}
 /** The first calls of fresh queries for one (carrier, source). */
 export interface FreshCarrierRow {
   carrier: string;
@@ -969,7 +979,7 @@ export interface Ledger {
     input?: { orderId?: string; sessionId?: string; folder?: string; data?: Record<string, unknown>; at?: number; cause?: Cause },
   ): void;
   /** Recent events, newest-first. Filter by kind and/or orderId; capped by `limit` (default 50). */
-  listEvents(opts?: { kind?: string; orderId?: string; limit?: number; since?: number }): EngineEvent[];
+  listEvents(opts?: { kind?: string; orderId?: string; dataId?: number; limit?: number; since?: number }): EngineEvent[];
   /** How many events of `kind` happened at or after `since` (one parameterized COUNT). Optional filters:
    *  `folder`, `project` (the event's `data.project`), and `unrefused` (skip events whose data has `refused`). */
   countEvents(opts: { kind: string; since: number; folder?: string; project?: string; unrefused?: boolean }): number;
@@ -1052,6 +1062,8 @@ export interface Ledger {
     f: { since: number; until: number; folder?: string } | { limitWindow: SpendLimitWindow; resetsAt: number },
     opts?: { excludeSources?: readonly string[] },
   ): SpendSumRow[];
+  /** Group the rolling observation window independently of provider reset samples. */
+  spendOrigins(since: number, until: number): SpendOrigin[];
   /** The `n` biggest run keys in a time range or limit window, by total tokens; `forkTotal` is the part booked by fork rows. */
   spendTop(
     f: { limitWindow: SpendLimitWindow; resetsAt: number } | { since: number; until: number },
@@ -1206,6 +1218,8 @@ export interface Ledger {
   moveTodo(id: number, position: number): void;
   /** Folders that have at least one queued todo, oldest queue head first. */
   queuedTodoFolders(): string[];
+  /** Main lane length, or the current one-based FIFO rank of a specific queued todo. */
+  queuedMainCount(folder: string, throughId?: number): number;
   /** Pause (`reason`) or resume (`null`) a project's queue. */
   setTodoPaused(folder: string, reason: string | null, at?: number): void;
   todoPaused(folder: string): { reason: string; at: number } | undefined;
@@ -2310,7 +2324,7 @@ export function openLedger(
 
   /** Keep the newest TODOS_KEEP done/cancelled todos; failed ones are never pruned (ADR-0027). */
   const pruneTodos = (): void => {
-    db.query(
+    const removed = db.query(
       `DELETE FROM project_todos WHERE status IN ('done','cancelled') AND id NOT IN
          (SELECT id FROM project_todos WHERE status IN ('done','cancelled') ORDER BY id DESC LIMIT ?)
          AND id NOT IN (SELECT root_todo_id FROM todo_workspaces UNION SELECT current_todo_id FROM todo_workspaces UNION SELECT next_todo_id FROM todo_workspaces WHERE next_todo_id IS NOT NULL
@@ -2319,8 +2333,12 @@ export function openLedger(
            UNION SELECT source_todo_id FROM workspace_consumers UNION SELECT requested_todo_id FROM workspace_consumers
            UNION SELECT effect_todo_id FROM workspace_consumers WHERE effect_todo_id IS NOT NULL
            UNION SELECT finalization_todo_id FROM orders WHERE finalization_todo_id IS NOT NULL
-           UNION SELECT finalization_workspace_root FROM orders WHERE finalization_workspace_root IS NOT NULL)`,
-    ).run(TODOS_KEEP);
+           UNION SELECT finalization_workspace_root FROM orders WHERE finalization_workspace_root IS NOT NULL)
+       RETURNING id`,
+    ).all(TODOS_KEEP) as Array<{ id: number }>;
+    for (const { id } of removed) {
+      db.query("DELETE FROM meta WHERE key IN (?, ?, ?, ?)").run(`queue-timing:v1:${id}`, `todo-helper:v1:${id}`, `todo-size:v1:${id}`, `todo-approved:v1:${id}`);
+    }
   };
   const todoById = (id: number): TodoRow | undefined => {
     const r = db.query(`SELECT * FROM project_todos WHERE id = ?`).get(id) as TodoDbRow | null;
@@ -4011,6 +4029,10 @@ export function openLedger(
         where.push("order_id = ?");
         params.push(opts.orderId);
       }
+      if (opts.dataId !== undefined) {
+        where.push("CASE WHEN json_valid(data) THEN json_extract(data, '$.id') END = ?");
+        params.push(opts.dataId);
+      }
       if (opts.since !== undefined) {
         where.push("at >= ?");
         params.push(opts.since);
@@ -4397,6 +4419,15 @@ export function openLedger(
         total: (r.total as number | null) ?? 0, cacheRead: (r.cache_read as number | null) ?? 0, inputSide: (r.input_side as number | null) ?? 0,
         freshStarts: (r.fresh_starts as number | null) ?? 0, freshCacheRead: (r.fresh_read as number | null) ?? 0, freshInputSide: (r.fresh_side as number | null) ?? 0,
       }));
+    },
+    spendOrigins(since, until) {
+      // Rebase and empty SDK bookkeeping events are not measurements of usage.
+      return db.query(
+        `SELECT provider, source, agent_kind AS agentKind, SUM(total) AS tokens, MAX(at) AS lastAt,
+                SUM(subagent_calls) AS helperCalls, MAX(rule IN ('partial', 'unknown_base')) AS partial
+           FROM spend WHERE at BETWEEN ? AND ? AND rule NOT IN ('rebased', 'zeroed')
+           GROUP BY provider, source, agent_kind`,
+      ).all(since, until) as SpendOrigin[];
     },
     spendTop(f, n) {
       const [where, args] = spendWhere(f);
@@ -4897,6 +4928,12 @@ export function openLedger(
         .all(maxChars, since) as Array<{ project: string; folder: string; brief: string; at: number }>;
     },
     listTodos(opts) {
+      if (opts.folder && opts.statuses?.length === 1 && opts.statuses[0] === "queued" && opts.lane === "main" && opts.limit === 1 && opts.failure === undefined) {
+        // Match idx_project_todos_folder directly. The mixed-state sort below otherwise
+        // materializes the entire backlog just to return the first row.
+        const head = db.query(`SELECT * FROM project_todos WHERE folder=? AND status='queued' AND lane='main' ORDER BY position, id LIMIT 1`).get(opts.folder);
+        return head ? [mapTodoRow(head as TodoDbRow)] : [];
+      }
       const where: string[] = [];
       const params: Array<string | number> = [];
       if (opts.folder) {
@@ -5005,6 +5042,13 @@ export function openLedger(
       ids.splice(Math.max(0, Math.min(ids.length, position - 1)), 0, id);
       const q = db.query(`UPDATE project_todos SET position = ? WHERE id = ?`);
       db.transaction(() => ids.forEach((x, i) => q.run(i + 1, x)))();
+    },
+    queuedMainCount(folder, throughId) {
+      const row = throughId === undefined
+        ? db.query(`SELECT COUNT(*) AS n FROM project_todos WHERE folder=? AND status='queued' AND lane='main'`).get(folder)
+        : db.query(`SELECT COUNT(*) AS n FROM project_todos WHERE folder=? AND status='queued' AND lane='main'
+              AND (position,id) <= (SELECT position,id FROM project_todos WHERE id=? AND folder=? AND status='queued' AND lane='main')`).get(folder, throughId, folder);
+      return (row as { n: number }).n;
     },
     queuedTodoFolders() {
       return (

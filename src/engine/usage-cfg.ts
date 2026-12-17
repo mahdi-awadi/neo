@@ -3,6 +3,7 @@
 // range is kept, anything else is its default. Every default keeps today's behaviour (reads, alerts and guard off).
 // `usage.meter.*`, `usage.statusLine.*` and `usage.directGuard.*` are read per run by their scripts; the rest is restart-gated.
 import { MAX_COUNT, MAX_TIMER_MS } from "./limits";
+import type { RateLimitInfo } from "./usage";
 
 type Raw = Record<string, unknown>;
 
@@ -54,6 +55,13 @@ export const USAGE_DEFAULTS: Readonly<UsageCfg> = Object.freeze({
   directGuard: { enabled: false, forkContextTokens: 200_000 },
   statusLine: { path: "" },
 });
+
+/** The time a share was sampled is separate from the time a view is requested. */
+export function readingAge(r: RateLimitInfo, now: number, maxAgeMs = USAGE_DEFAULTS.pace.maxSampleAgeMs): "stale" | "ageUnknown" | undefined {
+  if (r.resetsAt !== undefined && r.resetsAt * 1000 <= now) return "stale";
+  if (r.sampledAt === undefined || !Number.isFinite(r.sampledAt) || r.sampledAt > now) return "ageUnknown";
+  return now - r.sampledAt > maxAgeMs ? "stale" : undefined;
+}
 
 export function readUsageCfg(raw: unknown): UsageCfg {
   const r = obj(raw);

@@ -28,12 +28,14 @@ import {
   listLoops,
   matchLoop,
   launchLoop,
+  launchTriggeredLoop,
   createLoop as defCreateLoop,
   updateLoop as defUpdateLoop,
   deleteLoop as defDeleteLoop,
   type LoopInfo,
 } from "./loops";
 import type { LoopInput } from "./loop-validate";
+import { folderBusy } from "./scheduler";
 import { DEFAULT_LOOPS_CFG } from "./loop-cfg";
 import { asFireStore, asLedger, setLoopObserve as setLoopObserveFor } from "./loop-fire";
 import { dashboardSnapshot, todoDetail, type DashState, type TodoDetail } from "./dashboard";
@@ -142,6 +144,8 @@ export interface WebChannel {
   openProject(folder: string, task: string): Promise<void>;
   /** Run a named loop from a dashboard button. */
   runLoop(name: string): void;
+  /** A signed outside event is background work, independent of the operator's run button. */
+  triggerLoop(name: string): true | { refused: string };
   /** Create a custom loop from the console form (validated; persisted to the ledger). */
   createLoop(input: LoopInput): { ok: boolean; error?: string };
   /** Edit a custom loop (built-ins are rejected). */
@@ -526,6 +530,14 @@ export function createWebChannel(opts: { desk?: EscalationDesk; cards?: CardActi
       const loop = matchLoop(name, opts.engine.ledger);
       if (loop) launchLoop(loop, opts.chatId, { reply: (_c, t) => message(t), store: opts.engine.ledger, cfg: opts.engine.cfg, trace: opts.engine.trace, plans: loopPlans });
     },
+    triggerLoop(name) {
+      const e = opts.engine;
+      return launchTriggeredLoop(name, {
+        chatId: opts.chatId, reply: (_c, t) => message(t), store: e.ledger, cfg: e.cfg, trace: e.trace, plans: loopPlans,
+        isFolderBusy: (folder) => folderBusy(e.registry, folder),
+        shouldStop: () => !!e.lifecycle?.draining() || e.meter.shouldThrottleBackground() || !!e.cooldown?.activeAt(Date.now()),
+      });
+    },
     createLoop(input) {
       const r = defCreateLoop(input, opts.engine.ledger, opts.engine.cfg.workRoot, { observeDefault: loopsObserveDefault() });
       if (r.ok) emit({ type: "loops", items: listLoops(opts.engine.ledger) });
@@ -576,6 +588,7 @@ export function createWebChannel(opts: { desk?: EscalationDesk; cards?: CardActi
         reposRoot: opts.engine.cfg.workRoot, // scan the operator's configured project root
         sdkProvider: opts.engine.cfg.providers.ownWork,
         claudeBilling: opts.engine.cfg.claudeAuth?.mode,
+        soloEnabled: opts.engine.cfg.solo?.enabled,
         windowTokensByModel: opts.engine.cfg.contextPolicy.windowTokensByModel,
         ...(opts.engine.cfg.decisionSettle ? { keepPatterns: opts.engine.cfg.decisionSettle.keepPatterns } : {}),
         }),

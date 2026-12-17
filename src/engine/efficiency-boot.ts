@@ -57,12 +57,15 @@ export interface SpendBoot {
 export function bootSpend(d: {
   ledger: BootLedger;
   usage: Pick<UsageMeter, "seed" | "rateLimits">;
-  cfg: () => { spend?: SpendCfg; usage?: UsageCfg; budgetWindowUsd: number; subscriptionInteractiveReservePct: number; budgetWindowMs: number };
+  cfg: () => {
+    spend?: SpendCfg; usage?: UsageCfg; budgetWindowUsd: number; subscriptionInteractiveReservePct: number; budgetWindowMs: number;
+    solo?: { enabled: boolean }; providers?: { ownWork: string };
+  };
   now: () => number;
 }): SpendBoot {
   const cfg = d.cfg();
   const usageCfg = (): UsageCfg => d.cfg().usage ?? USAGE_DEFAULTS;
-  faults.guard("usage.plan", () => configurePlanUsage(usageCfg().plan));
+  faults.guard("usage.plan", () => configurePlanUsage({ ...usageCfg().plan, solo: cfg.solo?.enabled }));
   const book = createSpendBook({ ledger: d.ledger, limits: () => d.usage.rateLimits(), now: d.now, ...(cfg.spend ? { holdAfter: cfg.spend.sinkFailureHold } : {}) });
   configureSpend(book);
   configureRateLimitSamples(ledgerRateLimitSink(d.ledger));
@@ -79,6 +82,12 @@ export function bootSpend(d: {
     reservePct: cfg.subscriptionInteractiveReservePct,
     windowMs: cfg.budgetWindowMs,
     guard: () => d.cfg().spend?.windowGuard ?? "off",
+    solo: () => {
+      const current = d.cfg();
+      return current.solo?.enabled
+        ? { provider: current.providers?.ownWork, maxSampleAgeMs: (current.usage ?? USAGE_DEFAULTS).pace.maxSampleAgeMs }
+        : undefined;
+    },
     limits: () => d.usage.rateLimits(),
     onWouldHold: (h) => faults.guard("spend.wouldHold", () => d.ledger.recordEvent(WINDOW_GUARD_HOLD_EVENT, {
       data: h.kind === "pace" ? { rule: "pace", type: h.type, share: h.share, elapsed: h.elapsed, resetsAt: h.resetsAt } : { type: h.type, share: h.share, resetsAt: h.resetsAt },

@@ -67,7 +67,10 @@ function setup(summarize?: (t: TodoRow) => Promise<string | undefined>) {
     return ledger.todoById(t.id)!;
   };
   const items = (kind?: string) => ledger.attentionRows("alpha", "verify").filter((r) => !kind || r.kind === kind);
-  return { ledger, registry, queue, folder, replies, add, end, items, doneTodos, runs, deps, nextLaunch };
+  // A boot keeps the SQLite rows and loses both the registry and the queue's in-process leases.
+  const restart = () => createTodoQueue({ ledger, registry: createRegistry(), onFailure: () => "continue", retryBackoffMs: () => [60_000] })
+    .recover({ now: 9_000, lastCommit: () => undefined });
+  return { ledger, registry, queue, folder, replies, add, end, items, doneTodos, runs, deps, nextLaunch, restart };
 }
 
 const ready: TodoVerdictEnd = { verdict: "ready", reason: "3 checks passed at abc1234", claim: "ready" };
@@ -221,7 +224,7 @@ test("boot: verify_started with no dispatch_end, enforce -> failed verify_unavai
   const row = s.ledger.todoById(t.id)!;
   s.ledger.setOrderStart(row.orderId!, { verifyMode: "enforce" });
   s.ledger.recordEvent("verify_started", { orderId: row.orderId!, folder: s.folder, data: { headSha: "abc" } });
-  s.queue.recover({ now: 9_000, lastCommit: () => undefined });
+  expect(s.restart()).toBe(1);
   const r = s.ledger.todoById(t.id)!;
   expect(r.status).toBe("failed");
   expect(r.failure).toBe("verify_unavailable");
@@ -231,17 +234,15 @@ test("boot: verify_started with no dispatch_end, enforce -> failed verify_unavai
 test("boot: without verify_started, or in observe, or after dispatch_end, today's restart retry", async () => {
   const s = setup();
   const a = await s.add("a");
-  const rowA = s.ledger.todoById(a.id)!;
-  s.queue.recover({ now: 9_000, lastCommit: () => undefined });
+  expect(s.restart()).toBe(1);
   expect(s.ledger.todoById(a.id)!.status).toBe("retry");
   expect(s.ledger.todoById(a.id)!.failure).toBe("restart");
-  void rowA;
   const s2 = setup();
   const b = await s2.add("b");
   const rowB = s2.ledger.todoById(b.id)!;
   s2.ledger.setOrderStart(rowB.orderId!, { verifyMode: "observe" });
   s2.ledger.recordEvent("verify_started", { orderId: rowB.orderId!, folder: s2.folder, data: {} });
-  s2.queue.recover({ now: 9_000, lastCommit: () => undefined });
+  expect(s2.restart()).toBe(1);
   expect(s2.ledger.todoById(b.id)!.status).toBe("retry");
   const s3 = setup();
   const c = await s3.add("c");
@@ -249,7 +250,7 @@ test("boot: without verify_started, or in observe, or after dispatch_end, today'
   s3.ledger.setOrderStart(rowC.orderId!, { verifyMode: "enforce" });
   s3.ledger.recordEvent("verify_started", { orderId: rowC.orderId!, folder: s3.folder, data: {} });
   s3.ledger.recordEvent("dispatch_end", { orderId: rowC.orderId!, folder: s3.folder, data: {} });
-  s3.queue.recover({ now: 9_000, lastCommit: () => undefined });
+  expect(s3.restart()).toBe(1);
   expect(s3.ledger.todoById(c.id)!.status).toBe("retry");
 });
 

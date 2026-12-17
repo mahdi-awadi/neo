@@ -5,7 +5,7 @@
  *  decision cards, alerts), failed todos, needs-you attention items and the operator's pins, minus what
  *  the operator unpinned. Plain reads over the ledger, no AI, no git. */
 import type { AttentionRow, Ledger, PinState, TodoRow } from "./ledger";
-import { waitingWork } from "./waiting-work";
+import { waitingWork, type WaitingOwner } from "./waiting-work";
 import { explainAttention } from "./attention-explain";
 import { todoLabel } from "./todo-title";
 import { attentionStamp, planStamp } from "./card-actions";
@@ -145,6 +145,10 @@ export interface NeedsYouItem {
   ref: string;
   kind: NeedsYouKind;
   action: NeedsYouAction;
+  /** Reuse the owner of waiting work. A manual pin need not belong to the operator. */
+  owner: WaitingOwner;
+  /** Catalogue key suffix for an attention item's specific kind. */
+  badge?: string;
   project?: string;
   /** One plain line: what it is and why it needs the operator. */
   why: string;
@@ -172,20 +176,27 @@ export interface NeedsYouDeps {
 const ACTIVE_TODO: ReadonlySet<TodoRow["status"]> = new Set(["queued", "running", "retry", "waiting", "failed", "awaiting-acceptance"]);
 
 /** The open decision a `decision_stale` reminder is about (its key is the decision id), else undefined. */
-export function staleDecisionOf(r: Pick<AttentionRow, "kind" | "key">, ledger: Pick<Ledger, "decisionById">): string | undefined {
+export function staleDecisionOf(r: Pick<AttentionRow, "kind" | "key" | "project" | "folder">, ledger: Pick<Ledger, "decisionById">): string | undefined {
   if (r.kind !== "decision_stale") return undefined;
-  return ledger.decisionById(r.key)?.status === "open" ? r.key : undefined;
+  const decision = ledger.decisionById(r.key);
+  if (!decision || decision.status !== "open") return undefined;
+  if (decision.project && decision.project !== r.project) return undefined;
+  if (decision.folder && decision.folder !== r.folder) return undefined;
+  return decision.id;
 }
 
 function attentionItem(r: AttentionRow, pinned: boolean, ledger: Pick<Ledger, "decisionById" | "lastAppliedCardAction">, now: number): NeedsYouItem {
   const decisionId = staleDecisionOf(r, ledger);
+  const explanation = explainAttention(r);
   return {
     ref: `att:${r.id}`,
     kind: "attention",
     action: decisionId ? "answer" : "open",
     ...(decisionId ? { decisionId } : {}),
     project: r.project,
-    why: explainAttention(r).plain,
+    why: explanation.plain,
+    owner: attentionClass(r.kind) === "needs_you" ? "operator" : "engine",
+    badge: explanation.badge,
     since: r.firstSeen,
     pinned,
     attentionId: r.id,
@@ -200,6 +211,7 @@ function todoItem(t: TodoRow, pinned: boolean): NeedsYouItem {
     action: t.status === "failed" ? "retry" : "open",
     project: t.project,
     why: todoLabel(t),
+    owner: t.status === "failed" || t.status === "awaiting-acceptance" ? "operator" : "engine",
     since: t.endedAt ?? t.createdAt,
     pinned,
     todoId: t.id,
@@ -214,10 +226,18 @@ export function needsYou(d: NeedsYouDeps, now: number): NeedsYouItem[] {
   const pins = new Map([...pinRows].map(([ref, p]) => [ref, p.state]));
   const out: NeedsYouItem[] = [];
   const seen = new Set<string>();
+  const owners = new Map<string, WaitingOwner>();
   const add = (i: NeedsYouItem): void => {
     // A hide covers the occurrence it was made on: a todo that failed again since is back.
     const p = pinRows.get(i.ref);
     if (seen.has(i.ref) || (p?.state === "unpinned" && p.at >= i.since)) return;
+    // Two sources may report the same stale decision. A reminder stands in at most once.
+    if (i.decisionId) {
+      const decisionRef = `dec:${i.decisionId}`;
+      if (seen.has(decisionRef)) return;
+      seen.add(decisionRef);
+      i.owner = owners.get(i.decisionId) ?? i.owner;
+    }
     seen.add(i.ref);
     out.push(i);
   };
@@ -225,6 +245,7 @@ export function needsYou(d: NeedsYouDeps, now: number): NeedsYouItem[] {
   // still close it on evidence); a parked todo moves by itself and is not theirs.
   for (const w of waitingWork(d.ledger, { keepPatterns: d.keepPatterns })) {
     if (w.kind === "parked_todo") continue;
+    owners.set(w.id, w.owner);
     const kind: NeedsYouKind = w.kind === "plan" ? "plan" : w.next === "acknowledge" ? "alert" : w.next === "allow" ? "escalation" : "decision";
     const plan = kind === "plan" ? d.ledger.planByCard(w.id) : undefined;
     add({
@@ -232,6 +253,7 @@ export function needsYou(d: NeedsYouDeps, now: number): NeedsYouItem[] {
       kind,
       action: kind === "plan" ? "review" : kind === "alert" ? "acknowledge" : kind === "escalation" ? "open" : "answer",
       decisionId: w.id,
+      owner: w.owner,
       ...(w.project ? { project: w.project } : {}),
       why: w.ask ?? "",
       since: w.since,

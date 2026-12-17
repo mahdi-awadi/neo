@@ -1,8 +1,10 @@
 // Neo engine — entry point. Loads config, opens the ledger, owns the shared live-session
 // registry + budget meter + idle watchdog + admin store, and starts the operator frontends:
 // the Telegram bot and the web console (both drive the same source:"neo" SDK pipeline).
+import { configureNativeHandoffs } from "./engine/native-lock";
 import { bootReason, noteShutdown } from "./engine/boot-reason";
 import { bootLaunchAdmission } from "./engine/launch-admission";
+import { configureSoloWorkers, soloDeniedKeys } from "./engine/solo-worker";
 import { createWorkerSdkSelection } from "./engine/sdk-choice";
 import { configureClaudeAuth } from "./engine/claude-auth";
 import { inboxSecretOf } from "./engine/bearer";
@@ -119,6 +121,7 @@ import { makeLoopReply } from "./engine/loop-mirror";
 import { quietHolder } from "./engine/quiet-hours";
 import { goldenReportOf, raceSummary } from "./engine/golden-report";
 import { createTodoQueue } from "./engine/todo-queue";
+import { recoveryHold } from "./engine/todo-recovery";
 import { approvedPlanPaths, bestOfNQueueDeps } from "./engine/best-of-n-boot";
 import { createLaunchProbes } from "./engine/launch-probes";
 import { composeMainWorkspace } from "./engine/main-workspace-compose";
@@ -174,8 +177,10 @@ async function main(): Promise<void> {
   mkdirSync("data", { recursive: true });
   const busyTimeoutMs = cfg.sqliteBusyTimeoutMs;
   const ledger = openLedger(LEDGER_PATH, { routeKeep: cfg.routeKeep, eventsKeep: cfg.eventsKeep, decisionsKeep: cfg.decisionsKeep, toolActionsKeep: cfg.toolActionsKeep, busyTimeoutMs });
+  configureNativeHandoffs(ledger);
   createWorkerSdkSelection(cfg, ledger); // restore the operator's last selected SDK before wiring workers
   configureClaudeAuth(cfg.claudeAuth);
+  configureSoloWorkers({ cfg, limits: () => usage.rateLimits(), noteRateLimit: info => usage.noteRateLimit(info) });
   // A dispatch the previous daemon started but never finished (reload or crash) is reported to the
   // company with where it stopped. Runs FIRST — before any frontend or the scheduler can start a
   // new dispatch that would look unfinished. Queued in the dispatcher inbox, NOT delivered now: the
@@ -185,9 +190,11 @@ async function main(): Promise<void> {
   // says so instead of asking the company to resume it — or the same work would run twice.
   const todoNote = (orderId: string): string | undefined => {
     const t = ledger.todoByOrder(orderId);
-    return t?.status === "running" && nextRetry(t.attempts, cfg.todoRetryBackoffMs, bootAt)
+    if (t?.status !== "running") return undefined;
+    if (recoveryHold(ledger, t, cfg.todoAutoReclaim)) return `[todo] #${t.id} is held for review. Do not dispatch it again.`;
+    return nextRetry(t.attempts, cfg.todoRetryBackoffMs, bootAt)
       ? `[todo] #${t.id} is kept and re-runs by itself after a backoff (it continues from what is done) — do NOT dispatch it again.`
-      : undefined;
+      : `[todo] #${t.id} has no retries left. Check it before retrying.`;
   };
   const interrupted = recoverInterruptedDispatches(ledger, { now: bootAt, windowMs: cfg.dispatchRecoverWindowMs, todoNote });
   console.log(`  dispatch  -> ${interrupted} interrupted dispatch(es) queued for the company; no wall-clock limit, digest every ${cfg.dispatchProgressMs / 60_000}m`);
@@ -230,6 +237,7 @@ async function main(): Promise<void> {
   /** The P0 pace signal, set once the spend journal exists (it is built after the queue). */
   const paceGate: { signal?: PaceSignal } = {};
   const todo = createTodoQueue({
+    queueTiming: cfg.todoTiming,
     ledger, registry, mainWorkspace:admission, onFailure: () => cfg.todoOnFailure, retryBackoffMs: () => cfg.todoRetryBackoffMs, waitAlertMs: () => cfg.todoWaitAlertMs, apiWaits, goalMode: () => cfg.goalMode,
     // A short human summary for each new todo (ADR-0059): AI proposes, the engine accepts or keeps its own.
     // Claude only (a Codex own-work setup has no Claude model to ask); it waits while the reserve is held or the
@@ -249,7 +257,7 @@ async function main(): Promise<void> {
       planPaths: (t) => approvedPlanPaths(ledger, t, (cfg.plans ?? DEFAULT_PLANS_CFG).maxBytes),
       ...(launchAdmission.composed ? { changedLines: launchAdmission.composed.changedLines } : {}) }),
   });
-  const cutTodos = todo.recover({ now: bootAt });
+  const cutTodos = todo.recover({ now: bootAt, autoReclaim: cfg.todoAutoReclaim });
   await launchAdmission.recover();
   await launchAdmission.recoverWorkspaces();
   // A todo parked on a decision that already closed is never left waiting (ADR-0054).
@@ -419,6 +427,9 @@ async function main(): Promise<void> {
   {
     const wcfg = (cfg.tools ?? DEFAULT_TOOLS_CFG).workerEnv;
     const scrub: EnvScrubOptions = { engineKeys: new Set(loadedDotEnvKeys()), relayKeys: alwaysStripped({ relayKeys, deploy: cfg.deploy, observability: cfg.observability, incidents: cfg.incidents }), inherit: new Set(wcfg.inherit), mode: wcfg.engineSecrets };
+    if (cfg.solo?.enabled) {
+      scrub.relayKeys = new Set([...scrub.relayKeys, ...soloDeniedKeys(cfg.claudeAuth?.apiKeyEnv)]);
+    }
     setDefaultEnvScrub(scrub);
     setRunCommandScrub(scrub);
     setRunCommandCfg(cfg.runCommand ?? DEFAULT_RUN_COMMAND_CFG);
@@ -467,6 +478,7 @@ async function main(): Promise<void> {
   const inbox = openInbox("data/inbox.db", { busyTimeoutMs }); // customer messages — plain data, shown in the web
   // Measured subscription usage from Claude Code's own transcripts (for /usage) and the live rate-limit windows.
   const usage = createUsageMeter({
+    solo: cfg.solo?.enabled,
     projectsDir: join(homedir(), ".claude", "projects"),
     claudeJsonPath: join(homedir(), ".claude.json"),
   });

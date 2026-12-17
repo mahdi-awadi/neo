@@ -54,6 +54,14 @@ test("money fields are dropped", () => {
   for (const money of ["777", "333", "1.5", "monthly_limit", "used_credits", "currency", "total_cost"]) expect(text).not.toContain(money);
 });
 
+test("solo retains an explicit overage switch even without an extra usage figure", () => {
+  const value = { rate_limits_available: true, rate_limits: { extra_usage: { is_enabled: true, used_credits: 123 } } };
+  expect(parsePlanUsage(value)?.windows).toEqual([]);
+  expect(parsePlanUsage(value, true)?.windows).toEqual([
+    { type: "extra_usage", utilization: null, resetsAt: null, overageEnabled: true },
+  ]);
+});
+
 test("rate_limits null gives available false and no windows", () => {
   expect(parsePlanUsage({ subscription_type: null, rate_limits_available: false, rate_limits: null })).toEqual({ available: false, subscriptionType: null, windows: [] });
 });
@@ -115,12 +123,12 @@ function fakeQuery(calls: { n: number }) {
   };
 }
 
-async function run(mode: "subscription" | "api") {
+async function run(mode: "subscription" | "api", solo = false) {
   const calls = { n: 0 };
   const samples: RateLimitSampleData[] = [];
   const noted: RateLimitInfo[] = [];
   configureRateLimitSamples((s) => void samples.push(s));
-  configurePlanUsage({ read: true, everyMs: 1, timeoutMs: 500 });
+  configurePlanUsage({ read: true, everyMs: 1, timeoutMs: 500, solo });
   const h: RunHandlers = { onMessage() {}, onEscalation: async () => "deny", onRateLimit: (i) => void noted.push(i) };
   await runOrder(order(), h, { query: fakeQuery(calls) as never, claudeAuth: { mode, apiKeyEnv: "NEO_TEST_KEY_NAME" }, env: { NEO_TEST_KEY_NAME: "x" } });
   await new Promise((r) => setTimeout(r, 50));
@@ -136,4 +144,13 @@ test("runner reads after a result on subscription and never on API-key auth", as
   const api = await run("api");
   expect(api.calls.n).toBe(0);
   expect(api.samples).toEqual([]);
+});
+
+test("the subscription read passes the opt-in overage signal to the guard only", async () => {
+  const { noted, samples } = await run("subscription", true);
+  expect(noted.find((n) => n.rateLimitType === "extra_usage")).toMatchObject({ overageEnabled: true });
+  expect(samples.find((s) => s.type === "extra_usage")).toEqual({
+    type: "extra_usage", utilization: 0.12, resetsAt: null, status: null, via: "usage",
+  });
+  expect((await run("subscription")).noted.find((n) => n.rateLimitType === "extra_usage")).not.toHaveProperty("overageEnabled");
 });

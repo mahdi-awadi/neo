@@ -4,8 +4,10 @@ import en from "../src/frontends/web/locales/en/console.json";
 import ar from "../src/frontends/web/locales/ar/console.json";
 import { createConsoleI18n } from "../src/frontends/web/i18n";
 import { numericDate, type Fmt } from "../src/frontends/web/history";
-import { paceFooter, spendCardsHtml } from "../src/frontends/web/usage-render";
-import type { SpendView } from "../src/engine/dashboard";
+import { limitPillsHtml, paceFooter, spendCardsHtml } from "../src/frontends/web/usage-render";
+import { spendView, type SpendView } from "../src/engine/dashboard";
+import { openLedger } from "../src/engine/ledger";
+import { demoUsage } from "../tools/console-demo/demo-usage";
 
 const esc = (s: unknown): string => String(s ?? "").replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]!);
 function fmt(lang: "en" | "ar"): Fmt {
@@ -60,3 +62,37 @@ test("every new key exists in en and ar", () => {
   expect(typeof (en as any).usage.sources.direct).toBe("string");
   expect(typeof (ar as any).usage.sources.direct).toBe("string");
 });
+
+for (const lang of ["en", "ar"] as const) {
+  test(`${lang}: the demo separates Neo, direct and helpers and leaves unsupported activity unknown`, () => {
+    const now = Date.parse("2026-11-17T12:00:00Z");
+    const { efficiency } = demoUsage(openLedger(":memory:"), now);
+    const spend = spendView({ book: efficiency.spendBook, limits: [], days: 7, now })!;
+    const html = spendCardsHtml(spend, [], fmt(lang), String, lang);
+    expect(html).toContain("data-usage-observed");
+    expect(html).toContain('data-provider="codex" data-source="direct" data-status="unsupported"');
+    expect(html).toContain('data-provider="codex" data-source="neo" data-status="stale"');
+    expect(html).toContain('data-provider="claude" data-source="helper"');
+    for (const n of [12000, 6000, 1500, 4500]) expect(html).toContain(fmt(lang).ltr(n));
+    expect(html).toContain(fmt(lang).tx("usage.unsupported"));
+    expect(html).toContain(fmt(lang).tx("usage.stale"));
+    expect(html).toContain(lang === "en" ? "today" : "اليوم");
+    expect(html).not.toMatch(/usage\.|\$|quota left/);
+    const card = html.split('data-usage-observed>')[1]!.split('<div class="card">')[0]!;
+    expect(card.replace(ltrRun, "").replace(/<[^>]+>/g, "")).not.toMatch(/\d/);
+  });
+
+  test(`${lang}: only reported shares, with missing and stale samples labelled`, () => {
+    const f = fmt(lang);
+    const now = 2_000_000;
+    const html = limitPillsHtml([
+      { rateLimitType: "five_hour", sampledAt: now, utilization: 0.25, resetsAt: 3000 },
+      { rateLimitType: "seven_day", sampledAt: now - 200, utilization: 0.81, resetsAt: 3000 },
+      { rateLimitType: "model:<b>", status: "allowed" },
+    ], now, 100, f, lang);
+    expect(html).toContain(f.ltr("25%"));
+    expect(html).toContain(f.tx("usage.stale"));
+    expect(html).toContain(f.tx("usage.noReading"));
+    expect(html).not.toMatch(/75%|19%|<b>|usage\.|within limit/);
+  });
+}

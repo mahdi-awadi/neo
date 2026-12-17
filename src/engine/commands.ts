@@ -4,6 +4,8 @@
 // caller falls through to the order pipeline. `select` is the set of tappable projects for
 // /list; BOTH frontends render it as buttons and call selectProject() on a tap (one engine,
 // two thin renderers). Operator command shape inspired by operant, trimmed to the SDK model.
+import { nativeCommand, NATIVE_USAGE } from "./native-handoff";
+import { liveWorkerFolders } from "./session-runner";
 import { prCommand } from "./pr-command";
 import type { LinkSyncDeps } from "./pr-links";
 import type { PrMetrics } from "./pr-metrics";
@@ -19,7 +21,10 @@ import { basename, isAbsolute, join, relative, resolve as resolvePath } from "no
 import type { Ledger } from "./ledger";
 import type { Registry } from "./registry";
 import type { NeoConfig } from "../config";
-import { utilizationShare, type UsageMeter, type RateLimitInfo } from "./usage";
+import { utilizationShare, type UsageMeter, type UsageSnapshot, type RateLimitInfo } from "./usage";
+import { readingAge } from "./usage-cfg";
+import { translator } from "./card-text";
+import EN from "../frontends/web/locales/en/console.json";
 import type { Pace } from "./pace";
 import { paceView, spendView, type SpendView, type SpendViewBook, type SpendWindowView } from "./dashboard";
 import { SPEND_DEFAULTS } from "./efficiency-cfg";
@@ -111,7 +116,7 @@ export interface CommandDeps {
   requestReloadWhenIdle?: () => string[];
   /** Live config object; `/sdk` mutates providers.ownWork for new worker starts. `publicUrl` is the
    *  console base the /trace link points at. */
-  cfg?: Pick<NeoConfig, "providers"> & Partial<Pick<NeoConfig, "claudeAuth" | "workerEnv" | "spend" | "publicUrl" | "attention" | "github" | "projects" | "history" | "verify" | "workRoot" | "autoMemory" | "corrections" | "usage">>;
+  cfg?: Pick<NeoConfig, "providers"> & Partial<Pick<NeoConfig, "solo" | "claudeAuth" | "workerEnv" | "spend" | "publicUrl" | "attention" | "github" | "projects" | "history" | "verify" | "workRoot" | "autoMemory" | "corrections" | "usage">>;
   /** The per-project todo queues (for /todo, ADR-0008). Absent → /todo says it is unavailable. */
   todo?: TodoQueue;
   /** The toolchain updater (for /updates, ADR-0009). Absent → /updates says it is unavailable. */
@@ -294,6 +299,19 @@ const COMMANDS: Command[] = [
     usage: "/todo [<project>] · /todo cancel|up|retry <id> · /todo clear <project>|<id> <id>… · /todo pause|resume <project>",
     summary: "per-project todo queues: list, cancel, clear a project or chosen todos, move up, retry a failed todo, pause, resume",
     run: ({ deps, args }) => ({ text: todoCommand(args.trim(), deps.todo, deps.ledger) }),
+  },
+  {
+    name: "native",
+    usage: NATIVE_USAGE,
+    summary: "pause one checkout for Claude Code or Codex and require fresh verification on return (admin)",
+    run: ({ deps, args, now, chatId }) => ({
+      text: adminOk(deps, chatId) ? nativeCommand(args, {
+        ledger: deps.ledger,
+        projectFolder: deps.projectFolder ?? (p => resolveProject(p, deps.cfg?.workRoot)),
+        activeFolders: () => [...liveWorkerFolders(), ...deps.registry.list().map(s => s.order.folder)],
+        isReverifying: deps.todo?.isReverifying,
+      }, now) : "Admin only.",
+    }),
   },
   {
     name: "verify",
@@ -1079,9 +1097,9 @@ function resolveTrustTarget(targetArg: string, chatId: number, registry: Registr
 function sdkCommand(arg: string, cfg: CommandDeps["cfg"], ledger: Ledger, registry: Registry): CommandResult {
   if (!cfg) return { text: "SDK switching unavailable on this channel." };
   if (!arg) {
-    const current = workerSdkState(cfg.providers.ownWork, cfg.claudeAuth?.mode);
+    const current = workerSdkState(cfg.providers.ownWork, cfg.claudeAuth?.mode, cfg.solo?.enabled);
     return {
-      text: `Worker SDK: ${current.label}\nUsage: /sdk claude (subscription) · /sdk claude-api (API credits) · /sdk codex\nNew work uses this setting; running sessions finish accepted work before switching.`,
+      text: `Worker SDK: ${current.label}\nUsage: /sdk claude (subscription)${cfg.solo?.enabled ? "" : " · /sdk claude-api (API credits)"} · /sdk codex\nNew work uses this setting; running sessions finish accepted work before switching.`,
       sdk: current,
     };
   }
@@ -1263,27 +1281,31 @@ function rateLimitName(t?: string): string {
 
 // Claude only sends a precise `utilization` as you approach the limit; otherwise it sends
 // just status + reset. Render the % when present, else the status — never a fabricated number.
-function renderRateLine(r: RateLimitInfo): string {
+function renderRateLine(r: RateLimitInfo, now: number, maxAgeMs?: number): string {
   const name = rateLimitName(r.rateLimitType);
   const reset = r.resetsAt ? ` · resets ${new Date(r.resetsAt * 1000).toUTCString()}` : "";
-  if (typeof r.utilization === "number") {
+  const age = readingAge(r, now, maxAgeMs);
+  if (typeof r.utilization === "number" && Number.isFinite(r.utilization)) {
     const used = Math.round(utilizationShare(r.utilization) * 100);
-    const icon = r.status === "rejected" ? "⛔" : used >= 80 ? "⚠️" : "🟢";
-    return `${icon} ${name}: ${used}% used · ${100 - used}% left${reset}`;
+    const icon = r.status === "rejected" ? "⛔" : age || used >= 80 ? "⚠️" : "🟢";
+    return `${icon} ${name}: ${used}% used${age ? " · " + EN.usage[age] : ""}${reset}`;
   }
-  const icon = r.status === "rejected" ? "⛔" : r.status === "allowed_warning" ? "⚠️" : "✅";
-  const label = r.status === "rejected" ? "limit reached" : r.status === "allowed_warning" ? "near limit" : "within limit";
-  return `${icon} ${name}: ${label}${reset}`;
+  const icon = r.status === "rejected" ? "⛔" : r.status === "allowed_warning" ? "⚠️" : r.status === "allowed" && !age ? "✅" : "·";
+  const label = r.status === "rejected" ? "limit reached" : r.status === "allowed_warning" ? "near limit" : r.status === "allowed" ? "within limit" : EN.usage.noReading;
+  return `${icon} ${name}: ${label}${age ? " · " + EN.usage[age] : ""}${reset}`;
 }
 
 /** `/usage` ends with the verified-solved lines (spec §6.9): one per project with verification on, last 7 days. */
 function renderUsage(usage: UsageMeter | undefined, now: number, ledger?: Ledger, verify?: VerifyCfg, deps?: CommandDeps): string {
-  const spend = deps?.spendBook && usage
+  const snapshot = usage?.snapshot(now);
+  const limits = snapshot?.rateLimits ?? [];
+  const maxAgeMs = deps?.cfg?.usage?.pace.maxSampleAgeMs;
+  const spend = deps?.spendBook
     ? faults.guard("usage.spend", () =>
-        spendView({ book: deps.spendBook!, days: deps.cfg?.spend?.viewDays ?? SPEND_DEFAULTS.viewDays, limits: usage.snapshot(now).rateLimits, now, ledger, windowGuard: deps.cfg?.spend?.windowGuard, since: deps.spendSince, pace: ledger ? paceView({ ledger, limits: usage.snapshot(now).rateLimits, cfg: deps.cfg?.usage, now }) : [] }),
+        spendView({ book: deps.spendBook!, days: deps.cfg?.spend?.viewDays ?? SPEND_DEFAULTS.viewDays, limits, now, maxAgeMs, ledger, windowGuard: deps.cfg?.spend?.windowGuard, since: deps.spendSince, pace: ledger ? paceView({ ledger, limits, cfg: deps.cfg?.usage, now }) : [] }),
       )
     : undefined;
-  const base = renderMeter(usage, now, spend);
+  const base = renderMeter(snapshot, now, spend, maxAgeMs);
   const lines = ledger && verify ? faults.guard("usage.verified", () => verifiedProjectLines(ledger, verify, now, VERIFIED_WINDOW_DAYS, scorecardUnder(ledger, verify, now))) ?? [] : [];
   const out = lines.length ? [base, `verified, last ${VERIFIED_WINDOW_DAYS} days:`, ...lines].join("\n") : base;
   const pr = ledger ? faults.guard("usage.prMetrics", () => prUsageLines(ledger.prMetrics(now - VERIFIED_WINDOW_DAYS * 86_400_000, now))) ?? [] : [];
@@ -1356,6 +1378,21 @@ function splitLine(s: NonNullable<SpendView["split"]>): string {
 /** The spend, cache and guard lines; a part with no data adds no line. */
 function spendLines(v: SpendView): string[] {
   const lines = [...(v.pace ?? []).map(paceLine), ...(v.split ? [splitLine(v.split)] : []), ...v.windows.flatMap(spendWindowLines)];
+  if (v.observed) {
+    const t = translator(EN);
+    const stamp = (at: number) => ltrIsolate(new Date(at).toISOString().slice(0, 16) + "Z");
+    lines.push(t("usage.observedSpan", { from: stamp(v.observed.since), until: stamp(v.observed.until) }));
+    for (const row of v.observed.rows) {
+      const parts = [EN.usage.provider[row.provider], EN.usage.origin[row.source]];
+      parts.push(row.tokens === undefined ? row.status === "unsupported" ? EN.usage.unsupported : EN.usage.noReading
+        : t("usage.tokens", { n: ltrIsolate(formatTokens(row.tokens)) }));
+      if (row.status === "stale") parts.push(EN.usage.stale);
+      if (row.lastAt !== undefined) parts.push(t("usage.lastReading", { when: stamp(row.lastAt) }));
+      if (row.partial) parts.push(EN.usage.partial);
+      if (row.helperCalls) parts.push(t("usage.helperCalls", { n: ltrIsolate(row.helperCalls) }));
+      lines.push(parts.join(" · "));
+    }
+  }
   if (v.cache?.readShare !== undefined) {
     const fresh = v.cache.freshShare !== undefined ? ` · fresh starts ${ltrIsolate(Math.round(v.cache.freshShare * 100) + "%")} from cache (${ltrIsolate(v.cache.freshStarts)} starts, ${ltrIsolate(v.cache.days)} days)` : "";
     lines.push(`cache: ${ltrIsolate(Math.round(v.cache.readShare * 100) + "%")} of input read from cache${fresh}`);
@@ -1367,15 +1404,14 @@ function spendLines(v: SpendView): string[] {
   return lines;
 }
 
-function renderMeter(usage: UsageMeter | undefined, now: number, spend?: SpendView): string {
-  if (!usage) return "Usage tracking unavailable.";
-  const s = usage.snapshot(now);
+function renderMeter(s: UsageSnapshot | undefined, now: number, spend?: SpendView, maxAgeMs?: number): string {
+  if (!s) return [EN.usage.unavailable, ...(spend ? spendLines(spend) : [])].join("\n");
   const lines = ["📊 subscription usage"];
-  if (s.rateLimits.length === 0) lines.push("(limit status shows after the first run since restart)");
-  for (const r of s.rateLimits) lines.push(renderRateLine(r));
+  if (s.rateLimits.length === 0) lines.push(EN.usage.limitsLater);
+  for (const r of s.rateLimits) lines.push(renderRateLine(r, now, maxAgeMs));
   if (spend) lines.push(...spendLines(spend));
   const tok = (n: number): string => (spend ? ltrIsolate(formatTokens(n)) : formatTokens(n));
-  lines.push(
+  if (s.turnCount) lines.push(
     `${spend ? "measured on this host (Claude Code transcripts, each response once)" : "measured"}: hourly ${tok(s.perWindow.hourly.consumedTokens)} · daily ${tok(s.perWindow.daily.consumedTokens)} · weekly ${tok(s.perWindow.weekly.consumedTokens)} tokens · context ${tok(s.contextOccupancy)}`,
   );
   if (s.weeklyResetAt) lines.push(`weekly resets ${new Date(s.weeklyResetAt).toUTCString()}`);

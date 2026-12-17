@@ -13,6 +13,9 @@ import { splitCommands } from "./bash-walk";
 import { git, gitRun, uncommittedFrom, type GitRunner, type GitRunWithStatus } from "./git-read";
 import type { Cause, Ledger } from "./ledger";
 import type { Registry } from "./registry";
+import type { Provider, SessionControl, SessionInfo } from "../types";
+import type { WorkClass } from "./budget";
+import { assertSoloWorker, soloEnabled, SoloHold } from "./solo-worker";
 import { checkSignature, firstErrorLine } from "./verify";
 
 /** Where an interrupted dispatch stopped — what the dispatcher needs to resume it. */
@@ -128,6 +131,21 @@ export function dispatchResultText(p: { project: string; ok: boolean; summary: s
   return stop ? `${head}\n${stop}` : head;
 }
 
+/** A live operator handle can also receive automated reports. Admit each input under its
+ * own class before taking notes or inbox entries, even if the session began interactively. */
+export function soloDeliveryHold(session: SessionInfo, workClass: WorkClass, control?: SessionControl, selected?: Provider): string | undefined {
+  if (!soloEnabled()) return;
+  const sdk = control?.tools?.provider;
+  const provider = sdk === "claude" ? "subscription" : sdk ?? (control ? session.sdkProvider : undefined) ?? selected;
+  if (!provider || session.customerDriven || control?.claudeBilling === "api") return "Solo mode could not confirm this session's subscription.";
+  try {
+    assertSoloWorker(session.order, { provider, lane: session.lane, requestedProvider: selected,
+      spend: { labels: { source: "company", workClass } } });
+  } catch (error) {
+    return error instanceof SoloHold ? error.message : "Solo mode could not confirm the current limits.";
+  }
+}
+
 /** The default link: a follow-up into the company's LIVE control. It cannot wake an idle company
  *  (that needs the pipeline — see pipeline.ts `deliverToCompany`), and it refuses a closing control
  *  or a draining engine, where a pushed follow-up would be lost. */
@@ -137,11 +155,16 @@ export function liveCompanyLink(registry: Registry, lifecycle?: { draining(): bo
       if (lifecycle?.draining()) return false;
       const company = registry.getDefault();
       const control = company ? registry.getControl(company.id) : undefined;
-      if (!control || control.closed?.() === true) return false;
+      if (!company || !control || control.closed?.() === true || soloDeliveryHold(company, "background", control)) return false;
       // A dispatch result is an engine brief for the company: it waits for the turn, never steers it. Its
       // cause is marked engine-written: the turn it starts is not the operator's message (ADR-0072).
-      if (opts.cause) control.followUp(text, "after-turn", { ...opts.cause, engine: true });
-      else control.followUp(text, "after-turn");
+      try {
+        if (opts.cause) control.followUp(text, "after-turn", { ...opts.cause, engine: true });
+        else control.followUp(text, "after-turn");
+      } catch (error) {
+        if (error instanceof SoloHold) return false;
+        throw error;
+      }
       return true;
     },
   };

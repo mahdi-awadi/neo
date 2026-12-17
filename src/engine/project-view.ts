@@ -303,6 +303,8 @@ export interface ProjectSummary {
   attention: Record<AttentionSeverity, number>;
   /** ADR-0065: what needs the operator (the badge's count) and the housekeeping items. */
   needs: number;
+  /** First unhidden item in the same order as the strip. Opening it never executes its action. */
+  next?: NeedsYouItem;
   housekeeping: number;
   health: ProjectHealth;
 }
@@ -420,6 +422,7 @@ export function projectSummary(d: Omit<ProjectViewDeps, "read">, name: string, n
     ...(waits ? { waits } : {}),
     attention,
     needs: c.needs.length,
+    ...(c.needs[0] ? { next: c.needs[0] } : {}),
     housekeeping: c.open.filter((r) => attentionClass(r.kind) === "housekeeping").length,
     health: c.health,
   };

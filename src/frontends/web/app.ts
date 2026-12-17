@@ -24,7 +24,7 @@ import { resultLine, type ResultText } from "../../engine/card-text";
 import { answerFactOf, cardEffects, escalationState, requestFailure, whoLineHtml, type Failure } from "./card-ui";
 import { mountHistory, numericDate, type Fmt } from "./history";
 import { sizeChipHtml, sizeRowHtml } from "./todo-size";
-import { paceFooter, spendCardsHtml } from "./usage-render";
+import { limitPillsHtml, paceFooter, spendCardsHtml } from "./usage-render";
 import { environmentsHtml, hostsHtml } from "./deploy-render";
 import { catalogBlockHtml, changesetSheetHtml, changesetsPanelHtml, matrixHtml } from "./changeset-render";
 import { depSheetHtml, engineCardHtml, engineTitleHtml, prBlockHtml, todoPrHtml } from "./pr-render";
@@ -615,34 +615,26 @@ function submitLoop(btn: Element | null): void {
 function renderUsage(): void {
   const v = $("vusage");
   const u = S.usage;
+  let h = spendCardsHtml(S.spend, u?.rateLimits ?? [], FMT, fmt, root.lang);
+  $("ftl").textContent = paceFooter(S.spend, FMT) || tx("usage.title");
   if (!u) {
-    v.innerHTML = `<div class="card"><h3>${t("usage.title")}</h3><div class="empty">${t("usage.unavailable")}</div></div>`;
+    v.innerHTML = h + `<div class="card"><h3>${t("usage.title")}</h3><div class="empty">${t("usage.unavailable")}</div></div>`;
     return;
   }
-  const limitName = (r: Any) => (r.rateLimitType === "five_hour" ? tx("usage.fiveHour") : r.rateLimitType === "seven_day" ? tx("usage.sevenDay") : String(r.rateLimitType));
-  let h = `<div class="card"><h3>${t("usage.limits")}</h3>`;
-  if (!u.rateLimits || !u.rateLimits.length) h += `<div class="empty">${t("usage.limitsLater")}</div>`;
-  (u.rateLimits || []).forEach((r: Any) => {
-    if (typeof r.utilization === "number") {
-      const used = Math.round(r.utilization <= 1 ? r.utilization * 100 : r.utilization);
-      h += `<span class="pill ${used >= 80 ? "warn" : "ok"}">${t("usage.used", { name: limitName(r), used, left: 100 - used })}</span>`;
-    } else h += `<span class="pill ok">${t("usage.within", { name: limitName(r) })}</span>`;
-  });
+  h += `<div class="card"><h3>${t("usage.limits")}</h3>`;
+  h += limitPillsHtml(u.rateLimits ?? [], u.computedAt, S.spend?.observed?.maxAgeMs, FMT, root.lang);
   const w = u.perWindow || {};
   const mx = Math.max(1, (w.weekly && w.weekly.consumedTokens) || 1);
-  h += '<div style="margin-top:14px">';
-  ([["usage.hourly", w.hourly], ["usage.daily", w.daily], ["usage.weekly", w.weekly]] as Array<[string, Any]>).forEach(([key, win]) => {
-    const c = (win && win.consumedTokens) || 0;
-    h += `<div class="gauge"><div class="glabel"><span>${t(key)}</span><b>${t("usage.tokens", { n: fmt(c) })}</b></div><div class="gbar"><div class="gfill" style="width:${Math.min(100, Math.round((c / mx) * 100))}%"></div></div></div>`;
-  });
-  h += "</div>";
-  if (u.weeklyResetAt) h += `<div class="ls" style="margin-top:8px">${t("usage.weeklyResets", { when: new Date(u.weeklyResetAt).toLocaleString(LOCALE) })}</div>`;
-  h += "</div>";
-  h += spendCardsHtml(S.spend, u.rateLimits || [], FMT, fmt);
-  v.innerHTML = h;
-  const footPace = paceFooter(S.spend, FMT);
-  $("ftl").textContent =
-    (u.rateLimits && u.rateLimits.length ? u.rateLimits.map((r: Any) => tx(r.rateLimitType === "five_hour" ? "usage.foot5h" : "usage.foot7d")).join(" · ") : tx("usage.live")) + (footPace ? ` · ${footPace}` : "");
+  if (u.turnCount) {
+    h += `<div class="ls">${t("usage.transcripts")}</div>`;
+    for (const [key, win] of [["usage.hourly", w.hourly], ["usage.daily", w.daily], ["usage.weekly", w.weekly]]) {
+      const c = win?.consumedTokens;
+      if (!Number.isFinite(c)) continue;
+      h += `<div class="gauge"><div class="glabel"><span>${t(key)}</span><b>${tx("usage.tokens", { n: ltr(fmt(c)) })}</b></div><div class="gbar"><div class="gfill" style="width:${Math.min(100, Math.round((c / mx) * 100))}%"></div></div></div>`;
+    }
+  }
+  if (u.weeklyResetAt) h += `<div class="ls" style="margin-top:8px">${tx("usage.weeklyResets", { when: ltr(new Date(u.weeklyResetAt).toLocaleString(LOCALE)) })}</div>`;
+  v.innerHTML = h + "</div>";
 }
 
 // Queue — per-project todo queues (ADR-0008): running first, then each queue in order.
@@ -1571,12 +1563,26 @@ function attentionCounts(s: Any): string {
   const parts = [...(s.needs ? [tx("pj.needs", { n: ltr(s.needs) })] : []), ...(s.housekeeping ? [tx("pj.housekeeping", { n: ltr(s.housekeeping) })] : [])];
   return parts.length ? parts.join(" · ") : t("pj.noAttention");
 }
+/** The dashboard and the strip describe the same item, using the waiting-work owner. */
+function needContext(it: Any, label: string): string {
+  const kind = it.badge ? tx(`att.kind.${it.badge}`) : it.action === "retry" ? tx("todoDetail.status.failed") : label;
+  const owner = it.owner ? `<span data-owner="${esc(it.owner)}">${t("pins.owner", { name: tx(`waiting.owner.${it.owner}`) })}</span>` : "";
+  return `<span class="need-kind">${esc(kind)}</span><span data-age>${ltr(age(Date.now() - it.since))}</span>${owner}`;
+}
 function projectCard(s: Any): string {
   const state = s.state ? t(`pj.state.${s.state}`) : t("pj.noSession");
+  const item = s.next;
+  const note = item
+    ? `<span class="pjwhy" dir="auto">${esc(item.why)}</span><span class="pjmeta">${needContext(item, tx(`pins.kind.${item.kind}`))}</span>`
+    : `<span class="pjmeta">${attentionCounts(s)}${s.waits ? " · " + iso(s.waits) : ""}</span>`;
+  // Every shortcut is read-only. Even a failed todo opens its detail before a retry.
+  const action = item ? `<button type="button" class="pinact" data-act="project-next" data-ref="${esc(item.ref)}">${t(`pins.action.${item.action === "retry" ? "review" : item.action}`)}</button>` : "";
   return (
-    `<div class="trow${PJ.open === s.name ? " on" : ""}" data-act="project-open" data-project="${esc(s.name)}">` +
-    `<div class="tt">${healthChip(s.health)}<span class="ttl">${iso(s.name)}</span></div>` +
-    `<div class="tm">${state} · ${t("pj.queueCount", { n: s.queue })} · ${attentionCounts(s)}</div></div>`
+    `<div class="trow pjrow${PJ.open === s.name ? " on" : ""}" data-project="${esc(s.name)}">` +
+    `<button type="button" class="pjopen" data-act="project-open">` +
+    `<span class="pjname"><span class="tt"><span class="ttl">${iso(s.name)}</span>${healthChip(s.health)}</span>` +
+    `<span class="tm">${state} · ${tx("pj.queueCount", { n: ltr(s.queue) })}${item ? " · " + attentionCounts(s) : ""}</span></span>` +
+    `<span class="pjinfo">${note}</span></button>${action}</div>`
   );
 }
 function loadProjects(): void {
@@ -1589,7 +1595,9 @@ function loadProjects(): void {
       if (seq !== PJ.seq) return;
       const rows: Any[] = d.rows || [];
       const box = $("pjrows");
-      box.innerHTML = rows.length ? rows.map(projectCard).join("") : `<div class="empty">${t("pj.empty")}</div>`;
+      const head = `<div class="pjhead"><h2>${t("pj.overview")}</h2><span>${tx("pj.count", { n: ltr(d.total) })}</span></div>`;
+      const html = head + (rows.length ? rows.map(projectCard).join("") : `<div class="empty">${t("pj.empty")}</div>`);
+      box.innerHTML = html;
       if (d.total > rows.length) box.insertAdjacentHTML("beforeend", `<div class="empty">${t("pj.more", { n: d.total - rows.length })}</div>`);
     })
     .catch(() => ($("pjrows").innerHTML = `<div class="empty">${t("pj.loadFailed")}</div>`));
@@ -2080,7 +2088,7 @@ function pinRow(it: Any, after: () => void): HTMLElement {
   const row = document.createElement("div");
   row.className = "pinr";
   row.innerHTML =
-    `<div class="pw"><div class="pt"><span class="tchip">${esc(tx(`pins.kind.${it.kind}`))}</span>${iso(it.project ?? tx("pins.noProject"))}<span>${ltr(age(Date.now() - it.since))}</span></div>` +
+    `<div class="pw"><div class="pt"><strong>${iso(it.project ?? tx("pins.noProject"))}</strong>${needContext(it, tx(`pins.kind.${it.kind}`))}</div>` +
     `<div class="py" dir="auto" title="${esc(it.why)}">${esc(it.why)}</div></div>`;
   const a = document.createElement("button");
   a.type = "button";
@@ -2570,7 +2578,12 @@ document.addEventListener("click", (ev) => {
       return memoryForget(el);
     case "project-open":
       enterDetail("vprojects");
-      return showProject(el.dataset.project ?? "");
+      return showProject(el.closest<HTMLElement>("[data-project]")!.dataset.project!);
+    case "project-next": {
+      const ref = el.dataset.ref!;
+      if (ref.startsWith("todo:")) return openTodo(Number(ref.slice(5)), el);
+      return openItem(ref, el);
+    }
     case "project-thread":
       tab("threads");
       enterDetail("vthreads");
@@ -2685,7 +2698,10 @@ renderInstall();
 function onCardChange(change: Any): void {
   if (!change || typeof change.subject !== "string") return;
   const fx = cardEffects(change);
-  if (fx.pins) loadPins();
+  if (fx.pins) {
+    loadPins();
+    if ($("vprojects").classList.contains("on")) loadProjects();
+  }
   if (fx.inbox) void loadInbox();
   if (fx.running) void loadState();
   if (sheet().open && SHEET.ref && SHEET.subjects.includes(change.subject)) openItem(SHEET.ref, null, true);

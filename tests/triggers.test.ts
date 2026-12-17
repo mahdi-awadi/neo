@@ -78,6 +78,10 @@ test("config: off by default; bad trigger definitions are dropped", () => {
   ] });
   // A name defined twice is ambiguous: both go.
   expect(c.list.map((t) => t.name)).toEqual(["ok"]);
+  expect(readTriggersCfg({ enabled: true, list: [
+    { name: "bad-age", kind: "github", secretEnv: "X", repos: ["a/b"], action: { loop: "x" }, maxAgeMs: 0 },
+    { name: "unsupported-age", kind: "email", tokenSha256: sha("t"), senders: ["a@b.c"], action: { loop: "x" }, maxAgeMs: 10 },
+  ] }).list).toEqual([]);
 });
 
 test("off, an unknown name or a GET: the same 404, nothing recorded", async () => {
@@ -162,6 +166,48 @@ test("a redelivered GitHub event (same delivery id) starts no second todo", asyn
   const again = await handleTrigger(gh("workflow_run", ciFailed(), { delivery: id }), "gh-gold", s.deps);
   expect(again.status).toBe(200);
   expect(s.todos.length).toBe(1);
+});
+
+test("a replay with another delivery header or a concurrent duplicate cannot queue twice", async () => {
+  const s = setup();
+  const submit = s.deps.fileTodo;
+  let release!: () => void, entered!: () => void;
+  const pending = new Promise<void>((resolve) => { release = resolve; });
+  const started = new Promise<void>((resolve) => { entered = resolve; });
+  s.deps.fileTodo = async (...args) => { entered(); await pending; return submit(...args); };
+  const post = (delivery: string) => handleTrigger(gh("workflow_run", ciFailed(), { delivery }), "gh-gold", s.deps);
+  const first = post("first");
+  await started;
+  const during = await post("changed-header");
+  release();
+  expect((await first).status).toBe(202);
+  expect(during.status).toBe(503);
+  const again = await handleTrigger(gh("workflow_run", ciFailed()), "gh-gold", { ...s.deps });
+  expect(again.status).toBe(200);
+  expect(s.todos).toHaveLength(1);
+  expect(s.events.filter((e) => e.kind === "trigger_fired")).toHaveLength(1);
+});
+
+test("an age-limited goal ignores stale or undated signed facts and never passes customer instructions", async () => {
+  const cfg = readTriggersCfg({ enabled: true, list: [{
+    name: "gh-gold", kind: "github", secretEnv: "NEO_TRIGGER_GH_GOLD", repos: ["acme/gold"],
+    events: ["ci_failed"], action: { loop: "ci-fix" }, maxAgeMs: 1000,
+  }] });
+  const s = setup(cfg);
+  const post = (at?: number) => {
+    const raw = ciFailed();
+    return handleTrigger(gh("workflow_run", {
+      ...raw, loop: "other", tools: ["Write"], customer: INJECT, workflow_run: {
+        ...raw.workflow_run, ...(at === undefined ? {} : { updated_at: new Date(at).toISOString() }),
+      },
+    }), "gh-gold", s.deps);
+  };
+  for (const at of [undefined, 900_000, 1_100_000]) expect((await post(at)).status).toBe(202);
+  expect(s.loops).toEqual([]);
+  expect(s.events.filter((e) => e.kind === "trigger_ignored")).toHaveLength(3);
+  expect((await post(999_900)).status).toBe(202);
+  expect(s.loops).toEqual(["ci-fix"]);
+  expect(JSON.stringify(s.events)).not.toContain(INJECT);
 });
 
 test("rate limit per trigger: over ratePerMinute is 429 until the minute passes", async () => {

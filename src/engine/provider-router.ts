@@ -3,6 +3,7 @@
 //   source "customer" -> NEVER the subscription. MVP refuses (Gemini path is Phase 3).
 // The customer->subscription block is a HARD rule here, independent of config, so a
 // misconfigured `customerWork` can never leak customer work onto the subscription.
+import { soloRefusal } from "./solo";
 import type { NeoConfig } from "../config";
 import type { Order, RouteResult } from "../types";
 
@@ -15,6 +16,7 @@ export function route(order: Order, cfg: NeoConfig): RouteResult {
         "customer-direct work cannot use the Claude subscription; the Gemini path is not built yet (Phase 3)",
     };
   }
-  // Neo's own work -> configured provider (default subscription).
+  const refuse = soloRefusal(cfg.solo, cfg.providers.ownWork, cfg.claudeAuth?.mode);
+  if (refuse) return { refuse };
   return { provider: cfg.providers.ownWork };
 }

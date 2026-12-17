@@ -1,4 +1,5 @@
 import type { Provider } from "../types";
+import { soloRefusal, type SoloConfig } from "./solo";
 import type { Registry } from "./registry";
 import { readClaudeAuthCfg, requireClaudeApiKey, type ClaudeAuthCfg, type ClaudeBillingMode } from "./claude-auth";
 
@@ -16,6 +17,7 @@ export interface WorkerSdkState {
 
 export interface WorkerSdkConfig {
   providers: { ownWork: Provider };
+  solo?: SoloConfig;
   claudeAuth?: ClaudeAuthCfg;
   workerEnv?: Record<string, string>;
 }
@@ -46,7 +48,7 @@ export function normalizeWorkerSdk(input: string): WorkerSdkProvider | undefined
 function sdkChoice(raw: string): WorkerSdkChoice | undefined {
   return ["claude-api", "claude-credits", "credits"].includes(raw.trim().toLowerCase()) ? "claude-api" : normalizeWorkerSdk(raw);
 }
-const configState = (cfg: WorkerSdkConfig) => workerSdkState(cfg.providers.ownWork, readClaudeAuthCfg(cfg.claudeAuth).mode);
+const configState = (cfg: WorkerSdkConfig) => workerSdkState(cfg.providers.ownWork, readClaudeAuthCfg(cfg.claudeAuth).mode, cfg.solo?.enabled);
 
 /**
  * May `worker` resume a session id minted by `mintedBy`?
@@ -71,13 +73,13 @@ export function workerSdkLabel(provider: Provider, billing: ClaudeBillingMode = 
   return `${provider} (not an operator SDK)`;
 }
 
-export function workerSdkState(provider: Provider, claudeBilling: ClaudeBillingMode = "subscription"): WorkerSdkState {
+export function workerSdkState(provider: Provider, claudeBilling: ClaudeBillingMode = "subscription", solo = false): WorkerSdkState {
   const choice: WorkerSdkChoice = provider === "codex" ? "codex" : claudeBilling === "api" ? "claude-api" : "subscription";
   return {
     provider,
     choice, claudeBilling,
     label: workerSdkLabel(provider, claudeBilling),
-    choices: (Object.keys(SDK_LABELS) as WorkerSdkChoice[]).map((item) => ({
+    choices: (Object.keys(SDK_LABELS) as WorkerSdkChoice[]).filter(item => !solo || item !== "claude-api").map((item) => ({
       provider: item,
       label: SDK_LABELS[item],
       active: item === choice,
@@ -87,7 +89,6 @@ export function workerSdkState(provider: Provider, claudeBilling: ClaudeBillingM
 
 export function setWorkerSdk(cfg: WorkerSdkConfig, raw: string): { ok: boolean; error?: string; sdk: WorkerSdkState; changed: boolean } {
   const provider = normalizeWorkerSdk(raw);
-  const current = cfg.providers.ownWork;
   const choice = sdkChoice(raw);
   const previous = configState(cfg).choice;
   if (!provider) {
@@ -98,6 +99,9 @@ export function setWorkerSdk(cfg: WorkerSdkConfig, raw: string): { ok: boolean; 
       changed: false,
     };
   }
+  const error = soloRefusal(cfg.solo, provider, choice === "claude-api" ? "api" : "subscription", Date.now(), true);
+  if (error) return { ok: false, error, sdk: configState(cfg), changed: false };
+  if (cfg.solo?.enabled) delete cfg.solo.selectionRequired;
   cfg.providers.ownWork = provider;
   if (provider === "subscription") {
     cfg.claudeAuth ??= readClaudeAuthCfg(undefined);
@@ -115,8 +119,9 @@ export function createWorkerSdkSelection(
 ): { get(): WorkerSdkProvider; set(raw: string): ReturnType<typeof setWorkerSdk> } {
   const key = "worker_sdk_provider";
   const saved = store.getMeta(key)?.value;
-  if (typeof saved === "string") {
-    if (sdkChoice(saved)) setWorkerSdk(cfg, saved);
+  if (saved !== undefined) {
+    const restored = typeof saved === "string" && sdkChoice(saved) && setWorkerSdk(cfg, saved).ok;
+    if (!restored && cfg.solo?.enabled) cfg.solo.selectionRequired = true;
   }
   return {
     get() {
@@ -126,6 +131,8 @@ export function createWorkerSdkSelection(
       const provider = normalizeWorkerSdk(raw);
       const choice = sdkChoice(raw);
       if (!provider || !choice) return { ok: false, error: "Use claude or codex. For API credits use claude-api.", sdk: configState(cfg), changed: false };
+      const error = soloRefusal(cfg.solo, provider, choice === "claude-api" ? "api" : "subscription", Date.now(), true);
+      if (error) return { ok: false, error, sdk: configState(cfg), changed: false };
       if (choice === "claude-api") {
         try { requireClaudeApiKey(readClaudeAuthCfg(cfg.claudeAuth), { ...env, ...(cfg.workerEnv ?? {}) }); }
         catch (e) { return { ok: false, error: (e as Error).message, sdk: configState(cfg), changed: false }; }

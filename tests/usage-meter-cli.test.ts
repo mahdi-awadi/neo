@@ -7,6 +7,8 @@ import { tmpdir } from "node:os";
 import { openLedger, type Ledger } from "../src/engine/ledger";
 import { METER_KEYS } from "../src/engine/direct-meter";
 import { runMeter } from "../tools/usage/meter";
+import { createSpendBook } from "../src/engine/spend-book";
+import { spendView } from "../src/engine/dashboard";
 
 // Each test migrates a fresh ledger file (about 2 s): room for a loaded host.
 setDefaultTimeout(30_000);
@@ -72,6 +74,23 @@ test("Neo journal sums unchanged (A4, A6 part)", async () => {
   expect(l.costUsdIn(0, Number.MAX_SAFE_INTEGER)).toBe(cost);
   // The sdk-ts line (n1, 99,999 cache read) is never booked as direct.
   expect(direct(l).some((x) => x.cacheRead >= 99_999 && x.sdkSessionId === "direct:s1")).toBe(false);
+});
+
+test("repeat CLI and SDK lines count once in the provider view across two meter passes", async () => {
+  const s = setup();
+  const l = openLedger(s.ledgerPath, { noMigrate: true });
+  const reading = { input: 100, output: 0, cacheRead: 0, cacheCreation: 0, write1h: 0, write5m: 0, costUsd: 0, byModel: {} };
+  l.bookSpend({ at: NOW, provider: "claude", sdkSessionId: "s1", runKey: "sdk", seq: 1, rule: "fresh", source: "dispatch", workClass: "background", spent: reading, booked: reading, streamed: false, apiCalls: 1, subagentCalls: 0 });
+  const event = { type: "assistant", timestamp: "2026-11-12T11:30:00Z", sessionId: "s1", message: { id: "sdk", model: "claude-test", usage: { input_tokens: 100 } } };
+  for (const entrypoint of ["cli", "sdk-ts", "sdk-ts"]) {
+    appendFileSync(join(s.projects, "-home-proj", "s1.jsonl"), JSON.stringify({ ...event, entrypoint }) + "\n");
+  }
+  for (let pass = 0; pass < 2; pass++) expect((await book(s)).code).toBe(0);
+  const journal = createSpendBook({ ledger: l, limits: () => [], now: () => NOW });
+  const rows = spendView({ book: journal, now: NOW, limits: [], days: 7 })!.observed!.rows;
+  expect(Object.fromEntries(rows.filter(r => r.provider === "claude").map(r => [r.source, r.tokens]))).toEqual({
+    neo: 100, direct: 6090, helper: 300015,
+  });
 });
 
 test("refuses a ledger at another version with exit 2", async () => {

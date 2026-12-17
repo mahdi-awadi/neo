@@ -14,6 +14,7 @@ import { startOrder, type RunHandlers, type RunResult } from "../src/engine/sess
 import { trackHandoff, continuationBrief, type ContextPolicyCfg, type ContextSignals } from "../src/engine/context-policy";
 import { DEFAULT_MODELS } from "../src/config";
 import { createApiWaits } from "../src/engine/api-wait";
+import { SoloHold } from "../src/engine/solo-worker";
 
 // CCR's distinct recovery behavior is preserved through the current dispatch interface. The fake
 // worker observes the fully assembled prompt; the ledger and its event selection remain real.
@@ -1679,6 +1680,51 @@ function drivenStart() {
 }
 
 const settle = (ms = 10) => new Promise((r) => setTimeout(r, ms));
+
+test("a solo hold on a warm dispatch refuses delivery without claiming success", async () => {
+  const root = mkdtempSync(join(tmpdir(), "neo-warm-hold-"));
+  const folder = join(root, "project");
+  mkdirSync(folder);
+  const { d } = makeDeps();
+  const session = d.registry.add({ id: "a", source: "neo", folder, task: "a", chatId: 1, createdAt: 1 });
+  d.registry.attachControl(session.id, {
+    followUp() { throw new SoloHold("Solo mode held this worker."); },
+    interrupt: async () => {},
+  });
+  const seen: string[] = [];
+  const out = await dispatchToProject("project", "hello", d, 1, { root, workClass: "interactive",
+    hooks: { onLaunched: () => void seen.push("launched"), onRefused: reason => void seen.push(reason) } });
+  expect(out).toMatch(/solo mode held/i);
+  expect(seen).toEqual(["budget"]);
+  expect(d.ledger.listEvents({ kind: "dispatch_delivered" })).toHaveLength(0);
+});
+
+for (const waits of [true, false]) test(`a solo hold at retry time settles the dispatch exactly once (wait handle ${waits})`, async () => {
+  const root = mkdtempSync(join(tmpdir(), "neo-retry-hold-"));
+  mkdirSync(join(root, "project"));
+  const { d } = makeDeps();
+  if (waits) d.apiWaits = createApiWaits({ ledger: d.ledger });
+  const { ctl, start } = drivenStart();
+  const sleep = Promise.withResolvers<void>();
+  const started = Promise.withResolvers<void>();
+  const ended: Array<{ ok: boolean; summary: string }> = [];
+  await dispatchToProject("project", "hello", d, 1, { root, sleep: () => sleep.promise,
+    start: (order, handlers, deps) => {
+      const run = start(order, handlers, deps!);
+      started.resolve();
+      return { ...run, closed: () => false, followUp() { throw new SoloHold("Solo mode held this worker."); } };
+    },
+    hooks: { onEnd: end => void ended.push(end) },
+  });
+  await started.promise;
+  ctl.h!.onTurnComplete!({ ok: false, sessionId: "s", summary: "", costUsd: 0, apiError: "rate_limit" });
+  sleep.resolve();
+  for (let i = 0; i < 50 && !ended.length; i++) await settle();
+  expect(ended).toHaveLength(1);
+  expect(ended[0]?.ok).toBe(false);
+  expect(ended[0]?.summary).toMatch(/solo mode held/i);
+  expect(d.registry.list()).toHaveLength(0);
+});
 
 test("the dispatch tool takes no timeout argument and dispatch_start records no ceiling", async () => {
   const root = mkdtempSync(join(tmpdir(), "neo-disp-"));

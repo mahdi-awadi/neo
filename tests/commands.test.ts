@@ -282,7 +282,7 @@ test("/usage degrades gracefully when no meter is wired", () => {
   expect(handleCommand("/usage", 1, deps())!.text.toLowerCase()).toContain("unavailable");
 });
 
-test("/usage shows per-window limit status and % left when the SDK provides it", () => {
+test("/usage shows reported status and utilization without inferring available quota", () => {
   const usage = fakeUsage({
     rateLimits: [
       { status: "allowed", rateLimitType: "five_hour", resetsAt: 1781923200 },
@@ -294,7 +294,8 @@ test("/usage shows per-window limit status and % left when the SDK provides it",
   expect(out.toLowerCase()).toContain("within limit"); // five_hour, no utilization sent
   expect(out).toContain("7-day");
   expect(out).toContain("88% used"); // seven_day utilization 0.88
-  expect(out).toContain("12% left");
+  expect(out).not.toContain("% left");
+  expect(out).toContain("Age unknown");
 });
 
 test("/list returns selectable projects with the active one flagged", () => {

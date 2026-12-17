@@ -5,7 +5,6 @@
 // (unit-tested); startWeb() is the Bun.serve bind (e2e).
 import { bearerOk } from "../engine/bearer";
 import { handleTrigger, type TriggerDeps } from "../engine/triggers";
-import { matchLoop } from "../engine/loops";
 import { resolveProject } from "../engine/project-folder";
 import type { RunningBuild } from "../engine/producers/restart";
 import type { EfficiencyWiring } from "../engine/efficiency-boot";
@@ -146,7 +145,7 @@ export function createWebApp(deps: WebAppDeps): WebApp {
   );
 
   // Outside triggers (ADR-0118): config read live; a todo goes to the trigger's own project as background work, under a
-  // fresh `dispatcher` thread; a loop starts as the console's run button starts it.
+  // fresh `dispatcher` thread. A loop must pass background admission.
   const triggerDeps: TriggerDeps = {
     cfg: () => deps.engine.cfg.triggers,
     env: (name) => process.env[name],
@@ -157,13 +156,19 @@ export function createWebApp(deps: WebAppDeps): WebApp {
       const folder = launcher.deps.workRoot ? resolveProject(project, launcher.deps.workRoot) : undefined;
       if (!folder) return { ok: false, text: `not queued: no project ${project}` };
       const cause = deps.engine.trace?.root({ origin: "dispatcher", title, project });
-      return { ok: true, text: await todo.submit({ project, brief, workClass: "background", ...(cause ? { cause } : {}) }, launcher.deps, launcher.replyChat) };
+      let accepted: number | undefined;
+      try {
+        await todo.submit({ project, brief, workClass: "background", ...(cause ? { cause } : {}),
+          onMainAccepted: (id) => { accepted = id; } }, launcher.deps, launcher.replyChat);
+      } catch (error) {
+        // The operator notification can fail after queueing. Redelivery must not
+        // duplicate a persisted task just because its acknowledgement was lost.
+        faults.report("web.trigger.submit", error, { project });
+      }
+      return accepted === undefined ? { ok: false, text: "queue did not accept the todo" }
+        : { ok: true, text: `accepted todo #${accepted}` };
     },
-    startLoop: (name) => {
-      if (!matchLoop(name, deps.engine.ledger)) return false;
-      channel.runLoop(name);
-      return true;
-    },
+    startLoop: (name) => channel.triggerLoop(name),
     record: (kind, data) => deps.engine.ledger.recordEvent(kind, { data }),
   };
 

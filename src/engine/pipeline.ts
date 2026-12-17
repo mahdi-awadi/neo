@@ -22,7 +22,8 @@ import { startOrder, type RunHandlers, type SessionRun, type RunDeps } from "./s
 import { createAnswerPins, readAnswersCfg } from "./answer-pins";
 import { neoMcpServers, operatorTurnMessage, withLiveNotes, type DispatchDeps, type ReplyMeta } from "./dispatch";
 import type { TodoQueue } from "./todo-queue";
-import { flushDispatcherInbox, liveCompanyLink, takeDispatcherInbox, type DispatcherLink } from "./dispatch-report";
+import { flushDispatcherInbox, liveCompanyLink, soloDeliveryHold, takeDispatcherInbox, type DispatcherLink } from "./dispatch-report";
+import { soloEnabled, SoloHold } from "./solo-worker";
 import type { CodebaseMemoryIndexer } from "./codebase-memory";
 import {
   sessionContext,
@@ -719,7 +720,17 @@ export async function deliverToSession(
   if (control && live.status === "running") {
     // Live worker. The words steer: a Claude worker sees them at its next step mid-turn; one that can't
     // steer (Codex) runs them after the in-flight turn.
-    control.followUp(withLiveNotes(deps, live.id, live.order.folder, body(), now()), "steer", cause);
+    const hold = soloDeliveryHold(live, "interactive", control, deps.cfg.providers?.ownWork);
+    if (hold) return { kind: "refused", text: hold };
+    const steer = () => control.followUp(withLiveNotes(deps, live.id, live.order.folder, body(), now()), "steer", cause);
+    try {
+      // A last-moment refusal must roll back the inbox and notes taken by body().
+      if (soloEnabled()) deps.ledger.transaction(steer);
+      else steer();
+    } catch (error) {
+      if (error instanceof SoloHold) return { kind: "refused", text: error.message };
+      throw error;
+    }
     hooks.deliver?.(live.id);
     registry.touch(live.id, now());
     // The message answers (or replaces) a raised DECISION. A pending approval is left alone — it is still
@@ -776,6 +787,7 @@ async function resumeSession(
   cause?: Cause,
   orderSize?: RunDeps["orderSize"],
   beforeResume?:()=>Promise<void>,
+  workClass: WorkClass = "interactive",
 ): Promise<SessionRun | null> {
   const { registry, ledger } = deps;
   if(resuming.has(live.id)||registry.get(live.id)!==live)return null;
@@ -797,7 +809,7 @@ async function resumeSession(
     admitted=claimInteractive(deps,live.order.folder,live);
     if(admitted&&'wait'in admitted){admitted=undefined;return null;}
     await beforeResume?.();
-    const targetDeps = runConfigFor(live.id, registry, deps, chatId, "", resumed.id, orderSize);
+    const targetDeps = runConfigFor(live.id, registry, deps, chatId, "", resumed.id, orderSize, workClass);
     // Resume only under the SDK that minted the id — after `/sdk claude` a Codex thread id (or
     // vice versa) is not a resume target, it is a dead session that kills the run.
     const resumable = live.sdkSessionId && canResumeWith(live.sdkProvider, deps.cfg.providers?.ownWork);
@@ -805,6 +817,7 @@ async function resumeSession(
       ? await applyContextPolicy(live.order.folder, live, live.sdkSessionId, deps, (t, pr) => void deps.reply(chatId, t, live.name, pr), () => registry.get(live.id)?.sdkSessionId, targetDeps)
       : { resumeId: "", idleMs: 0 };
     if (gate.held) return null;
+    if (workClass === "background" && soloDeliveryHold(live, workClass, undefined, targetDeps.provider)) return null;
     if (typeof task === "function") resumed.task = task();
     if (joined.length) resumed.task = [resumed.task, ...joined.splice(0)].filter(Boolean).join("\n\n");
     ledger.recordOrder(resumed, cause ? { cause } : undefined);
@@ -866,14 +879,24 @@ export async function deliverToCompany(
   const company = registry.getDefault();
   if (!company || deps.lifecycle?.draining()) return false;
   const control = registry.getControl(company.id);
+  if (soloDeliveryHold(company, "background", control, deps.cfg.providers?.ownWork)) return false;
   if (control) {
     if (control.closed?.() === true) return false;
     // A dispatch result carries its thread: the company's turn that reads it is filed there.
     // A dispatch report is an engine brief for the company: it waits for the turn, never steers it.
-    const brief = withLiveNotes(deps, company.id, company.order.folder, text, now());
-    // Its cause is marked engine-written: the turn it starts is not the operator's message (ADR-0072).
-    if (opts.cause) control.followUp(brief, "after-turn", { ...opts.cause, engine: true });
-    else control.followUp(brief, "after-turn");
+    const deliver = () => {
+      const brief = withLiveNotes(deps, company.id, company.order.folder, text, now());
+      // Mark engine input for ADR-0072, independently of the session's original work class.
+      if (opts.cause) control.followUp(brief, "after-turn", { ...opts.cause, engine: true });
+      else control.followUp(brief, "after-turn");
+    };
+    try {
+      if (soloEnabled()) deps.ledger.transaction(deliver);
+      else deliver();
+    } catch (error) {
+      if (error instanceof SoloHold) return false;
+      throw error;
+    }
     registry.touch(company.id, now());
     return true;
   }
@@ -881,7 +904,8 @@ export async function deliverToCompany(
   // it right now — a resume in progress, an ingress brief's one-shot run — and a second resume of
   // the same SDK session would race it. The report stays in the inbox for a later flush.
   if (!opts.wake || company.status === "running" || resuming.has(company.id)) return false;
-  return (await resumeSession(company, text, chatId, deps, now, deps.start ?? startOrder, undefined, opts.cause ? { ...opts.cause, engine: true } : undefined)) !== null;
+  return (await resumeSession(company, text, chatId, deps, now, deps.start ?? startOrder, undefined,
+    opts.cause ? { ...opts.cause, engine: true } : undefined, undefined, undefined, soloEnabled() ? "background" : "interactive")) !== null;
 }
 
 /** The DispatchDeps a worker's in-process tools (and the todo queue's releases) run with: the
@@ -984,6 +1008,7 @@ function runConfigFor(
   /** The order this run serves (a resume mints a new one); default the session's first order. */
   orderId?: string,
   orderSize?: RunDeps["orderSize"],
+  workClass: WorkClass = "interactive",
 ): RunDeps {
   const info = registry.get(id);
   const folder = info?.order.folder ?? "/nonexistent-neo-session";
@@ -994,7 +1019,8 @@ function runConfigFor(
     restrictedWorkerNetwork: info?.customerDriven === true || info?.lane?.customer === true || info?.order.source === "customer",
     codexDockerSocket: isCompany ? undefined : deps.cfg.projects?.[info?.name ?? ""]?.codexDockerSocket,
     codexNetworkDomains: isCompany || info?.customerDriven || info?.order.source === "customer" ? undefined : deps.cfg.projects?.[info?.name ?? ""]?.codexNetworkDomains,
-    mcpServers: neoMcpServers(dispatchDepsFrom(deps, chatId), chatId, { dispatch: isCompany, workClass: "interactive", folder, projectName: info?.name, sessionId: id, orderId: orderId ?? info?.order.id, cause: turnCause(registry, id), workCause: () => registry.causeOf(id), stitch: true, stitchKey: deps.cfg.stitchApiKey, codebaseMemoryBin: deps.cfg.codebaseMemoryBin, playwright: true, answer: true, ...(neoToolsAlwaysLoad(deps.cfg.workers, isCompany) ? { alwaysLoad: true } : {}) }),
+    ...(workClass === "background" ? { spend: { labels: { source: "company" as const, workClass, folder, project: info?.name, orderId } } } : {}),
+    mcpServers: neoMcpServers(dispatchDepsFrom(deps, chatId), chatId, { dispatch: isCompany, workClass, folder, projectName: info?.name, sessionId: id, orderId: orderId ?? info?.order.id, cause: turnCause(registry, id), workCause: () => registry.causeOf(id), stitch: true, stitchKey: deps.cfg.stitchApiKey, codebaseMemoryBin: deps.cfg.codebaseMemoryBin, playwright: true, answer: true, ...(neoToolsAlwaysLoad(deps.cfg.workers, isCompany) ? { alwaysLoad: true } : {}) }),
   };
   return profileDeps(deps.cfg, isCompany ? "company" : "project", base);
 }
@@ -1311,8 +1337,14 @@ function startSession(
           (deps.sleep ?? realSleep)(delayMs).then(() => {
             retryPending = false;
             registry.touch(registryId, now());
-            deliverInput(registry.lastCauseOf(registryId)); // the retried brief answers the failed turn's cause
-            runRef?.followUp(apiRetryFollowUp(order.task), "after-turn");
+            try {
+              runRef?.followUp(apiRetryFollowUp(order.task), "after-turn");
+              deliverInput(registry.lastCauseOf(registryId)); // the retried brief answers the failed turn's cause
+            } catch (error) {
+              if (!(error instanceof SoloHold)) throw error;
+              runRef?.close();
+              void deps.reply(chatId, error.message, project, "alert");
+            }
           }),
           { project, orderId: order.id, folder: order.folder },
         );
@@ -1326,9 +1358,9 @@ function startSession(
   const control: SessionRun = {
     ...run,
     followUp: (text: string, timing: FollowUpTiming, cause?: Cause) => {
+      run.followUp(text, timing);
       watch?.disarm();
       deliverInput(cause);
-      run.followUp(text, timing);
     },
     held: () => planWatch?.held(),
     closed: () => sdkSwitchRequested || run.closed(),
