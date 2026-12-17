@@ -70,6 +70,7 @@ import type { FollowUpTiming, Order, Provider, SessionInfo } from "../types";
 import { raise } from "./attention";
 import type { NeoConfig, WorkerPathName, WorkerProfile, WorkerShellCfg } from "../config";
 import type { Priority } from "./priority";
+import { connectionStatusTool } from "./connection-tool";
 import { askOperatorTool } from "./ask-operator-tool";
 import { checkDecision, decisionBody, DECISION_LIMITS, MAX_OPTIONS, type StructuredAsk, type DecisionInput } from "./structured-question";
 import { PAGE_MAX, type Cause, type Ledger, type MessageKind, type NewCause } from "./ledger";
@@ -3482,6 +3483,8 @@ export interface NeoToolOpts {
   profile?: "consult";
   /** The registry session the tools act for — the asker a late answer goes back to (ADR-0050). The
    *  `project_notes` tool is attached only when this and `orderId` are known. */
+  /** Direct project opening builds the tool set before the first input is delivered. */
+  initialCause?: Cause;
   sessionId?: string;
   /** What TRIGGERED the worker these tools are built for — an operator turn (`interactive`) or
    *  the scheduler (`background`). Decided ONCE here, at launch, and captured in the `dispatch`
@@ -4296,6 +4299,27 @@ export function neoMcpServers(given: DispatchDeps | ConsultToolDeps, replyChat: 
   // (CONSULT_CHAT shares the id -3, so a consult profile is excluded by name.)
   if (replyChat === CUSTOMER_CHAT && !consult) tools.splice(0, tools.length, ...tools.filter((t) => t.name === "dispatch"));
   if (opts.extraTools?.length && replyChat !== CUSTOMER_CHAT) tools.push(...opts.extraTools);
+  if (!consult && !opts.dispatch && !opts.deploySide && replyChat >= 0 && opts.workClass === "interactive" &&
+      opts.projectName && opts.orderId && opts.sessionId && process.env.NEO_CONNECTION_BROKER_DIR) {
+    const { projectName, orderId, sessionId, folder } = opts;
+    const original = opts.initialCause ?? deps.registry.causeOf(sessionId);
+    // A session may be reused by another turn. The permit belongs to this
+    // live operator input only, even across a slow MCP protocol handshake.
+    const status = connectionStatusTool(deps.ledger, projectName, folder, orderId, registering => {
+      const session = deps.registry.get(sessionId);
+      if (!session || session.order.id !== orderId || session.order.folder !== folder || session.name !== projectName ||
+          session.order.source !== "neo" || session.customerDriven || session.lane || session.mainWorkspace ||
+          session.status !== "running" || deps.projects?.[projectName]?.codexDockerSocket) return false;
+      const active = deps.registry.causeOf(sessionId);
+      const cause = active ?? (registering ? opts.initialCause : undefined);
+      if (!cause || cause.engine || cause.msgId !== original?.msgId || cause.threadId !== original.threadId ||
+          (active && deps.registry.pendingCauses(sessionId).length !== 1)) return false;
+      const line = deps.ledger.messageById(cause.msgId);
+      return line?.role === "user" && line.chatId === replyChat && line.threadId === cause.threadId &&
+        (line.surface === "web" || line.surface === "telegram");
+    });
+    if (status) tools.push(status);
+  }
   const makeServer = () => createSdkMcpServer({ name: "neo", version: "1.0.0", tools, ...(opts.alwaysLoad ? { alwaysLoad: true } : {}) });
   const server = makeServer();
   registerCodexMcpTools(server, tools.map((t) => t.name), makeServer);

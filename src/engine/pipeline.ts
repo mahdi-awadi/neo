@@ -597,7 +597,7 @@ export async function handleMessage(
       resume: resume || undefined,
       codexDockerSocket: deps.cfg.projects?.[session.name]?.codexDockerSocket,
       codexNetworkDomains: parsed.source === "customer" ? undefined : deps.cfg.projects?.[session.name]?.codexNetworkDomains,
-      mcpServers: neoMcpServers(dispatchDepsFrom(deps), chatId, { dispatch: false, workClass: "interactive", folder: parsed.folder, projectName: session.name, sessionId: session.id, orderId: parsed.id, cause: turnCause(registry, session.id), workCause: () => registry.causeOf(session.id), stitch: true, stitchKey: deps.cfg.stitchApiKey, codebaseMemoryBin: deps.cfg.codebaseMemoryBin, playwright: true, answer: true }),
+      mcpServers: neoMcpServers(dispatchDepsFrom(deps), chatId, { dispatch: false, workClass: "interactive", folder: parsed.folder, projectName: session.name, sessionId: session.id, orderId: parsed.id, initialCause: cause, cause: turnCause(registry, session.id), workCause: () => registry.causeOf(session.id), stitch: true, stitchKey: deps.cfg.stitchApiKey, codebaseMemoryBin: deps.cfg.codebaseMemoryBin, playwright: true, answer: true }),
     },
     gate.idleMs,
     gate.preLines,

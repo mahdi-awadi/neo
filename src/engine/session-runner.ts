@@ -1464,6 +1464,11 @@ function assertCodexLane(deps: RunDeps): void {
 
 /** Prepare the capabilities one Codex CLI process needs. Each live-session follow-up starts a new
  * process, so this capability is intentionally not shared across turns. */
+function hasStatusBroker(deps: RunDeps) {
+  const neo = deps.mcpServers?.neo as McpSdkServerConfigWithInstance | undefined;
+  return !!neo && registeredCodexMcpTools(neo)?.includes("connection_status") === true;
+}
+
 async function prepareCodexTurn(order: Order, deps: RunDeps): Promise<{ deps: RunDeps; close(): Promise<void> }> {
   const sandboxMode = codexSandboxMode(deps);
   if (sandboxMode !== "workspace-write" && sandboxMode !== "read-only") throw new Error("Codex worker requires a restricted filesystem sandbox");
@@ -1480,7 +1485,7 @@ async function prepareCodexTurn(order: Order, deps: RunDeps): Promise<{ deps: Ru
       env: { ...(deps.env ?? {}), ...workspace.env },
       ...(role ? { codexPlannerConfig: role.config } : {}),
     };
-    if (!workspace.config && !soloEnabled()) return { deps: withWorkspaceEnv, close: async () => { await role?.close(); } };
+    if (!workspace.config && !soloEnabled() && !hasStatusBroker(deps)) return { deps: withWorkspaceEnv, close: async () => { await role?.close(); } };
     if (deps.codexFactory) return {
       deps: { ...withWorkspaceEnv, codexWorkspaceConfig: workspace.config, codexWorkspaceProfile: true },
       close: async () => { await role?.close(); },
@@ -1513,6 +1518,7 @@ export function mergedSdkEnv(
     if (value !== undefined) merged[key] = value;
   }
   const filtered = filterSdkEnv(provider, { ...merged, ...env });
+  delete filtered.NEO_CONNECTION_BROKER_DIR;
   if (soloEnabled()) {
     for (const key of soloDeniedKeys(currentClaudeAuth().apiKeyEnv)) delete filtered[key];
   }
@@ -1558,7 +1564,7 @@ async function makeCodexClient(deps: RunDeps, order: Order, handlers: RunHandler
         !key.startsWith("permissions.neo-project.filesystem.") && !key.startsWith("permissions.neo-project.network.unix_sockets.") &&
         !key.startsWith("permissions.neo-project.network.domains.")))
     : deps.codexWorkspaceConfig ?? {};
-  const sideRestrictions: NonNullable<CodexOptions["config"]> = deps.lane?.kind === "read-only"
+  const sideRestrictions: NonNullable<CodexOptions["config"]> = deps.lane?.kind === "read-only" || hasStatusBroker(deps)
     ? { "features.hooks": false, "features.plugins": false, "features.multi_agent": false }
     : {};
   options.config = { ...workspaceConfig, ...disabled, ...(deps.codexPlannerConfig ?? {}), ...sideRestrictions, ...(bridges.length ? { mcp_servers: servers } : {}) };
@@ -1969,6 +1975,26 @@ function governedRunDeps(order: Order, deps: RunDeps, handlers: RunHandlers): Ru
       d.disallowedTools = [...new Set([...(d.disallowedTools ?? []), "Agent", "Task"])];
       delete d.agents;
       delete d.advisorModel;
+    }
+  }
+  // The worker gets a single host-owned broker, never an ambient MCP transport.
+  // Codex applies its existing per-server disable overrides in makeCodexClient.
+  if (hasStatusBroker(d)) {
+    const blocked = d.codexDockerSocket || effectiveWorkerNetwork(order, d) !== "public" || requiresReadOnlyWorker(d) || d.lane || d.mainWorkspace ||
+      order.source !== "neo" || d.workerPath === "ingress" || d.spend?.labels.workClass === "background";
+    d.mcpServers = blocked ? {} : { neo:d.mcpServers!.neo };
+    d.env ??= {};
+    delete d.codexPlanner;
+    delete d.codexPlannerConfig;
+    delete d.codexDockerSocket;
+    delete d.agents;
+    delete d.advisorModel;
+    if (provider === "subscription") {
+      d.disallowedTools = [...new Set([...(d.disallowedTools ?? []), "Agent", "Task"])];
+      d.skills = [];
+      d.strictMcpConfig = true;
+      d.settingSources = [];
+      d.plugins = [];
     }
   }
   const previous = deps.provider ?? "subscription";

@@ -1,10 +1,10 @@
 # Project connections
 
-An operator can configure a read-only HTTPS API or MCP server locally and issue
+An operator can configure a read-only HTTPS API or an HTTPS or isolated stdio MCP server and issue
 an explicit read. There is no background polling. Run the CLI from Neo's
 configuration directory. A missing `config.json` uses the usual Solo default of
 off. Malformed configuration blocks reads. With `solo.enabled` set to `true`,
-the client stops before DNS or credential access. Offline imports remain available.
+the client stops before DNS, container launch or credential access. Offline imports remain available.
 
 ## Configure a connection
 
@@ -78,12 +78,116 @@ descriptor from `tools/list`. The client refuses added, missing or changed tools
 It requires explicit `readOnlyHint: true`, no destructive hint and no required
 arguments. Only use servers you trust to honor their annotations.
 
-The supported transport is JSON streamable HTTP at the approved origin's
+The HTTPS transport uses JSON streamable HTTP at the approved origin's
 `/mcp` path, protocol `2025-06-18`. Each read uses four requests for initialization,
 notification, listing and a single call with empty arguments. Allow at least four
 requests per minute. A result must contain one text block encoding a JSON object
-or array. Streaming events, subprocesses, ambient servers and remote writes stay
-disabled.
+or array. Streaming events, arbitrary host commands and writes stay disabled.
+
+### Pin a local stdio MCP image
+
+The Linux host can start one MCP server per read on its local Docker engine.
+The broker runs an existing image by its full Docker **image ID**. Build or
+obtain the reviewed image separately. Check the entrypoint, tool behavior,
+provenance and absence of secrets before approving the exact image.
+`docker image inspect --format '{{.Id}}' <reviewed-local-image>` prints the
+required `sha256:…` value. Tags, registry references and host binaries cannot
+be configured as executable endpoints. There is no image pull on a read.
+
+Use the following descriptor shape. Replace the example hashes with the
+approved image ID and the canonical descriptor digest from the `hash` command.
+Set `credentialRef` to a unique local label beginning with `LOCAL_`.
+Never rotate a credential into a local descriptor. Local servers receive no
+host token, no arguments from the worker and no network access.
+
+```json
+{
+  "project": "shop", "environment": "dev", "name": "build",
+  "provider": "fixture", "account": "shop", "version": "1.0.0",
+  "endpoint": "stdio:sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+  "credentialRef": "LOCAL_SHOP", "scopes": ["build.read"],
+  "maxCallsPerMinute": 8, "maxCostMicros": 0,
+  "actions": [{
+    "name": "status", "method": "MCP", "access": "read", "path": "check",
+    "scope": "build.read", "costMicros": 0,
+    "schemaHash": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+  }]
+}
+```
+
+Register local descriptors from the operator CLI. Use the returned revision
+with `read`. As with HTTPS, a complete call spends four rate reservations.
+
+```sh
+bun --no-env-file tools/connections/index.ts configure local.json
+bun --no-env-file tools/connections/index.ts read shop dev build status 1
+```
+
+The broker checks for a root-owned Docker CLI under /usr/bin or /usr/local/bin
+and uses the local Unix socket. It refuses declared image volumes and starts
+a read-only, unprivileged container with no network or host mounts. It disables
+health checks, logging, capabilities and privilege escalation. CPU, memory,
+descriptor and process limits are requested from Docker. Verify enforcement
+on the deployment host. The broker limits itself to four concurrent children
+per process, applies a ten-second operation deadline and removes its child
+after success, cancellation, revocation or failure. Cancellation waits for
+Docker to acknowledge an in-flight create before cleanup. The cleanup deadline
+is separate from the operation deadline. Rootless or remote Docker
+contexts are unsupported. Keep the Docker socket inaccessible to workers.
+After a host crash inspect containers named `neo-mcp-…` on the operator host
+before resuming. Auto-removal applies when the container exits.
+
+### Offer one approved status read to both coding SDKs
+
+By default registering a connection only enables the operator CLI. For
+interactive project sessions outside Solo, set `NEO_CONNECTION_BROKER_DIR`
+on the daemon to the absolute path of a **dedicated local stdio store**.
+Keep HTTPS descriptors and all credentials in a separate operator store.
+Once a worker permit has been recorded, the dedicated store refuses HTTPS
+registration, including after expiry or revocation. Use a fresh store for
+the worker broker. Worker access does not include the operator's HTTPS reads.
+The path
+must be inaccessible to worker processes and must lie outside the project.
+Use a separate account or sandbox with an isolated filesystem. Do not
+enable this feature on a host where the worker can read or edit the store
+or invoke the Docker engine. Use the same directory with `--store-dir` when
+managing the grants. Keep Solo enabled for a subscription-only trial.
+
+Grant one existing zero-cost local dev MCP action for the current revision and an
+exact checkout. The last argument gives the lifetime in minutes from 1 to 60.
+
+```sh
+bun --no-env-file tools/connections/index.ts --store-dir /private/neo/connections permit shop dev build status 1 /work/shop 15
+```
+
+Start an interactive project turn from the signed-in web or Telegram account. Both Claude and Codex receive
+`connection_status` on Neo's in-process MCP server. Only permitted aliases
+are offered. A tool call chooses a connection name, e.g. `{"connection":"build"}`.
+The selected endpoint, action, schema, scope and project are host-owned.
+The only successful outputs are a recognized state or an array length.
+Provider text and tool descriptions never enter the worker prompt. The
+Claude session uses strict MCP configuration and no ambient settings or
+plugins. Codex uses the existing authenticated bridge with ambient user
+configuration disabled. Planner and multi-agent execution are disabled in
+this session. Customer, background, side-lane and read-only sessions,
+network-restricted work, the dispatcher, consults and projects configured
+for a Docker socket are excluded. The worker must still be handling the
+original message. Follow-ups and engine messages cannot reuse the grant on
+the earlier session.
+
+A second permit supersedes the previous one for this connection. The host
+checks the grant before each protocol step and before returning the result.
+Expiry, rotation, a changed checkout or reconfiguration invalidates the
+old grant. Use `revoke` to disable a connection immediately, including the
+worker view. Already-sent requests cannot be recalled. Restart the console
+without the optional broker setting to stop offering any new worker reads.
+
+For a reproducible local check, cache the digest-pinned Bun image in
+`tools/connections/check-stdio.sh`, then run that script on a Linux Docker
+host. Its synthetic server checks container restrictions and returns a
+status with untrusted extra text. The test checks that both the Claude
+handler and authenticated Codex bridge return only the status, refuse
+over-budget calls and refuse the revoked grant. No SDK login is used.
 
 ## Storage and transport limits
 
@@ -95,7 +199,7 @@ disabled.
 - Only approved zero-cost actions are supported. These declarations cannot
   establish an external provider's pricing. Check the provider account before
   enabling a new operation.
-- Reads require an HTTPS origin, static path, public DNS answers and an approved
+- Network reads require an HTTPS origin, static path, public DNS answers and an approved
   account. The transport pins one vetted address while retaining the original
   host for HTTP, SNI and certificate verification. It refuses redirects,
   ambient proxies, disabled TLS verification and verbose fetch logging.
@@ -104,8 +208,8 @@ disabled.
   a one-minute pause. The rolling call limit survives restarts. Audit output
   is limited to the most recent 100 redacted records.
 - The live client does not import OpenAPI documents, exchange OAuth grants,
-  initiate a deployment or register a daemon route. SDK workers have no CLI
-  handle. Review the separate rehearsal below for simulated write policies.
+  initiate a deployment or register a public endpoint. Review the separate
+  rehearsal below for simulated write policies.
 
 ## Offline rehearsal
 

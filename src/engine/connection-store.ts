@@ -2,7 +2,7 @@
 // One private file per active grant. A new revision invalidates old queued reads.
 import { Database } from "bun:sqlite";
 import { randomUUID } from "node:crypto";
-import { closeSync, constants, fstatSync, fsyncSync, lstatSync, mkdirSync, openSync, readFileSync,
+import { closeSync, constants, fstatSync, fsyncSync, lstatSync, mkdirSync, openSync, readFileSync, realpathSync,
   unlinkSync, writeFileSync, type Stats } from "node:fs";
 import { homedir } from "node:os";
 import { join, resolve, sep } from "node:path";
@@ -45,7 +45,10 @@ const grant = z.strictObject({
   scopes: z.array(z.string()).min(1).max(128), expiresAt: z.number().int().positive(),
 });
 const savedGrant = z.strictObject({ grant, pin: z.string() });
-const live = connectionSettings.refine(c => c.endpoint.startsWith("https://") && !findSecret(JSON.stringify(c))
+const live = connectionSettings.refine(c => !findSecret(JSON.stringify(c))
+  && (c.endpoint.startsWith("https://") || (c.environment === "dev" && c.credentialRef.startsWith("LOCAL_")
+    && c.actions.every(a => a.method === "MCP")))
+  && new Set(c.actions.filter(a => a.method === "MCP").map(a => a.path)).size === c.actions.filter(a => a.method === "MCP").length
   && c.maxCostMicros === 0 && c.actions.every(a => a.method === "GET" || (a.method === "MCP" && a.access === "read"))
   && c.scopes.every(s => c.actions.some(a => a.scope === s)));
 const identity = (scope: Identity) => schemaHash(connectionIdentity.parse(scope));
@@ -71,6 +74,14 @@ function grantMatches(c: Connection, token: z.infer<typeof grant>) {
 
 export function openConnectionStore(dir = connectionDirectory(), { readOnly = false } = {}) {
   const db = new Database(databasePath(dir, readOnly), { readonly: readOnly, create: false, strict: true });
+  // Checkouts with the same basename and directories replaced in place are different subjects.
+  function checkout(folder: string) {
+    check(resolve(folder) === folder && folder !== sep && realpathSync(folder) === folder);
+    check(!(dir + sep).startsWith(folder + sep) && !(folder + sep).startsWith(dir + sep));
+    const st = lstatSync(folder);
+    check(st.isDirectory());
+    return schemaHash([folder, st.dev, st.ino, st.birthtimeMs]);
+  }
   const current = (k: string) => db.query<Row, [string]>("SELECT * FROM slots WHERE k=?").get(k) ?? undefined;
   function log(k: string, revision: number, outcome: string) {
     db.run("INSERT INTO activity (k,revision,at,outcome) VALUES(?,?,?,?)", [k, revision, Date.now(), outcome]);
@@ -91,12 +102,13 @@ export function openConnectionStore(dir = connectionDirectory(), { readOnly = fa
         "CREATE INDEX by_connection ON activity(k,outcome,at); PRAGMA user_version=1;");
       check(version() === 1);
       db.exec("CREATE TABLE IF NOT EXISTS retired(file TEXT PRIMARY KEY)");
+      db.exec("CREATE TABLE IF NOT EXISTS worker_reads(k TEXT PRIMARY KEY, checkout TEXT, revision INTEGER, action TEXT, expires INTEGER, nonce TEXT)");
       for (const { file } of db.query<{file:string}, []>("SELECT file FROM retired").all()) retire(file);
     }).immediate();
     check(version() === 1);
   } catch (e) { db.close(); throw e; }
 
-  function change(scope: Identity, change: { config: Connection } | { credential: unknown; expected: number } | { revoke: true }) {
+  function change(scope: Identity, change: { config: Connection; create?: boolean } | { credential: unknown; expected: number } | { revoke: true; expected?: number }) {
     if (readOnly) return refuse("readonly");
     const k = identity(scope);
     let created: string | undefined, retired: string | null | undefined;
@@ -104,7 +116,9 @@ export function openConnectionStore(dir = connectionDirectory(), { readOnly = fa
       const result = db.transaction(() => {
         const row = current(k);
         const revision = (row?.revision ?? 0) + 1;
+        if ("create" in change && change.create && row?.config) return refuse("existing");
         if ("revoke" in change) {
+          if (change.expected !== undefined && change.expected !== row?.revision) return refuse("stale");
           if (!row?.config) return refuse("disabled");
           db.run("UPDATE slots SET config=NULL,ref=NULL,file=NULL,revision=? WHERE k=?", [revision, k]);
           retired = row.file;
@@ -114,7 +128,11 @@ export function openConnectionStore(dir = connectionDirectory(), { readOnly = fa
         }
         const c = "config" in change ? change.config : decode(row)?.connection;
         if (!c) return refuse("disabled");
+        // The SDK broker has a dedicated, credential-free store. Once a
+        // checkout permit exists, even expired, never add HTTPS credentials.
+        if (!c.endpoint.startsWith("stdio:") && db.query("SELECT 1 FROM worker_reads LIMIT 1").get()) return refuse("denied");
         if ("credential" in change) {
+          if (c.endpoint.startsWith("stdio:")) return refuse("credential");
           const token = grant.safeParse(change.credential).data;
           if (change.expected !== row?.revision) return refuse("stale");
           if (!token || !grantMatches(c, token)) return refuse("credential");
@@ -154,16 +172,57 @@ export function openConnectionStore(dir = connectionDirectory(), { readOnly = fa
     get: (scope: Identity) => decode(current(identity(scope))),
     list: (): Entry[] => db.query<Row, []>("SELECT * FROM slots WHERE config IS NOT NULL ORDER BY k").all().map(row => decode(row)!),
     activity: () => db.query("SELECT k AS connection,revision,at,outcome FROM activity ORDER BY id DESC LIMIT 100").all(),
+    create(raw: unknown) {
+      const c = live.safeParse(raw).data;
+      return c ? change(c, { config: c, create: true }) : refuse("invalid");
+    },
     configure(raw: unknown) {
       const c = live.safeParse(raw).data;
       return c ? change(c, { config: c }) : refuse("invalid");
     },
     rotate: (scope: Identity, expected: number, credential: unknown) => change(scope, { credential, expected }),
-    revoke: (scope: Identity) => change(scope, { revoke: true }),
+    revoke: (scope: Identity, expected?: number) => change(scope, { revoke: true, expected }),
+    /** Separate, short-lived host grant. No worker can choose the checkout, revision or tool. */
+    permit(scope: Identity, expected: number, action: string, folder: string, minutes: number) {
+      if (readOnly) return refuse("readonly");
+      if (scope.environment !== "dev" || !Number.isInteger(minutes) || minutes < 1 || minutes > 60) return refuse("denied");
+      const k = identity(scope);
+      try {
+        const binding = checkout(folder);
+        return db.transaction(() => {
+          const row = current(k), c = decode(row)?.connection;
+          if (!row || !c || row.revision !== expected) return refuse("stale");
+          if (!c.actions.some(a => a.name === action && a.method === "MCP" && a.access === "read")) return refuse("denied");
+          if (!c.endpoint.startsWith("stdio:") || db.query("SELECT 1 FROM slots WHERE file IS NOT NULL LIMIT 1").get() ||
+              db.query("SELECT 1 FROM retired LIMIT 1").get() ||
+              db.query<Row, []>("SELECT * FROM slots WHERE config IS NOT NULL").all().some(r => !decode(r)?.connection.endpoint.startsWith("stdio:"))) return refuse("denied");
+          const expiresAt = Date.now() + minutes * 60000;
+          db.run("INSERT OR REPLACE INTO worker_reads(k,checkout,revision,action,expires,nonce) VALUES(?,?,?,?,?,?)",
+            [k, binding, expected, action, expiresAt, randomUUID()]);
+          log(k, expected, "permitted");
+          return { ok: true as const, revision: expected, expiresAt };
+        }).immediate();
+      } catch { return refuse("unsafe"); }
+    },
+    workerReads(project: string, folder: string) {
+      let binding: string;
+      try { binding = checkout(folder); } catch { return []; }
+      const grants = db.query<{ k: string; action: string; revision: number; nonce: string }, [string, number]>(
+        "SELECT k,action,revision,nonce FROM worker_reads WHERE checkout=? AND expires>? ORDER BY k").all(binding, Date.now());
+      return grants.flatMap(g => {
+        const row = current(g.k), c = decode(row)?.connection;
+        if (!c || row?.revision !== g.revision || c.project !== project || c.environment !== "dev" || !c.endpoint.startsWith("stdio:")) return [];
+        const a = c.actions.find(x => x.name === g.action && x.method === "MCP" && x.access === "read");
+        return a ? [{ nonce: g.nonce, request: { project, environment: "dev" as const, name: c.name, revision: g.revision,
+          action: a.name, schemaHash: a.schemaHash } }] : [];
+      });
+    },
     ready(entry: Entry) {
       if (readOnly) return false;
       const row = current(identity(entry.connection));
-      return !!row && row.revision === entry.revision && !!readToken(row, entry.connection);
+      return !!row && row.revision === entry.revision && !!row.config &&
+        schemaHash(entry.connection) === schemaHash(decode(row)!.connection) &&
+        (entry.connection.endpoint.startsWith("stdio:") || !!readToken(row, entry.connection));
     },
     /** Host-only. Recheck the entire pinned grant and reserve a call atomically immediately before I/O. */
     reserve(entry: Entry, action: string) {
@@ -178,13 +237,14 @@ export function openConnectionStore(dir = connectionDirectory(), { readOnly = fa
         const count = db.query<{ n: number }, [string, number]>(
           "SELECT count(*) AS n FROM activity WHERE k=? AND outcome='reserved' AND at>?").get(k, now - 60_000)!.n;
         if (count >= c.maxCallsPerMinute) return refuse("rate");
-        const value = readToken(row, c);
-        if (!value) return refuse("credential");
+        const local = c.endpoint.startsWith("stdio:");
+        const value = local ? undefined : readToken(row, c);
+        if (!local && !value) return refuse("credential");
         log(k, row.revision, "reserved");
         return {
           ok: true as const,
-          authorize(headers: Record<string, string>) { headers.Authorization = "Bearer " + value; },
-          echoes(body: unknown) { return JSON.stringify(body).includes(value); },
+          authorize(headers: Record<string, string>) { if (value) headers.Authorization = "Bearer " + value; },
+          echoes(body: unknown) { return !!value && JSON.stringify(body).includes(value); },
         };
       }).immediate();
     },
