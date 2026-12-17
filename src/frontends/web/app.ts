@@ -6,6 +6,7 @@
 // history endpoints (/api/threads, /api/threads/:id, /api/search — ADR-0017).
 import { createConsoleI18n, isLang } from "./i18n";
 import { scorecardHtml } from "./scorecard-render";
+import { takeShare } from "./share";
 import { pastedImages } from "./paste";
 import { INSTALL_DISMISSED_KEY, installMode, isIos } from "./pwa";
 import { CONFIRM_WINDOW_MS, armedFor, confirmTap } from "./confirm";
@@ -1258,6 +1259,50 @@ function ownLine(text: string, names: string[]): string {
 function ownRow(html: string): string {
   return `<span class="mk">›</span><div class="tx">${html}</div>`;
 }
+// Login returns to / without a query string. Check the local inbox on every signed-in load.
+async function reviewShare(): Promise<void> {
+  const url = new URL(location.href);
+  const outcome = url.searchParams.get("share");
+  if (outcome !== null) {
+    url.searchParams.delete("share");
+    history.replaceState(history.state, "", url);
+  }
+  const failed = () => toast(tx("pwa.shareFailed"), false);
+  if (outcome === "failed" || outcome === "unsupported") return failed();
+  if (!("caches" in window)) {
+    if (outcome === "1") failed();
+    return;
+  }
+  try {
+    const share = await takeShare(caches, Date.now());
+    if (!share) {
+      if (outcome === "1") failed();
+      return;
+    }
+    const text = [...new Set([share.title, share.text, share.url].filter(Boolean))].join("\n");
+    if (!text && !share.files.length) return failed();
+    const dialog = $("share-review") as HTMLDialogElement;
+    $("share-preview").textContent = [text, ...share.files.map(f => f.name)].filter(Boolean).join("\n");
+    $("share-dismiss").onclick = () => dialog.close();
+    $("share-add").onclick = () => {
+      dialog.close();
+      tab("activity");
+      const input = $("msg") as HTMLTextAreaElement;
+      input.value = [input.value, text].filter(Boolean).join("\n");
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+      if (share.files.length) mainComposer.add(share.files);
+      input.focus();
+    };
+    dialog.onclose = () => {
+      $("share-preview").textContent = "";
+      $("share-add").onclick = null;
+    };
+    dialog.showModal();
+  } catch {
+    if (outcome === "1") failed();
+  }
+}
+
 const mainComposer = attachComposer({ form: "ff", box: "ffatts", note: "ffnote", input: "msg", file: "file", attach: "attach", threadId: () => undefined });
 const threadComposer = attachComposer({ form: "tform", box: "tformatts", note: "tformnote", input: "tmsg", file: "tfile", attach: "tattach", threadId: () => TH.open });
 
@@ -2792,6 +2837,7 @@ $("who").textContent = tx("projects.noneActive");
 dismissSplash(loadState());
 void loadInbox();
 openFromHash();
+void reviewShare();
 window.addEventListener("hashchange", openFromHash);
 setInterval(() => {
   void loadState();

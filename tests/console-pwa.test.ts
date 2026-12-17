@@ -240,3 +240,30 @@ test("the shell cache is past v1, so installed PWAs drop the old icons by themse
   expect(CACHE).not.toBe("neo-shell-v1");
   expect(SHELL).toContain("/icons/favicon.svg");
 });
+
+// --- Web Share Target (ADR-0022 addendum) ---
+test("the manifest declares a share target: POST /share, multipart, title/text/url and any file", async () => {
+  const m = await (await get(app(), "/manifest.webmanifest")).json();
+  expect(m.share_target).toEqual({
+    action: "/share",
+    method: "POST",
+    enctype: "multipart/form-data",
+    params: { title: "title", text: "text", url: "url", files: [{ name: "files", accept: ["*/*"] }] },
+  });
+});
+
+test("POST /share reaching the server (no worker active) is a public 303 to a clear note, and reads nothing", async () => {
+  const res = await app().fetch(new Request(ORIGIN + "/share", { method: "POST", headers: { "content-type": "multipart/form-data; boundary=x" }, body: "--x\r\nsecret\r\n--x--" }));
+  expect(res.status).toBe(303);
+  expect(res.headers.get("location")).toBe("/?share=unsupported");
+  expect(res.headers.get("set-cookie")).toBeNull();
+});
+
+test("a signed-out share fallback shows localized help without reflecting query data", async () => {
+  for (const lang of ["en", "ar"] as const) {
+    const page = await get(app(lang), "/?share=unsupported&text=private-sample");
+    const html = await page.text();
+    expect(html).toContain(createConsoleI18n(lang).t("pwa.shareFailed"));
+    expect(html).not.toContain("private-sample");
+  }
+});

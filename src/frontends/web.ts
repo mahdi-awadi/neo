@@ -12,6 +12,7 @@ import type { PrWiring } from "../engine/attention-actions";
 import { inboxStamp, parseCardAction, type Outcome } from "../engine/card-actions";
 import { resultText, translator } from "../engine/card-text";
 import EN from "./web/locales/en/console.json";
+import { SHARE_PATH } from "./web/sw-rules";
 import { saveInteractiveReserve } from "../engine/interactive-reserve";
 import type { DeployRow, Ledger } from "../engine/ledger";
 import type { CardAction as DeployCardAction, DeployRunner } from "../engine/deploy-runner";
@@ -322,6 +323,11 @@ export function createWebApp(deps: WebAppDeps): WebApp {
     const url = new URL(req.url);
     const path = url.pathname;
 
+    // A missing service worker must never turn an OS share into an authenticated upload.
+    if (req.method === "POST" && path === SHARE_PATH) {
+      return new Response(null, { status: 303, headers: { location: "/?share=unsupported", ...NO_STORE.headers } });
+    }
+
     // --- Telegram Login Widget redirect (data-auth-url) ---
     if (req.method === "GET" && path === "/auth/telegram") {
       const data: Record<string, string> = {};
@@ -344,7 +350,7 @@ export function createWebApp(deps: WebAppDeps): WebApp {
       const lang = pageLang(req, deps.engine.cfg.consoleLang ?? "en");
       // The console loads its bundle by content version (ADR-0023); a failed build still serves the page.
       const html = uid === undefined
-        ? loginPage(deps.botUsername, lang)
+        ? loginPage(deps.botUsername, lang, url.searchParams.get("share"))
         : consolePage({ workspace, feedWindow: deps.engine.cfg.webFeedWindow, lang, csrf: deps.sessions.csrf(sessionToken(req)!), appJs: await consoleAppJsVersion().then((v) => `/app.js?v=${v}`, () => "/app.js") });
       // never cache: the login page embeds the bot username, and a stale copy (e.g. an old
       // bot handle behind Cloudflare/browser cache) silently breaks Telegram login.
@@ -1028,9 +1034,9 @@ function pageLang(req: Request, fallback: Lang): Lang {
   return m && isLang(m[1]) ? m[1] : fallback;
 }
 
-export function loginPage(botUsername: string, lang: Lang = "en"): string {
+export function loginPage(botUsername: string, lang: Lang = "en", share: string | null = null): string {
   const i18n = createConsoleI18n(lang);
-  return fill(LOGIN_HTML, { ...THEME_SLOTS, LANG: lang, DIR: i18n.dir(lang), TITLE: escHtml(i18n.t("meta.loginTitle")), SUB: escHtml(i18n.t("login.sub")), BOT: escHtml(botUsername) });
+  return fill(LOGIN_HTML, { ...THEME_SLOTS, LANG: lang, DIR: i18n.dir(lang), TITLE: escHtml(i18n.t("meta.loginTitle")), SUB: escHtml(i18n.t("login.sub")), SHARE_NOTE: share === "failed" || share === "unsupported" ? escHtml(i18n.t("pwa.shareFailed")) : "", BOT: escHtml(botUsername) });
 }
 
 export function consolePage(opts: { workspace?: boolean; feedWindow?: number; lang?: Lang; appJs?: string; csrf?: string } = {}): string {
@@ -1065,6 +1071,10 @@ function manifest(lang: Lang) {
     id: "/", name: i18n.t("pwa.name"), short_name: i18n.t("pwa.shortName"), description: i18n.t("pwa.description"),
     lang, dir: i18n.dir(lang), start_url: "/", scope: "/", display: "standalone",
     background_color: BRAND.inkDark, theme_color: BRAND.inkDark,
+    share_target: {
+      action: SHARE_PATH, method: "POST", enctype: "multipart/form-data",
+      params: { title: "title", text: "text", url: "url", files: [{ name: "files", accept: ["*/*"] }] },
+    },
     icons: ICONS.flatMap((i) => ("purpose" in i ? [{ src: `/icons/${i.file}`, sizes: `${i.size}x${i.size}`, type: "image/png", purpose: i.purpose }] : [])),
   };
 }
