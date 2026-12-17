@@ -1,0 +1,220 @@
+// Synthetic events, deterministic wall clock. Nothing here is pilot evidence.
+import { test, expect } from "bun:test";
+import { mkdtempSync, readFileSync, statSync, writeFileSync, symlinkSync } from "node:fs";
+import { join } from "node:path";
+import { tmpdir } from "node:os";
+import { record, report, type Journal } from "../tools/pilot/trial";
+
+const start = Date.parse("2026-01-01T12:00:00Z");
+const iso = (n: number) => new Date(n).toISOString();
+const h = (s: string) => new Bun.CryptoHasher("sha256").update(s).digest("hex");
+const project = (n: number) => "P" + String(n).padStart(2, "0");
+const route = { provider: "subscription", account: "acct1" };
+const consent = (n = 1, at = start) => ({
+  type: "consent", environment: "dev", ownWork: true, isolatedCopies: true, reservePct: .2,
+  ref: "scope-" + n, operator: "op1", approvedAt: iso(at), validUntil: iso(at + 8 * 86_400_000),
+  projects: Array.from({ length: n }, (_, i) => ({ alias: project(i + 1), repo: h("repo" + i), checkout: h("checkout" + i) })),
+  routes: [{ ...route, proof: "review1", entitlement: "confirmed", paidRoutesOff: true, checkedAt: iso(at), validUntil: iso(at + 6 * 86_400_000) }],
+  skipped: [{ provider: "codex", reason: "no-entitlement" }],
+});
+function fixture() {
+  let time = start;
+  let journal: Journal = [];
+  const status = () => report(journal, time);
+  const push = (event: unknown, keys: string[] = []) => { journal = record(journal, event, time, keys); };
+  const tick = (ms: number) => { time += ms; };
+  function arms(p = 1, index = 0) {
+    const common = { ...route, project: project(p), task: "case-" + p + "-" + index, model: "model1", baseline: "a".repeat(40), contract: h("check") };
+    const plan = { type: "plan", ...common, scenario: ["failed-build", "question", "handoff"][index] };
+    const begin = (arm = "direct") => ({
+      type: "begin", ...common, arm, operator: "op1", copy: arm + "-" + common.task,
+      checkedAt: iso(time), availablePct: .5, otherArmHidden: true,
+    });
+    const end = (arm = "direct") => ({
+      type: "end", task: common.task, project: common.project, arm, verified: true,
+      evidence: "proof-" + arm + "-" + common.task, incidents: 0, extraUsd: 0, tokens: arm === "neo" ? 80 : 100,
+      ...(index === 1 && { answerProject: common.project }),
+    });
+    return { plan, begin, end };
+  }
+  function stage(size: 1 | 3 | 10, partial = false) {
+    push(consent(size, time));
+    for (let p = size === 10 ? 4 : size === 3 ? 2 : 1; p <= size; p++) {
+      for (let i = 0; i < 3; i++) {
+        const { plan, begin, end } = arms(p, i);
+        push(plan);
+        for (const arm of (p - 1 + i) % 2 ? ["neo", "direct"] : ["direct", "neo"]) {
+          push(begin(arm));
+          tick((arm === "neo" ? 7 : 10) * 60_000);
+          push({ ...end(arm), ...(partial && p === 1 && i === 0 && arm === "neo" && { verified: false }) });
+        }
+      }
+    }
+  }
+  const decide = (size: number) => push({
+    type: "decision", scope: "scope-" + size, operator: "op1", choice: "proceed",
+    review: "outliers-" + size, nextScope: size === 10 ? "experiment" : "scope-" + (size === 1 ? 3 : 10),
+  });
+  const all = () => { stage(1); decide(1); stage(3); decide(3); stage(10); };
+  return { status, push, tick, arms, stage, decide, all, now: () => time };
+}
+
+test("consent is specific, staged, dated and blocks uncertain, paid or inherited API routes", () => {
+  const f = fixture(), c = consent();
+  expect(f.status()).toMatchObject({ decision: "pending", pairs: 0 });
+  for (const bad of [
+    consent(3), { ...c, environment: "prod" }, { ...c, ownWork: false }, { ...c, reservePct: 0 },
+    { ...c, validUntil: iso(start) }, { ...c, approvedAt: iso(start + 1) },
+    { ...c, routes: [] }, { ...c, skipped: [] }, { ...c, apiKey: "sample" },
+    ...[{ entitlement: "unknown" }, { paidRoutesOff: false }, { provider: "api" }, { checkedAt: iso(start + 1) }]
+      .map(patch => ({ ...c, routes: [{ ...c.routes[0], ...patch }] })),
+  ]) expect(() => f.push(bad)).toThrow();
+  f.push(c);
+  const { plan, begin } = f.arms();
+  f.push(plan);
+  expect(() => f.push(begin(), ["OPENAI_API_KEY"])).toThrow();
+  expect(() => f.push(begin(), ["ANTHROPIC_API_KEY"])).toThrow();
+  expect(() => f.push(begin(), ["NEO_CLAUDE_API_KEY"])).toThrow();
+  expect(() => f.push(begin(), ["OPENAI_BASE_URL"])).toThrow();
+  expect(() => f.push({ ...begin(), operator: "wrong" })).toThrow();
+  expect(() => f.push({ ...begin(), availablePct: .19 })).toThrow();
+  expect(() => f.push({ ...begin(), account: "wrong" })).toThrow();
+  f.tick(7 * 86_400_000);
+  expect(() => f.push(begin())).toThrow();
+});
+
+test("paired observer times pauses, rejects changed inputs, simultaneous work and reused copies", () => {
+  const f = fixture(); f.push(consent());
+  const { plan, begin, end } = f.arms();
+  f.push(plan);
+  expect(() => f.push(plan)).toThrow();
+  expect(() => f.push(begin("neo"))).toThrow();
+  expect(() => f.push({ ...begin(), baseline: "d".repeat(40) })).toThrow();
+  f.push(begin());
+  expect(() => f.push(begin())).toThrow();
+  f.tick(60_000);
+  f.push({ type: "pause", reason: "waiting" });
+  f.tick(120_000);
+  f.push({ type: "resume" });
+  f.tick(60_000);
+  expect(() => f.push({ ...end(), project: "P02" })).toThrow();
+  f.push(end());
+  expect(f.status()).toMatchObject({ pairs: 0, quota: { subscription: { direct: null, neo: null } } });
+  expect(() => f.push({ ...begin("neo"), copy: begin().copy })).toThrow();
+  f.push(begin("neo")); f.tick(60_000);
+  expect(() => f.push({ ...end("neo"), evidence: end().evidence })).toThrow();
+  f.push({ ...end("neo"), tokens: null });
+  expect(f.status()).toMatchObject({
+    pairs: 1, interruptions: 1, decision: "pending", direct: { activeMedian: 2, elapsedMedian: 4 },
+    neo: { activeMedian: 1 }, quota: { subscription: { direct: 100, neo: null } },
+  });
+  expect(JSON.stringify(f.status())).not.toContain("acct1");
+});
+
+test("retains safety incidents and unexpected charges even before a pair completes", () => {
+  for (const patch of [{ extraUsd: .01 }, { incidents: 1 }]) {
+    const f = fixture(); f.push(consent());
+    const { plan, begin, end } = f.arms();
+    f.push(plan); f.push(begin()); f.tick(1000); f.push({ ...end(), ...patch });
+    expect(f.status().decision).toBe("hold");
+    expect(() => f.push(begin("neo"))).toThrow();
+  }
+  const regression = fixture(); regression.stage(1, true);
+  expect(regression.status().decision).toBe("hold");
+  expect(() => regression.decide(1)).toThrow();
+  const f = fixture(); f.push(consent()); f.push({ type: "stop", reason: "operator" });
+  expect(f.status().decision).toBe("hold");
+});
+
+const reconcile = { type: "reconcile", ...route, scope: "scope-10", proof: "billing01", extraUsd: 0 };
+const grant = (at: number, action = "canary") => ({
+  type: "authorize", action, operator: "op1", ref: "rollout-" + action, target: "private-a", revision: "a".repeat(40),
+  approvedAt: iso(at), validUntil: iso(at + 86_400_000), maxLatencyMs: 500, maxBacklog: 1, budgetUsd: 100,
+});
+const health = (at: number) => ({
+  type: "health", ref: "rollout-canary", target: "private-a", revision: "a".repeat(40),
+  observedAt: iso(at), evidence: "health1", errors: 0, latencyMs: 100, backlog: 0, availablePct: .5,
+});
+const bill = {
+  type: "invoice", ...route, direct: { period: "2025-12", proof: "inv01", totalUsd: 90, verified: 34 },
+  neo: { period: "2026-02", proof: "inv02", totalUsd: 75, verified: 34 }, workload: "comparable-a", extraUsd: 0,
+};
+test("one, three and ten checkpoints require cumulative consent, review, invoice reconciliation and separate decisions", () => {
+  const f = fixture(); f.stage(1);
+  expect(f.status()).toMatchObject({ pairs: 3, decision: "review" });
+  expect(() => f.push(consent(3, f.now()))).toThrow();
+  f.decide(1); f.stage(3);
+  expect(f.status()).toMatchObject({ pairs: 9, decision: "review" });
+  f.decide(3); f.stage(10);
+  expect(f.status()).toMatchObject({ pairs: 30, decision: "pending", release: { decision: "pending" } });
+  expect(() => f.decide(10)).toThrow();
+  f.push(reconcile);
+  expect(f.status().decision).toBe("review");
+  f.decide(10);
+  expect(f.status().decision).toBe("proceed");
+  expect(() => f.push(health(f.now()))).toThrow();
+  expect(() => f.push(grant(f.now(), "expand"))).toThrow();
+});
+
+test("expansion needs a fresh exact downstream grant and healthy canary, complete billing periods and comparable output", () => {
+  const prepare = () => {
+    const f = fixture(); f.all(); f.push(reconcile); f.decide(10);
+    f.push(grant(f.now())); f.push(health(f.now()));
+    return f;
+  };
+  const f = prepare();
+  expect(() => f.push(bill)).toThrow();
+  f.tick(60 * 86_400_000);
+  expect(f.status().release.decision).not.toBe("review");
+  f.push(bill);
+  expect(f.status().release.decision).not.toBe("review");
+  f.push({ ...grant(f.now()), ref: "recheck" });
+  f.push({ ...health(f.now()), ref: "recheck", evidence: "health2" });
+  expect(f.status().release).toMatchObject({ decision: "review", cashSavingsUsd: 15 });
+  expect(() => f.push({ ...grant(f.now(), "expand"), target: "other" })).toThrow();
+  f.push(grant(f.now(), "expand"));
+  expect(f.status().release.decision).toBe("expand");
+  f.tick(2 * 86_400_000);
+  expect(f.status().release.decision).not.toBe("expand");
+  for (const patch of [{ errors: 1 }, { availablePct: 0 }, { revision: "c".repeat(40) }, { latencyMs: 999 }]) {
+    const g = fixture(); g.all(); g.push(reconcile); g.decide(10); g.push(grant(g.now()));
+    g.push({ ...health(g.now()), ...patch });
+    expect(g.status().release.decision).toBe("revert");
+  }
+  for (const patch of [{ verified: 20 }, { totalUsd: 1000 }, { totalUsd: 90 }]) {
+    const g = prepare(); g.tick(60 * 86_400_000);
+    g.push({ ...bill, neo: { ...bill.neo, ...patch } });
+    expect(g.status().release.cashSavingsUsd).toBeNull();
+  }
+});
+
+test("CLI records in a private directory, rejects symlinked inputs, hides aliases, and returns a verifiable journal", () => {
+  const privateDir = mkdtempSync(join(tmpdir(), "pilot-test-"));
+  const dir = join(privateDir, "journal"), file = join(privateDir, "event.json");
+  const command = (...args: string[]) => Bun.spawnSync([process.execPath, "--no-env-file", "tools/pilot/trial.ts", ...args], { env: { PATH: process.env.PATH } });
+  expect(command("init", dir).exitCode).toBe(0);
+  expect(command("draft", dir).exitCode).toBe(0);
+  const draft = JSON.parse(readFileSync(join(dir, "draft-1.json"), "utf8"));
+  expect(draft).toMatchObject({ type: "consent", projects: [{ alias: "P01" }], ownWork: null });
+  expect(command("record", dir).exitCode).toBe(2);
+  const c = consent(1, Date.now() - 1000);
+  writeFileSync(file, JSON.stringify(c), { mode: 0o600 });
+  symlinkSync(file, file + ".link");
+  expect(command("record", dir, file + ".link").exitCode).toBe(2);
+  expect(command("record", dir, file).exitCode).toBe(0);
+  expect(command("draft", dir).exitCode).toBe(0);
+  const planned = JSON.parse(readFileSync(join(dir, "draft-2.json"), "utf8"));
+  expect(planned).toMatchObject({ type: "plan", project: "P01", provider: "subscription", account: "acct1" });
+  writeFileSync(join(dir, "draft-2.json"), JSON.stringify(fixture().arms().plan));
+  expect(command("record", dir).exitCode).toBe(0);
+  expect(command("draft", dir).exitCode).toBe(0);
+  const begin = JSON.parse(readFileSync(join(dir, "draft-3.json"), "utf8"));
+  expect(begin).toMatchObject({ type: "begin", project: "P01", arm: "direct", otherArmHidden: null, checkedAt: "" });
+  expect(statSync(join(dir, "observations.json")).mode & 0o777).toBe(0o600);
+  const json = command("status", dir);
+  expect(json.stdout.toString()).not.toContain("acct1");
+  expect(JSON.parse(json.stdout.toString()).decision).toBe("pending");
+  const journal = join(dir, "observations.json");
+  writeFileSync(journal, readFileSync(journal, "utf8").replace("acct1", "acct2"));
+  expect(command("status", dir).exitCode).toBe(2);
+});

@@ -59,3 +59,62 @@ Use separate files for cohorts of 1, 3 and 10 projects. Carry earlier pairs forw
 | extraUsd, incidents | Incremental charge and safety incident count in each arm, including explicit zeros |
 
 A review returns code 0 only for a sample ready for human review. Pending or held samples return 1. Malformed input returns 2. Retain failures. The ten-project threshold uses 30 or more complete pairs and at least 20 joint successes. Median active minutes on joint successes must fall at least 30% without a lower overall verification rate. Any extra spend or incident stops the trial. Check actual invoices across comparable billing periods before claiming cash savings. An empty template is deliberately pending.
+
+## Record a trial from the terminal
+
+Use `tools/pilot/trial.ts` when you want Neo to time both arms and keep the evidence across sessions. The earlier `review.ts` accepts existing summaries. The recorder adds consent, independent review, invoice and release checkpoints. Neither command runs the work. The recorder has no project reader, queue, provider client, login, deployment or payment capability.
+
+Use an owned private directory outside the checkout. The journal contains private identifiers and measurement evidence. Share only the aggregate status after reviewing it. Start in a clean shell without API credentials. All timestamps use ISO UTC with a trailing Z. Use references to evidence kept separately, never passwords, tokens, raw invoices, private prompts or customer data.
+
+```bash
+umask 077
+pilot() { bun --no-env-file tools/pilot/trial.ts "$@"; }
+trial_dir="$HOME/neo-private-trial"
+pilot init "$trial_dir"
+pilot draft "$trial_dir"
+```
+
+The last command prints the name of a private JSON draft. Edit the indicated file under the trial directory. Blanks and nulls require actual evidence unless otherwise noted. A draft grants nothing. The next two commands record the event and prepare the next draft.
+
+```bash
+pilot record "$trial_dir"
+pilot draft "$trial_dir"
+```
+
+Repeat this pair as you work. `draft` preserves an existing draft and fills in only previously supplied facts, the expected arm and the next project slot. To inspect a field or an allowed value, use `pilot schema begin` with the event name you need. You can submit your own private file using `pilot record "$trial_dir" "$trial_dir/another-event.json"`. Use `pilot status "$trial_dir"` for the current aggregate.
+
+### Consent
+
+Start with P01 in a dev checkout you own. Obtain explicit approval **before** reading a repository, checking an account or running a task. Record the approval reference and operator code. Record SHA-256 identifiers of the exact approved repository and dev checkout in the private alias map. Use those two digests as `repo` and `checkout`. Use short unique reference codes containing letters, digits, hyphens, underscores or dots for evidence and accounts.
+
+Include one route entry per approved provider. Use `subscription` for Claude and `codex` for ChatGPT. Record the operator's current provider terms check, account evidence, `entitlement` of `confirmed`, disabled paid routes and an expiry for that confirmation. For each unused provider supply a reason code in `skipped`. Use an empty skipped array when both providers are approved. Use a reserve fraction between 0 and 1. Unknown terms, unconfirmed billing, customer work and non-dev targets stay outside the trial. The tool checks what the operator supplied. It cannot attest to an account or authenticate an operator.
+
+### Plan and time each pair
+
+1. Before either arm starts, record a fresh task ID, provider and exact model, the starting Git revision and the SHA-256 of the fixed acceptance contract. Classify the scenario as `normal`, `failed-build`, `question` or `handoff`. Select the same task and checks for both arms. Keep each arm's answer hidden from the other.
+2. Prepare the `begin` draft for the expected arm, alternating the starting arm per project. Confirm the recorded identities and use a fresh disposable copy ID. Record actual available headroom as a fraction and its UTC check time within five minutes of starting. Missing headroom or an exhausted reserve means stop. A key variable in the recorder shell also blocks the timer. Independently check the actual worker shell.
+3. Record `begin` immediately before starting the authorized work manually. The stopwatch is now running. Include hands-on review and correction time. Stop the active clock during waiting or breaks with `pilot pause "$trial_dir" waiting`. Other reasons are `interrupted` and `break`. Use `pilot resume "$trial_dir"` to resume. Pause and resume create new journal entries, so request the next draft again afterward.
+4. Record `end` with the preselected checks' independent result and a distinct proof ID. Include actual incremental USD and safety incidents, including explicit zeros. Use a positive observed token count or null if unmeasured. For a question, enter the project that actually received the answer. A crossed answer stops the trial. A failed check belongs in the journal.
+5. Complete the other arm using a fresh copy. Repeat for at least three unique tasks per project. Failures remain in the verification denominator. Timing medians compare only jointly verified pairs. A provider total is unknown if any included token measurement is missing.
+
+The journal timestamps each submission using the local clock. Its linked checksums detect accidental edits and reordering. They do not authenticate a hostile writer. A pending or invalid pair cannot approve expansion. To stop immediately, use `pilot stop "$trial_dir" operator`. Other stop reasons are `charge`, `incident`, `crossed-answer` and `unknown`. This closes the local trial. Stop any actual work separately. Preserve the journal and use a new directory for a fresh authorized trial.
+
+### Review and expansion
+
+Review failures, outliers and quota use privately. A `review` result makes the sample eligible for a human decision. Record `proceed` or `hold` with the signed review reference. For a new cohort, `nextScope` must match the next approval reference. Keep prior identities fixed when moving from 1 to 3 to 10 projects. At 3 projects cover a failed build, human question and direct handoff. At 10 projects reconcile actual billed extras for every used account before the final decision. The same numerical thresholds as the comparison above apply. Any incremental charge or safety incident stops the trial.
+
+An explicit final decision opens only the evidence log. It cannot authorize release by itself. Keep release approval separate from subscription decisions.
+
+| Evidence event | Operator action |
+| --- | --- |
+| `authorize` | Obtain fresh approval for a specific canary, target, revision and downstream effect. Record the unique reference within five minutes, expiration, latency and backlog ceilings, and spending limit. |
+| `health` | After a separately authorized rollout, check the actual running revision, errors, latency, backlog and available quota. Record a fresh observation and proof. A wrong revision, any errors, crossed limits or exhausted reserve calls for recovery. |
+| `invoice` | For each used provider compare one complete calendar month before the canary with one complete calendar month after it. Use UTC periods in YYYY-MM, distinct private proof IDs, actual total USD and counts of verified output on comparable work. All providers must use the same periods and workload. |
+| `authorize` | Reconfirm the canary and current health once billing evidence is available. An expansion requires an additional fresh `expand` approval for exactly the reviewed target and revision with unchanged limits. |
+| `revert` | Record the current grant reference and operator. Separately pause expansion and follow the authorized recovery plan. |
+
+The release summary reports a cash reduction only when comparable verified output holds for every provider, paid totals fall and spending stays in bounds. A null value is no evidence of savings. Fresh health expires in five minutes. No journal operation can roll out code, recover a service or alter a subscription.
+
+Exit code 0 means the command succeeded, even for a pending observation. Check the separate pilot and release decisions. A hold or revert returns 1. Invalid or refused input returns 2. Private directories require mode 0700 and files 0600. If the process crashes while writing, preserve the directory, verify that no writer remains and remove only the stale `writer.lock` before retrying.
+
+See [local schema and correction reviews](solo-learning.md) for the separate, opt-in learning commands.

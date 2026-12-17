@@ -3,8 +3,8 @@ import { readFileSync } from "node:fs";
 import { currentUtcExpiry } from "../../src/engine/solo";
 
 const providers = ["subscription", "codex"] as const;
-type Provider = typeof providers[number];
-type Size = 1 | 3 | 10;
+export type Provider = typeof providers[number];
+export type Size = 1 | 3 | 10;
 interface Observation {
   baseline: string;
   contract: string;
@@ -17,7 +17,7 @@ interface Observation {
   incidents: number;
 }
 type Entry = { [K in keyof Observation]?: Observation[K] | null };
-interface Pair {
+export interface Pair {
   project: string;
   task: string;
   first: "direct" | "neo";
@@ -25,7 +25,7 @@ interface Pair {
   neo: Entry;
   direct: Entry;
 }
-interface Pilot {
+export interface Pilot {
   size: Size;
   scope: {
     environment?: string; ownWork?: boolean | null; approvalRef?: string; paidRoutesOff?: boolean | null;

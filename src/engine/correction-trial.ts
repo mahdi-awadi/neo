@@ -1,4 +1,4 @@
-// N30. Offline rehearsal only. The candidate can select a lesson and cite corrections.
+// N30. Offline trial gate. The candidate can select a lesson and cite corrections.
 // The engine owns the text, verification records, evaluator and time limit. This
 // module never dispatches, installs a skill, or changes policy or project files.
 import { z } from "zod";
@@ -9,12 +9,12 @@ import type { Ledger, ReplayRun } from "./ledger";
 import { skillVerdict, trialCfgHash, type SkillVerdict } from "./skill-gate";
 import { checkSkillDraft, type skillCandidates } from "./skill-proposals";
 
-const lessons = {
+export const lessons = Object.freeze({
   "reproduce-first": "Reproduce the reported bug with a failing regression test before implementing the fix.",
   "check-callers": "Check the callers of a public interface before changing its signature.",
-};
+});
 type Lesson = keyof typeof lessons;
-const suggestionSchema = z.strictObject({
+export const suggestionSchema = z.strictObject({
   project: z.string().regex(/^[a-zA-Z0-9][\w.-]*$/), lesson: z.enum(["reproduce-first", "check-callers"]),
   evidence: z.array(z.number().int().positive()).min(2).max(100),
 });
@@ -116,8 +116,8 @@ export function createCorrectionTrial(suggestion: unknown, d: CorrectionTrialDep
     return skillVerdict(entries, runs, harnessKey(sha, cfgHash), harnessKey(sha, target));
   }
 
-  // The overlay exists only in this rehearsal. A restart, a revert, or expiry leaves
-  // the preceding rule intact. Review is a separate operator action after scoring.
+  // The in-memory overlay is scoped to this evaluation. The private CLI rechecks
+  // the evidence and the approved digest before presenting a rule on a later call.
   let state: "pending" | "review" | "active" | "closed" = "pending";
   function expire(): void {
     if (state !== "closed" && (now() >= expiresAt || now() < review.now)) {
