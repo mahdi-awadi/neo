@@ -28,7 +28,7 @@ import { normaliseFinding, permuteHunks, shares, vote, type FindingLike } from "
 import { gradeTester, type TesterInput, type TesterResult } from "./tester";
 import { reviewVoteFor, testerFor } from "./verify-cfg";
 import { addTokens } from "./session-runner";
-import type { EvidenceProducer, ProducerCtx, ProducerKind, ProducerOut, VerifyGit } from "./verify";
+import type { Awaitable, EvidenceProducer, ProducerCtx, ProducerKind, ProducerOut, VerifyGit } from "./verify";
 import { researchProducer, type ResearchDeps } from "./research-check";
 import { renderProducer, type RenderDeps } from "./render-check";
 import { dataProducer, type DataDeps } from "./data-check";
@@ -36,9 +36,11 @@ import { dataProducer, type DataDeps } from "./data-check";
 /** A held-out suite (§9.6): files laid over the checkout and the commands that run it. The reader is the hub's. */
 export interface HeldOutSuite { overlayDir?: string; run: string[][]; timeoutMs?: number }
 
+type EvidenceWrite = { ref: string; sha256: string; receipt?: import("./verify-hub").PersistedCaptureReceipt } | { error: string };
+
 export interface EvidenceStore {
-  putBytes?(orderId: string, bytes: Uint8Array): import("./verify").Awaitable<{ ref: string; sha256: string; receipt?: import("./verify-hub").PersistedCaptureReceipt } | { error: string }>;
-  put(orderId: string, file: string): { ref: string; sha256: string; receipt?: import("./verify-hub").PersistedCaptureReceipt } | { error: string };
+  putBytes?(orderId: string, bytes: Uint8Array): Awaitable<EvidenceWrite>;
+  put(orderId: string, file: string): EvidenceWrite;
 }
 
 export interface ProducerDeps {
@@ -48,6 +50,8 @@ export interface ProducerDeps {
   heldOut?: (project: string) => HeldOutSuite | undefined;
   /** `path`: the worker path of the run (`review` by default; `review-vote` for a vote pass, ADR-0115 1.9b). */
   review?: (i: ReviewInput, o?: { path?: "review" | "review-vote" }) => Promise<ReviewResult>;
+  /** Only for plain independent reviews after fresh local checks and security signals. */
+  reuseReview?: (ctx: ProducerCtx, input: ReviewInput) => Promise<number | undefined>;
   securityScan?: (worktree: string, files: string[]) => Promise<SecuritySignals>;
   /** ADR-0115 1.8: runs the tester; with `startApp` it makes the `tester` producer. */
   tester?: (i: TesterInput) => Promise<TesterResult>;
@@ -498,6 +502,14 @@ function reviewProducer(d: ProducerDeps & { review: NonNullable<ProducerDeps["re
       try { return await reviewVote(d, ctx, input, out, rv); }
       catch (e) { return unavailable(`review vote: ${msg(e)}`, out); }
       finally { approvals.clear(ctx.input); }
+    }
+    if (!rv.enabled && d.reuseReview && ctx.reviewFacts) {
+      const reusedFrom = await d.reuseReview(ctx, input);
+      if (reusedFrom !== undefined) {
+        approvals.clear(ctx.input);
+        out.push({ kind: "review", name: "review", source: "engine", ok: true, reusedFrom, note: `no deficiencies (verification #${reusedFrom})` });
+        return { evidence: out };
+      }
     }
     return reviewOnce(d.review, input, ctx.head, out, () => approvals.clear(ctx.input));
   };

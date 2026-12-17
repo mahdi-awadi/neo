@@ -68,6 +68,7 @@ export interface Evidence {
   sha256?: string;
   note?: string; // "skipped: total time budget", "unavailable: ..."
   private?: true; // held-out: kept in the ledger, never sent to the worker
+  reusedFrom?: number; // review only: original independent verification id, no new model spend
 }
 
 export type LintRule = "test_file_deleted" | "assertion_deleted" | "skip_or_only_added" | "no_verify_added"

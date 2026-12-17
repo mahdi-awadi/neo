@@ -94,6 +94,8 @@ export interface VerifyCfg {
   review: {
     enabled: boolean; minSize: ReviewMinSize; maxDeficiencies: number; maxTurns: number;
     timeoutMs: number; diffMaxChars: number; attempts: number; loadProjectRules: boolean;
+    /** Solo only. Reuse a clean independent review after re-running local checks. */
+    reuseInSolo?: boolean;
   };
   securitySignals: { enabled: boolean; scanPath: string; timeoutMs: number };
   heldOut: { root: string };
@@ -163,7 +165,7 @@ export const DEFAULT_VERIFY_CFG: VerifyCfg = {
   rtlLocales: ["ar"],
   review: {
     enabled: true, minSize: "standard", maxDeficiencies: 10, maxTurns: 0,
-    timeoutMs: 0, diffMaxChars: 60_000, attempts: 2, loadProjectRules: false,
+    timeoutMs: 0, diffMaxChars: 60_000, attempts: 2, loadProjectRules: false, reuseInSolo: false,
   },
   securitySignals: { enabled: true, scanPath: RAW_DEFAULTS.scanPath, timeoutMs: 0 },
   heldOut: { root: RAW_DEFAULTS.heldOutRoot },
@@ -406,6 +408,7 @@ export function readVerifyCfg(raw: unknown, neoFolder: string, warn?: (message: 
       diffMaxChars: posNum(rv.diffMaxChars, d.review.diffMaxChars),
       attempts: posInt(rv.attempts, d.review.attempts),
       loadProjectRules: bool(rv.loadProjectRules, d.review.loadProjectRules),
+      reuseInSolo: rv.reuseInSolo === true,
     },
     securitySignals: {
       enabled: bool(sec.enabled, d.securitySignals.enabled),
