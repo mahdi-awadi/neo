@@ -71,6 +71,13 @@ export type NotedMeter = Meter & { note(usage: { costUsd?: number; turns?: numbe
 /** The journal meter (ADR-0090): no `note` (the journal is the record), and it can name its hold. */
 export type LedgerMeter = Meter & { hold(now?: number, work?: WorkTarget): Hold | undefined };
 
+/** Subtract whole percentage points before scaling so 70% leaves exactly 0.30 or $30 of $100.
+ * Round-trip the percentage to avoid rounding fractional settings. */
+function backgroundAllowance(reserve: number, total = 1): number {
+  const pct = Math.round(reserve * 100);
+  return pct / 100 === reserve ? (total * (100 - pct)) / 100 : total * (1 - reserve);
+}
+
 /**
  * `windowMs` omitted → charges accumulate forever (single ever-growing window).
  * `windowMs` set → a rolling window: charges older than `now - windowMs` roll off, so a
@@ -81,7 +88,7 @@ export function createMeter(opts: {
   reservePct: number;
   windowMs?: number;
 }): NotedMeter {
-  const available = opts.windowBudgetUsd * (1 - opts.reservePct);
+  const available = backgroundAllowance(opts.reservePct, opts.windowBudgetUsd);
   const { windowMs } = opts;
   const charges: Array<{ at: number; usd: number }> = [];
 
@@ -188,7 +195,7 @@ export function soloWindowHold(o: SoloPolicy & WorkTarget & {
       || typeof sampledAt !== "number" || !Number.isFinite(sampledAt) || sampledAt > o.now || o.now - sampledAt > o.maxSampleAgeMs
       || !Number.isFinite(share) || share < 0 || (status !== undefined && status !== "allowed" && status !== "allowed_warning")) return unknown;
     required.delete(type);
-    if (share >= 1 - o.reservePct && (!worst || share > worst.share)) worst = { kind: "window", type, share, resetsAt };
+    if (share >= backgroundAllowance(o.reservePct) && (!worst || share > worst.share)) worst = { kind: "window", type, share, resetsAt };
   }
   return !interactive && required.size ? unknown : worst;
 }
@@ -235,7 +242,7 @@ export function createLedgerMeter(o: {
   }
 
   function allowance(reserve = reservePct()): number {
-    return o.windowBudgetUsd * (1 - reserve);
+    return backgroundAllowance(reserve, o.windowBudgetUsd);
   }
 
   function read(now: number): number | undefined {
@@ -285,7 +292,7 @@ export function createLedgerMeter(o: {
       if (l.resetsAt * 1000 <= now) continue;
       if (!windowAppliesTo(l.rateLimitType, work)) continue;
       const share = utilizationShare(l.utilization);
-      if (share < 1 - reserve) continue;
+      if (share < backgroundAllowance(reserve)) continue;
       if (!worst || share > worst.share) worst = { kind: "window", type: l.rateLimitType, share, resetsAt: l.resetsAt };
     }
     if (!worst) return undefined;
