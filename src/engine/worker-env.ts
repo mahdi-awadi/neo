@@ -42,12 +42,15 @@ export function scrubWorkerEnv(env: Record<string, string>, o: EnvScrubOptions):
  *  credential names of `deploy.imageAuth` (ADR-0095). One list for the scrub; pass it as `relayKeys`. Names only. */
 export function alwaysStripped(cfg: {
   relayKeys: Iterable<string>;
+  /** Include disabled settings until their credential names have been retired from the host. */
+  connections?: Iterable<{ credentialRef: string }>;
   deploy?: { imageAuth?: Record<string, { usernameEnv: string; tokenEnv: string }> };
   /** The telemetry backend variable name and the tracker variable names of the incident sources (ADR-0087). */
   observability?: { adapter?: { tokenEnv?: string } };
   incidents?: { sources?: Array<{ tokenEnv?: string }> };
 }): Set<string> {
   const out = new Set<string>(cfg.relayKeys);
+  for (const c of cfg.connections ?? []) out.add(c.credentialRef);
   for (const a of Object.values(cfg.deploy?.imageAuth ?? {})) { out.add(a.usernameEnv); out.add(a.tokenEnv); }
   const obs = cfg.observability?.adapter?.tokenEnv;
   if (obs) out.add(obs);

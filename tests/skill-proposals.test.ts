@@ -66,6 +66,7 @@ describe("which orders qualify", () => {
     const c = skillCandidates({ ledger: f.ledger, cfg: cfg(), now: NOW });
     expect(c.map((x) => x.todoId)).toEqual([7]);
     expect(c[0]!.apiCalls).toBe(50);
+    expect(c[0]!.verifiedOrderId).toBe("o7");
     f.events.push({ kind: SKILL_PROPOSED_EVENT, data: { todo: 7 } });
     expect(skillCandidates({ ledger: f.ledger, cfg: cfg(), now: NOW })).toEqual([]);
   });
