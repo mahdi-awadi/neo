@@ -94,3 +94,21 @@ test("unrelated SQLite files are refused and archive storage sees no plaintext s
     } finally { watcher.close(); }
   } finally { f.stop(); }
 });
+
+test("global depth and oldest age require no todo body fetch, sort or sample truncation", async () => {
+  const { queueReport } = await import("../src/engine/queue-health");
+  const f = setup();
+  try {
+    f.ledger.addTodo({ project:"P02", folder:"/fixture/P02", brief:"private", createdBy:"operator", workClass:"interactive" }, 1);
+    const safe = new Proxy(f.ledger, {get(target,key) {
+      if (key === "listTodos") throw Error("materialized task text");
+      return Reflect.get(target,key);
+    }});
+    expect(queueReport(safe, {now:100, maxQueued:1, maxAgeMs:99})).toEqual({
+      owner:"operator", queued:2, oldestMs:99, alerts:["depth"],
+    });
+    expect(queueReport(openLedger(":memory:"),{now:101,maxQueued:0,maxAgeMs:0})).toEqual({
+      owner:"operator", queued:0, oldestMs:0, alerts:[],
+    });
+  } finally {f.stop();}
+});

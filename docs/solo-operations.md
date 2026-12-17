@@ -19,8 +19,22 @@ Generate the key once. Back it up separately and test recovery. Use fresh archiv
 
 The seal command copies SQLite with `VACUUM INTO`, encrypts with AES-256-GCM using a random 96-bit nonce and authenticates the format, nonce and scope. It decrypts into a private temporary directory and checks the bytes against the snapshot. Restore checks the authentication tag, SQLite integrity, current Neo schema version and required tables. Publishing uses an exclusive hard link on the destination filesystem, refuses existing files and stale SQLite sidecars, and never replaces a running ledger. Use private 0700 destination directories and 0600 keys and archives. Paths through symlinks are refused. Keep local scratch space separate from the archive tree. Allow room for two plaintext copies locally. A crash can strand plaintext under `.neo-plaintext-*` in the trusted temporary directory or `.neo-vault-*` in a local restore directory. Inspect and secure those private directories after interruption before syncing or reusing storage.
 
-Health is a read-only, one-shot operation. The limits above are examples. It counts queued and retry rows and checks age since creation, including delays. It returns aggregate data only. Exit 0 is within limits, 1 needs operator attention and 2 means the check could not complete. On truncation inspect the queue directly. No model, webhook or background process is started.
+Health is a read-only, one-shot operation. The limits above are examples. It counts queued and retry rows and checks age since creation, including delays. It returns aggregate data only. Exit 0 is within limits, 1 needs operator attention and 2 means the check could not complete. No model, webhook or background process is started.
 
 Before a real switchover, stop admission, fence the old writer and protect the original database and sidecars. Compare expected project and pending-work counts on the recovered copy, reconcile external effects since the snapshot and leave uncertain jobs held. Start a single writer only after independent verification. Observe queue age, duplicate receipts, disk use, application errors and provider spend. If a check fails, keep admission closed and reconcile before returning to the previous compatible database. Back up project files, configuration, bot secrets and connection grants separately under their own controls.
 
-The operator owns recovery targets, backup cadence and evidence review. The included ten-item exercise demonstrates local restore only. Real recovery and data loss depend on disk durability, the interval between backups, external effects and host size.
+The operator owns recovery targets, backup cadence and evidence review. The exercises use generated data and demonstrate local recovery only. Real recovery and data loss depend on disk durability, the interval between backups, external effects and host size.
+
+## Reproduce a local recovery
+
+Run `tools/ops/check-container.sh` with Bun, a local Docker engine and the pinned Bun image already present. Both checks here require a local Unix socket and refuse a custom Docker context or an implicit image download. It bundles the development drill, runs without network or host data and uses a read-only container with private temporary storage. It generates 1,000 pending tasks across ten projects, times 31 alternating queue queries after three warmups, and requires an exact frozen-queue restore in 30 seconds or less. The timer covers restore, opening the recovered ledger and comparing all rows. The test requires zero lost tasks. The container exits without enabling a scheduler. These are fixture limits. Real recovery targets need a separate agreement and the host's actual storage.
+
+## Inventory a development revision
+
+Use a clean checkout with frozen root, web and mobile dependencies. Use the pinned Trivy image in `tools/security/images.env` and a current Trivy vulnerability database in a private cache. The offline check refuses expired data, a missing lockfile report or a high or critical finding.
+
+```sh
+tools/ops/check-build.sh "$HOME/neo-local-receipts-001" "$HOME/neo-trivy-cache"
+```
+
+The first argument must be a new absolute path outside the checkout. The command builds the workspace, exports iOS and Android bytecode, generates a CycloneDX bill of materials and records file SHA-256 digests alongside the clean Git revision and tree. The result in `development.json` labels all channels blocked. The HTML is a console template and requires the authenticated server. Hermes bytecode needs a compatible native runtime. For a release, separately verify the native artifacts, channel identity, signing, provider costs, recovery options, fresh authorization and current health. Never treat a local report as proof of a deployed build.

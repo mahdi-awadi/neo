@@ -8,6 +8,7 @@ import { pipeline } from "node:stream/promises";
 import { integrityOf, sha256Of, vacuumCopy, countsOf } from "../../src/engine/backup/run";
 import { tmpdir } from "node:os";
 import { LATEST_LEDGER_VERSION } from "../../src/engine/ledger-migrations";
+import { queueReport } from "../../src/engine/queue-health";
 import { openLedger } from "../../src/engine/ledger";
 
 const magic = Buffer.from("NEOVLT01");
@@ -128,14 +129,7 @@ export function queueHealth(path: string, limits: { now:number; maxQueued:number
   requireFile(Object.values(limits).every(n => Number.isSafeInteger(n) && n >= 0));
   regular(path);
   const ledger = openLedger(path, { readonly: true });
-  const rows = ledger.listTodos({ statuses: ["queued","retry","running","waiting"], limit: 10_001 });
-  const waiting = rows.filter(t => t.status === "queued" || t.status === "retry");
-  const oldestMs = waiting.reduce((age, t) => Math.max(age, limits.now - t.createdAt),0);
-  const alerts: string[] = [];
-  if (rows.length > 10_000) alerts.push("truncated");
-  if (waiting.length > limits.maxQueued) alerts.push("depth");
-  if (oldestMs > limits.maxAgeMs) alerts.push("wait");
-  return { owner: "operator", queued: waiting.length, oldestMs, alerts };
+  return queueReport(ledger, limits);
 }
 
 if (import.meta.main) {

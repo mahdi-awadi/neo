@@ -1181,6 +1181,8 @@ export interface Ledger {
   todoByOrder(orderId: string): TodoRow | undefined;
   /** Todos filtered by folder and/or status. Queued ones come in queue order; others newest first.
    *  `limit` caps the result. */
+  /** All projects. Do not load task bodies, sort the backlog or cap incident counts. */
+  queueCounts(): { queued: number; oldest: number | null };
   listTodos(opts: { folder?: string; statuses?: TodoStatus[]; failure?: string; limit?: number; lane?: "main" | "side" }): TodoRow[];
   /** The start (≤ `maxChars`) and creation time of every todo brief created at or after `since` that the
    *  operator gave, not the engine: no plan step (`plan_id`), no todo opened from an attention item, none
@@ -4926,6 +4928,11 @@ export function openLedger(
             ORDER BY t.id`,
         )
         .all(maxChars, since) as Array<{ project: string; folder: string; brief: string; at: number }>;
+    },
+    queueCounts() {
+      return db.query<{queued:number; oldest:number | null}, []>(
+        "SELECT count(*) AS queued, min(created_at) AS oldest FROM project_todos WHERE status IN ('queued','retry')",
+      ).get()!;
     },
     listTodos(opts) {
       if (opts.folder && opts.statuses?.length === 1 && opts.statuses[0] === "queued" && opts.lane === "main" && opts.limit === 1 && opts.failure === undefined) {
