@@ -168,11 +168,11 @@
     },
     "N42": {
       "status": "",
-      "note": "A fresh restore recovered all 1,000 generated tasks across ten projects. In two isolated runs warm median queue health time fell from 4.38 to 0.11 ms and 7.13 to 0.13 ms. Real host recovery limits, storage and costs remain open."
+      "note": "The 2026-12-17 Docker drill recovered all 1,000 generated tasks across ten projects. Warm median queue health query time fell from 6.62 to 0.20 ms over 31 samples. Real host recovery limits, storage and costs remain open."
     },
     "N43": {
       "status": "",
-      "note": "Six deployment checks cover rollback and migration holds. The development inventory binds web and mobile file hashes, a dependency scan and a bill of materials to a clean revision. The clean c39dabb inventory covered four manifests and 960 SBOM components with no high or critical findings on 2026-12-17. Channel credentials, signing and live drills remain outstanding."
+      "note": "Six deployment checks cover rollback and migration holds. The clean e3787a6 development inventory on 2026-12-17 covered four manifests and 960 SBOM components with no high or critical dependency findings. Both mobile inventories matched 96341d9. Channel credentials, signing and live drills remain outstanding."
     },
     "N44": {
       "status": "",

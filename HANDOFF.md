@@ -8,7 +8,13 @@ strength of an old handoff or automatic main-release workflow. Preserve work and
 
 ## Neo Solo · local Codex continuation
 
-Start with the [machine handoff](docs/neo-solo-codex-handoff.md). Local `dev` contains the published Solo implementation, the mobile export fix at `c39dabb` and the inbox import fix at `96341d9`. The operator stopped the daemon. N13 still needs one approved development checkout, an explicit provider scope and current subscription evidence.
+Start with the [machine handoff](docs/neo-solo-codex-handoff.md) and [44-ticket evidence tracker](docs/solo-implementation.md).
+
+- **Running service.** Leave Neo running at `cc2131b` per the operator’s latest decision. The authenticated Workspace is at `/workspace`. The console at `/` includes **Usage → Interactive reserve** and Web Share. English is the default.
+- **Local upgrades.** Development revision `e3787a6` includes damaged share recovery, exact reserve cutoffs and localized timestamps. The previous boot included timestamp edits in the working tree. Verify any future activation against the boot record. A previous restart interrupted one Claude session despite an empty task queue, so check live turns too.
+- **Pilot.** Both sides passed three matched P01 comparisons. The private journal awaits operator review. Keep the scope at one project. Expansion would require two more approved development checkouts and six matched comparisons. No human time or financial savings have been established.
+- **External work.** Signed builds, physical-device verification, service grants and a live rollout remain open. Local rehearsal evidence grants no release permission.
+
 The historical restart notes below grant no current operational authority.
 
 # HANDOFF — 2026-11-20: what the next restart makes live, what is not verified, and the host CPU limit

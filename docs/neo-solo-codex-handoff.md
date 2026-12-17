@@ -2,6 +2,16 @@
 
 **Start here.** Continue the multi-project platform in `mahdi-awadi/neo`. The operator is Neo, a solo developer using Claude Code and ChatGPT Codex across ten projects. Optimize verified work per dollar and hands-on time. Keep both direct CLIs usable. The reported monthly baseline is USD 200 for Claude plus USD 100 for ChatGPT. No savings or platform-wide 10× improvement has been demonstrated.
 
+## Latest checkpoint · 2026-12-17 UTC
+
+**Leave the service running.** The operator chose to keep the current service. The boot ledger still reported `cc2131b` on `dev` after verification. The local development build at `e3787a6` includes `39620e3` (discard corrupt shares), `2a504f9` (exact reserve cutoffs) and the finished timestamp work (localized dates, invalid-date guards and formatter reuse). The previous boot included uncommitted timestamp edits. Do not assume it includes the final fixes.
+
+**Local verification.** The root and nested web typechecks passed. The focused root run passed 383 tests across 24 files. Three separate Chromium suites passed 15 more tests (6 Solo, 7 Workspace, 2 Web Share). A combined run timed out during browser setup. Two history fixtures timed out under load and the full 24-file group passed on retry without assertion changes. The historical whole-suite count below belongs to earlier revisions. The commit scanner flagged 46 medium raw HTML findings for review and no high or critical findings.
+
+**Development evidence.** Mobile verification passed 19 Node checks, 18 screen tests, type checking and 7 integration scenarios. Both platform inventories matched the earlier clean `96341d9` receipts. The dependency scan found no high or critical issues across four manifests and the SBOM listed 960 components. The Docker console rehearsal passed in English and Arabic with ten projects, read-only pairing and revocation. Synthetic recovery restored 1,000 tasks exactly. Deployment remains blocked by unsigned exports, missing release approval and unverified billing. Physical devices and live service grants remain unverified.
+
+**Next decision.** Keep P01 at review. Expansion would add two owned development repositories and three matched tasks per repository, for 12 additional subscription runs. No new checkouts or provider calls are approved. Continue with the existing private journal only after explicit review and scope approval. Never put private repository identities or raw trial records in this document.
+
 ## Local continuation on 2026-12-17
 
 Local `dev` now follows `origin/work`. The previous local `dev` is `version-1`. The operator enabled the authenticated Workspace at `/workspace`. Boot `cc2131b` also served the share manifest, service worker and fallback redirect. The restart interrupted one session at the drain deadline. The console remains at `/`. Check its current state independently before any operational work.
