@@ -140,7 +140,7 @@
     },
     "N35": {
       "status": "",
-      "note": "Cloud Run log counts require an exact project, service, location and revision. Firebase App Distribution checks release and build and displays numeric build numbers. Crashlytics, tester outcomes and live account permissions remain separate."
+      "note": "Cloud Run logs require matching project, location, service and revision. Firebase supports App Distribution and optional build-specific Crashlytics samples. Local fixtures cover Android and iOS, conflicting IDs, redaction and revocation. Live permissions and tester outcomes remain unverified."
     },
     "N36": {
       "status": "",
@@ -152,7 +152,7 @@
     },
     "N38": {
       "status": "",
-      "note": "Meta subscriptions, signed captures, replay checks and a pinned review date use local fixtures. App and revision mapping need operator review. No posting, messaging or live listener was enabled."
+      "note": "Workspace distinguishes active and inactive Graph subscriptions from operator review deadlines. Signed delivery samples do not imply an active subscription. No live app access, posting, messaging or listener was enabled."
     },
     "N39": {
       "status": "",
@@ -160,11 +160,11 @@
     },
     "N40": {
       "status": "",
-      "note": "Disconnect clears access locally before contacting Neo. Resume waits for secure storage. Pairing reserves its slot while Neo checks the project and survives neither expiry nor revocation. Tests passed for 23 protocol checks, 18 screens and seven in-memory API scenarios. Both unsigned Expo inventories matched with reversed platform order. Signed native apps, devices, OS safeguards and screen readers need verification."
+      "note": "Disconnect clears access locally before contacting Neo. Resume waits for secure storage. Pairing reserves its slot while Neo checks the project and survives neither expiry nor revocation. Tests passed for 25 protocol checks, 22 screen tests and seven in-memory API scenarios. Both unsigned Expo inventories matched with reversed platform order. Signed native apps, devices, OS safeguards and screen readers need verification."
     },
     "N41": {
       "status": "",
-      "note": "One-time answers recheck the recorded order, revision, test proof, risk and diff counts. Stale, offline, read-only, revoked and competing answers fail. Delayed evidence checks cannot replace a newer phone selection. Unrecorded edits are outside that guarantee. Sensitive actions remain unavailable."
+      "note": "One-time answers recheck the recorded order, revision, test proof, risk and diff counts. Stale, offline, read-only, revoked and competing answers fail. Delayed evidence checks cannot replace a newer phone selection. The phone distinguishes uncertain delivery from a failed refresh after acknowledgement. Neither automatically retries the answer. Unrecorded edits are outside that guarantee. Sensitive actions remain unavailable."
     },
     "N42": {
       "status": "",

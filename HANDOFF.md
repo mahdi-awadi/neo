@@ -6,6 +6,14 @@ eticket-v3; local edits/tests/commits only in this task. See `docs/release-polic
 Do not push, trigger/retry workflows, publish artifacts, deploy or alter remote CI configuration on the
 strength of an old handoff or automatic main-release workflow. Preserve work and safe migration handling.
 
+## Service imports and phone feedback · 2026-12-18 12:34 UTC
+
+Firebase selections with `crashlyticsBundle` require [local evidence](docs/service-evidence.md). Workspace shows aggregate issue and error counts for one build. The iOS CLI check used synthetic data and verified redaction in SQLite and removal from the summary after revocation. Meta subscription status is independent of the operator's version review date. Webhook observations alone do not claim a current subscription.
+
+The mobile companion distinguishes a missing acknowledgement from a confirmed answer followed by an unavailable inbox. Neither causes automatic replay. Mobile checks passed for 25 protocol cases, 22 screen tests and seven integration scenarios. Reversed exports matched on raw metadata, both Hermes bundles and assets.
+
+Root, web and mobile typechecks passed. The service, connection and Workspace run had 94 passes and one opt-in skip. All ten broker tests then passed, including the skipped test across the Claude and Codex tool interfaces. The pinned Bun base image was unavailable. The isolated fixture used the installed Bun 1.3.11 executable and runtime libraries in a local image built from scratch. No live accounts, release actions or service activation were involved.
+
 ## Recovery and phone pairing · 2026-12-18 12:22 UTC
 
 The vault now emits the SHA-256 digest of the authenticated encrypted archive. Save that receipt independently. The [operations guide](docs/solo-operations.md) describes verification without publishing a database and restore with an expected digest. Both compare required tables, columns, declared types and primary key positions with a fresh in-memory ledger. The original unpinned restore command remains available.
