@@ -6,6 +6,14 @@ eticket-v3; local edits/tests/commits only in this task. See `docs/release-polic
 Do not push, trigger/retry workflows, publish artifacts, deploy or alter remote CI configuration on the
 strength of an old handoff or automatic main-release workflow. Preserve work and safe migration handling.
 
+## Recovery and phone pairing · 2026-12-18 12:22 UTC
+
+The vault now emits the SHA-256 digest of the authenticated encrypted archive. Save that receipt independently. The [operations guide](docs/solo-operations.md) describes verification without publishing a database and restore with an expected digest. Both compare required tables, columns, declared types and primary key positions with a fresh in-memory ledger. The original unpinned restore command remains available.
+
+The local Bun drill restored 999 queued tasks, one retry and six other task states across ten projects in 180 ms. The pending decision and waiting task matched. A later write stayed out of the recovered database. The pinned Bun container was unavailable for this run. Only generated data was used.
+
+Phone pairing now keeps the slot reserved during project checks. A failed, expired or revoked code cannot issue a grant later. The root typecheck, 74 operations and related tests, 40 Workspace and companion tests, and seven mobile integration scenarios passed. No live ledger, provider, scheduler or service was changed.
+
 ## Build verification and versioned approvals · 2026-12-18 11:37 UTC
 
 **Builds.** The pinned scanner was available again. Its public database refreshed in a private temporary directory with no repository mount. On clean `d207fecf`, the full scan covered four manifests with zero high or critical findings and 960 SBOM components. The scanned and unscanned modes matched on the web and mobile artifacts and all eight dependency files. A modified Go checksum file and an unscanned receipt substituted for a scanned one both failed verification. See [the build instructions](docs/solo-operations.md).

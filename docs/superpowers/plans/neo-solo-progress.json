@@ -160,7 +160,7 @@
     },
     "N40": {
       "status": "",
-      "note": "Disconnect clears access locally before contacting Neo. Resume waits for secure storage. Tests passed for 23 protocol checks, 18 screens and seven in-memory API scenarios. Both unsigned Expo inventories matched with reversed platform order. Signed native apps, devices, OS safeguards and screen readers need verification."
+      "note": "Disconnect clears access locally before contacting Neo. Resume waits for secure storage. Pairing reserves its slot while Neo checks the project and survives neither expiry nor revocation. Tests passed for 23 protocol checks, 18 screens and seven in-memory API scenarios. Both unsigned Expo inventories matched with reversed platform order. Signed native apps, devices, OS safeguards and screen readers need verification."
     },
     "N41": {
       "status": "",
@@ -168,7 +168,7 @@
     },
     "N42": {
       "status": "",
-      "note": "The 2026-12-18 Docker drill restored all 1,000 synthetic tasks across ten projects in 63 ms at 6e0aebc1. The original and aggregate warm queue health queries took median times of 9.28 and 0.23 ms over 31 samples. Real host recovery limits, storage and costs remain open. The vault enforces 16-byte authentication tags and rejects truncated archives. The timing CLI emits aggregates only. The health CLI can check a minimum free space limit on the ledger filesystem."
+      "note": "The 2026-12-18 local Bun recovery drill restored all 1,006 generated tasks across ten projects in 180 ms, preserved a pending decision and excluded a later write. The vault checks required columns against a fresh schema. Verify and restore can select an exact encrypted archive with its independently saved SHA-256 digest. The earlier container drill covered 1,000 queued tasks. See docs/solo-operations.md. Real host recovery limits, storage and costs remain open."
     },
     "N43": {
       "status": "",
