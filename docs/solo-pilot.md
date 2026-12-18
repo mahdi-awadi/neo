@@ -118,6 +118,8 @@ An explicit final decision opens only the evidence log. It cannot authorize rele
 | `authorize` | Reconfirm the canary and current health once billing evidence is available. An expansion requires an additional fresh `expand` approval for exactly the reviewed target and revision with unchanged limits. |
 | `revert` | Record the current grant reference and operator. Separately pause expansion and follow the authorized recovery plan. |
 
+Give each health reading and invoice a fresh proof reference. References from earlier trial arms and account reconciliations cannot be reused, even with different capitalization.
+
 After the final invoice, the next draft requests a new canary approval even if the previous one is still valid. Its approval time must be at or after the final invoice entry. Record a health observation for that new reference before reviewing expansion. A gap of more than five minutes between a health observation and the next recorded check ends the expansion decision. Healthy readings can return the log to review, where the operator must decide again.
 
 The release summary reports a cash reduction only when comparable verified output holds for every provider, paid totals fall and spending stays in bounds. A null value is no evidence of savings. Fresh health expires in five minutes. No journal operation can roll out code, recover a service or alter a subscription.

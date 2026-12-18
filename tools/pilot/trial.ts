@@ -146,7 +146,7 @@ class Trial {
     if (e.choice === "hold") { this.stopped = "operator_hold"; return; }
     requireFact(this.status(at).decision === "review", "Resolve the evidence gaps before proceeding.");
     this.decision = e;
-    if (s.projects.length === 10) this.release = new ReleaseReview(s, this.used());
+    if (s.projects.length === 10) this.release = new ReleaseReview(s, this.used(), this.proofs);
   }
 
   private current(at: number) {

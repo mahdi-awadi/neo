@@ -321,3 +321,17 @@ test("timing provenance is fixed before a pair and omitted by historical journal
     expect(f.worksheet().trim().endsWith(timingSource ?? "unknown")).toBe(true);
   }
 });
+
+test("rollout evidence cannot reuse a pilot arm or the earlier account reconciliation", () => {
+  const f = fixture();
+  f.all();
+  f.push(reconcile);
+  f.decide(10);
+  f.push(grant(f.now()));
+  expect(() => f.push({ ...health(f.now()), evidence: "PROOF-direct-case-1-0" })).toThrow();
+  f.push(health(f.now()));
+  f.tick(60 * 86_400_000);
+  expect(() => f.push({ ...bill, direct: { ...bill.direct, proof: "BILLING01" } })).toThrow();
+  f.push(bill);
+  expect(f.status().release.decision).toBe("pending");
+});

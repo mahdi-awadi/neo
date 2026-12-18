@@ -28,12 +28,14 @@ export class ReleaseReview {
   private readonly proofs = new Set<string>();
   private reverted = false;
 
-  constructor(private readonly scope: Kind<"consent">, private readonly used: Set<Provider>) {}
+  constructor(private readonly scope: Kind<"consent">, private readonly used: Set<Provider>, pilotProofs: Iterable<string> = []) {
+    for (const proof of pilotProofs) this.proofs.add(proof.toLowerCase());
+  }
 
   private recordProofs(...references: string[]) {
     const keys = new Set(references.map(ref => ref.toLowerCase()));
     requireFact(keys.size === references.length && [...keys].every(key => !this.proofs.has(key)),
-      "Use a distinct proof for each health reading and invoice.");
+      "Use a distinct proof for each trial, reconciliation, health reading and invoice.");
     for (const key of keys) this.proofs.add(key);
   }
 
