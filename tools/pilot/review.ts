@@ -18,6 +18,7 @@ interface Observation {
 }
 type Entry = { [K in keyof Observation]?: Observation[K] | null };
 export interface Pair {
+  timingSource?: "human" | "assistant" | "unknown";
   project: string;
   task: string;
   first: "direct" | "neo";
@@ -44,7 +45,7 @@ export function pilotTemplate(size: Size): Pilot {
     size, scope: { environment: "dev", approvalRef: "", providers: [], validUntil: "",
       ownWork: null, isolatedCopies: null, paidRoutesOff: null, reservePct: null },
     pairs: Array.from({ length: size * 3 }, (_, i) => ({
-      project: alias(i % size), task: "", first: (i % size + Math.floor(i / size)) % 2 ? "neo" : "direct",
+      project: alias(i % size), task: "", timingSource: "unknown", first: (i % size + Math.floor(i / size)) % 2 ? "neo" : "direct",
       provider: "subscription", direct: empty(), neo: empty(),
     })),
   };
@@ -68,11 +69,13 @@ function median(values: number[]): number | null {
 }
 
 type Complete = Pair & { direct: Observation; neo: Observation };
+const humanTiming = (p: Complete) => p.timingSource === "human" && p.direct.verified && p.neo.verified;
 function summarize(pairs: Complete[]) {
   const joint = pairs.filter(p => p.direct.verified && p.neo.verified);
+  const timed = joint.filter(humanTiming);
   const arm = (key: "direct" | "neo") => ({
     verified: pairs.filter(p => p[key].verified).length,
-    activeMedian: median(joint.map(p => p[key].activeMinutes)),
+    activeMedian: median(timed.map(p => p[key].activeMinutes)),
     elapsedMedian: median(joint.map(p => p[key].elapsedMinutes)),
   });
   const direct = arm("direct"), neo = arm("neo");
@@ -87,16 +90,22 @@ export function assessPilot(record: Pilot, now = Date.now()) {
   const pending = new Set<string>(), hold = new Set<string>();
   if (!s || !id(s.approvalRef) || !s.validUntil || !s.providers?.length) pending.add("scope_missing");
   else if (s.environment !== "dev" || s.ownWork !== true || s.paidRoutesOff !== true || s.isolatedCopies !== true
-    || !number(s.reservePct) || s.reservePct <= 0 || s.reservePct > 1 || !Array.isArray(s.providers)
+    || !number(s.reservePct) || s.reservePct <= 0 || s.reservePct >= 1 || !Array.isArray(s.providers)
     || !s.providers.every(p => providers.includes(p)) || !currentUtcExpiry(s.validUntil, now)) hold.add("scope_unsafe_or_expired");
 
   const tasks = new Set<string>(), evidence = new Set<string>();
   const byProject = new Map(Array.from({ length: record.size }, (_, i) => [alias(i), 0]));
   const valid: Complete[] = [];
+  const previous = new Map<string, Pair["first"]>();
   for (const p of record.pairs) {
     for (const arm of [p?.neo, p?.direct]) {
       if (number(arm?.extraUsd) && arm.extraUsd > 0) hold.add("extra_spend");
       if (number(arm?.incidents) && arm.incidents > 0) hold.add("safety_incident");
+    }
+    // Check the plan order even when a middle pair is still awaiting a result.
+    if (byProject.has(p?.project) && (p.first === "direct" || p.first === "neo")) {
+      if (previous.get(p.project) === p.first) hold.add("order_not_alternating");
+      previous.set(p.project, p.first);
     }
     if (!id(p?.task) || !observed(p.neo) || !observed(p.direct)) { pending.add("incomplete_pair"); continue; }
     if (!byProject.has(p.project) || !providers.includes(p.provider) || !s?.providers?.includes(p.provider)
@@ -113,15 +122,17 @@ export function assessPilot(record: Pilot, now = Date.now()) {
     valid.push({ ...p, neo: p.neo, direct: p.direct });
   }
   const totals = summarize(valid);
+  const timedJointPasses = valid.filter(humanTiming).length;
   if ([...byProject.values()].some(n => n < 3)) pending.add("insufficient_coverage");
   if (totals.neo.verified < totals.direct.verified) hold.add("verification_regression");
   if (record.size === 10) {
-    if (totals.jointPasses < 20 || totals.activeReduction === null) pending.add("insufficient_joint_success");
+    if (totals.jointPasses < 20) pending.add("insufficient_joint_success");
+    else if (timedJointPasses < 20 || totals.activeReduction === null) pending.add("insufficient_human_timing");
     else if (totals.neo.activeMedian! > totals.direct.activeMedian! * .7) hold.add("time_target_missed");
   }
   return {
     decision: hold.size ? "hold" : pending.size ? "pending" : "review",
-    reasons: [...hold, ...pending], ...totals, byProject: Object.fromEntries(byProject),
+    reasons: [...hold, ...pending], ...totals, timedJointPasses, byProject: Object.fromEntries(byProject),
     byProvider: { subscription: summarize(valid.filter(p => p.provider === "subscription")),
       codex: summarize(valid.filter(p => p.provider === "codex")) },
   };

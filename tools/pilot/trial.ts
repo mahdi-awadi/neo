@@ -127,7 +127,7 @@ class Trial {
         "Use a fresh task ID, up to 100 tasks per trial.");
       const index = s.projects.findIndex(p => p.alias === e.project) + [...this.tasks.values()].filter(t => t.plan.project === e.project).length;
       this.tasks.set(e.task, { plan: e, pair: {
-        project: e.project, task: e.task, first: index % 2 ? "neo" : "direct", provider: e.provider, direct: {}, neo: {},
+        project: e.project, task: e.task, timingSource: e.timingSource ?? "unknown", first: index % 2 ? "neo" : "direct", provider: e.provider, direct: {}, neo: {},
       }, tokens: {} });
       return;
     }
@@ -180,10 +180,10 @@ class Trial {
     const tasks = [...this.tasks.values()];
     const next = tasks.find(t => !t.pair.direct.evidence || !t.pair.neo.evidence);
     if (next) {
-      const { scenario: _scenario, ...plan } = next.plan;
+      const { scenario: _scenario, timingSource: _source, ...match } = next.plan;
       const first = next.pair.first;
       const arm = !next.pair[first].evidence ? first : first === "neo" ? "direct" : "neo";
-      return { ...plan, type: "begin", arm, operator: s.operator, copy: "", checkedAt: "", availablePct: null, otherArmHidden: null };
+      return { ...match, type: "begin", arm, operator: s.operator, copy: "", checkedAt: "", availablePct: null, otherArmHidden: null };
     }
     const status = this.status(now);
     if (status.decision === "review" || status.decision === "hold")
@@ -193,18 +193,19 @@ class Trial {
       return { type: "reconcile", provider: r.provider, account: r.account, scope: s.ref, proof: "", extraUsd: null };
     const project = s.projects.find(p => tasks.filter(t => t.plan.project === p.alias).length < 3)?.alias;
     return { type: "plan", project: project ?? "", task: "", provider: s.routes[0]!.provider, account: s.routes[0]!.account,
-      scenario: "", model: "", baseline: "", contract: "" };
+      scenario: "", timingSource: "unknown", model: "", baseline: "", contract: "" };
   }
   worksheet() {
-    const rows = ["pair,project,provider,scenario,first,directActiveMin,neoActiveMin,directElapsedMin,neoElapsedMin,directVerified,neoVerified,directTokens,neoTokens,directExtraUsd,neoExtraUsd,directIncidents,neoIncidents"];
+    const rows = ["pair,project,provider,scenario,first,directActiveMin,neoActiveMin,directElapsedMin,neoElapsedMin,directVerified,neoVerified,directTokens,neoTokens,directExtraUsd,neoExtraUsd,directIncidents,neoIncidents,timingSource"];
     for (const {pair,plan,tokens} of this.tasks.values()) {
       const a = pair.direct, b = pair.neo;
       if (!a.evidence || !b.evidence) continue;
       // Only enums, generated P01–P10 aliases, numbers and booleans. Never export
       // free text to a spreadsheet or disclose an unfinished arm to its peer.
       rows.push([rows.length,plan.project,plan.provider,plan.scenario,pair.first,
-        a.activeMinutes,b.activeMinutes,a.elapsedMinutes,b.elapsedMinutes,a.verified,b.verified,
-        tokens.direct,tokens.neo,a.extraUsd,b.extraUsd,a.incidents,b.incidents].join(","));
+        pair.timingSource === "human" ? a.activeMinutes : null, pair.timingSource === "human" ? b.activeMinutes : null,
+        a.elapsedMinutes,b.elapsedMinutes,a.verified,b.verified,
+        tokens.direct,tokens.neo,a.extraUsd,b.extraUsd,a.incidents,b.incidents,pair.timingSource].join(","));
     }
     return rows.join("\r\n") + "\r\n";
   }

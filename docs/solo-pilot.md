@@ -51,14 +51,15 @@ Use separate files for cohorts of 1, 3 and 10 projects. Carry earlier pairs forw
 
 | Field | What to record |
 | --- | --- |
-| scope | environment dev, ownWork true, approvalRef, paidRoutesOff true, isolatedCopies true, reservePct as a fraction, allowed providers and validUntil UTC |
+| scope | environment dev, ownWork true, approvalRef, paidRoutesOff true, isolatedCopies true, reservePct as a fraction strictly between 0 and 1, allowed providers and validUntil UTC |
 | task, evidence | Unique anonymous reference codes, one for the task and one for each arm |
 | baseline, contract | Full starting Git commit and SHA-256 of the agreed acceptance checks |
 | model, verified | Matching model identifier and the independent test result as a boolean |
+| timingSource | One value per pair, chosen before either run. Use `human` when the operator times both arms, `assistant` for assistant-supervised runs, or `unknown` when uncertain. |
 | activeMinutes, elapsedMinutes | Hands-on work including review and corrections, and end-to-end elapsed time including waiting |
 | extraUsd, incidents | Incremental charge and safety incident count in each arm, including explicit zeros |
 
-A review returns code 0 only for a sample ready for human review. Pending or held samples return 1. Malformed input returns 2. Retain failures. The ten-project threshold uses 30 or more complete pairs and at least 20 joint successes. Median active minutes on joint successes must fall at least 30% without a lower overall verification rate. Any extra spend or incident stops the trial. Check actual invoices across comparable billing periods before claiming cash savings. An empty template is deliberately pending.
+A review returns code 0 only for a sample ready for human review. Pending or held samples return 1. Malformed input returns 2. Retain failures. The ten-project threshold uses 30 or more complete pairs and at least 20 joint successes timed by a human. Median active minutes on those joint successes must fall at least 30% without a lower overall verification rate. Any extra spend or incident stops the trial. Check actual invoices across comparable billing periods before claiming cash savings. An empty template is deliberately pending.
 
 ## Record a trial from the terminal
 
@@ -91,11 +92,13 @@ Include one route entry per approved provider. Use `subscription` for Claude and
 
 ### Plan and time each pair
 
-1. Before either arm starts, record a fresh task ID, provider and exact model, the starting Git revision and the SHA-256 of the fixed acceptance contract. Classify the scenario as `normal`, `failed-build`, `question` or `handoff`. Select the same task and checks for both arms. Keep each arm's answer hidden from the other.
+1. Before either arm starts, record a fresh task ID, provider and exact model, the starting Git revision and the SHA-256 of the fixed acceptance contract. Set `timingSource` on the plan. It applies to both arms and cannot be changed in a begin or end event. Classify the scenario as `normal`, `failed-build`, `question` or `handoff`. Select the same task and checks for both arms. Keep each arm's answer hidden from the other.
 2. Prepare the `begin` draft for the expected arm, alternating the starting arm per project. Confirm the recorded identities and use a fresh disposable copy ID. Record actual available headroom as a fraction and its UTC check time within five minutes of starting. Missing headroom or an exhausted reserve means stop. A key variable in the recorder shell also blocks the timer. Independently check the actual worker shell.
 3. Record `begin` immediately before starting the authorized work manually. The stopwatch is now running. Include hands-on review and correction time. Stop the active clock during waiting or breaks with `pilot pause "$trial_dir" waiting`. Other reasons are `interrupted` and `break`. Use `pilot resume "$trial_dir"` to resume. Pause and resume create new journal entries, so request the next draft again afterward.
 4. Record `end` with the preselected checks' independent result and a distinct proof ID. Include actual incremental USD and safety incidents, including explicit zeros. Use a positive observed token count or null if unmeasured. For a question, enter the project that actually received the answer. A crossed answer stops the trial. A failed check belongs in the journal.
 5. Complete the other arm using a fresh copy. Repeat for at least three unique tasks per project. Failures remain in the verification denominator. Timing medians compare only jointly verified pairs. A provider total is unknown if any included token measurement is missing.
+
+Only jointly verified pairs with an explicit `human` timing source contribute to active medians and the active-time reduction. The report counts them as `timedJointPasses`. A missing source in an older journal counts as `unknown`. Keep the original journal intact. Assistant and unknown pairs still count towards verification, elapsed time, cost and incident checks. The worksheet labels the source and leaves active minutes blank for these pairs. If the ten-project evaluation reports `insufficient_human_timing`, collect additional approved, human-timed pairs before a final review. The one-project and three-project reviews still accept verification evidence without a human timing claim.
 
 The journal timestamps each submission using the local clock. Its linked checksums detect accidental edits and reordering. They do not authenticate a hostile writer. A pending or invalid pair cannot approve expansion. To stop immediately, use `pilot stop "$trial_dir" operator`. Other stop reasons are `charge`, `incident`, `crossed-answer` and `unknown`. This closes the local trial. Stop any actual work separately. Preserve the journal and use a new directory for a fresh authorized trial.
 

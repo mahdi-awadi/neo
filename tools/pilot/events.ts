@@ -26,7 +26,7 @@ export const inputs = {
     })).min(1).max(2),
     skipped: z.array(z.strictObject({ provider, reason: id })).max(1),
   }),
-  plan: z.strictObject({ type: z.literal("plan"), ...match, scenario: z.enum(["normal", "failed-build", "question", "handoff"]) }),
+  plan: z.strictObject({ type: z.literal("plan"), ...match, timingSource: z.enum(["human", "assistant", "unknown"]).optional(), scenario: z.enum(["normal", "failed-build", "question", "handoff"]) }),
   begin: z.strictObject({
     type: z.literal("begin"), ...match, arm, operator: id, copy: id, checkedAt: utc, availablePct: fraction, otherArmHidden: z.literal(true),
   }),

@@ -11,6 +11,7 @@ function complete(size: 1 | 3 | 10 = 10) {
   };
   for (const [index, p] of record.pairs.entries()) {
     p.task = "task-" + index;
+    p.timingSource = "human";
     p.provider = index % 2 ? "subscription" : "codex";
     for (const arm of ["direct", "neo"] as const) {
       p[arm] = {
@@ -67,4 +68,43 @@ test("unmatched trials, unsafe scope, reused or missing proof, and real costs ca
   const r = complete();
   for (const pair of r.pairs) pair.neo.activeMinutes = 7.01;
   expect(assessPilot(r, now).decision).toBe("hold");
+});
+
+test("assistant and legacy pairs preserve verification and elapsed time without claiming human savings", () => {
+  const r = complete(1);
+  delete r.pairs[0]!.timingSource;
+  r.pairs[1]!.timingSource = "assistant";
+  r.pairs[2]!.timingSource = "unknown";
+  const result = assessPilot(r, now);
+  expect(result).toMatchObject({
+    decision: "review", jointPasses: 3, timedJointPasses: 0, activeReduction: null,
+    direct: { activeMedian: null, elapsedMedian: 13 }, neo: { activeMedian: null, elapsedMedian: 13 },
+  });
+  expect(result.byProvider.codex.activeReduction).toBeNull();
+});
+
+test("final review needs enough paired human timings and ignores assistant stopwatch values", () => {
+  const r = complete();
+  for (const pair of r.pairs.slice(0, 11)) {
+    pair.timingSource = "assistant";
+    pair.neo.activeMinutes = 0;
+  }
+  expect(assessPilot(r, now)).toMatchObject({ decision: "pending", timedJointPasses: 19, reasons: ["insufficient_human_timing"] });
+  r.pairs[10]!.timingSource = "human";
+  expect(assessPilot(r, now)).toMatchObject({ decision: "review", timedJointPasses: 20 });
+});
+
+test("offline review rejects a full reserve and repeated starting arm on the same project", () => {
+  const r = complete(1);
+  r.scope.reservePct = 1;
+  expect(assessPilot(r, now).decision).toBe("hold");
+  r.scope.reservePct = .2;
+  r.pairs[1]!.first = r.pairs[0]!.first;
+  expect(assessPilot(r, now).decision).toBe("hold");
+});
+
+test("the planned start order includes incomplete pairs", () => {
+  const r = complete(1);
+  r.pairs[1]!.neo.verified = null;
+  expect(assessPilot(r, now).decision).toBe("pending");
 });

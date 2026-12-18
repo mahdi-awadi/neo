@@ -25,7 +25,7 @@ function fixture() {
   const tick = (ms: number) => { time += ms; };
   function arms(p = 1, index = 0) {
     const common = { ...route, project: project(p), task: "case-" + p + "-" + index, model: "model1", baseline: "a".repeat(40), contract: h("check") };
-    const plan = { type: "plan", ...common, scenario: ["failed-build", "question", "handoff"][index] };
+    const plan = { type: "plan", ...common, timingSource: "human", scenario: ["failed-build", "question", "handoff"][index] };
     const begin = (arm = "direct") => ({
       type: "begin", ...common, arm, operator: "op1", copy: arm + "-" + common.task,
       checkedAt: iso(time), availablePct: .5, otherArmHidden: true,
@@ -237,4 +237,23 @@ test("private worksheet includes complete pairs only with no customer, account o
   const full = fixture();
   full.all();
   expect(full.worksheet().trim().split("\n")).toHaveLength(31);
+});
+
+test("timing provenance is fixed before a pair and omitted by historical journals", () => {
+  for (const timingSource of ["assistant", undefined]) {
+    const f = fixture();
+    f.push(consent());
+    const { plan, begin, end } = f.arms();
+    const { timingSource: _, ...legacy } = plan;
+    f.push(timingSource ? { ...legacy, timingSource } : legacy);
+    for (const arm of ["direct", "neo"]) {
+      f.push(begin(arm));
+      f.tick(60_000);
+      expect(() => f.push({ ...end(arm), timingSource: "human" })).toThrow();
+      f.push(end(arm));
+    }
+    expect(f.status()).toMatchObject({ jointPasses: 1, activeReduction: null, direct: { activeMedian: null, elapsedMedian: 1 } });
+    expect(f.worksheet()).toContain("direct,,,1,1,true,true");
+    expect(f.worksheet().trim().endsWith(timingSource ?? "unknown")).toBe(true);
+  }
 });
