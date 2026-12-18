@@ -325,3 +325,49 @@ test("secure deletion failure still requests revocation and prevents restoring t
   assert.equal(phone.state().notice, "storage");
   assert.equal(sim.log.at(-1)?.path, "disconnect");
 });
+
+test("an ambiguous answer response requires a fresh view and never resends", async () => {
+  for (const failure of ["server", "redirect", "malformed", "network"]) {
+    const { sim, phone, start } = rig();
+    await start();
+    await phone.review(row, 1);
+    const request = sim.request;
+    sim.request = async (url, init) => {
+      const response = await request(url, init);
+      if (!url.endsWith("/answer")) return response;
+      if (failure === "network") throw Error("offline");
+      if (failure === "malformed") return { ...response, text: async () => "not JSON" };
+      return { ...response, status: failure === "server" ? 503 : 200, redirected: failure === "redirect" };
+    };
+    await phone.confirm();
+    assert.equal(phone.state().notice, "unknownResult", failure);
+    assert.equal(phone.state().fresh, false);
+    await phone.review(row, 1);
+    await phone.confirm();
+    assert.equal(sim.log.filter(r => r.path === "answer").length, 1);
+    assert.equal(sim.log.filter(r => r.path === "challenge").length, 1);
+  }
+});
+
+test("a confirmed answer remains confirmed when the next inbox refresh fails", async () => {
+  for (const status of [503, 401]) {
+    const { sim, phone, start } = rig();
+    await start();
+    await phone.review(row, 1);
+    const request = sim.request;
+    sim.request = async (url, init) => {
+      const response = await request(url, init);
+      if (url.endsWith("/answer")) sim.status = status;
+      return response;
+    };
+    await phone.confirm();
+    assert.equal(phone.state().notice, status === 401 ? "expired" : "sentRefreshFailed");
+    assert.equal(phone.state().paired, status !== 401);
+    assert.equal(phone.state().inbox, null);
+    assert.equal(phone.state().fresh, false);
+    sim.status = 200;
+    await phone.refresh();
+    assert.equal(phone.state().fresh, status !== 401);
+    assert.equal(sim.log.filter(r => r.path === "answer").length, 1);
+  }
+});

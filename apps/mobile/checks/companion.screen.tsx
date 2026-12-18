@@ -57,6 +57,18 @@ for (const locale of ["en", "ar"] as const) {
     expect(screen.queryByText("Sandbox")).toBeNull();
   });
 
+  test(locale + " distinguishes uncertain delivery from a recorded answer and offers refresh", async () => {
+    const { rerender } = await render(ui(locale, { ...screenData, fresh: false, notice: "unknownResult" }));
+    expect(screen.getByText(ar ? /لم يتأكد استلام الإجابة/ : /Delivery is uncertain/)).toBeTruthy();
+    expect(screen.getByRole("button", { name: /Sandbox/ })).toBeDisabled();
+    await rerender(ui(locale, { ...screenData, fresh: false, inbox: null, notice: "sentRefreshFailed" }));
+    expect(screen.getByText(ar ? /سُجّلت الإجابة/ : /Answer recorded/)).toBeTruthy();
+    expect(screen.queryByText(item.question)).toBeNull();
+    await fireEvent.press(screen.getByRole("button", { name: ar ? "تحديث" : "Refresh" }));
+    expect(phone.refresh).toHaveBeenCalledTimes(1);
+    expect(phone.confirm).not.toHaveBeenCalled();
+  });
+
   test(locale + " disables every answer when offline while retaining evidence", async () => {
     await render(ui(locale, { ...screenData, online: false, fresh: false }));
     expect(screen.getByText(project.revision)).toBeTruthy();

@@ -137,7 +137,9 @@ export async function exchange(fetch: Transport, req: Request, signal: AbortSign
     if (controller.signal.aborted || payload.length > 262_144) throw new Refusal("unavailable");
     return JSON.parse(payload);
   } catch (e) {
-    if (e instanceof Refusal) throw e;
+    // A server error or malformed response can follow a recorded decision.
+    // Preserve explicit denials, but never infer rejection from a broken reply.
+    if (e instanceof Refusal && (req.path !== "answer" || e.issue !== "unavailable")) throw e;
     throw new Refusal(req.path === "answer" ? "unknownResult" : "unavailable");
   } finally {
     clearTimeout(timer);

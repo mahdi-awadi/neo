@@ -82,6 +82,7 @@
     "storage": "Secure storage is unavailable. Revoke this device in the web console.",
     "unavailable": "Neo could not verify the latest data. Check the connection and refresh.",
     "unknownResult": "Delivery is uncertain. Refresh or check the web console before answering again.",
+    "sentRefreshFailed": "Answer recorded. Refresh to load the latest questions.",
     "sent": "Answer recorded.",
     "removed": "Removed from this phone. Revoke the session on your computer.",
     "disconnected": "Device disconnected."

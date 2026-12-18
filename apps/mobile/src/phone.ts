@@ -18,7 +18,7 @@ export interface Screen {
   fresh: boolean;
   inbox: MobileView | null;
   review: Omit<Challenge, "challenge"> | null;
-  notice: Issue | "sent" | "removed" | "disconnected" | null;
+  notice: Issue | "sent" | "sentRefreshFailed" | "removed" | "disconnected" | null;
   syncedAt?: number;
 }
 
@@ -256,7 +256,11 @@ export class Phone {
       this.valid(session, signal);
       if (!acknowledged(result)) throw new Refusal("unknownResult");
       this.update({ notice: "sent", fresh: false, inbox: null });
-      await this.load(session, signal);
+      try { await this.load(session, signal); }
+      catch (error) {
+        if (signal.aborted || (error instanceof Refusal && error.issue === "expired")) throw error;
+        this.update({ notice: "sentRefreshFailed" });
+      }
     });
   }
 

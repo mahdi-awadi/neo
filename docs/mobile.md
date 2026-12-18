@@ -14,6 +14,8 @@ Inspect code, raw logs and full diffs on a trusted workstation. Keep sensitive d
 
 A session ends within 15 minutes or earlier at the original web session expiry. Server restarts invalidate the in-memory grants. A disconnected phone cannot receive remote revocations until reconnecting. The last visible snapshot remains read-only in the foreground until expiry. Backgrounding clears the inbox, cancels pending work and discards the review. No offline answer is queued. Refresh after reconnecting if the connection status remains read-only.
 
+If the phone reports uncertain delivery, refresh the inbox or check the web console before answering again. If Neo acknowledged the answer but the inbox failed to load, the phone confirms that the answer was recorded and offers a refresh. Neither case retries the submission.
+
 ## Review the recorded change
 
 Install matching server and app versions together. The mobile view uses wire format 2. An older client fails closed. The endpoint always selects the **development workspace**. This identifies the selected view and makes no claim about a cloud deployment target. An answer requires a full 40-character commit ID on the owning operator order. A project without that recorded head remains readable. When there is a verification, its project, folder, order and revision must all match. An earlier question cannot borrow the latest verification from another order.
