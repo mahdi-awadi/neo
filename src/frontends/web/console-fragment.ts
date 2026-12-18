@@ -3,7 +3,7 @@ import createDOMPurify, { type DOMPurify } from "dompurify";
 
 const prose = "a b bdi blockquote br code del div em h1 h2 h3 h4 h5 h6 hr i input li mark ol p pre s span strong table tbody td th thead tr ul".split(" ");
 const common = "checked class data-lang dir disabled href rel start target type".split(" ");
-const richClasses = new Set("al-c al-l al-r code lines md mh num out task tbl ti tl".split(" "));
+const richClasses = new Set("al-c al-l al-r code lines md mh n num out task tbl ti tl".split(" "));
 const styles = new Set(["color:var(--danger)", "flex:1 1 100%;min-width:0", "flex:1;min-width:0", "margin-top:8px", "white-space:pre-wrap"]);
 
 // Separate instances keep the message policy independent of the console's delegated actions.

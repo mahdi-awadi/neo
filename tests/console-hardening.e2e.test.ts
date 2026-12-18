@@ -210,7 +210,7 @@ test.skipIf(!run)("inbox refresh keeps local edits and never applies a new stamp
 
 test.skipIf(!run)("formatted messages keep prose and links without creating console controls", async () => {
   const page = await browser.newPage();
-  const text = '<p><strong>Readable prose</strong> <a href="https://example.invalid/" target="_blank">reference</a>' +
+  const text = '<p><strong>Readable prose</strong> حجز <bdi dir="ltr" class="n">1,250</bdi> <a href="https://example.invalid/" target="_blank">reference</a>' +
     '<span id="foreign" style="color:red" class="pinact" data-act="other">detail</span><button>control</button><a href="#history=other">local</a></p>' +
     '<ul><li class="task"><input type="checkbox" checked>task</li></ul>' +
     '<pre class="code" data-lang="ts"><code>const item = 1;</code></pre>';
@@ -224,6 +224,7 @@ test.skipIf(!run)("formatted messages keep prose and links without creating cons
   expect(await row.locator("p button, #foreign, [style], .pinact, [data-act]").count()).toBe(0);
   expect(await row.locator("a[href]").getAttribute("href")).toBe("https://example.invalid/");
   expect(await row.locator("a[href]").getAttribute("rel")).toBe("noopener noreferrer");
+  expect(await row.locator("bdi.n[dir=ltr]").count()).toBe(1);
   expect(await row.locator("li.task input:checked:disabled").count()).toBe(1);
   expect(await row.locator("pre.code").getAttribute("data-lang")).toBe("ts");
   await page.close();

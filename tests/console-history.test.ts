@@ -343,3 +343,12 @@ test("the three new attention kinds have a name, a reason and a next step in EN 
     for (const kind of ["history_off", "history_degraded", "backup_failed"]) for (const part of ["kind", "why", "next"]) expect(i.exists(`att.${part}.${kind}`), `${lang}:${part}:${kind}`).toBe(true);
   }
 });
+
+test("history snippets accept only highlights and preserve escaped text exactly once", () => {
+  const snippet = 'حجز <mark>1,250</mark> &lt;mark&gt; &amp;lt; <button data-act="other">detail</button>';
+  const html = hitCard({ ...HIT, snippet }, fmt("ar"));
+  expect(html).not.toContain('<button data-act="other">');
+  expect(html).toContain('<mark><bdi dir="ltr" class="n">1,250</bdi></mark>');
+  expect(html).toContain("&lt;mark&gt; &amp;lt; &lt;button");
+  expect(html).toContain("detail&lt;/button&gt;");
+});

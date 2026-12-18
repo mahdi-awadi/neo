@@ -6,6 +6,7 @@
 // fact; "Forget" behind a confirm dialog that asks for the reason. The render functions are pure (they get
 // the page's escaping and translation helpers) so they are unit-tested; `mountHistory` wires the DOM once.
 // Every string comes from the catalogues; ids, dates, shas and counts are LTR isolates (`ltr`).
+import { snippetParts } from "./console-nodes";
 import { consoleFragment } from "./console-fragment";
 import { RTL_SCRIPT, numbersLtr } from "../../engine/bidi";
 import { QUERY_KINDS } from "../../engine/history/defaults";
@@ -147,7 +148,16 @@ export function provenanceHtml(h: HitView, f: Fmt): string {
   );
 }
 
-/** One hit card. Every value is escaped; the snippet is the server's safe HTML, its numbers LTR in Arabic. */
+/** Rebuild only highlights, keeping numbers isolated across the whole RTL snippet. */
+function historySnippet(raw: string, f: Fmt): string {
+  const rtl = RTL_SCRIPT.test(raw);
+  return Array.from(snippetParts(raw), ({ marked, text }) => {
+    const escaped = f.esc(text);
+    const body = rtl ? numbersLtr(escaped) : escaped;
+    return marked ? `<mark>${body}</mark>` : body;
+  }).join("");
+}
+
 export function hitCard(h: HitView, f: Fmt): string {
   const kind = (QUERY_KINDS as readonly string[]).includes(h.kind) ? f.esc(f.tx(`history.kind.${h.kind}`)) : f.ltr(h.kind);
   const meta = [
@@ -157,7 +167,7 @@ export function hitCard(h: HitView, f: Fmt): string {
     f.ltr(f.date(h.at)),
     f.ltr(h.ref),
   ].join(" ");
-  const snippet = h.snippet ? `<div class="hsn" dir="auto">${RTL_SCRIPT.test(h.snippet) ? numbersLtr(h.snippet) : h.snippet}</div>` : "";
+  const snippet = h.snippet ? `<div class="hsn" dir="auto">${historySnippet(h.snippet, f)}</div>` : "";
   const via = h.via.map((v) => `<span class="hvia">${(VIA as readonly string[]).includes(v) ? f.esc(f.tx(`history.via.${v}`)) : f.ltr(v)}</span>`).join("");
   const facts = [
     ...(h.commits.length ? [`<span>${f.esc(f.tx("history.commits"))} ${h.commits.map((c) => f.ltr(c)).join(" ")}</span>`] : []),

@@ -24,19 +24,20 @@ export function fileLabel(name: string, url: unknown): Node {
 
 /** format.snippetHtml escapes &, < and > before adding highlight tags. Decode once,
  * after splitting tags, so literal markup in the original message stays text. */
+export function* snippetParts(snippet: string) {
+  let marked = false;
+  for (const part of snippet.split(/(<\/?mark>)/)) {
+    if (part === "<mark>") marked = true;
+    else if (part === "</mark>") marked = false;
+    else if (part) yield { marked, text: part.replaceAll("&lt;", "<").replaceAll("&gt;", ">").replaceAll("&amp;", "&") };
+  }
+}
+
 export function snippetNode(snippet: string): HTMLElement {
   const box = element("div");
   box.dir = "auto";
-  let parent: HTMLElement = box;
-  for (const part of snippet.split(/(<\/?mark>)/)) {
-    if (part === "<mark>") {
-      parent = element("mark");
-      box.append(parent);
-    } else if (part === "</mark>") {
-      parent = box;
-    } else if (part) {
-      parent.append(part.replaceAll("&lt;", "<").replaceAll("&gt;", ">").replaceAll("&amp;", "&"));
-    }
+  for (const { marked, text } of snippetParts(snippet)) {
+    box.append(marked ? element("mark", "", text) : text);
   }
   return box;
 }

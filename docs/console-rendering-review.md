@@ -73,3 +73,11 @@ The inbox uses native DOM nodes for sender details, subject, body, the Gemini no
 A periodic refresh previously rebuilt every row and discarded edits. Rows now retain their controls for the same ID, draft version, status and Gemini setting. Only the latest successful read can install a draft and its version together. An event or action response cannot relabel an older edit with a newer version. A replaced row can display its previous local edits as read-only text. Deleting the message, losing authorization or reloading the document clears those local copies.
 
 The Chromium regression in `tests/console-hardening.e2e.test.ts` exercises the compose fields, literal markup, refresh, draft replacement and the version posted with a revision request. The card tests also cover an approval arriving while a replacement is being drafted.
+
+## History and Arabic formatting follow-up
+
+The history tab and thread search now share a parser for highlighted snippets. It recognizes only exact opening and closing mark tags, then decodes the three escaped characters once. History escapes every text run again before adding its own balanced highlights and bidirectional number isolates. The message renderer also preserves the server's number class on Arabic text.
+
+The scan of `b68c9f35` reported a medium regex warning at the history call to `RTL_SCRIPT.test`. The expression in `src/engine/bidi.ts` checks a single character class with no repetition or alternation. It makes a linear search for an Arabic or Hebrew character. Keep the shared check and the scanner rules unchanged.
+
+Run the additional regression with `bun --no-env-file test ./tests/console-history.test.ts`.
