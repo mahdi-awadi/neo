@@ -119,7 +119,10 @@ export async function draftInboxReply(
     inbox.setDraft(item.id, draft);
     return draft;
   } catch (error) {
-    if (inbox.get(item.id)?.status === "with-agent") inbox.setStatus(item.id, item.status);
+    const current = inbox.get(item.id);
+    if (current?.status === "with-agent" && current.draftVersion === item.draftVersion) {
+      inbox.setStatus(item.id, item.status);
+    }
     throw error;
   }
 }

@@ -98,3 +98,20 @@ test("the signed-in operator alone can request an email draft after gateway rece
     expect(calls).toBe(1);
   } finally { globalThis.fetch = original; f.stop(); }
 });
+
+test("a late failure cannot reset the status of a newer email draft", async () => {
+  const { inbox, item, deps } = fixture();
+  const first = Promise.withResolvers<Response>();
+  const second = Promise.withResolvers<Response>();
+  const previous = draftInboxReply(inbox, item.id, "", deps, () => first.promise);
+  inbox.setDraft(item.id, "replacement");
+  const current = draftInboxReply(inbox, item.id, "", deps, () => second.promise);
+  first.resolve(new Response("", { status: 429 }));
+  await expect(previous).rejects.toThrow("Gemini draft failed.");
+  const pending = inbox.get(item.id);
+  second.resolve(answer());
+  const result = await current;
+  expect(pending?.status).toBe("with-agent");
+  expect(result).toBe("A reply");
+  expect(inbox.get(item.id)?.draft).toBe("A reply");
+});
