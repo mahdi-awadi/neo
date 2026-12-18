@@ -1,0 +1,18 @@
+{
+  "name": "neo-solo-continue",
+  "summary": "Continue authorized Neo Solo implementation and verification from the latest checkpoint every 15 minutes.",
+  "folder": "/home/neo",
+  "promptFile": "neo-solo-continue.prompt.md",
+  "gateCommand": "bun --no-env-file tools/ops/solo-continue.ts gate",
+  "gateTimeoutMs": 30000,
+  "goalKind": "command",
+  "goalCommand": "bun --no-env-file tools/ops/solo-continue.ts goal",
+  "goalTimeoutMs": 30000,
+  "triggerKind": "interval",
+  "intervalMinutes": 15,
+  "maxIterations": 1,
+  "enabledByDefault": true,
+  "observe": true,
+  "freshSession": true,
+  "preamble": true
+}

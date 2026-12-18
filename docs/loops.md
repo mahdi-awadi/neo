@@ -410,3 +410,11 @@ read-only fire (observe mode, `conflictsWithSession` false). The budget throttle
 read-only fires. A busy skip is not a run: `lastRun` stays unset, so the loop is retried at the next
 tick (60 s). If a loop stays skipped busy for longer than its period (its interval; 24 h for a cron), the
 scheduler records a `loop_starved` event and alerts the operator once for that streak.
+
+## Neo Solo continuation
+
+The operator requested a 15-minute continuation interval on 2026-12-18. The [definition](loops/neo-solo-continue.json) and [brief](loops/neo-solo-continue.prompt.md) use the Neo scheduler and retain its reserve, cooldown and operator controls. Each eligible fire starts one worker with the current handoff and backlog. The worker can finish multiple items. The schedule can slip when the host is busy or quota is held.
+
+The [gate](../tools/ops/solo-continue.ts) reads the tracker and recent ledger state. It skips competing project tasks and unfinished worker fires, refuses an unknown or API-funded selection, and allows one initial read-only assessment. Use `/loop neo-solo-continue live` as the operator to allow local edits. Use `/loop neo-solo-continue off` to suspend future fires.
+
+When every remaining item requires external authority or evidence, set the top-level `continuation` field of the [tracker](superpowers/plans/neo-solo-progress.json) to `"waiting"`. The scheduler keeps checking without launching another worker. Record the new scope separately before setting it to `"active"`. The command goal requires all backlog IDs marked `Verified` with evidence notes. Review the evidence independently. Completion leaves the gate quiet and grants no release authority.
