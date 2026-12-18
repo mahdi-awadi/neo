@@ -5,7 +5,7 @@ import { z } from "zod";
 import { queueTimingSummary, type QueueTimeline } from "../../src/engine/queue-timing";
 import { createCipheriv, createDecipheriv, randomBytes } from "node:crypto";
 import { appendFileSync, closeSync, constants, createReadStream, createWriteStream, fstatSync, fsyncSync, linkSync, lstatSync,
-  mkdtempSync, openSync, readFileSync, readSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+  mkdtempSync, openSync, readFileSync, readSync, realpathSync, rmSync, statfsSync, writeFileSync } from "node:fs";
 import { dirname, isAbsolute, join, resolve } from "node:path";
 import { pipeline } from "node:stream/promises";
 import { integrityOf, sha256Of, vacuumCopy, countsOf } from "../../src/engine/backup/run";
@@ -128,11 +128,18 @@ export async function vault(argv: string[]) {
   }
 }
 
-export function queueHealth(path: string, limits: { now:number; maxQueued:number; maxAgeMs:number }) {
+export function queueHealth(path: string, limits: { now:number; maxQueued:number; maxAgeMs:number; minFreeMiB?:number }) {
   requireFile(Object.values(limits).every(n => Number.isSafeInteger(n) && n >= 0));
   regular(path);
   const ledger = openLedger(path, { readonly: true });
-  return queueReport(ledger, limits);
+  const report = queueReport(ledger, limits);
+  if (limits.minFreeMiB === undefined) return report;
+  const { bavail, bsize } = statfsSync(path, { bigint: true });
+  requireFile(bavail >= 0n && bsize > 0n);
+  const freeMiB = Number(bavail * bsize / 1_048_576n);
+  requireFile(Number.isSafeInteger(freeMiB));
+  const alerts = freeMiB < limits.minFreeMiB ? [...report.alerts, "disk" as const] : report.alerts;
+  return { ...report, freeMiB, alerts };
 }
 
 const count = z.int().nonnegative();
@@ -184,8 +191,9 @@ if (import.meta.main) {
       const report = queueTimings(args[1]!);
       console.log(JSON.stringify(report));
       if (report.invalid) process.exitCode = 1;
-    } else if (args[0] === "health" && args.length === 4 && args.slice(2).every(n => /^\d+$/.test(n))) {
-      const report = queueHealth(args[1]!, { now: Date.now(), maxQueued: Number(args[2]), maxAgeMs: Number(args[3]) });
+    } else if (args[0] === "health" && (args.length === 4 || args.length === 5) && args.slice(2).every(n => /^\d+$/.test(n))) {
+      const report = queueHealth(args[1]!, { now: Date.now(), maxQueued: Number(args[2]), maxAgeMs: Number(args[3]),
+        ...(args.length === 5 ? { minFreeMiB: Number(args[4]) } : {}) });
       console.log(JSON.stringify(report));
       if (report.alerts.length) process.exitCode = 1;
     } else console.log(JSON.stringify(await vault(args)));

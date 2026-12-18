@@ -146,3 +146,18 @@ test("timing reports only aggregates for retained, consistent queue checkpoints"
     expect(() => queueTimings(f.path("alias"))).toThrow();
   } finally { f.stop(); }
 });
+
+test("the optional ledger disk limit alerts on low space without exposing the path", () => {
+  const f = setup();
+  try {
+    const limits = { now: 1000, maxQueued: 1, maxAgeMs: 1000 };
+    const normal = queueHealth(f.source, { ...limits, minFreeMiB: 0 });
+    expect(normal.alerts).toEqual([]);
+    expect(normal).toHaveProperty("freeMiB", expect.any(Number));
+    const low = queueHealth(f.source, { ...limits, maxQueued: 0, minFreeMiB: Number.MAX_SAFE_INTEGER });
+    expect(low.alerts).toEqual(["depth", "disk"]);
+    expect(JSON.stringify(low)).not.toContain(f.root);
+    expect(() => queueHealth(f.source, { ...limits, minFreeMiB: -1 })).toThrow();
+    expect(queueHealth(f.source, limits)).not.toHaveProperty("freeMiB");
+  } finally { f.stop(); }
+});
