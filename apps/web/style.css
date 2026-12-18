@@ -165,3 +165,15 @@ h2{font-weight:640;font-size:1.02rem}
 .opsDialog :is(input,select){border:1px solid #bdcdc7;border-radius:7px;background:white;padding:8px;width:100%;min-width:0;font-weight:400}
 .opsDialog .opsFeedback{background:#def4eb;color:#0b4737;border-radius:8px;padding:12px}
 @media(max-width:760px){.opsToggle span{display:none}.opsDialog fieldset{grid-template-columns:minmax(0,1fr)}.opsRow{flex-wrap:wrap}.opsHead{padding:12px 14px}.opsBody{padding:8px}.opsDialog button{min-height:44px}.opsDialog .opsRow strong{text-align:start}}
+#planner-open+button{margin-inline-start:0}
+#planner-open b{background:var(--mint);color:var(--ink);border-radius:1em;padding:1px 7px;font-size:.81rem}
+.planner .opsBody{display:grid;gap:12px}
+.planner .opsRow small,.planTotals bdi{display:block}
+.planner .opsRow>div{flex:1;min-width:8rem}
+.planner .opsRow button{color:var(--green)}
+.planTotals{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}
+.planTotals>div{background:white;border:1px solid var(--line);border-radius:10px;padding:12px;color:var(--muted)}
+.planTotals bdi{font-weight:650;font-size:1.15rem;color:var(--ink);font-variant-numeric:tabular-nums}
+.planner .planTitle{grid-column:1/-1}
+.planner button[type=submit]{justify-content:center;background:var(--green);color:white;border-radius:8px;padding:9px}
+@media(max-width:760px){#planner-open span{display:none}.logo:has(#planner-open) strong{display:none}}

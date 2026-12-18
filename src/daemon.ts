@@ -73,6 +73,7 @@ import { gitWrite, sweepVerifyRoots } from "./engine/lane-worktree";
 import type { Meter } from "./engine/budget";
 import { createUsageMeter } from "./engine/usage";
 import { openTrustStore } from "./engine/trust";
+import { openPlanner } from "./engine/planner";
 import { openInbox } from "./engine/inbox";
 import { createSessionStore } from "./engine/web-session";
 import { sweepIdle } from "./engine/idle";
@@ -1280,7 +1281,9 @@ async function main(): Promise<void> {
     const sessions = createSessionStore({
       secret: createHash("sha256").update(`${cfg.telegramToken}:web-session`).digest("hex"),
     });
-    const webDeps: WebAppDeps = { desk, cards, engine: { cfg, ledger, registry, meter, trust, lifecycle, cooldown, apiWaits, todo, trace, admission, ...(postDecision ? { postDecision } : {}), postPlan, editPlan, notes, tools, history, verify: verifyHub, consult: consultRunner, ...(deployBoot ? { deploy: deployBoot.tools } : {}), ...changesetBoot.front.pipeline, archive, spendBook: spend.book, contextCfg }, requestReload, requestReloadWhenIdle, updates: updater, gated, deployGap, ...(build ? { build } : {}), usage, botToken: cfg.telegramToken, botUsername, sessions, admin, ingressSecret: cfg.agentIngressSecret, inboxSecret: inboxSecretOf(cfg), inbox, gatewaySendUrl, bus, neoFolder, deployFront, ...(deployBoot ? { deploy: { runner: deployBoot.runner, hosts: deployBoot.heartbeat } } : {}), ...(changesetBoot.web ? { changesets: changesetBoot.web } : {}), pr: prWiring, memory: memoryView, efficiency };
+    const planner = process.env.NEO_WORKSPACE === "1" && process.env.NEO_WORKSPACE_PLANNER === "1"
+      ? faults.guard("planner.open", () => openPlanner("data/planner.db")) : undefined;
+    const webDeps: WebAppDeps = { planner, desk, cards, engine: { cfg, ledger, registry, meter, trust, lifecycle, cooldown, apiWaits, todo, trace, admission, ...(postDecision ? { postDecision } : {}), postPlan, editPlan, notes, tools, history, verify: verifyHub, consult: consultRunner, ...(deployBoot ? { deploy: deployBoot.tools } : {}), ...changesetBoot.front.pipeline, archive, spendBook: spend.book, contextCfg }, requestReload, requestReloadWhenIdle, updates: updater, gated, deployGap, ...(build ? { build } : {}), usage, botToken: cfg.telegramToken, botUsername, sessions, admin, ingressSecret: cfg.agentIngressSecret, inboxSecret: inboxSecretOf(cfg), inbox, gatewaySendUrl, bus, neoFolder, deployFront, ...(deployBoot ? { deploy: { runner: deployBoot.runner, hosts: deployBoot.heartbeat } } : {}), ...(changesetBoot.web ? { changesets: changesetBoot.web } : {}), pr: prWiring, memory: memoryView, efficiency };
     const publicHint = cfg.publicUrl ? ` · ${cfg.publicUrl}` : "";
     const webAt = `http://${cfg.webHost}:${cfg.webPort}`;
     // A failed bind (e.g. the WEB_HOST bridge IP missing until Docker is up) must not take the daemon
@@ -1295,7 +1298,7 @@ async function main(): Promise<void> {
       },
       onBound: () => (webBound = true, console.log(`  web       -> ${webAt} (sign in as @${botUsername})${publicHint}${webFailed ? " — bound after retry" : ""}`)),
     });
-    stopHooks.push(async () => web.stop());
+    stopHooks.push(async () => { try { await web.stop(); } finally { planner?.close(); } });
   } else {
     console.log("  telegram  -> NOT configured (set TELEGRAM_TOKEN in .env). Web console disabled (needs the bot for login).");
   }

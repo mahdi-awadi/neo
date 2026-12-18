@@ -207,5 +207,27 @@
   },
   "playVersion": "Daily vitals for version",
   "crashRate": "User-perceived crashes",
-  "anrRate": "User-perceived ANRs"
+  "anrRate": "User-perceived ANRs",
+  "planner": {
+    "title": "Planner",
+    "close": "Close",
+    "scope": "Private reminders and outstanding amounts. Dates follow this browser. Marking done only closes the record.",
+    "check": "Could not confirm the change. Refresh before trying again.",
+    "unavailable": "Unable to load records.",
+    "refresh": "Refresh",
+    "payable": "To pay",
+    "receivable": "To receive",
+    "dueCount": "Due or overdue",
+    "empty": "Nothing outstanding.",
+    "overdue": "Overdue",
+    "today": "Today",
+    "done": "Mark done",
+    "kind": "Type",
+    "reminder": "Reminder",
+    "due": "Due date",
+    "label": "Description",
+    "amount": "Amount",
+    "currency": "Currency",
+    "add": "Add entry"
+  }
 }

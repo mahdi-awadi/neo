@@ -2,6 +2,7 @@
 // cannot rotate a credential, grant SDK access, launch a process or call a provider.
 import { existsSync } from "node:fs";
 import { join } from "node:path";
+import { workspaceInput } from "./workspace-input";
 import { z } from "zod";
 import { connectionDirectory, openConnectionStore } from "./connection-store";
 import { connectionIdentity, connectionSettings } from "./connections";
@@ -44,21 +45,6 @@ function entries(d:Settings, target:z.infer<typeof scope>):Operations["connectio
     } finally {store.close();}
   } catch {return {status:"unavailable",rows:[]};}
 }
-async function input(req:Request) {
-  const reader = req.body?.getReader();
-  if (!reader) return;
-  const buf = new Uint8Array(32768);
-  let size = 0;
-  while (true) {
-    const {done,value} = await reader.read();
-    if (done) break;
-    if (size + value.length > buf.length) { void reader.cancel().catch(() => {}); throw 413; }
-    buf.set(value,size);
-    size += value.length;
-  }
-  try { return JSON.parse(new TextDecoder("utf8",{fatal:true}).decode(buf.subarray(0,size))); }
-  catch { return; }
-}
 export async function workspaceOperations(req:Request,d:Settings):Promise<Response> {
   const url = new URL(req.url), site = req.headers.get("sec-fetch-site");
   if (site && site !== "same-origin" && site !== "none") return send(403);
@@ -78,7 +64,7 @@ export async function workspaceOperations(req:Request,d:Settings):Promise<Respon
     }
     if (req.method !== "POST") return send(405);
     if (!d.enabled) return send(403);
-    const op = command.safeParse(await input(req)).data;
+    const op = command.safeParse(await workspaceInput(req)).data;
     if (!op || url.search) return send(400);
     if (op.environment !== "dev" || !d.authorized() || !d.hasProject(op.project)) return send(403);
     if (op.kind === "create") {

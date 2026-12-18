@@ -28,6 +28,7 @@ export interface WorkspaceProject extends MobileProject {
   deploy?: { state: DeployState; revision: string; sameRevision: boolean; pinned: boolean; verificationId?: number };
 }
 export interface WorkspaceView {
+  plannerEnabled?: boolean;
   version: 1;
   at: number;
   companion: boolean;

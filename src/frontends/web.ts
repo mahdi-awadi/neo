@@ -52,6 +52,7 @@ import type { ThreadFilter, ThreadOrigin, ThreadState } from "../engine/ledger";
 import { THREAD_ORIGINS as ORIGIN_LIST } from "../engine/thread-origins";
 import { WEB_CHAT } from "../engine/chats";
 import { createCompanion } from "../engine/companion";
+import { plannerRequest, type Planner } from "../engine/planner";
 import { workspaceOperations } from "../engine/workspace-operations";
 import { workspaceView } from "../engine/workspace";
 import { goalTriggers, loadWorkspaceSettings } from "../engine/workspace-goals";
@@ -74,6 +75,7 @@ const EN_TEXT = translator(EN);
 export interface WebAppDeps {
   /** Separate opt-ins. Neither feature grants a general console session. */
   workspaceEnabled?: boolean;
+  planner?: Planner;
   workspaceConnections?: boolean;
   trialSummary?: string;
   companionEnabled?: boolean;
@@ -456,6 +458,10 @@ export function createWebApp(deps: WebAppDeps): WebApp {
       }
     }
 
+    if (workspace && path === "/api/workspace/planner") {
+      if (!deps.planner) return new Response(null, {status:404});
+      return plannerRequest(req, deps.planner, () => deps.admin.isAdmin(uid0) && deps.sessions.verify(token, now()) === uid0);
+    }
     if (workspace && path === "/api/workspace/operations") {
       return workspaceOperations(req, {
         enabled: deps.workspaceConnections ?? process.env.NEO_WORKSPACE_CONNECTIONS === "1",
@@ -472,7 +478,9 @@ export function createWebApp(deps: WebAppDeps): WebApp {
         if (site && site !== "same-origin" && site !== "none") return refuse(req, path, 403, "cross_site");
         const env = url.searchParams.get("environment") ?? "dev";
         if (!ENVIRONMENTS.includes(env as Environment)) return new Response(null, { status: 400, ...NO_STORE });
-        return Response.json(view(env as Environment, true), NO_STORE);
+        const snapshot = view(env as Environment, true);
+        if (deps.planner) snapshot.plannerEnabled = true;
+        return Response.json(snapshot, NO_STORE);
       }
       if (path === "/workspace" || path === "/workspace/app.js" || path === "/workspace/style.css") {
         const lang = pageLang(req, deps.engine.cfg.consoleLang ?? "en");

@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import { PlannerPanel } from "./planner";
 import { OperationsPanel } from "./operations";
 import { createRoot } from "react-dom/client";
 import { ArrowUpRight, Box, ChevronDown, ChevronRight, CircleCheck, CircleDashed, CircleX, GitBranch,
@@ -147,6 +148,7 @@ function Workspace() {
       <svg aria-hidden="true" viewBox="2 8 100 42"><g fill="none" stroke="currentColor" strokeWidth="7">
         <path d="M10 42V29A11 11 0 0 1 32 29V42"/><path d="M41 29H63A11 11 0 1 0 59.8 36.8"/><circle cx="83" cy="29" r="11"/>
       </g><circle cx="83" cy="29" r="3.6" fill="#3fe0a2"/></svg><strong>{t.workspace}</strong>
+      {view?.plannerEnabled && <PlannerPanel lang={lang} csrf={csrf} t={t.planner}/>}
       <button onClick={language}>{t.language}</button>
       <a href="/">{t.console}<ArrowUpRight/></a>
     </div></header>
