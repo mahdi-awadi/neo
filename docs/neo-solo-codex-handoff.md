@@ -2,7 +2,11 @@
 
 **Start here.** Continue the multi-project platform in `mahdi-awadi/neo`. The operator is Neo, a solo developer using Claude Code and ChatGPT Codex across ten projects. Optimize verified work per dollar and hands-on time. Keep both direct CLIs usable. The reported monthly baseline is USD 200 for Claude plus USD 100 for ChatGPT. No savings or platform-wide 10× improvement has been demonstrated.
 
-## Latest checkpoint · 2026-12-18 UTC
+## Latest checkpoint · 2026-12-18 03:26 UTC
+
+See the [current handoff](../HANDOFF.md) for verification and remaining work through `0921750`. The service reached `1ac2411` after the approved restart. The operator requested a 15-minute [continuation loop](loops.md#neo-solo-continuation). Verify its live or observe status before making assumptions about automated edits. The one-project human review and the approval limits still apply.
+
+## Earlier checkpoint · 2026-12-18 UTC
 
 Keep the existing service at boot revision `cc2131b`. The development branch includes `251f070` for invoice and health checks and `9740b32` for the scheduler lab. The intervening test fixes cover reminder timing, Web Share cache versions, history reconciliation, agent waits and isolation from unrelated worktrees. No service activation, publication, provider trial or live account check took place.
 

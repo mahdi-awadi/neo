@@ -32,11 +32,11 @@
     },
     "N08": {
       "status": "Verified",
-      "note": "Queue events now record bounded labels and per-attempt checkpoints. Fake-clock and restart cases in tests/queue-timing.test.ts cover missing ends and unstarted work. The first queued row and size record replace a full backlog read."
+      "note": "Queue events now record bounded labels and per-attempt checkpoints. Fake-clock and restart cases in tests/queue-timing.test.ts cover missing ends and unstarted work. The first queued row and size record replace a full backlog read. The read-only timing report separates missing and invalid checkpoints and aggregates phase totals for verified work."
     },
     "N09": {
       "status": "Verified",
-      "note": "Recovery preserves pauses, holds ambiguous effects and refuses the fourth identical helper call at a limit of three. A rejected PR fork with no work may retry cold once. See tests/queue-recovery.test.ts and tests/pr-round-dispatch.test.ts."
+      "note": "Recovery preserves pauses, holds ambiguous effects and refuses the fourth identical helper call at a limit of three. A rejected PR fork with no work may retry cold once. See tests/queue-recovery.test.ts and tests/pr-round-dispatch.test.ts. Retry promotion and answer delivery roll back on failed positioning. Each lane is reordered once per group. Early exits close their clocks."
     },
     "N10": {
       "status": "Verified",
@@ -68,7 +68,7 @@
     },
     "N17": {
       "status": "",
-      "note": "ADR 0133 records the runtime and failure boundaries. Keep the existing Bun scheduler active while a real bottleneck and cost case remain unproven."
+      "note": "Keep the Bun scheduler, SQLite and both TypeScript SDK adapters. ADR 0133 records the choice. Reconsider after the N16 evaluation if measured scheduler delays justify it."
     },
     "N18": {
       "status": "",
@@ -92,7 +92,7 @@
     },
     "N23": {
       "status": "",
-      "note": "Bun remains the only active scheduler. No project migration or live rollback window has been approved. See ADR 0133."
+      "note": "The Neo daemon remains the only scheduler. ADR 0133 records ownership and recovery. Further Go migration work is parked. The formal N16 evaluation remains open."
     },
     "N24": {
       "status": "",
@@ -112,7 +112,7 @@
     },
     "N28": {
       "status": "",
-      "note": "The 2026-12-18 Chromium runs passed 39 cases across eight files, including bilingual Workspace, console panels, mobile controls and Web Share. Download routes, thread highlights and status labels use constrained DOM rendering. See docs/console-rendering-review.md for remaining HTML paths."
+      "note": "The 2026-12-18 Chromium runs passed 42 cases across eight files, including bilingual Workspace, console panels, mobile controls and Web Share. Three additional cases cover late project requests, change-set responses and pin actions. Download routes, thread highlights and status labels use constrained DOM rendering. See docs/console-rendering-review.md for remaining HTML paths."
     },
     "N29": {
       "status": "",
@@ -168,7 +168,7 @@
     },
     "N42": {
       "status": "",
-      "note": "The 2026-12-18 Docker drill restored all 1,000 synthetic tasks across ten projects in 120 ms. Median warm queue health query time fell from 13.17 to 0.21 ms over 31 samples. Real host recovery limits, storage and costs remain open."
+      "note": "The 2026-12-18 Docker drill restored all 1,000 synthetic tasks across ten projects in 120 ms. Median warm queue health query time fell from 13.17 to 0.21 ms over 31 samples. Real host recovery limits, storage and costs remain open. The vault enforces 16-byte authentication tags and rejects truncated archives. The timing CLI emits aggregates only."
     },
     "N43": {
       "status": "",

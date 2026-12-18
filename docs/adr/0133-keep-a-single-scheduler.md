@@ -8,6 +8,14 @@ in concurrency. The Go and PostgreSQL [lab](../../tools/scheduler-lab/README.md)
 is an offline experiment on generated work. An operator decision based on a
 real pilot (N16) is still absent. No real project has moved.
 
+## Runtime choice on 2026-12-18
+
+Retain Bun, SQLite and the TypeScript Claude and Codex adapters. The Neo daemon owns scheduling and the operator owns recovery. Park further Go and PostgreSQL migration work pending evidence from N16. The scripted replay shows that the adapters can complete, cancel and refuse invalid grants in separate offline containers. Live SDK process isolation would also need to preserve the approval callbacks, tool permissions, billing route, conversation identity and recovery behavior. Do not attach the replay harness to live orders.
+
+On restart, the daemon recovers saved sessions and reconciles interrupted tasks. Preserve manual pauses and investigate ambiguous side effects before retrying. A previous order may already have written to a checkout. For ledger failure, stop intake and follow the [backup runbook](../backup.md) with a verified ledger recovery point. Rehearse a separate restore and compare queued work before authorizing any replacement. The [local operations guide](../solo-operations.md) describes the read-only health and timing checks.
+
+Two changes reduce work in the existing process. Git discovery now uses the bounded asynchronous command runner for the Claude index fingerprint and Codex metadata paths. Codex skips the index it cannot query. Queue transitions restore due retries or answered tasks in one transaction, preserving lane order and writing only changed positions. The timing report separates missing and inconsistent records from completed, verified work. Queue time alone cannot establish scheduler CPU cost or human savings.
+
 ## Why this boundary
 
 The current path runs through `todo-queue.ts`, `ledger.ts`, `dispatch.ts` and

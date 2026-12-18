@@ -6,6 +6,18 @@ eticket-v3; local edits/tests/commits only in this task. See `docs/release-polic
 Do not push, trigger/retry workflows, publish artifacts, deploy or alter remote CI configuration on the
 strength of an old handoff or automatic main-release workflow. Preserve work and safe migration handling.
 
+## Neo Solo continuation · 2026-12-18 03:26 UTC
+
+**Live service.** The authorized restart reached `1ac2411` with zero interrupted sessions. The latest boot log still showed that revision and systemd reported zero automatic restarts. The following engine changes need separate activation. Keep one Bun scheduler, SQLite and both TypeScript adapters. Go migration work is parked.
+
+**Loop.** The operator requested continuous progress with a 15-minute continuation check. Neo loaded `neo-solo-continue` from its own ledger without restarting. Its first scheduled check at 03:25 UTC skipped a busy checkout during the security sweep. At inspection it was enabled in observe mode. Check actual state before any work. The operator command `/loop neo-solo-continue live` permits local changes. Never override this from the worker or edit database rows by hand. See [loop controls](docs/loops.md#neo-solo-continuation). A new check must preserve other writers and skip duplicate work.
+
+**Local code through `0921750`.** Codex skips unavailable indexing. Git discovery yields during launch. Dispatch writes one assembled context update. Retry and answer groups move atomically by lane. Early exits close their timers. The vault validates tag length and reports aggregate timing coverage. The first ledger sample found four usable timings and no independently verified completion. No latency or savings claim follows.
+
+**Checks.** Root and web typechecks passed. The grouped Bun run covered 671 files with 10,168 passes, 13 opt-in skips and no failures. Eight browser files passed 42 cases including six isolated panel checks. The new loop file passed three tests and the focused loop group passed 54 including those three. Focused reruns covered dispatch, queues and vault changes across the local commits. Both scripted SDKs passed completion, cancellation and four refusal cases each in offline containers on retry. One launch commit scan flagged a medium warning on the existing bounded HEAD regex. The vault tag finding was corrected and its rescan was clear.
+
+**Continue.** Read the [evidence tracker](docs/solo-implementation.md). For local follow-up, check N09 recovery and timing across side-lane completions and late verification, then check N31–32 isolation against the disposable worker fixtures. Keep real projects, live grants and signed releases out of these fixtures. N14 still awaits the operator's signed review. Expansion needs two additional approved development checkouts, current subscription evidence and six new matched pairs. No trial expansion, publication, CI or additional restart took place.
+
 ## Console continuation · 2026-12-18 UTC
 
 Local development revision `575c729` includes `8848bed`. The Projects pane keeps the latest selection when older project requests, change-set requests or pin actions finish. Three Chromium regressions failed before the fixes and passed afterward. The isolated panel test now gives Chromium 30 seconds per ordinary case after a five-second timeout. The commit scan flagged 34 medium HTML rendering findings and no high or critical findings. Keep the existing baseline.
