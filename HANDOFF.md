@@ -6,6 +6,14 @@ eticket-v3; local edits/tests/commits only in this task. See `docs/release-polic
 Do not push, trigger/retry workflows, publish artifacts, deploy or alter remote CI configuration on the
 strength of an old handoff or automatic main-release workflow. Preserve work and safe migration handling.
 
+## Console rendering and local acceptance · 2026-12-18 17:29 UTC
+
+Commits `b68c9f35` and `690c137d` separate server formatting from console actions, replace direct HTML insertion across the TypeScript console and rebuild history highlights from text. See [ADR 0138](docs/adr/0138-console-fragments.md) and the [rendering review](docs/console-rendering-review.md). Both code commit scans reported one medium finding on the same single-character RTL test, with no high or critical findings. No baseline changes.
+
+A fresh frozen install with scripts disabled and both typechecks passed. The first Solo run was interrupted in N07. The restart passed 37/37 groups including both isolated SDKs, mobile checks and ten-project restore. The history and Arabic formatting follow-up landed during the run, after the console browser group. The final focused runs passed 324 console unit tests and 43 rich feed, history and browser tests with overlap. A separate 126 checks passed before the follow-up. These were scoped suites.
+
+All 39 active Solo tickets passed local acceptance. N18–N22 remain parked under ADR 0133. The pilot remains paused at three observed pairs. No live provider, billing, restart, publication or deployment actions were taken.
+
 ## Customer inbox and roadmap tests · 2026-12-18 17:11 UTC
 
 Commit `7cdac46e` fixes the loss of unsent edits on refresh. Each inbox row owns the version it displayed. A changed draft shows earlier edits as a separate read-only copy. A redraft blocks an earlier Send before approval and again before gateway delivery. See [operator behavior](docs/roadmap-features.md) and [rendering review](docs/console-rendering-review.md). The scanner flagged 34 medium findings on existing lines in the web app, with zero high or critical findings. No baseline changes.
