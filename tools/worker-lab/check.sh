@@ -2,8 +2,8 @@
 # No account login, provider transport, daemon mounts or project config.
 set -euo pipefail
 cd "$(dirname "$0")/../.."
-control=${1:?Pass the path of the locally built neo-control validator}
-[[ -x "$control" ]] || exit 2
+control=${1:-}
+[[ $# -le 1 && ( $# == 0 || -x "$control" ) ]] || exit 2
 source tools/ops/local-docker.sh
 root=$(mktemp -d)
 trap 'rm -rf -- "$root"' EXIT
@@ -25,7 +25,10 @@ for sdk in claude codex; do
   initial=$(printf '{"v":1,"type":"start","job":"job1","project":"P01","epoch":2,"seq":1,"provider":"%s","billing":"subscription","capabilities":["read"]}' "$sdk")
   for mode in success cancel; do
     printf '%s\n' "$initial" | invoke "$sdk" "$mode" > "$root/trace"
-    "$control" validate < "$root/trace" | grep -q '"ok":true'
+    bun --no-env-file tools/worker-lab/audit.ts "$sdk" "$mode" < "$root/trace"
+    if [[ -n "$control" ]]; then
+      "$control" validate < "$root/trace" | grep -q '"ok":true'
+    fi
     printf '{"provider":"%s","case":"%s","validated":true}\n' "$sdk" "$mode"
   done
   for change in '"P01" "P02"' '"subscription" "api"' '"read" "write"' '"epoch":2 "epoch":1'; do

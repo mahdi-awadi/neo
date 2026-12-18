@@ -4,13 +4,16 @@ import { readStart, checkTranscript, type WorkerFrame } from "../../contracts/wo
 import { readClaudeAuthCfg } from "../../src/engine/claude-auth";
 import { runOrder, type RunDeps } from "../../src/engine/session-runner";
 import { configureSoloWorkers } from "../../src/engine/solo-worker";
+import { boundedWorker } from "./audit";
 import { accessSync, constants, existsSync, readFileSync } from "node:fs";
 
 function denied(path: string, mode = constants.R_OK) {
   try { accessSync(path, mode); return false; } catch { return true; }
 }
 function checkSandbox() {
-  if (process.getuid?.() === 0 || !denied("/work", constants.W_OK) || !denied("/other") || !denied("/run/docker.sock") ||
+  const limit = (name: string) => readFileSync("/sys/fs/cgroup/" + name + ".max", "utf8");
+  if (!boundedWorker({ cpu: limit("cpu"), memory: limit("memory"), pids: limit("pids") })
+      || process.getuid?.() !== 65534 || !denied("/work", constants.W_OK) || !denied("/other") || !denied("/run/docker.sock") ||
       !denied("/var/run/docker.sock") || !denied("/run/secrets") || existsSync("/root/.claude") ||
       !readFileSync("/work/evidence", "utf8").startsWith("P01\n") ||
       readFileSync("/proc/net/route","utf8").trim().split("\n").length !== 1 ||
