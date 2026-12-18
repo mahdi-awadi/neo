@@ -37,6 +37,8 @@ export class Phone {
   private active = false;
   private current?: AbortController;
   private persisting?: AbortSignal;
+  private storageWrite?: Promise<void>;
+  private storageFailed = false;
   private snapshot = initial();
   private listeners = new Set<() => void>();
 
@@ -65,14 +67,38 @@ export class Phone {
     this.update(initial());
   }
 
-  private async forget(notice: Screen["notice"]) {
-    const online = this.snapshot.online;
-    this.stop();
+  // An app-state transition can cancel a network request but cannot undo
+  // a keychain write. A subsequent restore must wait for that write.
+  private async persist(signal: AbortSignal, value?: string) {
+    this.persisting = signal;
+    const write = Promise.resolve().then(() => value === undefined
+      ? this.device.store.remove() : this.device.store.set(value));
+    this.storageWrite = write;
+    try { await write; this.storageFailed = false; }
+    catch { this.storageFailed = true; }
+    finally {
+      if (this.persisting === signal) this.persisting = undefined;
+      if (this.storageWrite === write) this.storageWrite = undefined;
+    }
+  }
+
+  private clearCredential(signal: AbortSignal) {
     this.session = undefined;
-    this.update({ ...initial(), online, busy: true, notice });
-    try { await this.device.store.remove(); }
-    catch { this.update({ notice: "storage" }); }
-    finally { this.update({ busy: false }); }
+    this.pending = undefined;
+    const write = this.persist(signal);
+    this.update({ ...initial(), online: this.snapshot.online, busy: true });
+    return write;
+  }
+
+  private async forget(notice: Screen["notice"]) {
+    this.stop();
+    const controller = new AbortController();
+    this.current = controller;
+    await this.clearCredential(controller.signal);
+    if (this.current === controller) {
+      this.current = undefined;
+      this.update({ busy: false, notice: this.storageFailed ? "storage" : notice });
+    }
   }
 
   async resume(online: boolean) {
@@ -82,7 +108,12 @@ export class Phone {
     await this.run(async signal => {
       let saved: string | null;
       this.persisting = signal;
-      try { saved = await this.device.store.get(); }
+      try {
+        if (this.storageWrite) await this.storageWrite;
+        if (signal.aborted) return;
+        if (this.storageFailed) throw new Refusal("storage");
+        saved = await this.device.store.get();
+      }
       catch { throw new Refusal("storage"); }
       finally { if (this.persisting === signal) this.persisting = undefined; }
       if (signal.aborted || !saved) return;
@@ -167,11 +198,9 @@ export class Phone {
       if (signal.aborted) return;
       if (!pairing(result, this.device.now())) throw new Refusal("invalidPair");
       const session = { origin, ...result };
-      this.persisting = signal;
-      try { await this.device.store.set(JSON.stringify(session)); }
-      catch { throw new Refusal("storage"); }
-      finally { if (this.persisting === signal) this.persisting = undefined; }
+      await this.persist(signal, JSON.stringify(session));
       if (signal.aborted) return;
+      if (this.storageFailed) throw new Refusal("storage");
       this.session = session;
       this.update({ paired: true });
       if (this.snapshot.online) await this.load(session, signal);
@@ -235,12 +264,15 @@ export class Phone {
     if (!this.session || this.snapshot.busy) return;
     const session = this.session;
     await this.run(async signal => {
+      const online = this.snapshot.online;
+      await this.clearCredential(signal);
+      if (signal.aborted) return;
       let remote = false;
-      if (this.snapshot.online) {
+      if (online && this.snapshot.online) {
         try { remote = acknowledged(await exchange(this.device.fetch, { path: "disconnect", session, body: {} }, signal)); }
-        catch { /* Discard locally even if the service can't be reached. */ }
+        catch { /* Local removal is independent of the remote response. */ }
       }
-      if (!signal.aborted) await this.forget(remote ? "disconnected" : "removed");
+      if (!signal.aborted) this.update({ notice: this.storageFailed ? "storage" : remote ? "disconnected" : "removed" });
     });
   }
 }

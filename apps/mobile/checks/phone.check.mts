@@ -26,6 +26,7 @@ function rig() {
   };
   const sim = {
     api, log, expiresAt, status: 200, redirects: false, authenticated: true, failSave: false, authCount: 0,
+    beforeRemoval: async () => {}, beforeSave: async () => {},
     saved: () => saved, advance: (ms: number) => { now += ms; },
     async authenticate() { sim.authCount++; return sim.authenticated; },
     async request(url: string, init: RequestInit) {
@@ -46,7 +47,7 @@ function rig() {
     return new Phone({
       now: () => now, authenticate: () => sim.authenticate(),
       fetch: (url, init) => sim.request(url, init),
-      store: { get: async () => saved, set: async s => { if (sim.failSave) throw Error(token); saved = s; }, remove: async () => { saved = null; } },
+      store: { get: async () => saved, set: async s => { await sim.beforeSave(); if (sim.failSave) throw Error(token); saved = s; }, remove: async () => { await sim.beforeRemoval(); saved = null; } },
     });
   }
   const phone = create();
@@ -245,4 +246,82 @@ test("a changed check after device authentication prevents the answer even if a 
   await phone.confirm();
   assert.equal(phone.state().notice, "stale");
   assert(!sim.log.some(r => r.path === "answer"));
+});
+
+test("disconnect clears the phone even if connectivity or focus is lost during remote revocation", async () => {
+  for (const transition of ["offline", "background"]) {
+    const { sim, phone, start } = rig();
+    await start();
+    const started = Promise.withResolvers<void>();
+    const finish = Promise.withResolvers<void>();
+    const request = sim.request;
+    sim.request = async (url, init) => {
+      if (url.endsWith("/disconnect")) {
+        started.resolve();
+        await finish.promise;
+      }
+      return request(url, init);
+    };
+    const pending = phone.disconnect();
+    await started.promise;
+    if (transition === "offline") await phone.network(false);
+    else phone.suspend();
+    finish.resolve();
+    await pending;
+    assert.equal(sim.saved() === null, true);
+    assert.equal(phone.state().paired, false);
+    assert.equal(phone.state().inbox, null);
+    await phone.resume(true);
+    assert.equal(phone.state().paired, false);
+    assert.equal(sim.log.filter(r => r.path === "view").length, 1);
+  }
+});
+
+test("returning to the foreground waits for credential removal before attempting a restore", async () => {
+  const { sim, start, phone } = rig();
+  await start();
+  const started = Promise.withResolvers<void>();
+  const finish = Promise.withResolvers<void>();
+  sim.beforeRemoval = async () => { started.resolve(); await finish.promise; };
+  const disconnect = phone.disconnect();
+  await started.promise;
+  phone.suspend();
+  const resume = phone.resume(true);
+  finish.resolve();
+  await Promise.all([disconnect, resume]);
+  assert.equal(phone.state().paired, false);
+  assert.equal(phone.state().inbox, null);
+  assert.equal(phone.state().busy, false);
+  assert.equal(sim.log.filter(r => r.path === "view").length, 1);
+});
+
+test("returning during pairing waits for the saved credential and loads the inbox once", async () => {
+  const { sim, phone } = rig();
+  const started = Promise.withResolvers<void>();
+  const finish = Promise.withResolvers<void>();
+  sim.beforeSave = async () => { started.resolve(); await finish.promise; };
+  await phone.resume(true);
+  const pairing = phone.pair(host, code);
+  await started.promise;
+  phone.suspend();
+  const resumed = phone.resume(true);
+  finish.resolve();
+  await Promise.all([pairing, resumed]);
+  assert.equal(phone.state().paired, true);
+  assert.equal(phone.state().fresh, true);
+  assert.deepEqual(sim.log.map(r => r.path), ["pair", "view"]);
+});
+
+test("secure deletion failure still requests revocation and prevents restoring the old token", async () => {
+  const { sim, start, phone } = rig();
+  await start();
+  sim.beforeRemoval = async () => { throw Error("storage"); };
+  await phone.disconnect();
+  assert.equal(phone.state().notice, "storage");
+  assert.equal(sim.log.at(-1)?.path, "disconnect");
+  phone.suspend();
+  await phone.resume(true);
+  assert.equal(phone.state().paired, false);
+  assert.equal(phone.state().notice, "storage");
+  assert.equal(sim.log.at(-1)?.path, "disconnect");
 });
