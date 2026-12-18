@@ -31,8 +31,12 @@ afterEach(() => demo?.stop());
 async function phone(lang: "en" | "ar" = "en"): Promise<Page> {
   const page = await browser.newPage({ ...PHONE, locale: lang });
   await page.goto(demo.loginUrl);
-  if (lang === "ar") await page.evaluate(() => (document.cookie = "neo_lang=ar; path=/"));
-  if (lang === "ar") await page.reload();
+  if (lang === "ar") {
+    // Exercise the real switch and wait for the translated document, so a
+    // pending English render cannot satisfy the pin selector below.
+    await page.locator("#lang").click();
+    await page.locator('html[lang="ar"]').waitFor({ timeout: 10_000 });
+  }
   await page.locator("#pins .pinr").first().waitFor();
   return page;
 }
