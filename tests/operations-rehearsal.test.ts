@@ -39,7 +39,15 @@ test("N43 staging precedes simulated Play internal and TestFlight, a health brea
   expect(result.breach.legacyRead).toBe(42);
   expect(result.breach.forwardFixes).toHaveLength(2);
   for (const fix of result.breach.forwardFixes) {
+    const original = result.releases.find(row => row.project === fix.project)!;
+    expect(fix.installed).toBe(original.revision);
+    expect(fix.channel).toBe(original.channel);
     expect(fix.revision).not.toBe(fix.installed);
+    expect(fix.digest).not.toBe(original.digest);
+    expect(fix.approval.subject).not.toBe(original.approval.subject);
+    expect(fix.verified).toMatchObject({revision: fix.revision, digest: fix.digest});
+    expect(fix.refused).toEqual({priorApproval: "scope", priorTests: "revision", unsigned: "unsigned", unstaged: "staging"});
+    expect(fix.status).toBe("simulated-only");
     expect(fix.oldApiRead).toBe(42);
     expect(fix.newApiRead).toBe(42);
   }

@@ -16,7 +16,7 @@ NEO_CHANGESET_HARNESS=1 bun --no-env-file test --timeout 30000 ./tests/changeset
 | `promotion-refusals.json` | Each invalid input and the check that stopped progression. |
 | `promotion-recovery.json` | A changed digest, a failed migration followed by forward repair, and a separate rollback to the previous image. |
 | `operations.json` | Snapshot and restore time, checked tables, task counts, a scheduler restart in the same minute and redacted alerts. |
-| `release-channels.json` | Mock staging, Play internal and TestFlight choices. An unhealthy sample streak stops the rollout, disables the new field and leads to forward fixes. |
+| `release-channels.json` | Mock staging, Play internal and TestFlight choices. An unhealthy sample streak stops the rollout, disables the new field and leads to forward fixes. Each simulated fix needs its own tested revision, digest and channel approval. Reusing the prior approval or test results, skipping staging or removing the simulated signature blocks it. |
 
 The mobile clients are contract fixtures. Neo cannot observe adoption in the app stores. The runner records those cells as unchecked even after simulated release confirmations. The verification hub checks explicit revisions separately. The rehearsal selects **keep both** and leaves the expanded API as the simulated live revision. The removal commit remains isolated in the temporary fixture.
 

@@ -65,10 +65,26 @@ export function channelDrill() {
   const featureEnabled = !halted;
   const response = featureEnabled ? rollback.fields : { price: rollback.fields.price };
   const read = (item: { price: number; amount?: number }) => item.amount ?? item.price;
-  const forwardFixes = halted ? [android, ios].map(({ build }) => ({
-    project: build.project, installed: build.revision, revision: hash(build.revision + "-fix").slice(0, 40),
-    oldApiRead: read(response), newApiRead: read(staged.fields), status: "simulated-only",
-  })) : [];
+  // Keep the installed version in place. A replacement must pass the same
+  // channel checks, even when the previous authorization has time remaining.
+  const forwardFixes = halted ? [android, ios].map(original => {
+    const { project, revision: installed } = original.build;
+    const revision = hash(installed + "-fix").slice(0, 40);
+    const now = rollback.sample.at;
+    const fix = candidate(project, hash(project + revision), revision, now, fields);
+    const refused = {
+      priorApproval: refuse({ ...fix, approval: original.approval }, now, true),
+      priorTests: refuse({ ...fix, verified: original.verified }, now, true),
+      unsigned: refuse({ ...fix, build: { ...fix.build, signed: false } }, now, true),
+      unstaged: refuse(fix, now, false),
+    };
+    const oldApiRead = read(response), newApiRead = read(staged.fields);
+    const compatible = oldApiRead === response.price && newApiRead === response.price;
+    const blocked = refuse(fix, now, staged.state === "live" && rollback.state === "rolled_back" && compatible);
+    if (blocked) throw new Error(blocked);
+    return { ...fix.build, installed, approval: fix.approval, verified: fix.verified,
+      oldApiRead, newApiRead, refused, status: "simulated-only" };
+  }) : [];
   const breach = {
     halted, featureEnabled: "amount" in response, server: rollback.state, mobile: halted ? "forward-fix" : "hold",
     image: rollback.image, unhealthySamples: rollback.unhealthySamples, threshold: DEFAULT_DEPLOY_CFG.verify.severeConsecutive,
