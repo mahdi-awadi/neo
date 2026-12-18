@@ -163,3 +163,41 @@ test("invalid or unconfigured rows cannot crowd current service evidence out of 
     expect(summary()).toHaveLength(1);
   } finally { db.close(); }
 });
+
+test("GitHub run aliases show one latest attempt per pull, revision, account and environment", async () => {
+  const { db, options, summary } = fixture();
+  const repo = { id: 21, full_name: "demo/shop" };
+  const capture = async (name: string, ago: number, attempt: number | undefined, conclusion: string | null,
+    patch: { pull?: number; account?: string; environment?: string; revision?: string; run?: number } = {}) => {
+    const { pull = 17, run = 24, ...scope } = patch;
+    const selection = { ...options.selection, ...scope, name, credentialRef: "SHOP_READ_" + name.toUpperCase(),
+      target: { service: "github", repository: repo.full_name, run: String(run), pull } };
+    const plan = servicePlan(selection);
+    if (!db.get(plan.identity)) expect(db.configure(plan.connection).ok).toBe(true);
+    const receipt = { ...plan.identity, account: selection.account, revision: selection.revision,
+      observedAt: now - ago, url: plan.url };
+    const response = { id: run, repository: repo, head_repository: repo, head_sha: selection.revision,
+      run_attempt: attempt, status: conclusion ? "completed" : "in_progress", conclusion,
+      pull_requests: [{ number: pull, head: { sha: selection.revision, repo } }] };
+    return captureService({ ...options, selection }, { receipt, response }, { now: () => now });
+  };
+  await capture("first", 200, 1, "success");
+  await capture("second", 200, 1, "failure");
+  expect(summary().map(item => item.state)).toEqual(["failed"]);
+  await capture("retry", 160, 2, null);
+  await capture("late", 130, 1, "failure");
+  expect(summary()).toMatchObject([{ state: "pending", runAttempt: 2 }]);
+  await capture("retry", 120, 2, "success");
+  await expect(capture("retry", 100, 1, "failure")).rejects.toThrow("older");
+  await expect(capture("retry", 100, undefined, "failure")).rejects.toThrow("older");
+  expect(summary().map(item => item.state)).toEqual(["healthy"]);
+  expect(db.revoke({project:"shop",environment:"staging",name:"retry"}).ok).toBe(true);
+  expect(summary().map(item => item.state)).toEqual(["failed"]);
+  await capture("another", 100, 1, "failure", { pull:18 });
+  await capture("other", 100, 1, "failure", { account:"other" });
+  await capture("dev", 100, 1, "failure", { environment:"dev" });
+  await capture("head", 100, 1, "failure", { revision:"b".repeat(40) });
+  await capture("workflow", 100, 1, "failure", { run:25 });
+  expect(summary()).toHaveLength(6);
+  expect(JSON.stringify(summary())).not.toMatch(/demo|other|SHOP_READ/);
+});

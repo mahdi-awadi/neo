@@ -300,3 +300,28 @@ test("phased releases require a version relationship to exactly one included App
   for (const response of [{data,included:[]},{data,included:[app,app]},{data:{...data,id:"v2"},included:[app]},
     {data:{...data,relationships:{app:{data:{...link,id:"2"}}}},included:[app]}]) expect(()=>report(response)).toThrow();
 });
+
+test("a plain GitHub success cannot hide failed checks from another current pin for the same attempt", async () => {
+  const root = mkdtempSync(join(tmpdir(),"review-alias-")), directory = join(root,"settings");
+  const store = openConnectionStore(directory);
+  try {
+    const capture = async (name:string, age:number, attempt:number, issue?:unknown) => {
+      const selection = {...base, name, credentialRef:"READ_" + name.toUpperCase(), target:gh};
+      const plan = servicePlan(selection);
+      expect(store.configure(plan.connection).ok).toBe(true);
+      const receipt = {...plan.identity, account:base.account, url:plan.url, revision, observedAt:now-age};
+      await captureService({root,directory,selection,revision:1},
+        {receipt, response:{...run,run_attempt:attempt}, issue}, {now:()=>now});
+    };
+    const summary = () => readServiceSummary(root,"shop",now,directory);
+    const failed = {...timeline,checks:{total_count:1,check_runs:[{...timeline.checks.check_runs[0],conclusion:"failure"}]}};
+    await capture("checks",300,1,failed);
+    await capture("basic",200,1);
+    expect(summary()).toMatchObject([{state:"failed",failedChecks:1}]);
+    await capture("updated",100,1,timeline);
+    expect(summary()).toMatchObject([{state:"healthy",review:"approved"}]);
+    await capture("retry",0,2);
+    expect(summary()).toHaveLength(1);
+    expect(summary()[0]!.review).toBeUndefined();
+  } finally {store.close();rmSync(root,{recursive:true,force:true});}
+});

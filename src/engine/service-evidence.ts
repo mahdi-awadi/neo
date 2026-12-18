@@ -90,10 +90,12 @@ export async function captureService(input: Capture, source: Source, deps: { now
         const digest = stamp(projectKey, input.revision, plan.connection, fact);
         if (prior && prior.version === input.revision) {
           // A later timestamp cannot make a superseded GitHub attempt current.
-          if (fact.runAttempt !== undefined) {
+          if (fact.service === "github") {
             const previous = summarySchema.parse(JSON.parse(prior.summary));
-            if (!previous.runAttempt || previous.runAttempt > fact.runAttempt) throw Error("older service evidence");
-            if (previous.runAttempt === fact.runAttempt && prior.stamp !== digest) throw Error("conflicting service evidence");
+            if ((previous.runAttempt ?? 0) > (fact.runAttempt ?? 0)) throw Error("older service evidence");
+            // Signed deliveries are final. Reads and imports may follow an attempt from queued to completed.
+            if (fact.source === "webhook" && previous.runAttempt === fact.runAttempt && prior.stamp !== digest)
+              throw Error("conflicting service evidence");
           }
           if (prior.observed > fact.observedAt) throw Error("older service evidence");
           if (prior.observed === fact.observedAt) {
@@ -122,11 +124,17 @@ export function readServiceSummary(root: string, project: string, now = Date.now
     const rows = db.query<Row, [string]>(
       "SELECT * FROM facts WHERE project_key=? AND length(summary)<=1024 ORDER BY observed DESC, name, env LIMIT 2048").iterate(projectKey);
     const result: ServiceSummary[] = [];
-    const incidents = new Map<string, number>();
-    const urgency = (fact: ServiceSummary) => fact.state === "open" ? 2 : fact.state === "manual" ? 1 : 0;
+    const aliases = new Map<string, { attempt: number; basic?: ServiceSummary; review?: ServiceSummary }>();
+    const urgency = (fact: ServiceSummary) => {
+      switch (fact.state) {
+        case "open": case "failed": return 4;
+        case "rejected": return 3;
+        case "manual": return 2;
+        case "pending": return 1;
+        default: return 0;
+      }
+    };
     for (const row of rows) {
-      // Finish the final timestamp so tied incident aliases can still raise urgency.
-      if (result.length === 64 && row.observed < result[63]!.observedAt) break;
       let raw: unknown;
       try { raw = JSON.parse(row.summary); } catch { continue; }
       const fact = summarySchema.safeParse(raw).data;
@@ -134,23 +142,34 @@ export function readServiceSummary(root: string, project: string, now = Date.now
       const entry = store.get({ project, environment: fact.environment, name: row.name });
       if (!entry || entry.revision !== row.version || entry.connection.provider !== fact.service ||
         stamp(projectKey, row.version, entry.connection, fact) !== row.stamp) continue;
-      if (fact.service === "sentry") {
-        // The configured path pins the native issue even when a linked issue
-        // changes its display label. Compare only current, authorized facts.
+      if (fact.service === "sentry" || fact.service === "github") {
+        // A linked issue can change on Sentry. On GitHub a selected pull has
+        // its own review evidence even when two pulls share a workflow run.
         const c = entry.connection;
-        const key = schemaHash([fact.environment, fact.revision, c.account, c.endpoint, c.actions[0]!.path]);
-        const index = incidents.get(key);
-        if (index !== undefined) {
-          const previous = result[index]!;
-          // Newest first. A simultaneous resolution cannot hide an open issue.
-          if (previous.observedAt === fact.observedAt && urgency(fact) > urgency(previous)) result[index] = fact;
-          continue;
+        const key = schemaHash([fact.service, fact.environment, fact.revision, c.account, c.endpoint,
+          c.actions[0]!.path, fact.service === "github" ? fact.issue ?? null : null]);
+        const attempt = fact.runAttempt ?? 0;
+        let group = aliases.get(key);
+        if (!group || attempt > group.attempt) {
+          group = { attempt };
+          aliases.set(key, group);
         }
-        if (result.length < 64) incidents.set(key, result.length);
-      }
-      if (result.length < 64) result.push(fact);
+        if (attempt < group.attempt) continue;
+        // Keep the latest complete PR report separately. A plain workflow
+        // response has no authority to clear the other checks on the pull.
+        const kind = fact.review === undefined ? "basic" : "review";
+        const previous = group[kind];
+        if (!previous || (fact.observedAt === previous.observedAt && urgency(fact) > urgency(previous)))
+          group[kind] = fact;
+      } else result.push(fact);
     }
-    return result;
+    for (const {basic, review} of aliases.values()) {
+      if (basic && (!review || basic.state === "failed" || (basic.state !== "healthy" && review.state === "healthy")))
+        result.push(basic);
+      else if (review) result.push(review);
+    }
+    // A higher attempt can have an earlier receipt than the alias it replaced.
+    return result.sort((a,b) => b.observedAt - a.observedAt).slice(0,64);
   } catch { return []; }
   finally { db?.close(); store?.close(); }
 }

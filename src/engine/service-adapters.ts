@@ -122,7 +122,7 @@ function projectResponse(plan: ServicePlan, raw: unknown): Pick<ServiceSummary, 
   const { target: t, revision } = plan;
   switch (t.service) {
     case "github": {
-      const run = z.object({ id: z.number().int().positive(), head_sha: commit, repository: repo, head_repository: repo,
+      const run = z.object({ id: z.number().int().positive(), run_attempt: z.number().int().positive().optional(), head_sha: commit, repository: repo, head_repository: repo,
         pull_requests: z.array(z.object({ number: z.number().int(),
           head: z.object({ sha: commit, repo: z.object({ id: repoId }).optional() }) })).max(100),
         status: text, conclusion: text.nullable() }).parse(raw);
@@ -137,7 +137,7 @@ function projectResponse(plan: ServicePlan, raw: unknown): Pick<ServiceSummary, 
         success: "healthy", failure: "failed", timed_out: "failed", cancelled: "failed", action_required: "manual",
         neutral: "manual", skipped: "manual", stale: "manual", startup_failure: "failed",
       }) : status(run.status, { requested: "pending", queued: "pending", pending: "pending", in_progress: "pending", waiting: "pending" });
-      return { binding: "reported", state, ...(t.pull && { issue: "#" + t.pull }) };
+      return { binding: "reported", state, ...(run.run_attempt && { runAttempt: run.run_attempt }), ...(t.pull && { issue: "#" + t.pull }) };
     }
     case "cloud": {
       const r = z.object({ name: text, labels: z.object({ "commit-sha": commit }),
@@ -218,7 +218,7 @@ export function serviceWebhook(plan: ServicePlan, webhook: unknown, secret: stri
   const { run, observedAt } = githubEvent(plan, webhook, secret, now);
   try {
     return summarySchema.parse({ service: "github", environment: plan.identity.environment, revision: plan.revision,
-      source: "webhook", runAttempt: run.run_attempt, observedAt, count: 1, ...projectResponse(plan, run) });
+      source: "webhook", observedAt, count: 1, ...projectResponse(plan, run) });
   } catch { throw Error("invalid or stale webhook"); }
 }
 
