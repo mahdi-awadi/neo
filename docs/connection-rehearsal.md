@@ -145,7 +145,12 @@ on the daemon to the absolute path of a **dedicated local stdio store**.
 Keep HTTPS descriptors and all credentials in a separate operator store.
 Once a worker permit has been recorded, the dedicated store refuses HTTPS
 registration, including after expiry or revocation. Use a fresh store for
-the worker broker. Worker access does not include the operator's HTTPS reads.
+the worker broker. At permit time and before each worker read, Neo checks
+that only the connection database and its SQLite sidecars are present.
+An untracked grant or backup blocks reads. Neo leaves unknown files alone.
+Reopen the store after a database replacement. Keep directory permissions
+at 0700 and database permissions at 0600 throughout the session.
+Worker access does not include the operator's HTTPS reads.
 The path
 must be inaccessible to worker processes and must lie outside the project.
 Use a separate account or sandbox with an isolated filesystem. Do not

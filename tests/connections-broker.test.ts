@@ -284,3 +284,26 @@ test("fresh direct opening registers before pipeline input delivery but use stil
   expect((await tool(neo).handler({ connection:"build" }, {})).content[0]?.text).toContain("denied");
   expect(store.activity().some((row:any) => row.outcome === "reserved")).toBe(false);
 });
+
+test("worker permits and existing reads require a dedicated store even after an interrupted rotation", () => {
+  const { dir, folder, store } = setup();
+  expect(store.configure(local).ok).toBe(true);
+  const permit = () => store.permit(scope, 1, "status", folder, 5);
+  expect(permit().ok).toBe(true);
+  const reader = openConnectionStore(dir, { readOnly: true });
+  try {
+    expect(reader.workerReads("shop", folder)).toHaveLength(1);
+    const orphan = join(dir, "grant-" + crypto.randomUUID() + ".json");
+    writeFileSync(orphan, "synthetic", { mode: 0o600 });
+    expect(reader.workerReads("shop", folder)).toEqual([]);
+    expect(permit().ok).toBe(false);
+    renameSync(orphan, join(dir, "private-backup"));
+    expect(permit().ok).toBe(false);
+    rmSync(join(dir, "private-backup"));
+    expect(permit().ok).toBe(true);
+    renameSync(dir, dir + "-old");
+    const replacement = openConnectionStore(dir);
+    try { expect(reader.workerReads("shop", folder)).toEqual([]); }
+    finally { replacement.close(); }
+  } finally { reader.close(); }
+});

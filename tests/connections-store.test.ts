@@ -110,3 +110,18 @@ test("reservations cannot serialize a bearer, and opening a store never sweeps u
     expect(readFileSync(other, "utf8")).toBe("separate application data");
   } finally { store.close(); }
 });
+
+test("an open store stops issuing credentials when its private directory loses protection", () => {
+  const dir = folder();
+  const store = openConnectionStore(dir);
+  try {
+    expect(store.configure(settings).ok).toBe(true);
+    expect(store.rotate(settings, 1, grant()).ok).toBe(true);
+    const entry = store.get(settings)!;
+    chmodSync(dir, 0o755);
+    expect(store.ready(entry)).toBe(false);
+    expect(store.reserve(entry, "check").ok).toBe(false);
+    expect(store.rotate(settings, 2, grant()).ok).toBe(false);
+    expect(store.get(settings)?.revision).toBe(2);
+  } finally { store.close(); }
+});

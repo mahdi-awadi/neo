@@ -2,7 +2,7 @@
 // One private file per active grant. A new revision invalidates old queued reads.
 import { Database } from "bun:sqlite";
 import { randomUUID } from "node:crypto";
-import { closeSync, constants, fstatSync, fsyncSync, lstatSync, mkdirSync, openSync, readFileSync, realpathSync,
+import { closeSync, constants, fstatSync, fsyncSync, lstatSync, mkdirSync, openSync, opendirSync, readFileSync, realpathSync,
   unlinkSync, writeFileSync, type Stats } from "node:fs";
 import { homedir } from "node:os";
 import { join, resolve, sep } from "node:path";
@@ -73,9 +73,31 @@ function grantMatches(c: Connection, token: z.infer<typeof grant>) {
 }
 
 export function openConnectionStore(dir = connectionDirectory(), { readOnly = false } = {}) {
-  const db = new Database(databasePath(dir, readOnly), { readonly: readOnly, create: false, strict: true });
+  const path = databasePath(dir, readOnly);
+  const original = lstatSync(path);
+  const db = new Database(path, { readonly: readOnly, create: false, strict: true });
+  // A persistent handle may outlive a permission change or a store replacement.
+  function intact() {
+    try {
+      const current = lstatSync(databasePath(dir, true));
+      return original.dev === current.dev && original.ino === current.ino;
+    } catch { return false; }
+  }
+  // An interrupted rotation can leave an untracked grant on disk. A worker
+  // store only needs SQLite files. Never read or remove unknown entries.
+  function dedicated() {
+    if (!intact()) return false;
+    const entries = opendirSync(dir);
+    try {
+      for (let entry; (entry = entries.readSync()); ) {
+        if (!["connections.sqlite", "connections.sqlite-journal", "connections.sqlite-wal", "connections.sqlite-shm"].includes(entry.name)) return false;
+      }
+      return true;
+    } finally { entries.closeSync(); }
+  }
   // Checkouts with the same basename and directories replaced in place are different subjects.
   function checkout(folder: string) {
+    check(dedicated());
     check(resolve(folder) === folder && folder !== sep && realpathSync(folder) === folder);
     check(!(dir + sep).startsWith(folder + sep) && !(folder + sep).startsWith(dir + sep));
     const st = lstatSync(folder);
@@ -88,7 +110,7 @@ export function openConnectionStore(dir = connectionDirectory(), { readOnly = fa
   }
   function retire(name: string) {
     // Retry only files explicitly retired by a committed rotation or revocation.
-    if (!fileName.test(name)) return;
+    if (!fileName.test(name) || !intact()) return;
     try { unlinkSync(join(dir, name)); } catch (e) { if ((e as NodeJS.ErrnoException).code !== "ENOENT") return; }
     try { db.run("DELETE FROM retired WHERE file=?", [name]); } catch { /* retried at next open */ }
   }
@@ -136,6 +158,7 @@ export function openConnectionStore(dir = connectionDirectory(), { readOnly = fa
           const token = grant.safeParse(change.credential).data;
           if (change.expected !== row?.revision) return refuse("stale");
           if (!token || !grantMatches(c, token)) return refuse("credential");
+          if (!intact()) return refuse("unsafe");
           const name = "grant-" + randomUUID() + ".json";
           const fd = openSync(join(dir, name), "wx", 0o600);
           created = name;
@@ -158,7 +181,7 @@ export function openConnectionStore(dir = connectionDirectory(), { readOnly = fa
   }
 
   function readToken(row: Row, c: Connection) {
-    if (!row.file || !fileName.test(row.file)) return;
+    if (!row.file || !fileName.test(row.file) || !intact()) return;
     const fd = openSync(join(dir, row.file), constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
     try {
       const stat = fstatSync(fd);
