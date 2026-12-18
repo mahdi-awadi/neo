@@ -79,7 +79,7 @@ function summarize(pairs: Complete[]) {
     elapsedMedian: median(joint.map(p => p[key].elapsedMinutes)),
   });
   const direct = arm("direct"), neo = arm("neo");
-  return { pairs: pairs.length, jointPasses: joint.length, direct, neo,
+  return { pairs: pairs.length, jointPasses: joint.length, timedJointPasses: timed.length, direct, neo,
     activeReduction: direct.activeMedian && neo.activeMedian !== null ? 1 - neo.activeMedian / direct.activeMedian : null };
 }
 
@@ -122,7 +122,7 @@ export function assessPilot(record: Pilot, now = Date.now()) {
     valid.push({ ...p, neo: p.neo, direct: p.direct });
   }
   const totals = summarize(valid);
-  const timedJointPasses = valid.filter(humanTiming).length;
+  const { timedJointPasses } = totals;
   if ([...byProject.values()].some(n => n < 3)) pending.add("insufficient_coverage");
   if (totals.neo.verified < totals.direct.verified) hold.add("verification_regression");
   if (record.size === 10) {
@@ -142,7 +142,7 @@ export function assessPilot(record: Pilot, now = Date.now()) {
   return {
     projectComparisons,
     decision: hold.size ? "hold" : pending.size ? "pending" : "review",
-    reasons: [...hold, ...pending], ...totals, timedJointPasses, byProject: Object.fromEntries(byProject),
+    reasons: [...hold, ...pending], ...totals, byProject: Object.fromEntries(byProject),
     byProvider: { subscription: summarize(valid.filter(p => p.provider === "subscription")),
       codex: summarize(valid.filter(p => p.provider === "codex")) },
   };

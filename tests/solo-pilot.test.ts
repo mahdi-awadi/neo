@@ -1,4 +1,5 @@
 import { expect, test } from "bun:test";
+import { pilotSnapshot } from "../src/engine/pilot-summary";
 import { assessPilot, pilotTemplate } from "../tools/pilot/review";
 
 const now = Date.parse("2026-06-06T10:00:00Z");
@@ -133,4 +134,21 @@ test("project comparisons show matched human time saved and exclude unverified o
     P02: { jointPasses: 3, timedJointPasses: 0, medianMinutesSaved: null },
     P03: { jointPasses: 3, timedJointPasses: 3, medianMinutesSaved: 3 },
   });
+});
+
+test("provider snapshots report human sample sizes and reject invented or inconsistent timing counts", () => {
+  const pilot = complete(1);
+  pilot.pairs[1]!.timingSource = "assistant";
+  const { byProvider } = assessPilot(pilot, now);
+  expect(byProvider.subscription).toMatchObject({ jointPasses: 1, timedJointPasses: 0 });
+  expect(byProvider.codex).toMatchObject({ jointPasses: 2, timedJointPasses: 2 });
+  const snapshot = { v: 1, at: now, pairs: 3, decision: "review", release: "pending", savings: null, byProvider };
+  expect(pilotSnapshot.safeParse(snapshot).success).toBe(true);
+  for (const [provider, count] of [["subscription", 1], ["codex", 0], ["codex", 3]] as const) {
+    const changed = structuredClone(snapshot);
+    Object.assign(changed.byProvider[provider], { timedJointPasses: count });
+    expect(pilotSnapshot.safeParse(changed).success).toBe(false);
+  }
+  for (const row of Object.values(byProvider)) Reflect.deleteProperty(row, "timedJointPasses");
+  expect(pilotSnapshot.safeParse(snapshot).success).toBe(true);
 });

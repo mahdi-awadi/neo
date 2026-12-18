@@ -86,9 +86,16 @@ export function OperationsPanel({ project, environment, csrf, lang, t }: Props) 
                 className={data.trial.release === "revert" ? "red" : undefined}>{o.rollout[data.trial.release]}</p>
               {data.trial.byProvider && (["subscription","codex"] as const).map(p=>{
                 const row = data.trial!.byProvider![p];
-                if (!row.jointPasses || row.direct.activeMedian === null || row.neo.activeMedian === null) return null;
-                return <div key={p} className="opsRow"><span>{p==="subscription"?o.claude:o.codex}<small>{o.active}</small></span>
-                  <strong>{o.direct} {format.format(row.direct.activeMedian)} · {o.neo} {format.format(row.neo.activeMedian)}</strong></div>;
+                if (!row.pairs) return null;
+                const count = row.timedJointPasses;
+                return <div key={p} data-trial-provider={p}>
+                  <div className="opsRow"><span>{p==="subscription"?o.claude:o.codex}</span>
+                    <small>{count === undefined ? o.timingUnknown : count ? o.timed + " · " + format.format(count) : o.untimed}</small>
+                  </div>
+                  {!!count && row.direct.activeMedian !== null && row.neo.activeMedian !== null &&
+                    <div className="opsRow"><span>{o.active}</span>
+                      <strong>{o.direct} {format.format(row.direct.activeMedian)} · {o.neo} {format.format(row.neo.activeMedian)}</strong></div>}
+                </div>;
               })}
               <div className="opsRow"><span>{o.saved}</span><strong>{data.trial.savings === null?o.noBill:
                 new Intl.NumberFormat(lang,{style:"currency",currency:"USD"}).format(data.trial.savings)}</strong></div>

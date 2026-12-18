@@ -145,10 +145,22 @@ for (const lang of ["en","ar"] as const) {
       await page.locator("#operations:focus").waitFor();
       // A past pilot decision cannot override a later failed rollout.
       f.deps.trialSummary = f.folder("snapshot.json");
-      writeFileSync(f.deps.trialSummary, JSON.stringify({v:1, at:f.now, pairs:0, decision:"proceed",
-        release:"revert", savings:null, byProvider:null}), {mode:0o600});
+      const arm = (activeMedian: number | null) => ({ verified:1, activeMedian, elapsedMedian:10 });
+      writeFileSync(f.deps.trialSummary, JSON.stringify({v:1, at:f.now, pairs:2, decision:"proceed",
+        release:"revert", savings:null, byProvider: {
+          subscription:{pairs:1,jointPasses:1,timedJointPasses:1,direct:arm(8),neo:arm(6),activeReduction:.25},
+          codex:{pairs:1,jointPasses:1,timedJointPasses:0,direct:arm(null),neo:arm(null),activeReduction:null},
+        }}), {mode:0o600});
       await page.locator("#operations").click();
       await modal.locator('[data-rollout="revert"][role="alert"]').waitFor();
+      const labels = (lang === "en" ? en : ar).ops;
+      const timed = await modal.locator('[data-trial-provider="subscription"]').innerText();
+      expect(timed).toContain(labels.timed);
+      expect(timed).toContain(labels.active);
+      const untimed = await modal.locator('[data-trial-provider="codex"]').innerText();
+      expect(untimed).toContain(labels.untimed);
+      expect(untimed).not.toContain(labels.active);
+      expect(await modal.evaluate(el=>el.scrollWidth<=el.clientWidth+1)).toBe(true);
       expect(await modal.innerText()).not.toMatch(/\/ (30|٣٠)/);
       expect(outbound).toBe(0);
     } finally { await context.close();server.stop(true);f.stop(); }

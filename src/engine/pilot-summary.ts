@@ -6,11 +6,17 @@ import { isAbsolute } from "node:path";
 const count = z.number().int().min(0).max(100);
 const median = z.number().nonnegative().nullable();
 const breakdown = z.strictObject({
-  pairs: count, jointPasses: count,
+  pairs: count, jointPasses: count, timedJointPasses: count.optional(),
   direct: z.strictObject({ verified: count, activeMedian: median, elapsedMedian: median }),
   neo: z.strictObject({ verified: count, activeMedian: median, elapsedMedian: median }),
   activeReduction: z.number().nullable(),
-}).refine(m => m.jointPasses <= Math.min(m.direct.verified,m.neo.verified) && Math.max(m.direct.verified,m.neo.verified) <= m.pairs);
+}).refine(m => m.jointPasses <= Math.min(m.direct.verified,m.neo.verified) && Math.max(m.direct.verified,m.neo.verified) <= m.pairs)
+  .refine(m => m.timedJointPasses === undefined || (
+    m.timedJointPasses <= m.jointPasses &&
+    (m.direct.activeMedian !== null) === (m.timedJointPasses > 0) &&
+    (m.neo.activeMedian !== null) === (m.timedJointPasses > 0) &&
+    (m.timedJointPasses > 0 || m.activeReduction === null)
+  ));
 export const pilotSnapshot = z.strictObject({
   v: z.literal(1), at: z.number().int().positive(), pairs: count,
   decision: z.enum(["hold","pending","proceed","review"]), release: z.enum(["pending","review","revert","expand"]),
