@@ -1724,8 +1724,6 @@ export async function dispatchToProject(
     // any other resumed thread gets the block once, at the head of this input, and is recorded below as holding it.
     if (worker === "codex" && gatedResume !== undefined && carrier === "system" && codexThreadHoldsRules(deps.ledger, gatedResume, ruleOpts)) {
       parts.resumedCodexThread = true;
-      assemble();
-      recordDispatchOrder();
     }
     if (gatedResume === undefined) {
       // The notes block (ADR-0043): the target's open notes and the state of the ones it sent, on a
@@ -1733,15 +1731,11 @@ export async function dispatchToProject(
       const notesBlock = deps.notes && !sideKind && !replay ? faults.guard("dispatch.notesBlock", () => deps.notes!.block(name, now(), folder), { project: name }) : undefined;
       if (notesBlock) {
         parts.notes = notesBlock;
-        assemble();
-        recordDispatchOrder();
       }
       // The operator model (plan v2 L.4): own work only, never a customer brief or a replay. Off = no block.
       const profile = profileFor({ customer, replay: !!replay, resumed: false });
       if (profile) {
         parts.profile = profile;
-        assemble();
-        recordDispatchOrder();
       }
       // The tools hint (ADR-0044): up to a few catalogue lines that match the raw brief, only on the worker
       // paths in `hintPaths`. No deps.tools (ingress) → none. Recorded so the ledger equals what the worker gets.
@@ -1751,8 +1745,6 @@ export async function dispatchToProject(
           : undefined;
       if (toolsHint) {
         parts.tools = toolsHint;
-        assemble();
-        recordDispatchOrder();
       }
       // Plan P2 2.9 and v2 M.1 (ADR-0122): the context pack (own work, fresh start, not a replay) and the advisor line.
       const lead: string[] = [];
@@ -1767,8 +1759,6 @@ export async function dispatchToProject(
       if (selectedRunDeps.advisorModel && !customer) lead.push(advisorLine(selectedRunDeps.advisorMaxCalls ?? leadsCfg.advisor.maxCalls));
       if (lead.length) {
         parts.lead = lead.join("\n");
-        assemble();
-        recordDispatchOrder();
       }
     } else {
       // A kept resume is a delivery point (ADR-0050 §4): notes from main and answers held while the
@@ -1776,8 +1766,6 @@ export async function dispatchToProject(
       const held = withLiveNotes(deps, session.id, folder, "", now());
       if (held) {
         parts.notes = held;
-        assemble();
-        recordDispatchOrder();
       }
     }
 
@@ -1788,10 +1776,17 @@ export async function dispatchToProject(
       const pre = handoffPreamble(folder, deps.ledger, policy, now());
       if (pre) {
         parts.handoff = pre.text;
-        assemble();
-        recordDispatchOrder();
         probe = createResumeProbe((r) => deps.ledger.updateContextEventDetail(pre.eventId, { ...r, success: r.steps <= policy.handoffOrientationMaxSteps }));
       }
+    }
+    // The initial order is already durable. Assemble the context once so observers
+    // never see intermediate combinations of notes, hints and handoff text.
+    const hasContext = parts.resumedCodexThread || parts.notes || parts.profile || parts.tools || parts.lead || parts.handoff;
+    if (indexingPrefix) parts.codebaseLine = indexingPrefix;
+    if (hasContext || indexingPrefix) {
+      assemble();
+      if (hasContext) recordDispatchOrder();
+      else faults.guard("dispatch.recordOrder", () => recordDispatchOrder());
     }
     let lastSessionId = gatedResume ?? "";
     // Only a rejected owner-session fork can safely retry cold. The SDK may already have
@@ -1836,12 +1831,6 @@ export async function dispatchToProject(
             stream: () => (guard?.size() ?? "big") === "big",
           })
         : undefined;
-
-    if (indexingPrefix) {
-      parts.codebaseLine = indexingPrefix;
-      assemble();
-      faults.guard("dispatch.recordOrder", () => recordDispatchOrder());
-    }
 
     if (prepared) {
       const row = deps.ledger.mainWorkspaceForTodo(prepared.currentTodoId);

@@ -2541,7 +2541,14 @@ test("notes: a fresh dispatch gets the notes block; a kept resume and a run with
     tasks.push(o.task);
     return { followUp: () => {}, queued: () => 0, interrupt: async () => {}, done: new Promise<RunResult>(() => {}) };
   };
-  await dispatchToProject("eticket-v3", "BRIEF", { ...d, notes }, 99, { start: fakeStart as never, now: () => 1, root });
+  const recorded: string[] = [];
+  const record = d.ledger.recordOrder;
+  d.ledger.recordOrder = (order, opts) => { recorded.push(order.task); record(order, opts); };
+  const codebaseMemory = { ensureIndexed: async () => ({ project: "fixture-index" }) };
+  await dispatchToProject("eticket-v3", "BRIEF", { ...d, notes, codebaseMemory }, 99, { start: fakeStart as never, now: () => 1, root });
+  expect(tasks[0]).toContain("fixture-index");
+  // The initial durable order and one complete context update. Never persist a partial notes-only prompt.
+  expect(recorded.filter(text => text.includes("[PROJECT NOTES"))).toEqual([tasks[0]!]);
   expect(tasks[0]).toContain("[PROJECT NOTES");
   expect(tasks[0]).toContain(`#${id} [finding/high] from prod-ops: stale pnr`);
 
