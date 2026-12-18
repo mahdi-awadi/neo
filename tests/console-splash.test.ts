@@ -44,6 +44,7 @@ test("the icon tile IS the manifest background, so the native launch splash has 
   expect(ICONS.filter((i) => i.file.endsWith(".png")).length).toBe(4);
 });
 
-test("the shell cache moved on, so installed PWAs take the new icons by themselves", () => {
-  expect(CACHE).toBe("neo-shell-v3");
+test("the shell cache includes the new icons (v3) and share target manifest (v4)", () => {
+  const version = /^neo-shell-v([1-9]\d*)$/.exec(CACHE)?.[1];
+  expect(Number(version)).toBeGreaterThanOrEqual(4);
 });
