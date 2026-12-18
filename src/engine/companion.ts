@@ -25,7 +25,7 @@ interface Dependencies {
 }
 interface Grant { binding: string; owner: number; project: string; expiresAt: number }
 interface Pending { id: string; stamp: string; option: number; hash: string; expiresAt: number }
-interface Device extends Grant { pending?: Pending }
+interface Device extends Grant { pending?: Pending; review?: symbol }
 
 const sha = /^[a-f0-9]{40}$/;
 const name = z.string().regex(/^[A-Za-z0-9][A-Za-z0-9_.-]{0,99}$/).refine(v => !findSecret(v));
@@ -213,8 +213,18 @@ export function createCompanion(d: Dependencies) {
       if (!parsed || !saved || key(parsed.challenge) !== saved.hash) return reply(409);
       delete grant.pending;
     }
+    const selected = submitted ? saved : view ? undefined : choice.safeParse(data).data;
+    if (!view && !selected) return reply(400);
+    // A replacement choice supersedes any pending review on this device,
+    // including an earlier request still waiting for its evidence.
+    if (!view && !submitted) {
+      grant.review = Symbol();
+      delete grant.pending;
+    }
+    const review = grant.review;
     const record = await project(grant.project);
     if (!current()) return reply(401);
+    if (!view && review !== grant.review) return reply(409);
     if (!record || record.binding !== grant.binding) return reply(409);
     const { summary: p, visible, proof } = record;
     const readOnly = d.readOnly?.() ?? false;
@@ -223,7 +233,6 @@ export function createCompanion(d: Dependencies) {
       const decisions = readOnly ? [] : d.ledger.openDecisionsFor(p.name, "", 100).flatMap(row => visible.has(row.id) ? eligible(row, p, proof, grant.binding) ?? [] : []).slice(0, 20);
       return reply(200, { v: 2, evidence: proof.evidence, project: p, decisions, expiresAt: grant.expiresAt } satisfies MobileView);
     }
-    const selected = submitted ? saved : choice.safeParse(data).data;
     if (!selected) return reply(400);
     const row = d.ledger.decisionById(selected.id);
     const dec = row && visible.has(row.id) && eligible(row, p, proof, grant.binding);

@@ -284,3 +284,31 @@ test("operator diff collection binds local Git counts to the exact checked revis
     expect(ledger.countEvents({kind:"companion_diff",since:0})).toBe(1);
   } finally { rmSync(root,{recursive:true,force:true}); }
 });
+
+test("a delayed review cannot replace the phone's newer selection or submit a superseded answer", async () => {
+  for (const delayed of ["challenge", "answer"]) {
+    const f = fixture();
+    const token = await f.pair();
+    const { id, stamp } = (await f.view(token)).decisions[0];
+    const previous = await f.challenge(token);
+    const projects = f.deps.projects;
+    const started = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    Object.assign(f.deps, { projects: async () => {
+      f.deps.projects = projects;
+      started.resolve();
+      await release.promise;
+      return projects();
+    } });
+    const slow = f.send(delayed, token, delayed === "answer"
+      ? { challenge: previous.challenge } : { id, stamp, option: 0 });
+    await started.promise;
+    const latest = await f.send("challenge", token, { id, stamp, option: 1 });
+    release.resolve();
+    expect((await slow).status).toBe(409);
+    expect(f.ledger.decisionById(id)?.status).toBe("open");
+    const { challenge } = await latest.json() as { challenge: string };
+    expect((await f.send("answer", token, { challenge })).status).toBe(200);
+    expect(f.ledger.decisionById(id)?.answer).toBe("Grid");
+  }
+});
