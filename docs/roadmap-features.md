@@ -10,6 +10,8 @@ Keep the existing gateway configured for the authenticated inbox. To choose Gemi
 2. Check the Gemini notice before selecting Draft. The request includes the sender, subject, plain email, drafting instructions, business signature and meeting link if configured, and the previous draft for revisions. API charges may apply.
 3. Review the saved draft and edit it as needed. Sending still requires the separate approval flow. A failed request never switches providers or sends a reply.
 
+While the inbox stays open, refreshing an unchanged message preserves unsent edits. If another surface changes the draft, the new version is editable and your earlier text appears separately for copying. Review the current version before sending. The earlier text is held only in this page. Reloading the browser or signing out clears it. A replacement draft in progress blocks sending an earlier version, even if an approval arrives during drafting.
+
 Without the model setting, the existing operator-mediated draft flow remains in effect. The Gemini option does not change WhatsApp or voice handling.
 
 ## Finance and reminders
@@ -28,6 +30,7 @@ From the repository root with dependencies installed, including the web app, Pla
 ```sh
 bun --no-env-file test --timeout 120000 ./tests/gemini-email.test.ts ./tests/provider-router.test.ts ./tests/inbox-actions.test.ts ./tests/card-actions-kinds.test.ts ./tests/history-firewall.test.ts
 bun --no-env-file test --timeout 120000 ./tests/planner.test.ts ./tests/dashboard.test.ts ./tests/project-dashboard.test.ts ./tests/workspace.test.ts ./tests/workspace-operations.test.ts
+bun --no-env-file test ./tests/console-hardening.e2e.test.ts
 bun --no-env-file test ./tests/planner-browser.test.ts ./tests/workspace-browser.test.ts
 ```
 

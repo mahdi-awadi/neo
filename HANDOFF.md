@@ -6,6 +6,12 @@ eticket-v3; local edits/tests/commits only in this task. See `docs/release-polic
 Do not push, trigger/retry workflows, publish artifacts, deploy or alter remote CI configuration on the
 strength of an old handoff or automatic main-release workflow. Preserve work and safe migration handling.
 
+## Customer inbox and roadmap tests · 2026-12-18 17:11 UTC
+
+Commit `7cdac46e` fixes the loss of unsent edits on refresh. Each inbox row owns the version it displayed. A changed draft shows earlier edits as a separate read-only copy. A redraft blocks an earlier Send before approval and again before gateway delivery. See [operator behavior](docs/roadmap-features.md) and [rendering review](docs/console-rendering-review.md). The scanner flagged 34 medium findings on existing lines in the web app, with zero high or critical findings. No baseline changes.
+
+The Solo runner now covers eight additional roadmap test files. The focused run passed 201 tests and both typechecks passed. Six affected Solo groups passed on their final runs (462 tests including overlap with the focused run). The first combined browser run timed out on the Arabic planner case. The unchanged rerun passed, then all 14 cases passed again with a shared Chromium process and separate planner contexts. The other Solo groups were not rerun. No external delivery, provider calls, activation, restart or publication.
+
 ## Roadmap phases 3b and 4 · 2026-12-18 16:59 UTC
 
 See [settings and limits](docs/roadmap-features.md) and [ADR 0137](docs/adr/0137-email-and-planner.md). The optional Gemini email draft path is in `fbe87b3b`. The operator planner is in `eac10f39`. The follow-up gives the accessibility assertion an explicit return type. Neither feature is enabled here. The email adapter was exercised with a fake transport only. The existing gateway still receives email without an automatic reply. Reminders use the open Workspace, and closing an entry moves no money.

@@ -94,3 +94,11 @@ test("the tracker accounts for every original ticket and matches the evidence gu
     }
   }
 });
+
+test("the Solo run includes the opt-in email firewall, inbox review, dashboards and planner", () => {
+  const commands = new Set(checks.flatMap(check => check.cmd));
+  for (const name of ["gemini-email", "card-actions-kinds", "console-compose", "inbox-actions", "dashboard",
+    "project-dashboard", "planner", "planner-browser"]) {
+    expect(commands.has("./tests/" + name + ".test.ts")).toBe(true);
+  }
+});

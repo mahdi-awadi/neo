@@ -1,21 +1,27 @@
-import { expect, test } from "bun:test";
+import { afterAll, beforeAll, expect, test } from "bun:test";
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
-import { chromium } from "playwright-core";
+import { chromium, type Browser, type BrowserContext } from "playwright-core";
 import { createWebApp } from "../src/frontends/web";
 import { openPlanner } from "../src/engine/planner";
 import { workspaceFixture } from "./workspace-fixture";
 
+const exe = chromium.executablePath();
+const available = existsSync(exe);
+let browser: Browser;
+beforeAll(async () => { if (available) browser = await chromium.launch({executablePath:exe}); });
+afterAll(async () => { await browser?.close(); });
+
 for (const lang of ["en","ar"] as const) {
-  test.skipIf(!existsSync(chromium.executablePath()))("operator planner in " + lang, async () => {
-    const browser = await chromium.launch({executablePath:chromium.executablePath()});
+  test.skipIf(!available)("operator planner in " + lang, async () => {
+    let context: BrowserContext | undefined;
     const f = workspaceFixture(lang);
     const planner = openPlanner(":memory:");
     const app = createWebApp({...f.deps,planner});
     const server = Bun.serve({hostname:"127.0.0.1",port:0,fetch:req => app.fetch(req)});
     try {
       const url = "http://127.0.0.1:" + server.port;
-      const context = await browser.newContext({locale:lang,viewport:lang==="ar"?{width:390,height:844}:{width:1400,height:950}});
+      context = await browser.newContext({locale:lang,viewport:lang==="ar"?{width:390,height:844}:{width:1400,height:950}});
       await context.addCookies([{name:"neo_session",value:f.token,url,httpOnly:true}]);
       const page = await context.newPage();
       page.setDefaultTimeout(10000);
@@ -41,6 +47,9 @@ for (const lang of ["en","ar"] as const) {
       await dialog.locator("[data-complete]").click();
       await dialog.getByText("Hosting",{exact:true}).waitFor({state:"detached"});
       expect(planner.list().items).toHaveLength(0);
-    } finally { server.stop(true); planner.close(); f.stop(); await browser.close(); }
+    } finally {
+      try { await context?.close(); }
+      finally { server.stop(true); planner.close(); f.stop(); }
+    }
   }, 60000);
 }

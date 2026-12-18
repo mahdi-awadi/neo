@@ -53,3 +53,11 @@ The email notice at `fbe87b3b` adds a fixed translation to the inbox. The operat
 | Project, usage and queue values | The app's `ltr` and `iso` helpers escape the wrapped text. Usage, deployment and project templates take the formatting helpers. Queue buttons escape their IDs and titles. Fixed kill icons carry no incoming values. | Project, deployment, change-set and usage tests |
 
 The focused console run passed 133 checks in 12 files. These checks cover known producers and scenarios. They do not prove every rich fragment safe. Continue to review any new HTML producer and keep untrusted content in text nodes.
+
+## Inbox follow-up · 2026-12-18
+
+The inbox uses native DOM nodes for sender details, subject, body, the Gemini notice, editable replies, revision notes and recovery copies. No email or draft field is interpreted as markup. This removes two more HTML assignments, leaving 44 locations in `src/frontends/web/app.ts`. This count is independent of scanner findings.
+
+A periodic refresh previously rebuilt every row and discarded edits. Rows now retain their controls for the same ID, draft version, status and Gemini setting. Only the latest successful read can install a draft and its version together. An event or action response cannot relabel an older edit with a newer version. A replaced row can display its previous local edits as read-only text. Deleting the message, losing authorization or reloading the document clears those local copies.
+
+The Chromium regression in `tests/console-hardening.e2e.test.ts` exercises the compose fields, literal markup, refresh, draft replacement and the version posted with a revision request. The card tests also cover an approval arriving while a replacement is being drafted.
