@@ -890,6 +890,7 @@ function renderInbox(items: Any[]): void {
     h += `<div class="imeta"><span class="ist ist-${esc(i.status)}">${t(`inbox.status.${i.status}`)}</span> <b>${esc(i.fromName || i.from)}</b> <span class="rfo">&lt;${ltr(i.from)}&gt; · ${esc(i.channel)}</span><button class="idel" title="${ph("inbox.deleteTitle")}" data-act="inbox-delete" data-id="${id}">${t("inbox.delete")}</button></div>`;
     h += `<div class="isubj">${i.subject ? esc(i.subject) : t("inbox.noSubject")}</div>`;
     h += `<div class="ibody">${esc((i.text || "").slice(0, 800))}</div>`;
+    if (i.geminiEmail && i.status !== "replied") h += `<div class="rfo">${t("inbox.geminiEmail")}</div>`;
     if (i.status === "new") {
       h += `<div class="iact"><textarea class="iinp" id="instr-${id}" rows="1" dir="auto" data-compose="send" placeholder="${ph("inbox.instructions")}"></textarea><button class="run" data-act="inbox-agent" data-compose-submit data-id="${id}">${t("inbox.sendToAgent")}</button></div>`;
     } else if (i.status === "with-agent") {

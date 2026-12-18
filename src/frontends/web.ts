@@ -489,7 +489,7 @@ export function createWebApp(deps: WebAppDeps): WebApp {
 
     // Inbox list for the dashboard (operator-only).
     if (req.method === "GET" && path === "/api/inbox") {
-      return Response.json({ items: (deps.inbox?.list(deps.engine.cfg.inboxListDefault) ?? []).map((i) => ({ ...i, stamp: inboxStamp(i) })) }, { headers: { "cache-control": "no-store" } });
+      return Response.json({ items: (deps.inbox?.list(deps.engine.cfg.inboxListDefault) ?? []).map((i) => ({ ...i, stamp: inboxStamp(i), ...(i.channel === "email" && deps.engine.cfg.geminiEmailModel ? { geminiEmail: true } : {}) })) }, { headers: { "cache-control": "no-store" } });
     }
 
     // Console history (ADR-0017): paged JSON from the ledger, never a replay of the live feed.

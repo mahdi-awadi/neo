@@ -179,6 +179,7 @@ export interface NeoConfig {
   telegramToken: string;
   telegramAllowFrom: number[];
   geminiApiKey: string;
+  geminiEmailModel?: string;
   /** The bot's @username (no leading @) — required by the web console's Telegram Login Widget.
    *  From BOT_USERNAME env; when empty the daemon resolves it via getMe at startup. */
   botUsername: string;
@@ -906,6 +907,7 @@ export function loadConfig(dir: string = process.cwd()): NeoConfig {
     solo,
     claudeAuth: readClaudeAuthCfg(fileCfg.claudeAuth),
     telegramAllowFrom: fileCfg.telegramAllowFrom ?? [],
+    geminiEmailModel: process.env.NEO_GEMINI_EMAIL_MODEL || undefined,
     geminiApiKey: solo.enabled ? "" : process.env.GEMINI_API_KEY ?? "",
     botUsername: process.env.BOT_USERNAME ?? fileCfg.botUsername ?? "",
     decisionsChatId: process.env.DECISIONS_CHAT_ID ? Number(process.env.DECISIONS_CHAT_ID) : fileCfg.decisionsChatId,

@@ -2,6 +2,7 @@
 // BOTH frontends drive (web.ts and the Telegram /inbox command). Listing and viewing are pure
 // data (no AI); drafting runs the company via runCompanyBrief exactly as the web path does;
 // sending posts the approved reply to the gateway. Neither frontend forks the brief or send path.
+import { geminiEmail, type EmailTransport } from "./gemini-email";
 import type { Inbox, InboxItem } from "./inbox";
 import { runCompanyBrief, type IngressDeps } from "./ingress";
 
@@ -102,19 +103,19 @@ export async function draftInboxReply(
   id: string,
   instructions: string,
   briefDeps: IngressDeps,
+  transport?: EmailTransport,
 ): Promise<string | undefined> {
   const item = inbox.get(id);
-  if (!item) return undefined;
+  if (!item || (item.status !== "new" && item.status !== "drafted")) return undefined;
+  const cfg = briefDeps.cfg;
+  const useGemini = !!cfg.geminiEmailModel && item.channel === "email";
   inbox.setStatus(item.id, "with-agent");
   try {
-    const draft = await runCompanyBrief(
-      buildDraftBrief(item, instructions, {
-        meetingLink: briefDeps.cfg.meetingLink,
-        businessName: briefDeps.cfg.businessName,
-      }),
-      briefDeps,
-      { tainted: true }, // customer email is untrusted input — the drafting worker gets zero tools
-    );
+    const brief = buildDraftBrief(item, instructions, { meetingLink: cfg.meetingLink, businessName: cfg.businessName });
+    const draft = useGemini ? await geminiEmail(brief, cfg, transport)
+      : await runCompanyBrief(brief, briefDeps, { tainted: true });
+    const current = inbox.get(id);
+    if (current?.status !== "with-agent" || current.draftVersion !== item.draftVersion) return undefined;
     inbox.setDraft(item.id, draft);
     return draft;
   } catch (error) {

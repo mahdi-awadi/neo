@@ -98,7 +98,7 @@ export interface CardInboxDeps {
    *  rejects: the result says how it ended. */
   draft(id: string, actor: CardActor, instructions?: string): Promise<{ ok: true } | { ok: false; text: string }>;
   /** Why a draft cannot start at all (customer text needs a zero-tool worker): said before any state changes. */
-  draftBlocked?(actor: CardActor): string | undefined;
+  draftBlocked?(actor: CardActor, id: string): string | undefined;
   /** Absent: no gateway is configured, so Send is `unavailable` before any card is asked. */
   send?(id: string, text: string, draftVersion: number): Promise<CardInboxSendOutcome>;
   patience: ApprovalPatience;
@@ -549,7 +549,7 @@ export function createCardActions(deps: CardActionsDeps): CardActions {
     switch (a.action) {
       case "draft": {
         if (item.status !== "new" && item.status !== "drafted") return fail("refused", "refused", item.status === "with-agent" ? "A draft is already running." : "That message was already replied to.");
-        const blocked = inbox.draftBlocked?.(actor);
+        const blocked = inbox.draftBlocked?.(actor, a.id);
         if (blocked) return fail("refused", "refused", blocked);
         const run = inbox.draft(a.id, actor, a.text?.trim() || undefined); // marks with-agent before its first await
         faults.contain("cards.inboxDraft", async () => {
