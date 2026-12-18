@@ -191,6 +191,8 @@ Outside Solo, `bun --no-env-file tools/services/index.ts read selection.json 2` 
 
 The workspace shows up to 64 current facts per project in the selected environment. Neo filters out invalid, revoked and stale records before applying the limit. GitHub evidence must match the current revision. Connections for the same account, environment, revision, workflow run and selected pull request share one row. Include the provider's `run_attempt` when available. A higher numbered attempt takes precedence over delayed reports of an earlier attempt. Once a connection has recorded a numbered attempt, an unnumbered report cannot replace it. A new attempt starts without the earlier attempt's review evidence. Among separate connections on the same attempt, a plain workflow success cannot clear failed pull request checks. Simultaneous conflicting results favor the blocking state.
 
+For Meta, the same Graph review deadline appears once per account, app, Graph version and environment. Each subscription result stays visible. Distinct dates remain visible so the operator can reconcile conflicting schedules.
+
 Multiple connections to the same Sentry issue in one account, environment and revision show the newest observation once. If timestamps match, open takes precedence over manual and resolved.
 
 The release panel displays numeric Firebase and Apple build numbers. Other build labels stay private. Apple build processing, expiry and TestFlight review have separate labels. Play shows the selected version code and its reported rollout percentage. Missing coverage stays blank, while a reported zero appears as zero.

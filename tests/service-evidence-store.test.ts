@@ -201,3 +201,29 @@ test("GitHub run aliases show one latest attempt per pull, revision, account and
   expect(summary()).toHaveLength(6);
   expect(JSON.stringify(summary())).not.toMatch(/demo|other|SHOP_READ/);
 });
+
+test("Meta shows one Graph review date without hiding separate subscription results", async () => {
+  const { db, options, summary } = fixture();
+  const pin = async (name:string, object:string, active:boolean, patch: { app?:string; account?:string; graph?:string; environment?:string } = {}) => {
+    const {app = "1472",graph = "v23.0",...scope} = patch;
+    const selection = {...options.selection,...scope,name,credentialRef:"READ_" + name.toUpperCase(),
+      target:{service:"meta",graph,app,object,renewAt:new Date(now).toISOString()}};
+    const plan = servicePlan(selection);
+    expect(db.configure(plan.connection).ok).toBe(true);
+    const receipt = {...plan.identity,account:selection.account,revision:selection.revision,observedAt:now,url:plan.url};
+    await captureService({...options,selection},{receipt,response:{data:[{object,active}]}},{now:()=>now});
+    return plan.identity;
+  };
+  const page = await pin("pages","page",true);
+  await pin("users","user",false);
+  expect(summary().map(row => row.subscriptionActive)).toEqual([true,false]);
+  expect(summary().filter(row => row.renewAt === now)).toHaveLength(1);
+  expect(db.revoke(page).ok).toBe(true);
+  expect(summary()).toMatchObject([{subscriptionActive:false,renewAt:now}]);
+  await pin("other","page",true,{app:"1742"});
+  await pin("account","page",false,{account:"separate"});
+  await pin("version","page",true,{graph:"v24.0"});
+  await pin("env","page",false,{environment:"dev"});
+  expect(summary().filter(row => row.renewAt === now)).toHaveLength(5);
+  expect(JSON.stringify(summary())).not.toMatch(/1472|1742|separate|subscriptions/);
+});

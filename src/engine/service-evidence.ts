@@ -124,6 +124,7 @@ export function readServiceSummary(root: string, project: string, now = Date.now
     const rows = db.query<Row, [string]>(
       "SELECT * FROM facts WHERE project_key=? AND length(summary)<=1024 ORDER BY observed DESC, name, env LIMIT 2048").iterate(projectKey);
     const result: ServiceSummary[] = [];
+    const graphDates = new Set<string>();
     const aliases = new Map<string, { attempt: number; basic?: ServiceSummary; review?: ServiceSummary }>();
     const urgency = (fact: ServiceSummary) => {
       switch (fact.state) {
@@ -142,6 +143,14 @@ export function readServiceSummary(root: string, project: string, now = Date.now
       const entry = store.get({ project, environment: fact.environment, name: row.name });
       if (!entry || entry.revision !== row.version || entry.connection.provider !== fact.service ||
         stamp(projectKey, row.version, entry.connection, fact) !== row.stamp) continue;
+      if (fact.service === "meta" && fact.renewAt !== undefined) {
+        // Several subscriptions can share one app version deadline. Adjust only
+        // this display copy after validation so revoking a pin restores the next date.
+        const c = entry.connection;
+        const key = schemaHash([fact.environment, c.account, c.endpoint, c.actions[0]!.path, fact.renewAt]);
+        if (graphDates.has(key)) delete fact.renewAt;
+        else graphDates.add(key);
+      }
       if (fact.service === "sentry" || fact.service === "github") {
         // A linked issue can change on Sentry. On GitHub a selected pull has
         // its own review evidence even when two pulls share a workflow run.
