@@ -14,7 +14,8 @@ printf 'P01\n' > "$root/work/evidence"
 chmod 755 "$root/work"
 chmod 444 "$root/run.js" "$root/work/evidence"
 invoke() {
-  timeout 15 "${isolated_image[@]}" --rm -i --init --read-only --user 65534:65534 \
+  # Allow for local Docker startup and teardown on busy hosts. A timeout is never a denial.
+  timeout 45 "${isolated_image[@]}" --rm -i --init --read-only --user 65534:65534 \
     --pids-limit 64 --cpus 1 --memory 256m --cap-drop ALL --security-opt no-new-privileges \
     --mount "type=bind,source=$root/work,target=/work,readonly" \
     --mount "type=bind,source=$root/run.js,target=/run.js,readonly" \
@@ -35,7 +36,10 @@ for sdk in claude codex; do
     denied=${initial/${change% *}/${change#* }}
     code=0
     printf '%s\n' "$denied" | invoke "$sdk" success > "$root/trace" || code=$?
-    [[ $code == 1 && ! -s "$root/trace" ]] || exit 1
+    if [[ $code != 1 || -s "$root/trace" ]]; then
+      printf 'Unexpected worker denial result (%s, exit %s)\n' "$sdk" "$code" >&2
+      exit 1
+    fi
   done
   printf '{"provider":"%s","refused":["foreign_project","api","write","old_epoch"]}\n' "$sdk"
 done
