@@ -112,9 +112,11 @@ An explicit final decision opens only the evidence log. It cannot authorize rele
 | --- | --- |
 | `authorize` | Obtain fresh approval for a specific canary, target, revision and downstream effect. Record the unique reference within five minutes, expiration, latency and backlog ceilings, and spending limit. |
 | `health` | After a separately authorized rollout, check the actual running revision, errors, latency, backlog and available quota. Record a fresh observation and proof. A wrong revision, any errors, crossed limits or exhausted reserve calls for recovery. |
-| `invoice` | For each used provider compare one complete calendar month before the canary with one complete calendar month after it. Use UTC periods in YYYY-MM, distinct private proof IDs, actual total USD and counts of verified output on comparable work. All providers must use the same periods and workload. |
+| `invoice` | For each used provider compare one complete calendar month before the canary with one complete calendar month after it. Use UTC periods in YYYY-MM, distinct private proof IDs (case-insensitive across health readings and invoices), actual total USD and counts of verified output on comparable work. All providers must use the same periods and workload. Enter invoice totals and the spending limit in USD with up to six decimal places. |
 | `authorize` | Reconfirm the canary and current health once billing evidence is available. An expansion requires an additional fresh `expand` approval for exactly the reviewed target and revision with unchanged limits. |
 | `revert` | Record the current grant reference and operator. Separately pause expansion and follow the authorized recovery plan. |
+
+After the final invoice, the next draft requests a new canary approval even if the previous one is still valid. Its approval time must be at or after the final invoice entry. Record a health observation for that new reference before reviewing expansion. A gap of more than five minutes between a health observation and the next recorded check ends the expansion decision. Healthy readings can return the log to review, where the operator must decide again.
 
 The release summary reports a cash reduction only when comparable verified output holds for every provider, paid totals fall and spending stays in bounds. A null value is no evidence of savings. Fresh health expires in five minutes. No journal operation can roll out code, recover a service or alter a subscription.
 

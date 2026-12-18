@@ -4,6 +4,8 @@ import { mkdtempSync, readFileSync, statSync, writeFileSync, symlinkSync } from 
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { record, report, comparisonSheet, type Journal } from "../tools/pilot/trial";
+import { inputs } from "../tools/pilot/events";
+import { ReleaseReview } from "../tools/pilot/release";
 
 const start = Date.parse("2026-01-01T12:00:00Z");
 const iso = (n: number) => new Date(n).toISOString();
@@ -139,6 +141,68 @@ const bill = {
   type: "invoice", ...route, direct: { period: "2025-12", proof: "inv01", totalUsd: 90, verified: 34 },
   neo: { period: "2026-02", proof: "inv02", totalUsd: 75, verified: 34 }, workload: "comparable-a", extraUsd: 0,
 };
+test("N44 requires canary reconfirmation after billing and a new expansion decision after a health gap", () => {
+  const review = new ReleaseReview(inputs.consent.parse(consent(10)), new Set(["subscription"]));
+  const at = start + 60 * 86_400_000;
+  review.apply(inputs.authorize.parse({ ...grant(start), validUntil: iso(at + 86_400_000) }), start);
+  review.apply(inputs.health.parse(health(start)), start);
+  review.apply(inputs.health.parse({ ...health(at), evidence: "current" }), at);
+  review.apply(inputs.invoice.parse(bill), at);
+  expect(review.status(at).decision).toBe("pending");
+  expect(review.draft(at)).toMatchObject({ type: "authorize", action: "canary" });
+  expect(() => review.apply(inputs.authorize.parse({ ...grant(at-1), ref: "before-bill" }), at)).toThrow();
+  review.apply(inputs.authorize.parse({ ...grant(at), ref: "renewed" }), at);
+  expect(review.draft(at)).toMatchObject({ type: "health", ref: "renewed" });
+  const observe = (now: number) => review.apply(inputs.health.parse({
+    ...health(now), ref: "renewed", evidence: "proof-" + now,
+  }), now);
+  observe(at);
+  review.apply(inputs.authorize.parse(grant(at, "expand")), at);
+  expect(review.status(at).decision).toBe("expand");
+  observe(at + 300_000);
+  expect(review.status(at + 300_000).decision).toBe("expand");
+  observe(at + 600_001);
+  expect(review.status(at + 600_001).decision).toBe("review");
+});
+
+test("N44 refuses invoice aliases for the same proof or an earlier canary reading", () => {
+  const review = new ReleaseReview(inputs.consent.parse(consent(10)), new Set(["subscription"]));
+  review.apply(inputs.authorize.parse(grant(start)), start);
+  review.apply(inputs.health.parse(health(start)), start);
+  const at = start + 60 * 86_400_000;
+  for (const proof of ["inv01", "INV01", "HEALTH1"]) {
+    const invoice = inputs.invoice.parse({ ...bill, neo: { ...bill.neo, proof } });
+    expect(() => review.apply(invoice, at)).toThrow();
+  }
+  review.apply(inputs.invoice.parse(bill), at);
+  expect(review.status(at).billingComplete).toBe(true);
+});
+
+test("N44 sums both providers exactly at the budget boundary and never reports rounded zero savings", () => {
+  const first = consent(10);
+  const scope = inputs.consent.parse({ ...first, skipped: [], routes: [
+    ...first.routes, { ...first.routes[0], provider: "codex", account: "acct2", proof: "review2" },
+  ] });
+  const at = start + 60 * 86_400_000;
+  const compare = (budgetUsd: number) => {
+    const review = new ReleaseReview(scope, new Set(["subscription", "codex"]));
+    review.apply(inputs.authorize.parse({ ...grant(start), budgetUsd }), start);
+    review.apply(inputs.health.parse(health(start)), start);
+    review.apply(inputs.invoice.parse({ ...bill,
+      direct: { ...bill.direct, totalUsd: .15 }, neo: { ...bill.neo, totalUsd: .1 },
+    }), at);
+    review.apply(inputs.invoice.parse({ ...bill, provider: "codex", account: "acct2",
+      direct: { ...bill.direct, proof: "inv03", totalUsd: .15 },
+      neo: { ...bill.neo, proof: "inv04", totalUsd: .2 },
+    }), at);
+    return review.status(at);
+  };
+  expect(compare(.3)).toMatchObject({ decision: "pending", billingComplete: true, cashSavingsUsd: null });
+  expect(compare(.299999).decision).toBe("revert");
+  expect(inputs.invoice.safeParse({ ...bill, neo: { ...bill.neo, totalUsd: .0000001 } }).success).toBe(false);
+  expect(inputs.authorize.safeParse({ ...grant(start), budgetUsd: .3000001 }).success).toBe(false);
+});
+
 test("one, three and ten checkpoints require cumulative consent, review, invoice reconciliation and separate decisions", () => {
   const f = fixture(); f.stage(1);
   expect(f.status()).toMatchObject({ pairs: 3, decision: "review" });
