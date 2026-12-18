@@ -17,7 +17,7 @@ export function bunPassed(output: string, files: number) {
     && lines.includes("0 fail") && !lines.some(line => /^[1-9]\d* (skip|todo|fail|error)/.test(line));
 }
 
-type Check = {
+export type Check = {
   ids: string[];
   name: string;
   cmd: string[];
@@ -26,7 +26,7 @@ type Check = {
   accept: (output: string) => boolean;
 };
 
-function suite(ids: string, name: string, tests: string): Check {
+export function suite(ids: string, name: string, tests: string): Check {
   const paths = tests.split(" ").map(file => "./tests/" + file + ".test.ts");
   return { ids: ids ? ids.split(" ") : [], name, cmd: [...bun, "test", "--timeout", "120000", ...paths],
     accept: output => bunPassed(output, paths.length) };
@@ -134,8 +134,7 @@ export function localResults(results: ReadonlyMap<Check, boolean>) {
   return report;
 }
 
-if (import.meta.main) {
-  const selected = selectChecks(process.argv.slice(2));
+export function runChecks(selected: readonly Check[]) {
   const results = new Map<Check, boolean>();
   for (const check of selected) {
     const home = mkdtempSync(join(tmpdir(), "neo-accept-"));
@@ -169,6 +168,12 @@ if (import.meta.main) {
       rmSync(home, { recursive: true, force: true });
     }
   }
+  return results;
+}
+
+if (import.meta.main) {
+  const selected = selectChecks(process.argv.slice(2));
+  const results = runChecks(selected);
   const passed = [...results.values()].filter(Boolean).length;
   console.log(JSON.stringify({ localOnly: true, partial: selected !== checks, tickets: localResults(results), parked }));
   console.log(selected === checks ? "Full run" : "Partial run", passed + "/" + selected.length, "local checks passed. Go migration parked. No live pilot, billing or release verification.");

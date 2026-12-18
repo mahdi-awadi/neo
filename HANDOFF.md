@@ -6,6 +6,12 @@ eticket-v3; local edits/tests/commits only in this task. See `docs/release-polic
 Do not push, trigger/retry workflows, publish artifacts, deploy or alter remote CI configuration on the
 strength of an old handoff or automatic main-release workflow. Preserve work and safe migration handling.
 
+## Main plan check · 2026-12-18 17:48 UTC
+
+Run `bun --no-env-file tools/mvp-check.ts` per [MVP-PLAN.md](MVP-PLAN.md). The expanded run passed all 12 groups across 62 test files, covering phases 0–4 including the loop runtime and 3b. Both typechecks passed. This run covers selected regressions. The separate Solo run below predates these changes.
+
+Commit `823bcf3b` protects a newer email draft from an earlier request failing. The regression first reproduced a reset to new. The corrected run passed 44 checks across Gemini email, inbox actions and card actions. No live provider calls, activation, restart or publication.
+
 ## Console rendering and local acceptance · 2026-12-18 17:29 UTC
 
 Commits `b68c9f35` and `690c137d` separate server formatting from console actions, replace direct HTML insertion across the TypeScript console and rebuild history highlights from text. See [ADR 0138](docs/adr/0138-console-fragments.md) and the [rendering review](docs/console-rendering-review.md). Both code commit scans reported one medium finding on the same single-character RTL test, with no high or critical findings. No baseline changes.
