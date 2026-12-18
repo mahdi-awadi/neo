@@ -90,3 +90,35 @@ test("web read never initializes missing storage and hides evidence in unsafe fi
   chmodSync(join(directory, "services.sqlite"), 0o644);
   expect(summary()).toEqual([]);
 });
+
+test("enabling Solo while a read is in flight blocks further admission and persistence", async () => {
+  const { root, options, response, summary } = fixture();
+  let admitted: boolean | undefined;
+  await expect(captureService(options, { live: true }, { now: () => now, read: async (_, __, flags) => {
+    writeFileSync(join(root, "config.json"), JSON.stringify({ solo: { enabled: true } }));
+    admitted = flags.admitted?.();
+    return { ok: true as const, body: response };
+  } })).rejects.toThrow("Solo");
+  expect(admitted).toBe(false);
+  expect(summary()).toEqual([]);
+});
+
+test("a delayed read cannot replace evidence collected by a newer request", async () => {
+  const { options, response, summary } = fixture();
+  let clock = now - 2;
+  await expect(captureService(options, { live: true }, { now: () => clock, read: async () => {
+    clock++;
+    await captureService(options, { live: true }, { now: () => clock, read: async () =>
+      ({ ok: true as const, body: { ...response, status: "resolved" } }) });
+    clock++;
+    return { ok: true as const, body: response };
+  } })).rejects.toThrow("older");
+  expect(summary()[0]).toMatchObject({ state: "resolved", observedAt: now - 1 });
+});
+
+test("expire an observation that goes stale before the storage transaction", async () => {
+  const { options, receipt, response, summary } = fixture();
+  let at = receipt.observedAt + 86_400_000 - 1;
+  await expect(captureService(options, { receipt, response }, { now: () => at++ })).rejects.toThrow("stale");
+  expect(summary()).toEqual([]);
+});

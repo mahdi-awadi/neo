@@ -59,16 +59,20 @@ export async function captureService(input: Capture, source: Source, deps: { now
   try {
     requirePin(store, plan, input.revision);
     let fact: ServiceSummary;
+    let admitted: (() => boolean) | undefined;
     if ("webhook" in source) {
       fact = serviceWebhook(plan, source.webhook, source.secret, now());
     } else if (live) {
       if (("webhook" in plan.target && plan.target.webhook) || (plan.target.service === "play" && plan.target.bundleSha256))
         throw Error("selection requires local evidence");
       const client = await import("./connection-client");
-      if (client.connectionSolo(input.root)) throw Error("Solo disables connected reads");
-      const result = await (deps.read ?? client.readConnection)(store, { ...plan.request, revision: input.revision }, { solo: false });
+      admitted = () => !client.connectionSolo(input.root);
+      if (!admitted()) throw Error("Solo disables connected reads");
+      // Order reads by request start. A slow response must not supersede a newer observation.
+      const observedAt = now();
+      const result = await (deps.read ?? client.readConnection)(store, { ...plan.request, revision: input.revision }, { solo: false, admitted });
       if (!result.ok) throw Error("service read unavailable");
-      fact = normalizeService(plan, result.body, now(), "read");
+      fact = normalizeService(plan, result.body, observedAt, "read");
     } else {
       if (!("receipt" in source)) throw Error("invalid service receipt");
       fact = serviceExport(plan, source.receipt, source.response, now(), source.issue);
@@ -77,7 +81,10 @@ export async function captureService(input: Capture, source: Source, deps: { now
     try {
       db.transaction(() => {
         requirePin(store, plan, input.revision);
-        db.run("DELETE FROM facts WHERE observed <= ?", [now() - 86_400_000]);
+        if (admitted && !admitted()) throw Error("Solo disables connected reads");
+        const at = now();
+        if (!freshService(fact.observedAt, at)) throw Error("stale service evidence");
+        db.run("DELETE FROM facts WHERE observed <= ?", [at - 86_400_000]);
         const prior = db.query<Row, [string, string, string]>(
           "SELECT * FROM facts WHERE project_key=? AND name=? AND env=?").get(projectKey, name, environment);
         const digest = stamp(projectKey, input.revision, plan.connection, fact);
