@@ -1,7 +1,7 @@
 // Exact Codex sandbox permissions for one writable or read-only worker turn. Supplied as SDK
 // config overrides, never written into the operator's Codex config (ADR-0074).
 import { accessSync, chmodSync, constants, mkdirSync, mkdtempSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
-import { execFileSync } from "node:child_process";
+import { discoverGit } from "./git-read";
 import { isAbsolute, join } from "node:path";
 import { homedir } from "node:os";
 import type { CodexOptions } from "@openai/codex-sdk";
@@ -60,35 +60,20 @@ export function normalizeCodexNetworkDomains(raw: unknown): string[] | undefined
 
 /** Resolve Git's mutable metadata directories. Codex makes `.git` read-only even within the
  * workspace, so ordinary checkouts need an explicit exact-path permission too. */
-export function gitMetadataDirectories(folder: string): string[] {
-  let root: string;
+export async function gitMetadataDirectories(folder: string, timeoutMs?: number): Promise<string[]> {
   try {
-    root = realpathSync(folder);
+    const root = realpathSync(folder);
+    const out = await discoverGit(root, "metadata", timeoutMs);
+    // Require both complete lines from one checkout. Preserve spaces in paths.
+    if (!out?.endsWith("\n") || realpathSync(folder) !== root) return [];
+    const paths = out.slice(0, -1).split("\n");
+    if (paths.length !== 2 || !paths.every(isAbsolute)) return [];
+    const dirs = paths.map(path => realpathSync(path));
+    if (!dirs.every(dir => statSync(dir).isDirectory())) return [];
+    return [...new Set(dirs)].sort();
   } catch {
     return [];
   }
-  const gitPath = (arg: "--git-dir" | "--git-common-dir"): string | undefined => {
-    try {
-      const out = execFileSync("git", ["-C", root, "rev-parse", "--path-format=absolute", arg], {
-        encoding: "utf8",
-        env: gitDiscoveryEnv(),
-        stdio: ["ignore", "pipe", "ignore"],
-      }).trim();
-      if (!out || !isAbsolute(out)) return undefined;
-      const path = realpathSync(out);
-      return statSync(path).isDirectory() ? path : undefined;
-    } catch {
-      return undefined;
-    }
-  };
-  return [...new Set([gitPath("--git-dir"), gitPath("--git-common-dir")].filter((path): path is string => !!path))].sort();
-}
-
-/** The worker/daemon environment must not redirect Git discovery to an attacker-selected repo. */
-function gitDiscoveryEnv(): Record<string, string | undefined> {
-  const env: Record<string, string | undefined> = { ...process.env, GIT_OPTIONAL_LOCKS: "0", GIT_TERMINAL_PROMPT: "0" };
-  for (const key of ["GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_OBJECT_DIRECTORY", "GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_COMMON_DIR"]) delete env[key];
-  return env;
 }
 
 /** Construct Codex's native permission profile. Git grants are exact. An explicit Docker opt-in
@@ -96,7 +81,7 @@ function gitDiscoveryEnv(): Record<string, string | undefined> {
  * grants daemon-level authority. `default_permissions` selects the profile for this process. */
 export async function prepareCodexWorkspace(folder: string, dockerSocket?: string, _networkDomains?: readonly string[], options: CodexWorkspaceOptions = DEFAULT_WORKSPACE_OPTIONS): Promise<CodexWorkspace> {
   const policy = checkedWorkspaceOptions(options, dockerSocket);
-  const gitDirs = policy.sandboxMode === "read-only" ? [] : gitMetadataDirectories(folder);
+  const gitDirs = policy.sandboxMode === "read-only" ? [] : await gitMetadataDirectories(folder);
   let socket: string | undefined;
   if (dockerSocket && policy.sandboxMode === "workspace-write" && policy.network === "public") {
     try {

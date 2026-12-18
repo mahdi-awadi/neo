@@ -173,3 +173,17 @@ test("a hung first-index notice (a stuck chat send) never holds a dispatch eithe
   expect(await ix.ensureIndexed(d, () => new Promise<void>(() => {}))).toEqual({});
   expect(Date.now() - t0).toBeLessThan(250);
 });
+
+test("a pending asynchronous HEAD check shares the dispatch timeout and never stores a promise", async () => {
+  const path = dir();
+  const { client, calls } = mockClient([{ name: "indexed", root_path: path }]);
+  const store = memStore();
+  store.set(path, "current");
+  const head = Promise.withResolvers<string>();
+  const indexer = makeIndexer(client, { store, fingerprint: () => head.promise, waitMs: 30 });
+  expect(await indexer.ensureIndexed(path)).toEqual({});
+  head.resolve("current");
+  expect(await indexer.ensureIndexed(path)).toEqual({ project: "indexed" });
+  expect(calls.index).toEqual([]);
+  expect(store.get(path)).toBe("current");
+});

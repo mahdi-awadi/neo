@@ -5,6 +5,7 @@
  *  "could not read", never "nothing there". */
 import { lstatSync, realpathSync } from "node:fs";
 import { dirname, join } from "node:path";
+import { runCommand, runCommandBaseEnv } from "./run-command";
 import { spawnSync } from "node:child_process";
 import { engineTimeouts, limitMs } from "./limits";
 import { exec as defaultExec } from "./update-sys";
@@ -34,6 +35,19 @@ export function gitRun(folder: string, args: string[], timeoutMs: number = engin
   } catch {
     return { status: null, stdout: "", stderr: "" };
   }
+}
+
+/** Launch-time discovery must yield while Git runs. Never let inherited Git routing
+ * select a different checkout, or interpret truncated output as a sandbox grant. */
+export async function discoverGit(folder: string, query: "head" | "metadata", timeoutMs = engineTimeouts().revParseMs): Promise<string | undefined> {
+  const env = runCommandBaseEnv();
+  for (const key of Object.keys(env)) if (key.startsWith("GIT_")) delete env[key];
+  const args = query === "head" ? ["HEAD"] : ["--path-format=absolute", "--git-dir", "--git-common-dir"];
+  const result = await runCommand(["git", "rev-parse", ...args], {
+    cwd: folder, timeoutMs, replaceEnv: true,
+    env: { ...env, GIT_OPTIONAL_LOCKS: "0", GIT_TERMINAL_PROMPT: "0" },
+  });
+  return result.exit === 0 && !result.timedOut && !result.truncated ? result.stdout : undefined;
 }
 
 /** Cheap negative for optional discovery reads only. No cached absence across calls.

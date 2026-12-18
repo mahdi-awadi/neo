@@ -2638,10 +2638,12 @@ test('a switch during context handoff preserves the accepted SDK and drops the h
 test('Codex dispatch is not instructed to use the unavailable codebase-memory server', async () => {
   const root = mkdtempSync(join(tmpdir(), 'neo-codex-index-')); mkdirSync(join(root, 'project'));
   const { d } = makeDeps(); d.providers = { ownWork: 'codex', customerWork: 'gemini' };
-  d.codebaseMemory = { ensureIndexed: async () => ({ project: 'sample-index' }) } as never;
+  let indexCalls = 0;
+  d.codebaseMemory = { ensureIndexed: async () => { indexCalls++; return { project: 'sample-index' }; } };
   let task = '';
   await dispatchToProject('project', 'work', d, 1, { root, start: ((order: Order) => { task = order.task; return { followUp() {}, interrupt: async () => {}, close() {}, queued: () => 0, done: Promise.resolve({ ok: true, sessionId: 'new', summary: 'done', costUsd: 0 }) }; }) as never });
   for (let n = 0; n < 100 && !task; n++) await new Promise(resolve => setTimeout(resolve, 5));
+  expect(indexCalls).toBe(0);
   expect(task).toContain('read the files directly');
   expect(task).not.toContain('REQUIRED — use the `codebase-memory` MCP FIRST');
 });

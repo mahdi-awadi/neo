@@ -6,8 +6,8 @@
 // refreshes when the repo's HEAD moved, because the binary rebuilds a project's DB on any change and
 // can lose it in a crash; it hands dispatch the exact project name (ADR-0028).
 // Spec: docs/superpowers/specs/2026-07-21-dispatch-mandatory-codebase-memory-design.md
-import { engineTimeouts, limitMs, startLimitTimer } from "./limits";
-import { spawnSync } from "node:child_process";
+import { engineTimeouts, startLimitTimer } from "./limits";
+import { discoverGit } from "./git-read";
 import { realpathSync } from "node:fs";
 import { resolve } from "node:path";
 import type { NeoConfig } from "../config";
@@ -49,9 +49,8 @@ export interface IndexStore {
 
 /** The folder's committed state — its HEAD sha — or undefined when it is not a git repo. The index is a
  *  map of committed code; a worker reads its own uncommitted work directly. */
-export function gitHead(folder: string, timeoutMs: number = engineTimeouts().revParseMs): string | undefined {
-  const r = spawnSync("git", ["-C", folder, "rev-parse", "HEAD"], { encoding: "utf8", timeout: limitMs(timeoutMs) });
-  const sha = r.status === 0 ? r.stdout.trim() : "";
+export async function gitHead(folder: string, timeoutMs: number = engineTimeouts().revParseMs): Promise<string | undefined> {
+  const sha = (await discoverGit(folder, "head", timeoutMs))?.trim() ?? "";
   return /^[0-9a-f]{7,64}$/.test(sha) ? sha : undefined;
 }
 
@@ -86,7 +85,7 @@ function canonical(folder: string): string {
  *  dispatch until a restart. */
 export function makeIndexer(
   client: CodebaseMemoryClient,
-  opts: { log?: (msg: string) => void; store?: IndexStore; fingerprint?: (folder: string) => string | undefined; waitMs?: number } = {},
+  opts: { log?: (msg: string) => void; store?: IndexStore; fingerprint?: (folder: string) => string | undefined | Promise<string | undefined>; waitMs?: number } = {},
 ): CodebaseMemoryIndexer {
   const waitMs = opts.waitMs ?? CM_DISPATCH_WAIT_MS_DEFAULT;
   const log = opts.log ?? (() => {});
@@ -100,7 +99,7 @@ export function makeIndexer(
     let name: string | undefined;
     try {
       name = nameOf(await client.listProjects(), path);
-      const head = fingerprint(path);
+      const head = await fingerprint(path);
       if (name && (head === undefined || store.get(path) === head)) return { project: name }; // present and fresh
       if (!name && onFirstIndex) await onFirstIndex();
       log(`codebase-memory: ${name ? "refreshing" : "indexing"} ${path}${head ? ` at ${head.slice(0, 12)}` : ""}`);

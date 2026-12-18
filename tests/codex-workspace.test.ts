@@ -41,9 +41,9 @@ function linkedWorktree(): { repo: string; worktree: string } {
   return { repo, worktree };
 }
 
-test("linked worktree profile permits only its resolved Git metadata directories", () => {
+test("linked worktree profile permits only its resolved Git metadata directories", async () => {
   const { repo, worktree } = linkedWorktree();
-  const dirs = gitMetadataDirectories(worktree);
+  const dirs = await gitMetadataDirectories(worktree);
   expect(dirs).toEqual([
     realpathSync(join(repo, ".git")),
     realpathSync(join(repo, ".git", "worktrees", "worktree")),
@@ -230,5 +230,29 @@ test("launcher sends dotted Git paths as one TOML table rather than split SDK ov
   } finally {
     if (previous === undefined) delete process.env.NEO_CODEX_LAUNCHER_DIR;
     else process.env.NEO_CODEX_LAUNCHER_DIR = previous;
+  }
+});
+
+test("Git discovery yields to the daemon, uses one query and rejects partial grants", async () => {
+  const root = scratch();
+  const bin = join(root, "git");
+  const original = process.env.PATH;
+  try {
+    process.env.PATH = root + ":" + original;
+    writeFileSync(bin, '#!/bin/sh\necho call >> calls\nsleep 0.1\nprintf "%s\\n" "$PWD" "$PWD"\n', { mode: 0o700 });
+    let yielded = false;
+    const timer = setTimeout(() => { yielded = true; }, 0);
+    const dirs = await gitMetadataDirectories(root);
+    clearTimeout(timer);
+    expect(yielded).toBe(true);
+    expect(dirs).toEqual([realpathSync(root)]);
+    expect(readFileSync(join(root, "calls"), "utf8")).toBe("call\n");
+    writeFileSync(bin, '#!/bin/sh\nprintf "%s\\n" "$PWD"\n');
+    expect(await gitMetadataDirectories(root)).toEqual([]);
+    writeFileSync(bin, '#!/bin/sh\nsleep 1\nprintf "%s\\n" "$PWD" "$PWD"\n');
+    expect(await gitMetadataDirectories(root, 10)).toEqual([]);
+  } finally {
+    if (original === undefined) delete process.env.PATH;
+    else process.env.PATH = original;
   }
 });

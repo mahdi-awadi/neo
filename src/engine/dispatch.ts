@@ -1660,12 +1660,15 @@ export async function dispatchToProject(
     let indexingPrefix: string | undefined;
     if (deps.codebaseMemory && !prepared && !sideKind && !replay) {
       let index: IndexResult = {};
-      try {
-        index = await deps.codebaseMemory.ensureIndexed(folder, () =>
-          say(`indexing ${name} into codebase-memory…`, undefined, { cause: liveCause() }),
-        );
-      } catch {
-        // Indexing remains best-effort.
+      // Codex has no codebase-memory MCP server. Do not start or wait for an unusable index.
+      if (worker !== "codex") {
+        try {
+          index = await deps.codebaseMemory.ensureIndexed(folder, () =>
+            say(`indexing ${name} into codebase-memory…`, undefined, { cause: liveCause() }),
+          );
+        } catch {
+          // Indexing remains best-effort.
+        }
       }
       indexingPrefix = codebaseMemoryLine(index);
     }
@@ -1835,8 +1838,7 @@ export async function dispatchToProject(
         : undefined;
 
     if (indexingPrefix) {
-      const availableIndex = worker === "codex" ? codebaseMemoryLine({}) : indexingPrefix;
-      parts.codebaseLine = availableIndex;
+      parts.codebaseLine = indexingPrefix;
       assemble();
       faults.guard("dispatch.recordOrder", () => recordDispatchOrder());
     }
