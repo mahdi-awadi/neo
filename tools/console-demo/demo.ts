@@ -1,12 +1,13 @@
 // A local console with seeded needs-you items, for mobile UI checks and the mobile e2e test (ADR-0071): the
 // real web app over an in-memory ledger and a fake worker — nothing runs, nothing reaches Telegram or the
 // subscription. It binds 127.0.0.1 only; its login URL is signed with a throwaway bot token.
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { readFileSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { createHash, createHmac, randomBytes } from "node:crypto";
 import { createWebApp } from "../../src/frontends/web";
 import { loadConfig } from "../../src/config";
+import { reviewHash } from "../../src/engine/plans";
 import { openLedger } from "../../src/engine/ledger";
 import { openAdminStore } from "../../src/engine/admin";
 import { createRegistry } from "../../src/engine/registry";
@@ -102,7 +103,7 @@ function seedCards(ledger: ConsoleDemo["ledger"], work: string, now: number): De
   // A decision with options, and a plan waiting for approval.
   const options = ledger.openDecision({ kind: "decision", question: "Which payment provider should eticket use for refunds?", options: ["Qi Card", "ZainCash", "Both"], folder: project, project: "eticket-v3", orderId: crypto.randomUUID() }, now - 3_600_000);
   const card = ledger.openDecision({ kind: "decision", question: `Plan waiting for your approval: ${planPath} — Cut browser memory`, folder: project, project: "neo" }, now - 600_000);
-  const plan = ledger.upsertPlan({ project: "neo", folder: project, path: planPath, title: "Cut browser memory", sha256: "demo", stepsTotal: 3, stepsDone: 0, status: "sent", gate: "approval", version: 1, decisionId: card } as never);
+  const plan = ledger.upsertPlan({ project: "neo", folder: project, path: planPath, title: "Cut browser memory", sha256: reviewHash(readFileSync(join(project, planPath), "utf8")), stepsTotal: 3, stepsDone: 0, status: "sent", gate: "approval", version: 1, decisionId: card } as never);
 
   // ADR-0072: one project's queue with each size — a running standard todo, a quick order the guard moved to
   // big (back at the head of the queue), and a queued quick fix the operator sized.

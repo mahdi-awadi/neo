@@ -620,3 +620,40 @@ test('finished spec uses semantic inventory and no synchronous Git escape',async
  const progress=finishedUnit(DEFAULT_PLANS_CFG,'/private',spec,'# Spec',()=>{throw Error('host Git forbidden');},(_folder,path)=>path===plan?`# Plan\n${spec}\n- [x] complete`:undefined,(_folder,globs)=>{lists++;expect(globs).toEqual(DEFAULT_PLANS_CFG.paths);return [plan];});
  expect(progress?.finished).toBe(true);expect(lists).toBe(1);
 });
+
+test("versioned plan cards refuse unregistered edits or unavailable files before starting work", async () => {
+  const dir = repo();
+  const { ledger, deps, submitted } = rig();
+  put(dir, PLAN, OPEN);
+  await seen(deps, dir, "gold");
+  const plan = row(ledger, dir, PLAN);
+  put(dir, PLAN, OPEN + "\n- [ ] added after review\n");
+  for (const action of ["approve", "execute", "anyway", "after"] as const) {
+    const result = await applyPlanAction(deps, plan.id, action, plan.version);
+    expect(result.ok).toBe(false);
+    expect(result.text).toContain("changed");
+  }
+  put(dir, PLAN, OPEN);
+  for (const readPlan of [() => undefined, () => { throw Error("offline"); }, () => "x".repeat(deps.cfg.maxBytes + 1)]) {
+    expect((await applyPlanAction({ ...deps, readPlan }, plan.id, "approve", plan.version)).ok).toBe(false);
+  }
+  expect(submitted).toHaveLength(0);
+  expect(row(ledger, dir, PLAN).status).toBe("sent");
+  put(dir, PLAN, OPEN.replace("[x]", "[ ]"));
+  expect((await applyPlanAction(deps, plan.id, "approve", plan.version)).ok).toBe(true);
+  expect(submitted).toHaveLength(1);
+});
+
+test("a versioned worktree card cannot start a different main checkout plan", async () => {
+  const main = repo();
+  put(main, PLAN, OPEN);
+  commit(main);
+  const wt = worktree(main, "review-copy");
+  const { ledger, deps, submitted } = rig();
+  put(wt, PLAN, OPEN + "\n- [ ] worktree only\n");
+  await seen(deps, wt, "gold");
+  const plan = row(ledger, wt, PLAN);
+  expect((await applyPlanAction(deps, plan.id, "approve", plan.version)).ok).toBe(false);
+  expect(submitted).toHaveLength(0);
+  expect(ledger.planByPath(main, PLAN)).toBeUndefined();
+});

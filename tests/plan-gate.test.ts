@@ -352,3 +352,17 @@ test("approvedHeld() stays false when the held plan is dropped", async () => {
   await applyPlanAction(r.deps, r.ledger.planByPath(r.dir, PLAN)!.id, "drop", 1);
   expect(r.watch.approvedHeld()).toBe(false);
 });
+
+test("an edit after the card was sent cannot resume a held worker", async () => {
+  const r = rig();
+  await r.write(PLAN, BIG);
+  const plan = r.ledger.planByPath(r.dir, PLAN)!;
+  const submitted = queueRig(r);
+  holdSession(r, PLAN);
+  writeFileSync(join(r.dir, PLAN), BIG + "\n- [ ] changed after review\n");
+  const res = await applyPlanAction(r.deps, plan.id, "approve", plan.version, { canResume: true });
+  expect(res.ok).toBe(false);
+  expect(res.resume).toBeUndefined();
+  expect(r.ledger.planById(plan.id)!.heldAt).toBe(plan.heldAt);
+  expect(submitted).toEqual([]);
+});
