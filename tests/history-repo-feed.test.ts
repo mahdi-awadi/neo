@@ -82,6 +82,9 @@ interface Rig {
   settle(max?: number): Promise<IndexReport[]>;
 }
 let at = T0;
+// Each tick advances ten minutes. Leave idle ticks between weekly-check
+// simulations so settle() can observe an empty queue without a new reconcile.
+const simulatedWeeklyCron = "0 * * * *";
 function rig(b: Bench, targets: RepoTarget[], over: { now?: () => number; excludeBranchPrefix?: string } = {}): Rig {
   const r: Rig = {
     b, targets,
@@ -280,7 +283,7 @@ describe("S.8 commits no branch reaches", () => {
   });
 
   test("the weekly check archives what the full list no longer reaches and walks what is missing", async () => {
-    const b = setup((c) => ({ ...c, reconcileCron: "* * * * *" }));
+    const b = setup((c) => ({ ...c, reconcileCron: simulatedWeeklyCron }));
     const dir = repo();
     const c1 = commit(dir, "Weekly keep commit", { "a.txt": "a\n" });
     const c2 = commit(dir, "Weekly lost commit", { "b.txt": "b\n" });
@@ -501,7 +504,7 @@ describe("S.12 failures and the deleted repository", () => {
   });
 
   test("a deleted repository is archived at the weekly check, never deleted", async () => {
-    const b = setup((c) => ({ ...c, reconcileCron: "* * * * *" }));
+    const b = setup((c) => ({ ...c, reconcileCron: simulatedWeeklyCron }));
     const dir = repo();
     const sha = commit(dir, "Soon to be deleted repo", { "docs/adr/0001-x.md": "# ADR X\n\nStatus: accepted\n\nThe decision text lives here.\n" });
     const mem = tmp("mem3");
