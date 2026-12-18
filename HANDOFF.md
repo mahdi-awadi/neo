@@ -6,6 +6,16 @@ eticket-v3; local edits/tests/commits only in this task. See `docs/release-polic
 Do not push, trigger/retry workflows, publish artifacts, deploy or alter remote CI configuration on the
 strength of an old handoff or automatic main-release workflow. Preserve work and safe migration handling.
 
+## Production checks and local fixes · 2026-12-18 19:55 UTC
+
+Neo is already in production. The Solo pilot measures matched comparisons separately. Production activity alone cannot establish developer time savings, verified solves or invoice savings.
+
+- `b82e0f41` restricts the daemon-owned data directory at startup and checks snapshot and restore results. Review [storage prerequisites](docs/adr/0139-private-storage-and-backup-validation.md) before activation. A temporary drill does not clear a production alert. Confirm the next scheduled snapshot and its restore result.
+- `9b9e03b4` adds [history schema v4](docs/adr/0140-history-vector-membership.md). A v3 copy migrated with all stored vectors byte-identical. Allow space for the migration copy and measure console latency during an indexing pass after any authorized restart.
+- Both typechecks, 51 focused tests and 12/12 MVP groups passed. The history suite first caught an incomplete mock snapshot receipt. With a realistic receipt, 393/393 history tests passed. The MVP run began before the history change. The full Solo suite was not rerun. The commit scans reported three existing medium findings in backup error handling and UUID v5 point IDs. No high or critical findings and no baseline change.
+
+Live checks used aggregate data and unauthenticated local requests. Temporary snapshot and migration copies were removed. The active databases, permissions, backup directory, queued work and daemon were left in place. No activation, approval, external service change or publication.
+
 ## Main plan check · 2026-12-18 17:48 UTC
 
 Run `bun --no-env-file tools/mvp-check.ts` per [MVP-PLAN.md](MVP-PLAN.md). The expanded run passed all 12 groups across 62 test files, covering phases 0–4 including the loop runtime and 3b. Both typechecks passed. This run covers selected regressions. The separate Solo run below predates these changes.
