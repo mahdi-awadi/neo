@@ -8,10 +8,12 @@ const bun = [process.execPath, "--no-env-file"];
 export const parked = ["N18", "N19", "N20", "N21", "N22"];
 
 export function bunPassed(output: string, files: number) {
-  const count = /^\s*([1-9]\d*) pass\s*$/m.exec(output)?.[1];
-  const ran = /^Ran (\d+) tests? across (\d+) files?\./m.exec(output);
-  return !!count && ran?.[1] === count && Number(ran[2]) === files
-    && /^\s*0 fail\s*$/m.test(output) && !/^\s*[1-9]\d* (skip|todo|fail|error)/m.test(output);
+  const lines = output.split("\n").map(line => line.trim());
+  const summaries = lines.filter(line => /^Ran \d+ tests? across /.test(line));
+  if (summaries.length !== 1) return false;
+  const ran = /^Ran ([1-9]\d*) tests? across (\d+) files?\./.exec(summaries[0]);
+  return !!ran && Number(ran[2]) === files && lines.includes(ran[1] + " pass")
+    && lines.includes("0 fail") && !lines.some(line => /^[1-9]\d* (skip|todo|fail|error)/.test(line));
 }
 
 type Check = {

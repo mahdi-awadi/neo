@@ -20,6 +20,7 @@ test("empty, failed, incomplete and skipped Bun runs cannot pass", () => {
   for (const output of ["", "0 pass\n0 fail", clean.replace("0 fail", "1 fail"), "1 skip\n" + clean]) {
     expect(bunPassed(output, 2)).toBe(false);
   }
+  expect(bunPassed(clean + "\n" + clean, 2)).toBe(false);
   expect(bunPassed(clean, 3)).toBe(false);
 });
 
