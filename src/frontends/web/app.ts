@@ -2461,32 +2461,71 @@ function planBlock(pl: Any, done: () => void): HTMLElement {
     `<div class="tmsg plandoc"><div class="tx" dir="auto">${esc(tx("item.plan.loading"))}</div></div><div class="acts stick"></div>`;
   const doc = box.querySelector<HTMLElement>(".plandoc .tx")!;
   const dl = box.querySelector<HTMLElement>("a.mdl")!;
+  dl.hidden = true;
+  const starts: HTMLButtonElement[] = [];
+  const enableStarts = () => { for (const b of starts) b.disabled = false; };
   void fetch(href + "&view=html", { cache: "no-store" })
-    .then((r) => (r.ok ? r.json() : r.text().then((t) => Promise.reject(new Error(t)))))
+    .then(async (r) => {
+      if (r.ok) return r.json();
+      const reason = await r.text();
+      if (r.status === 413 && r.headers.get("x-neo-md-download") === "available") {
+        dl.hidden = false;
+        // The render cap is smaller than the download cap. Check that the
+        // attachment still exists before enabling work on a download-only plan.
+        let pending = false;
+        dl.onclick = async event => {
+          event.preventDefault();
+          if (pending) return;
+          pending = true;
+          try {
+            const response = await fetch(href, { cache: "no-store" });
+            if (!response.ok || !response.headers.get("content-type")?.startsWith("text/markdown")) throw new Error();
+            const file = await response.blob();
+            if (!file.size || !box.isConnected) return;
+            const link = document.createElement("a");
+            link.href = URL.createObjectURL(file);
+            link.download = pl.path.split("/").pop() || "plan.md";
+            link.click();
+            setTimeout(() => URL.revokeObjectURL(link.href), 60_000);
+            enableStarts();
+          } catch {
+            doc.textContent = tx("item.plan.missing", { reason: tx("toast.failed") });
+          } finally { pending = false; }
+        };
+      }
+      throw new Error(reason);
+    })
     .then((v: Any) => {
+      if (typeof v?.html !== "string" || !v.html.trim()) throw new Error();
       doc.innerHTML = v.html;
       enhanceCode(doc);
+      dl.hidden = false;
+      enableStarts();
     })
     .catch((e: unknown) => {
       doc.textContent = tx("item.plan.missing", { reason: e instanceof Error ? e.message : "" });
-      // Too large to show is still downloadable; anything else (gone, outside the roots) is not served at all.
-      if (!(e instanceof Error && /download/.test(e.message))) dl.hidden = true;
     });
   const acts = box.querySelector<HTMLElement>(".acts")!;
-  const button = (label: string, cls: string, onclick: (b: HTMLButtonElement) => void): void => {
+  const button = (label: string, cls: string, onclick: (b: HTMLButtonElement) => void): HTMLButtonElement => {
     const b = document.createElement("button");
     b.type = "button";
     b.className = cls;
     b.textContent = label;
     b.onclick = () => onclick(b);
     acts.appendChild(b);
+    return b;
   };
   box.dataset.subject = `plan:${pl.id}`;
   const actions = (pl.actions ?? []) as string[];
   const label = (a: string): string => tx(`threads.planAction.${a}`);
   const take = (a: string) => (b: HTMLButtonElement): void => void planAction(pl.id, a, pl.version, b, { stamp: pl.stamp }).then((ok) => ok && done());
-  if (actions.includes("approve")) button(label("approve"), "run", take("approve"));
-  for (const a of ["execute", "anyway", "after", "done"]) if (actions.includes(a)) button(label(a), "chip", take(a));
+  const waitForPreview = (b: HTMLButtonElement) => {
+    b.disabled = true;
+    starts.push(b);
+  };
+  if (actions.includes("approve")) waitForPreview(button(label("approve"), "run", take("approve")));
+  for (const a of ["execute", "anyway", "after"]) if (actions.includes(a)) waitForPreview(button(label(a), "chip", take(a)));
+  if (actions.includes("done")) button(label("done"), "chip", take("done"));
   if (actions.includes("changes")) button(label("changes"), "chip", () => changesForm(box, pl.id, pl.version, pl.stamp, done));
   if (actions.includes("stop")) {
     button(label("stop"), "chip no", (b) => {

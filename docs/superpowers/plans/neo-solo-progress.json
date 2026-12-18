@@ -112,7 +112,7 @@
     },
     "N28": {
       "status": "",
-      "note": "The 2026-12-18 Chromium runs passed 42 cases across eight files, including bilingual Workspace, console panels, mobile controls and Web Share. Three additional cases cover late project requests, change-set responses and pin actions. Download routes, thread highlights and status labels use constrained DOM rendering. See docs/console-rendering-review.md for remaining HTML paths."
+      "note": "Workspace blocks actions during refresh, discards hidden pairing codes and retries mismatched environments. Console plan actions wait for a rendered preview or a fetched Markdown attachment. English and Arabic browser tests cover release displays. See docs/console-rendering-review.md for remaining HTML paths."
     },
     "N29": {
       "status": "",
@@ -140,15 +140,15 @@
     },
     "N35": {
       "status": "",
-      "note": "Cloud Run log counts require an exact project, service, location and revision. Firebase App Distribution checks release and build. Crashlytics, tester outcomes and live account permissions remain separate."
+      "note": "Cloud Run log counts require an exact project, service, location and revision. Firebase App Distribution checks release and build and displays numeric build numbers. Crashlytics, tester outcomes and live account permissions remain separate."
     },
     "N36": {
       "status": "",
-      "note": "Track, rollout, version and bundle checks use an existing Play edit. Daily crash and ANR rates require a matching package, version, digest and reporting day. Live reporting and store signing remain unverified. No edit was created or promoted."
+      "note": "Track, rollout, version and bundle checks use an existing Play edit. Workspace shows the selected version and distinguishes zero rollout from unknown coverage. Daily crash and ANR rates require a matching package, version, digest and reporting day. Live reporting and store signing remain unverified. No edit was created or promoted."
     },
     "N37": {
       "status": "",
-      "note": "App Store Connect and TestFlight show processing, review, beta group counts and phased release state. Bundle, team and revision mapping need operator review. No live submission or signing occurred."
+      "note": "App Store Connect and TestFlight show numeric build numbers, processing, expiry, beta review, beta group counts and phased release state. Bundle, team and revision mapping need operator review. No live submission or signing occurred."
     },
     "N38": {
       "status": "",
@@ -156,11 +156,11 @@
     },
     "N39": {
       "status": "",
-      "note": "Scoped incident imports group Sentry events, discard payloads and correlate GitHub or Linear issues. No live issue or comment was created. See docs/service-evidence.md."
+      "note": "Scoped incident imports group Sentry events, discard payloads and correlate GitHub or Linear issues. Only the latest authorized observation per Sentry issue, account, environment and revision counts toward the display limit. Open incidents win timestamp ties. No live issue or comment was created. See docs/service-evidence.md."
     },
     "N40": {
       "status": "",
-      "note": "The unsigned Expo exports on clean 6e0aebc1 matched across reversed platform order for both Hermes bundles and assets. The inventory validates the Hermes v99 envelope and footer. Earlier checks covered 19 Node tests, 18 screen tests and seven in-memory API scenarios. Signed native apps, devices, OS safeguards and screen readers need verification."
+      "note": "Disconnect clears access locally before contacting Neo. Resume waits for secure storage. Tests passed for 23 protocol checks, 18 screens and seven in-memory API scenarios. Both unsigned Expo inventories matched with reversed platform order. Signed native apps, devices, OS safeguards and screen readers need verification."
     },
     "N41": {
       "status": "",
@@ -172,7 +172,7 @@
     },
     "N43": {
       "status": "",
-      "note": "The clean 6e0aebc1 development build on 2026-12-18 verified all receipts against the source commit, tree and artifacts. The scan covered four manifests with no high or critical findings. The SBOM lists 960 components. Six local mock deployment checks passed, including rollback and migration holds. Channel credentials, signing and live drills remain outstanding."
+      "note": "The clean 6e0aebc1 development build on 2026-12-18 verified all receipts against the source commit, tree and artifacts. The scan covered four manifests with no high or critical findings. The SBOM lists 960 components. Six local mock deployment checks passed, including rollback and migration holds. The later unsigned exports matched in both build orders. The pinned Trivy image and cache were unavailable for a fresh scan. Channel credentials, signing and live drills remain outstanding."
     },
     "N44": {
       "status": "",

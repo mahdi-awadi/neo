@@ -739,7 +739,14 @@ test("GET /md-file?view=html: a file over the render cap is 413 (download it ins
   writeFileSync(p, "word ".repeat(100));
   const cookie = cookieFrom(await a.instance.fetch(new Request(loginUrl(555))));
   const view = (site?: string) => a.instance.fetch(new Request(`http://neo.test/md-file?view=html&path=${encodeURIComponent(p)}`, { headers: { cookie, ...(site ? { "sec-fetch-site": site } : {}) } }));
-  expect((await view()).status).toBe(413);
+  const limited = await view();
+  expect(limited.status).toBe(413);
+  expect(limited.headers.get("x-neo-md-download")).toBe("available");
+  a.cfg.mdFiles!.maxBytes = 200;
+  const oversized = await view();
+  expect(oversized.status).toBe(413);
+  expect(oversized.headers.has("x-neo-md-download")).toBe(false);
+  a.cfg.mdFiles!.maxBytes = 4096;
   expect((await get(p, cookie)).status).toBe(200); // the download still works
   a.cfg.mdFiles!.viewMaxBytes = 4096;
   expect((await view("cross-site")).status).toBe(403);

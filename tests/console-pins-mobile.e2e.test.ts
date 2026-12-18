@@ -110,6 +110,7 @@ test.skipIf(!run)(
     // A long plan: the action bar sticks to the bottom of the sheet, in view without scrolling to the end.
     const approve = sheet.locator(".acts.stick button", { hasText: "Approve & build" });
     await expect(approve.count()).resolves.toBe(1);
+    expect(await approve.isEnabled()).toBe(true);
     await expect(sheet.evaluate((el) => el.scrollHeight > el.clientHeight * 2)).resolves.toBe(true);
     const ab = (await approve.boundingBox())!;
     expect(ab.y).toBeGreaterThan(0);
@@ -143,3 +144,47 @@ test.skipIf(!run)(
   },
   60_000,
 );
+
+test.skipIf(!run)("a plan cannot start work while its preview is pending or unavailable", async () => {
+  const page = await phone();
+  const gate = Promise.withResolvers<void>();
+  try {
+    await page.route("**/md-file?*view=html", async route => {
+      await gate.promise;
+      await route.fulfill({ status: 404, body: "plan missing" });
+    });
+    await row(page, "Plan waiting for your approval").locator(".pinact").click();
+    const sheet = page.locator("#tdsheet");
+    const approve = sheet.locator(".acts.stick button", { hasText: "Approve & build" });
+    await approve.waitFor();
+    expect(await approve.isDisabled()).toBe(true);
+    gate.resolve();
+    await sheet.locator(".plandoc", { hasText: "plan missing" }).waitFor();
+    expect(await approve.isDisabled()).toBe(true);
+    expect(await sheet.locator("a.mdl").isVisible()).toBe(false);
+    expect(await sheet.locator(".acts.stick button", { hasText: "Drop" }).isEnabled()).toBe(true);
+  } finally { gate.resolve(); await page.close(); }
+}, 60_000);
+
+test.skipIf(!run)("a large plan offers download before enabling approval", async () => {
+  const page = await phone();
+  try {
+    await page.route("**/md-file?*view=html", route => route.fulfill({
+      status: 413, headers: { "x-neo-md-download": "available" }, body: "download required",
+    }));
+    await row(page, "Plan waiting for your approval").locator(".pinact").click();
+    const sheet = page.locator("#tdsheet");
+    const approve = sheet.locator(".acts.stick button", { hasText: "Approve & build" });
+    await sheet.locator(".plandoc", { hasText: "download required" }).waitFor();
+    expect(await approve.isDisabled()).toBe(true);
+    const failOnce = /\/md-file\?path=[^&]+$/;
+    await page.route(failOnce, route => route.fulfill({ status: 404 }), { times: 1 });
+    await sheet.locator("a.mdl").click();
+    await sheet.locator(".plandoc", { hasNotText: "download required" }).waitFor();
+    expect(await approve.isDisabled()).toBe(true);
+    const download = page.waitForEvent("download");
+    await sheet.locator("a.mdl").click();
+    expect(await (await download).failure()).toBeNull();
+    expect(await approve.isEnabled()).toBe(true);
+  } finally { await page.close(); }
+}, 60_000);

@@ -2,7 +2,11 @@
 
 **Start here.** Continue the multi-project platform in `mahdi-awadi/neo`. The operator is Neo, a solo developer using Claude Code and ChatGPT Codex across ten projects. Optimize verified work per dollar and hands-on time. Keep both direct CLIs usable. The reported monthly baseline is USD 200 for Claude plus USD 100 for ChatGPT. No savings or platform-wide 10× improvement has been demonstrated.
 
-## Latest checkpoint · 2026-12-18 04:36 UTC
+## Latest checkpoint · 2026-12-18 05:25 UTC
+
+The [current handoff](../HANDOFF.md) records phone disconnect and recovery, Workspace refresh, release and incident displays, and console plan previews. Development exports matched across both platform orders. The most recent dependency scan still belongs to `6e0aebc1`.
+
+## Earlier checkpoint · 2026-12-18 04:36 UTC
 
 See the [current handoff](../HANDOFF.md) for verification and remaining work through `6e0aebc1`. The service reached `1ac2411` after the approved restart. Continue implementation in this Codex conversation. The unintended Neo schedule was removed. The one-project human review and the approval limits still apply.
 

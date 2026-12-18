@@ -661,7 +661,10 @@ export function createWebApp(deps: WebAppDeps): WebApp {
       deps.engine.ledger.recordEvent("md_file", {
         data: { path: asked.slice(0, 1024), ...(r.real ? { real: r.real } : {}), status: fail ? fail.status : 200, ...(fail ? { reason: fail.reason } : {}), ...(view ? { view: true } : {}), uid: sessionUser(req), session },
       });
-      if (fail || !r.ok) return new Response(fail?.reason ?? "not found", { status: fail?.status ?? 404, headers: { "cache-control": "no-store", "x-content-type-options": "nosniff" } });
+      if (fail || !r.ok) return new Response(fail?.reason ?? "not found", { status: fail?.status ?? 404, headers: {
+        "cache-control": "no-store", "x-content-type-options": "nosniff",
+        ...(r.ok && viewRefusal?.status === 413 ? { "x-neo-md-download": "available" } : {}),
+      } });
       if (view) {
         const html = mdToHtml(new TextDecoder().decode(r.bytes), { target: "web" });
         return Response.json({ name: r.name, html }, { headers: { "cache-control": "no-store", "x-content-type-options": "nosniff", "cross-origin-resource-policy": "same-origin" } });

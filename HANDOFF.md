@@ -6,6 +6,16 @@ eticket-v3; local edits/tests/commits only in this task. See `docs/release-polic
 Do not push, trigger/retry workflows, publish artifacts, deploy or alter remote CI configuration on the
 strength of an old handoff or automatic main-release workflow. Preserve work and safe migration handling.
 
+## Workspace, services and mobile · 2026-12-18 05:25 UTC
+
+Disconnect clears local phone access before the server request. Workspace guards against stale environment responses and hidden pairing codes. Firebase and Apple show numeric builds, Apple separates processing, expiry and beta review, and Play shows the selected rollout. Current authorized facts count toward the display limit after filtering. Sentry aliases collapse by issue, account, environment and revision.
+
+In the console plan sheet, actions that start work wait for a rendered preview. For a plan above the rendering limit, the server must confirm that a download is available and the browser must fetch the Markdown attachment first. A failed transfer can be retried. These checks establish availability, not whether a person read the plan.
+
+**Checks.** Root, Workspace and mobile typechecks passed. The focused runs passed 63 Workspace and service tests, 289 web, companion and connection tests with one opt-in MCP skip, 63 plan and web tests, and 334 console and Markdown tests. These runs overlap. Mobile passed 23 protocol checks, 18 screen tests and seven in-memory API scenarios.
+
+**Builds.** The minified Workspace bundle built locally. The unsigned iOS and Android inventories matched when platform order was reversed. All eight manifest and lock files matched the previous receipt at `6e0aebc1`. The pinned Trivy image and cache were unavailable. Rebuild the local inventory with a current feed before relying on a new release assessment. No release, live provider access or service activation occurred.
+
 ## Codex continuation · 2026-12-18 04:36 UTC
 
 The requested 15-minute checkpoint is for the active Codex turn. Two checks ran here. A Codex turn cannot resume itself once it has ended. The unintended Neo schedule was removed and neither of its two checks launched a worker. Do not recreate it. The daemon remains active at `1ac2411` with zero automatic restarts. No further activation, publication, CI, live account check or pilot expansion took place.
