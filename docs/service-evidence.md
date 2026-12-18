@@ -79,11 +79,37 @@ bun --no-env-file tools/services/index.ts import selection.json 1 receipt.json r
 | Service | Contents of `supplement.json` | What Neo checks |
 | --- | --- | --- |
 | GitHub | An object with `pull` from the PR endpoint, a `reviews` array, `reviewsComplete` set to true, and `checks` from the head commit check-runs endpoint. | Pin `pull` in the target. The open PR, workflow run and every check must agree on the repository and exact head. Collect at most 100 reviews and 100 checks. Include all pages before attesting completeness. Neo keeps the latest substantive review per reviewer. Old approvals are stale, dismissed approvals do not count and a failed check cannot be overridden by approval. These records confer no merge or release permission. |
+| Firebase | Add `crashlyticsBundle` to the target, then attach the Crashlytics sample below. | Match the app, release, revision, platform, bundle and build. A fatal crash or app freeze marks the sample failed. |
 | Cloud Run | A Cloud Logging `entries.list` result for one revision with up to 200 entries and no continuation token. | The monitored resource must match project, location, service and revision. Each record needs an insert ID, timestamp and severity. Neo deduplicates insert ID and timestamp pairs and marks errors or worse as failed. Export only the needed fields from an already authorized log view. Neo never queries logs or stores message bodies. |
 | Play | Add `bundleSha256` to the target using the expected lowercase SHA-256 of the signed upload. Supply `url` and the `bundles` array from `.../applications/{package}/edits/{edit}/bundles`. | Exactly one bundle must match both the track's version code and the expected digest. This verifies correspondence with an export. It cannot authenticate the signing identity. The bundle pin requires local evidence. |
 | Sentry | Add the decimal string `projectId` to the target. Provide `events` and, optionally, the GitHub or Linear `issue` export above. | Up to 200 event records must have `eventID`, `projectID`, `groupID`, `dateCreated`, `release.version` and a `fingerprints` array. Neo checks the project, Sentry group, commit and age, collapses repeated IDs and counts fingerprint groups within this sample. The provider's total count stays separate. No event text, user, fingerprint or stack trace is saved. |
 
-The stock Google Cloud and Play reads cover only the scoped resources listed above. Crashlytics and store signing checks still require separate evidence. App Store team membership and Firebase tester outcomes remain operator checks.
+The stock Google Cloud and Play reads cover only the scoped resources listed above. Store signing checks still require separate evidence. App Store team membership and Firebase tester outcomes remain operator checks.
+
+### Import a Firebase Crashlytics sample
+
+For the Android Firebase example above, add `"crashlyticsBundle": "example.shop"` to the target before generating and configuring the connection. This changes its pin. The selection requires a local import with a supplement. Keep the original App Distribution response in `response.json`.
+
+Use an authorized [Crashlytics BigQuery export](https://firebase.google.com/docs/crashlytics/bigquery-dataset-schema). Copy only the event fields shown below. Supply the Firebase app ID, release ID and Git revision from your release record. Neo checks these values against your selection but cannot independently prove this mapping. Use the actual receipt time and event timestamps. The example uses synthetic data.
+
+```json
+{
+  "app": "1:123:android:ab12",
+  "release": "r17",
+  "revision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+  "events": [{
+    "event_id": "event-001",
+    "issue_id": "issue-003",
+    "event_timestamp": "2026-12-18T10:00:00Z",
+    "error_type": "FATAL",
+    "platform": "ANDROID",
+    "bundle_identifier": "example.shop",
+    "application": { "build_version": "42" }
+  }]
+}
+```
+
+Include 1–200 events from the 24 hours ending at the observed time. Use UTC timestamps and `ANDROID` or `IOS`. Neo counts each distinct event once and refuses conflicting copies of an event ID. The panel shows unique issues and counts for `FATAL`, `NON_FATAL` and `ANR`. Non-fatal events alone leave the result manual. A sample cannot establish a crash rate, tester acceptance or release readiness. Neo stores aggregate counts only. Keep the source files private.
 
 ### Add daily Android vitals to a verified bundle
 

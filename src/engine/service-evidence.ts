@@ -4,7 +4,7 @@ import { closeSync, lstatSync, openSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { connectionDirectory, openConnectionStore, type ConnectionStore } from "./connection-store";
 import { inspectConnection, schemaHash, type Connection } from "./connections";
-import { serviceWebhook, freshService, normalizeService, serviceExport, servicePlan, summarySchema, type ServicePlan, type ServiceSummary } from "./service-adapters";
+import { needsServiceExport, serviceWebhook, freshService, normalizeService, serviceExport, servicePlan, summarySchema, type ServicePlan, type ServiceSummary } from "./service-adapters";
 import type { readConnection } from "./connection-client";
 export type { ServiceSummary } from "./service-adapters";
 
@@ -63,7 +63,7 @@ export async function captureService(input: Capture, source: Source, deps: { now
     if ("webhook" in source) {
       fact = serviceWebhook(plan, source.webhook, source.secret, now());
     } else if (live) {
-      if (("webhook" in plan.target && plan.target.webhook) || (plan.target.service === "play" && plan.target.bundleSha256))
+      if (needsServiceExport(plan.target))
         throw Error("selection requires local evidence");
       const client = await import("./connection-client");
       admitted = () => !client.connectionSolo(input.root);

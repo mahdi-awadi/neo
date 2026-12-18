@@ -191,3 +191,48 @@ test("Play shows only the selected version's rollout fraction and preserves unkn
   expect(read().rolloutFraction).toBeUndefined();
   for (const bad of [1.01, -.01, "0.5", null]) expect(() => read(bad)).toThrow();
 });
+
+test("Crashlytics associates a bounded, deduplicated sample with one Firebase release", async () => {
+  const target = { service:"firebase", projectNumber:"123", app:"1:123:android:ab12", release:"r17",
+    build:"42", crashlyticsBundle:"example.shop" };
+  const selection = { ...base, target };
+  const plan = servicePlan(selection);
+  const receipt = { ...scope, url:plan.url, account:base.account, observedAt:now, revision };
+  const response = { name:firebaseName, buildVersion:"42" };
+  const fatal = { bundle_identifier:"example.shop", platform:"ANDROID", application:{ build_version:"42" },
+    event_id:"event-one", issue_id:"issue-one", error_type:"FATAL", event_timestamp:new Date(now-1).toISOString(),
+    user:{ id:"private user" }, logs:[{ message:"sensitive marker" }] };
+  const nonfatal = { ...fatal, event_id:"event-two", error_type:"NON_FATAL" };
+  const anr = { ...fatal, event_id:"event-three", issue_id:"issue-two", error_type:"ANR" };
+  const sample = { app:target.app, release:target.release, revision, events:[fatal, fatal, nonfatal, anr] };
+  const project = (evidence:unknown) => serviceExport(plan, receipt, response, now, evidence);
+  expect(project(sample)).toMatchObject({ state:"failed", binding:"mapped", buildNumber:"42",
+    crashlytics:{ issues:2, fatal:1, nonfatal:1, anr:1 } });
+  expect(project({ ...sample, events:[nonfatal] }).state).toBe("manual");
+  expect(project({ ...sample, events:[anr] }).state).toBe("failed");
+  expect(() => project(undefined)).toThrow();
+  expect(() => normalizeService(plan,response,now,"read")).toThrow();
+  for (const patch of [{app:"other"}, {release:"r19"}, {revision:"b".repeat(40)}, {events:[]},
+    {events:Array(201).fill(fatal)}, {events:[fatal, {...fatal, issue_id:"other"}]},
+    {events:[fatal, {...fatal, error_type:"NON_FATAL"}]}]) expect(() => project({...sample,...patch})).toThrow();
+  for (const patch of [{platform:"IOS"},{bundle_identifier:"example.other"},{application:{build_version:"41"}},
+    {error_type:"UNKNOWN"},{event_timestamp:new Date(now+1).toISOString()},
+    {event_timestamp:new Date(now-86_400_000).toISOString()}])
+    expect(() => project({...sample,events:[{...fatal,...patch}]})).toThrow();
+  const root = mkdtempSync(join(tmpdir(),"neo-crash-")), directory = join(root,"settings");
+  const store = openConnectionStore(directory);
+  try {
+    expect(store.configure(plan.connection).ok).toBe(true);
+    const input = { root, directory, selection, revision:1 };
+    let reads = 0;
+    await expect(captureService(input, {live:true}, { now:()=>now, read:async () => {
+      reads++; return {ok:true as const,body:response};
+    }})).rejects.toThrow("local evidence");
+    expect(reads).toBe(0);
+    await captureService(input,{receipt,response,issue:sample},{now:()=>now});
+    const rows = readServiceSummary(root, scope.project, now, directory);
+    expect(rows).toEqual([project(sample)]);
+    expect(JSON.stringify(rows)).not.toMatch(/sensitive|private|event-one|issue-one|example.shop|ab12/);
+    expect(readServiceSummary(root, scope.project, now+86_400_000, directory)).toEqual([]);
+  } finally { store.close(); rmSync(root,{recursive:true,force:true}); }
+});

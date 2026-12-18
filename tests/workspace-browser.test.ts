@@ -256,6 +256,8 @@ for (const lang of ["en", "ar"] as const) {
         for (const project of data.projects) {
           const base = { source: "import", binding: "mapped", observedAt: f.now, revision: project.revision, count: 1 };
           project.services = [
+            { ...base, service: "firebase", state: "failed", buildNumber: "42",
+              crashlytics: { issues: 2, fatal: 3, nonfatal: 4, anr: 0 } },
             { ...base, service: "apple", state: "failed", appleStage: "expired", buildNumber: "18.5" },
             { ...base, service: "apple", state: "rejected", appleStage: "betaReview" },
             { ...base, service: "play", state: "halted", versionCode: "41", track: "beta", rolloutFraction: 0 },
@@ -273,6 +275,9 @@ for (const lang of ["en", "ar"] as const) {
       const play = await page.locator(".secondary .check").filter({ hasText: "play" }).first().innerText();
       expect(play).toContain("41");
       expect(play).toContain(labels.rolloutFraction);
+      const crashes = await page.locator(".secondary .check").filter({ hasText: "firebase" }).first().innerText();
+      for (const [label, value] of [[labels.crashIssues, 2], [labels.crashFatal, 3], [labels.crashNonfatal, 4], [labels.crashAnr, 0]])
+        expect(crashes).toContain(label + " " + value);
       expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
     } finally { await context.close(); server.stop(true); f.stop(); }
   }, 60000);

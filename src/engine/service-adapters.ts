@@ -1,5 +1,5 @@
 // Read-only provider projections. A response is untrusted data, never an instruction or a release approval.
-import { githubEvent, metaEvent, joinBundle, joinEvents, joinLogs, joinReviews } from "./service-signals";
+import { githubEvent, metaEvent, joinBundle, joinCrashlytics, joinEvents, joinLogs, joinReviews } from "./service-signals";
 import { findSecret } from "./secret-patterns";
 import { z } from "zod";
 import { connectionIdentity, connectionSettings, schemaHash, type ConnectionRequest } from "./connections";
@@ -23,7 +23,7 @@ const target = z.union([
     webhook: z.strictObject({ keySha256: digest, installationId: digits }).optional() }),
   z.strictObject({ service: z.literal("cloud"), projectId: segment, region: segment, serviceId: segment, revisionId: segment }),
   z.strictObject({ service: z.literal("firebase"), projectNumber: digits,
-    app: z.string().regex(/^1:[1-9]\d{0,18}:(android|ios):[a-f0-9]{1,64}$/), release: segment, build: segment }),
+    app: z.string().regex(/^1:[1-9]\d{0,18}:(android|ios):[a-f0-9]{1,64}$/), release: segment, build: segment, crashlyticsBundle: bundle.optional() }),
   z.strictObject({ service: z.literal("play"), package: bundle, track, versionCode: digits, edit: segment, bundleSha256: digest.optional() }),
   z.strictObject({ ...appBuild, buildNumber: segment }), z.strictObject({ ...appBuild, review: z.literal(true) }),
   z.strictObject({ ...appBuild, groups: z.literal(true) }),
@@ -70,6 +70,10 @@ export function servicePlan(raw: unknown) {
   return { identity, target, revision, connection: descriptor.data, request, url: descriptor.data.endpoint + path };
 }
 export type ServicePlan = ReturnType<typeof servicePlan>;
+export function needsServiceExport(t: ServicePlan["target"]) {
+  return !!(("webhook" in t && t.webhook) || (t.service === "play" && t.bundleSha256) ||
+    (t.service === "firebase" && t.crashlyticsBundle));
+}
 const bounded = z.number().int().nonnegative().max(200);
 // Only numeric build labels are suitable for the operator view. Other
 // identifiers are checked for a match but remain private.
@@ -85,6 +89,7 @@ export const summarySchema = z.strictObject({
   events: bounded.optional(), groups: bounded.optional(), errors: bounded.optional(),
   graph: graph.optional(), renewAt: z.number().int().positive().optional(), track: track.optional(),
   buildNumber: buildNumber.optional(), versionCode: digits.optional(), rolloutFraction: fraction.optional(),
+  crashlytics: z.strictObject({ issues: bounded, fatal: bounded, nonfatal: bounded, anr: bounded }).optional(),
   appleStage: z.enum(["processing", "expired", "betaReview"]).optional(),
   vitals: z.strictObject({
     through: z.number().int().positive(), versionCode: digits,
@@ -216,7 +221,7 @@ export function serviceWebhook(plan: ServicePlan, webhook: unknown, secret: stri
 export function normalizeService(plan: ServicePlan, raw: unknown, observedAt: number, source: "read" | "import"): ServiceSummary {
   try {
     ensure(!("webhook" in plan.target && plan.target.webhook));
-    ensure(source !== "read" || plan.target.service !== "play" || !plan.target.bundleSha256);
+    ensure(source !== "read" || !needsServiceExport(plan.target));
     return summarySchema.parse({ service: plan.target.service, environment: plan.identity.environment, revision: plan.revision,
       source, observedAt, count: 1, ...projectResponse(plan, raw) });
   } catch { throw Error("invalid or mismatched service response"); }
@@ -259,6 +264,7 @@ export function serviceExport(plan: ServicePlan, proof: unknown, raw: unknown, n
   const t = plan.target;
   try {
     if (t.service === "play" && t.bundleSha256) joinBundle(plan, issue, summary);
+    else if (t.service === "firebase" && t.crashlyticsBundle) joinCrashlytics(plan, issue, summary);
     else if (issue !== undefined) {
       switch (t.service) {
         case "github": joinReviews(plan, raw, issue, summary); break;

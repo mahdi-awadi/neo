@@ -219,6 +219,12 @@ function Workspace() {
               {s.events !== undefined && <span>{t.eventCount} {s.events}</span>}
               {s.groups !== undefined && <span>{t.fingerprintGroups} {s.groups}</span>}
               {s.errors !== undefined && <span>{t.errorCount} {s.errors}</span>}
+              {s.crashlytics && <>
+                <span>{t.crashIssues} {s.crashlytics.issues}</span>
+                <span>{t.crashFatal} {s.crashlytics.fatal}</span>
+                <span>{t.crashNonfatal} {s.crashlytics.nonfatal}</span>
+                <span>{t.crashAnr} {s.crashlytics.anr}</span>
+              </>}
               {s.appleStage && <span>{t.appleStage[s.appleStage]}</span>}
               {s.buildNumber && <span>{t.buildNumber} <bdi dir="ltr">{s.buildNumber}</bdi></span>}
               {s.versionCode && <span>{t.versionCode} <bdi dir="ltr">{s.versionCode}</bdi></span>}

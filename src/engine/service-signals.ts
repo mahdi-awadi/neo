@@ -122,6 +122,45 @@ export function joinLogs(plan: ServicePlan, record: unknown, summary: ServiceSum
   if (summary.errors) summary.state = "failed";
 }
 
+// Only the app, release and Git revision are operator-supplied. Each export
+// row independently identifies its platform, bundle and build. Never persist IDs.
+const crashSample = z.strictObject({
+  app: string, release: string, revision: sha,
+  events: z.array(z.object({
+    event_id: string, issue_id: string, event_timestamp: instant,
+    platform: z.enum(["ANDROID", "IOS"]), bundle_identifier: string,
+    application: z.object({ build_version: string }),
+    error_type: z.enum(["FATAL", "NON_FATAL", "ANR"]),
+  })).min(1).max(200),
+});
+
+export function joinCrashlytics(plan: ServicePlan, record: unknown, summary: ServiceSummary) {
+  const t = plan.target;
+  if (t.service !== "firebase" || !t.crashlyticsBundle) throw Error("missing Firebase bundle");
+  const sample = crashSample.parse(record);
+  same(sample.app === t.app && sample.release === t.release && sample.revision === plan.revision);
+  const known = new Map<string, string>(), issues = new Set<string>();
+  const counts = { fatal: 0, nonfatal: 0, anr: 0 };
+  for (const event of sample.events) {
+    same(event.platform.toLowerCase() === t.app.split(":")[2] && event.bundle_identifier === t.crashlyticsBundle &&
+      event.application.build_version === t.build);
+    recent(event.event_timestamp, summary.observedAt);
+    const signature = schemaHash([event.issue_id, event.event_timestamp, event.error_type]);
+    const prior = known.get(event.event_id);
+    if (prior) {
+      same(prior === signature);
+      continue;
+    }
+    known.set(event.event_id, signature);
+    issues.add(event.issue_id);
+    if (event.error_type === "FATAL") counts.fatal++;
+    else if (event.error_type === "ANR") counts.anr++;
+    else counts.nonfatal++;
+  }
+  summary.crashlytics = { issues: issues.size, ...counts };
+  if (counts.fatal || counts.anr) summary.state = "failed";
+}
+
 // A manual projection of one complete day of Android vitals for the whole
 // version. Track membership cannot identify a reporting cohort.
 const dailyRate = z.strictObject({
