@@ -166,3 +166,77 @@ for (const lang of ["en","ar"] as const) {
     } finally { await context.close();server.stop(true);f.stop(); }
   }, 60_000);
 }
+
+for (const delay of ["tab hidden", "environment change"]) {
+  test.skipIf(!available)("workspace protects pairing during a delayed " + delay, async () => {
+    const f = workspaceFixture("en", true, true);
+    const server = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: req => f.app.fetch(req) });
+    const url = "http://127.0.0.1:" + server.port;
+    const context = await browser.newContext({ serviceWorkers: "block" });
+    const ready = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    try {
+      await context.addCookies([{ name: "neo_session", value: f.token, url, httpOnly: true }]);
+      const page = await context.newPage();
+      await page.goto(url + "/workspace");
+      const pair = page.locator("#pair");
+      await pair.waitFor();
+      const hide = delay === "tab hidden";
+      await page.route(hide ? "**/api/companion/code" : "**/api/workspace?environment=prod", async route => {
+        const response = await route.fetch();
+        ready.resolve();
+        await release.promise;
+        await route.fulfill({ response });
+      });
+      if (hide) {
+        await pair.click();
+        await ready.promise;
+        await page.evaluate(() => {
+          for (const hidden of [true, false]) {
+            Object.defineProperty(document, "hidden", { configurable: true, value: hidden });
+            document.dispatchEvent(new Event("visibilitychange"));
+          }
+        });
+        release.resolve();
+        await page.locator("#pair:enabled").waitFor();
+        expect(await page.locator("#pair-code").count()).toBe(0);
+        await pair.click();
+        await page.locator("#pair-code").waitFor();
+      } else {
+        await page.locator(".toolbar select").selectOption("prod");
+        await ready.promise;
+        expect(await pair.isDisabled()).toBe(true);
+        expect(await page.locator("#operations").isDisabled()).toBe(true);
+        expect(await page.locator("[data-option]").first().isDisabled()).toBe(true);
+        release.resolve();
+        await page.locator("#pair:enabled").waitFor();
+        expect(await page.locator(".toolbar select").inputValue()).toBe("prod");
+      }
+    } finally { release.resolve(); await context.close(); server.stop(true); f.stop(); }
+  }, 60000);
+}
+
+test.skipIf(!available)("workspace rejects mismatched environment evidence and retries the requested target", async () => {
+  const f = workspaceFixture("en", true, true);
+  const server = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: req => f.app.fetch(req) });
+  const url = "http://127.0.0.1:" + server.port;
+  const context = await browser.newContext({ serviceWorkers: "block" });
+  try {
+    await context.addCookies([{ name: "neo_session", value: f.token, url, httpOnly: true }]);
+    const page = await context.newPage();
+    await page.goto(url + "/workspace");
+    const selector = page.locator(".toolbar select");
+    await page.route("**/api/workspace?environment=staging", async route => {
+      const response = await route.fetch();
+      await route.fulfill({ json: { ...await response.json(), environment: "dev" } });
+    }, { times: 1 });
+    await selector.selectOption("staging");
+    await page.getByText(en.unavailable).waitFor();
+    expect(await page.locator("[data-option], #pair, #operations").count()).toBe(0);
+    const retry = page.getByRole("button", { name: en.refresh });
+    expect(await retry.count()).toBe(1);
+    await retry.click();
+    await selector.waitFor();
+    expect(await selector.inputValue()).toBe("staging");
+  } finally { await context.close(); server.stop(true); f.stop(); }
+}, 60000);

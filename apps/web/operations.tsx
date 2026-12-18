@@ -3,10 +3,10 @@ import { Activity, Cable, Clock3, Plus, Settings2, ShieldCheck, X } from "lucide
 import type { Operations } from "../../src/engine/workspace-operations";
 import type en from "./en.json";
 
-type Props = { project:string; environment:"dev"|"staging"|"prod"; csrf:string; lang:string; t:typeof en };
+type Props = { disabled:boolean; project:string; environment:"dev"|"staging"|"prod"; csrf:string; lang:string; t:typeof en };
 type Label = Exclude<keyof typeof en.ops,"rollout">;
 const api = "/api/workspace/operations";
-export function OperationsPanel({ project, environment, csrf, lang, t }: Props) {
+export function OperationsPanel({ disabled, project, environment, csrf, lang, t }: Props) {
   const o = t.ops;
   const dialog = useRef<HTMLDialogElement>(null);
   const [data,setData] = useState<Operations>();
@@ -59,7 +59,7 @@ export function OperationsPanel({ project, environment, csrf, lang, t }: Props) 
     <label>{o[label]}<input dir="ltr" required autoComplete="off" spellCheck={false} name={key} placeholder={placeholder}
       pattern={key === "schemaHash" ? "[a-f0-9]{64}" : undefined} maxLength={key === "path" ? 512 : 261}/></label>;
   return <>
-    <button className="refresh opsToggle" id="operations" aria-label={o.title} title={o.title} disabled={busy} onClick={()=>{
+    <button className="refresh opsToggle" id="operations" aria-label={o.title} title={o.title} disabled={disabled || busy} onClick={()=>{
       setData(undefined); setMethod("GET"); dialog.current?.showModal(); void run();
     }}><Settings2/><span>{o.title}</span></button>
     <dialog className="opsDialog" ref={dialog} aria-labelledby="ops-title" onCancel={e=>{if (busy) e.preventDefault();}}>

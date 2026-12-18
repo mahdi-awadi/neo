@@ -49,33 +49,45 @@ type Notice = "saved" | "stale" | "blocked" | "revoked";
 type Pair = { code: string; expiresAt: number };
 function Workspace() {
   const [view, setView] = useState<WorkspaceView>();
-  const [error, setError] = useState(false);
+  const [failedTarget, setFailedTarget] = useState<WorkspaceView["environment"]>();
   const [query, setQuery] = useState("");
   const [project, setProject] = useState("");
   const [expanded, setExpanded] = useState(false);
   const [notice, setNotice] = useState<Notice>();
   const [pair, setPair] = useState<Pair>();
-  const [busy, setBusy] = useState(false);
+  const [acting, setBusy] = useState(false);
+  const [loading, setLoading] = useState(false);
+  const busy = acting || loading;
+  const visibility = useRef(0);
   const lock = useRef(false);
   const heading = useRef<HTMLHeadingElement>(null);
   const current = useRef(0);
   const load = async (environment: WorkspaceView["environment"] = "dev") => {
     const seq = ++current.current;
+    setLoading(true);
+    setFailedTarget(undefined);
     setPair(undefined);
     try {
       const r = await fetch("/api/workspace?environment=" + environment, { cache: "no-store", credentials: "same-origin" });
       if (!r.ok) throw Error();
       const data = await r.json() as WorkspaceView;
-      if (data.version !== 1 || seq !== current.current) return;
-      setError(false);
+      if (seq !== current.current) return;
+      if (data.version !== 1 || data.environment !== environment) throw Error();
       setView(data);
     } catch {
-      if (seq === current.current) { setView(undefined); setError(true); }
+      if (seq === current.current) { setView(undefined); setFailedTarget(environment); }
+    } finally {
+      if (seq === current.current) setLoading(false);
     }
   };
   useEffect(() => {
     void load();
-    const clear = () => { if (document.hidden) setPair(undefined); };
+    const clear = () => {
+      if (document.hidden) {
+        visibility.current++;
+        setPair(undefined);
+      }
+    };
     document.addEventListener("visibilitychange", clear);
     return () => document.removeEventListener("visibilitychange", clear);
   }, []);
@@ -97,7 +109,8 @@ function Workspace() {
     requestAnimationFrame(() => { heading.current?.focus({ preventScroll: true }); window.scrollTo(0, 0); });
   };
   const act = async (path: "card-action" | "companion/code" | "companion/revoke", body: object) => {
-    if (lock.current) return;
+    if (lock.current || loading) return;
+    const visibleAtStart = visibility.current;
     lock.current = true;
     setBusy(true);
     setPair(undefined);
@@ -115,7 +128,7 @@ function Workspace() {
       } else if (!response.ok) throw Error();
       else if (path === "companion/code") {
         const code = await response.json() as Pair;
-        if (!document.hidden) setPair(code);
+        if (!document.hidden && visibility.current === visibleAtStart && code.expiresAt > Date.now()) setPair(code);
       } else setNotice("revoked");
     } catch { setNotice("blocked"); }
     finally { lock.current = false; setBusy(false); }
@@ -155,11 +168,11 @@ function Workspace() {
         {view && !groups.size && <p>{t.empty}</p>}
         {view && view.total > projects.length && <p>{t.incomplete}</p>}
       </aside>
-      <main>
+      <main aria-busy={loading}>
         {p && view ? <>
           <div className="toolbar">
             <div className="breadcrumbs"><Layers/><bdi>{p.product ?? t.projects}</bdi><ChevronRight/><bdi>{p.name}</bdi></div>
-            <OperationsPanel key={JSON.stringify([p.name,view.environment])} project={p.name} environment={view.environment} csrf={csrf} lang={lang} t={t}/>
+            <OperationsPanel disabled={busy} key={JSON.stringify([p.name,view.environment])} project={p.name} environment={view.environment} csrf={csrf} lang={lang} t={t}/>
             <button className="refresh" disabled={busy} aria-label={t.refresh} title={t.refresh} onClick={() => { setNotice(undefined); void load(view.environment); }}><RefreshCw/></button>
             <select aria-label={t.environment} disabled={busy} value={view.environment}
               onChange={e => void load(e.target.value as WorkspaceView["environment"])}>
@@ -256,7 +269,10 @@ function Workspace() {
             {pair && <div className="code" role="status"><span>{t.code}</span><code dir="ltr" id="pair-code">{pair.code}</code>
               <small>{t.expires} {time(pair.expiresAt)}</small><button onClick={() => setPair(undefined)} aria-label={t.dismiss}><X/></button></div>}
           </div>}
-        </> : <p role="status">{error ? t.unavailable : view ? t.empty : t.loading}</p>}
+        </> : failedTarget ? <>
+          <p role="alert">{t.unavailable}</p>
+          <button type="button" className="refresh" onClick={() => void load(failedTarget)}><RefreshCw/>{t.refresh}</button>
+        </> : <p role="status">{view ? t.empty : t.loading}</p>}
       </main>
     </div>
   </>;
