@@ -185,18 +185,26 @@ Built-ins stay run/toggle-only. Design + plan:
 `Order.task` verbatim, so a loop gets no dispatch preamble and no `ask_operator`. The prompt must
 carry the engineering baseline, the project's own rules and the governance envelope itself.
 
-## Phase 3b — Customer path (Gemini)  *(deferred — own sub-plan)*
-One customer channel (email webhook or web form) → Gemini reads → `Order(source:"customer")` →
-engine executes via trusted code. Prove customer work never touches the subscription. The firewall
-already refuses `customer` → subscription; this builds the Gemini path behind it.
+## Phase 3b — Customer email through Gemini · built locally
 
-## Phase 4 — Port the rest  *(own sub-plan)*
-Web dashboard, finance/reminders, multi-project board — onto the SDK core.
+- [x] Receive email through the authenticated gateway and keep messages as inbox data.
+- [x] On an explicit Draft action, route a customer order to the opt-in Gemini adapter. The engine can only stage a draft. The general worker pipeline still refuses customer orders.
+- [x] Exercise authentication, Solo refusal, wrong providers, stale drafts and provider errors with a fake transport. No subscription call or automatic send.
+
+The gateway and the operator retain their existing roles. No live Gemini call was made.
+
+## Phase 4 — Operator dashboard, finance, reminders and board · built locally
+
+- [x] Retain the console dashboard and the multi-project Workspace with revision, checks, dependencies and decision controls.
+- [x] Add an optional private SQLite planner for outstanding payables, receivables and reminders. Totals stay separate by currency.
+- [x] Test the English desktop and Arabic phone interfaces, due reminders, closure, persistence, duplicate submissions and access controls.
+
+See [setup and limits](docs/roadmap-features.md) and [ADR 0137](docs/adr/0137-email-and-planner.md). Activation and live verification are separate from the local build.
 
 ---
 
 ## Self-Review
 - Phase 0 scaffolds + de-risks the SDK; Phase 1 is the full order→open→govern→stream MVP; the
-  firewall + budget + approval gate are first-class from Phase 1; Gemini lands in Phase 3.
+  firewall + budget + approval gate are first-class from Phase 1; Gemini email drafting is in Phase 3b.
 - `session-runner` is deliberately a stub until the Phase 0 spike records the SDK's real behavior in
   `docs/sdk-notes.md` — no fabricated SDK code.

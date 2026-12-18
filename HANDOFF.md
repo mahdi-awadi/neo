@@ -6,6 +6,14 @@ eticket-v3; local edits/tests/commits only in this task. See `docs/release-polic
 Do not push, trigger/retry workflows, publish artifacts, deploy or alter remote CI configuration on the
 strength of an old handoff or automatic main-release workflow. Preserve work and safe migration handling.
 
+## Roadmap phases 3b and 4 · 2026-12-18 16:59 UTC
+
+See [settings and limits](docs/roadmap-features.md) and [ADR 0137](docs/adr/0137-email-and-planner.md). The optional Gemini email draft path is in `fbe87b3b`. The operator planner is in `eac10f39`. The follow-up gives the accessibility assertion an explicit return type. Neither feature is enabled here. The email adapter was exercised with a fake transport only. The existing gateway still receives email without an automatic reply. Reminders use the open Workspace, and closing an entry moves no money.
+
+The root and web typechecks passed. The focused run passed 333 tests across 24 files, 14 Workspace and planner browser cases and 133 console rendering checks. The planner browser cases passed again after the assertion type correction. These runs are separate from the earlier Solo backlog below. No new full-repository run, live Gemini request, rollout, CI, restart, account change or payment took place.
+
+The feature commit scans flagged 36 medium findings on lines present at `b622f5e4`, with no high or critical findings. See [the rendering review](docs/console-rendering-review.md). The other two locations were the Telegram surrogate check and Workspace's bounded control-character filter. No findings were suppressed.
+
 ## Expanded local checks · 2026-12-18 16:35 UTC
 
 The full [Solo command](docs/solo-implementation.md#local-acceptance-for-one-operator) passed 37/37 groups in one run. It now includes all 75 unique regression files listed in the plan. The runner reports local results per ticket, accounts for follow-up checks and flags failures shared across tickets. Both TypeScript checks passed. The previous 21-group run below is historical.

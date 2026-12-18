@@ -33,7 +33,7 @@ for (const lang of ["en","ar"] as const) {
       expect(await dialog.evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true);
       expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
       await page.evaluate(readFileSync(join(import.meta.dir,"../apps/web/node_modules/axe-core/axe.min.js"), "utf8"));
-      expect(await page.evaluate("axe.run('.planner',{runOnly:{type:'tag',values:['wcag2a','wcag2aa','wcag21aa']}}).then(r=>r.violations.map(v=>v.id))")).toEqual([]);
+      expect(await page.evaluate<string[]>("axe.run('.planner',{runOnly:{type:'tag',values:['wcag2a','wcag2aa','wcag21aa']}}).then(r=>r.violations.map(v=>v.id))")).toEqual([]);
       await page.keyboard.press("Escape");
       await page.reload();
       await page.locator('#planner-open [data-due="1"]').waitFor();

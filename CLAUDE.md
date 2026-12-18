@@ -54,8 +54,8 @@ questions and live notes, the tools catalogue, loops, plans, context policy, mem
 feature-by-feature list is in `docs/HISTORY.md` ("Status list moved from CLAUDE.md").
 
 Next: harden the Codex SDK adapter (Codex uses sandbox/approval policy, not `canUseTool`), later
-context-efficiency phases (2026-07-23 spec), then **Phase 3b** (deferred Gemini customer path), then
-Phase 4 (finance/board). Keep building **phase by phase, TDD**, per `MVP-PLAN.md`.
+context-efficiency phases (2026-07-23 spec). Phase 3b email drafts and Phase 4 planner are built locally
+and opt-in (see docs/roadmap-features.md). Keep building **phase by phase, TDD**, per `MVP-PLAN.md`.
 
 ## How to work here
 

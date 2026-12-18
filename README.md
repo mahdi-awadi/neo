@@ -13,6 +13,10 @@ and, optionally, customer-message reading (Gemini).
 > subscription by default. You can flip new operator work to OpenAI Codex SDK with `/sdk codex`,
 > the web console switch, or `config.json`.
 
+## Customer email and reminders
+
+The [email and planner guide](docs/roadmap-features.md) covers two optional features. Gemini can prepare email drafts for review outside Solo mode. Workspace can track reminders and outstanding amounts locally, including in Solo mode. Both features default to off.
+
 ## Try the multi-project workspace
 
 For the [local acceptance suite and prerequisites](docs/solo-implementation.md#local-acceptance-for-one-operator), run `bun --no-env-file tools/solo/check.ts`. It uses fixtures and requires no outside testers.
@@ -253,6 +257,8 @@ Precedence is **environment variable → `config.json` → built-in default**. S
 | `WEB_HOST` | `127.0.0.1` | Interface the web console binds (localhost by default). |
 | `WEB_PORT` | `3003` | Web console port. |
 | `PUBLIC_URL` | *(empty)* | Public HTTPS URL the console is reached at (behind your proxy). |
+| `NEO_GEMINI_EMAIL_MODEL` | *(empty)* | Gemini text model ID for operator-requested email drafts. Disabled in Solo. |
+| `NEO_WORKSPACE_PLANNER` | `0` | Set to `1` with Workspace enabled for private finance and reminders. |
 | `GEMINI_API_KEY` | *(empty)* | Gemini key for the customer-facing path (kept off the subscription). |
 | `STITCH_API_KEY` | *(empty)* | Google Stitch MCP (design generation) for operator workers. Off when empty. |
 | `CODEBASE_MEMORY_BIN` | *(empty)* | Path to the codebase-memory MCP binary (code intelligence). Off when empty. |
