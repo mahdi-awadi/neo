@@ -15,7 +15,7 @@ const src = (over: Partial<SourceInput> = {}): SourceInput => ({
 const vec = (...xs: number[]) => Float32Array.from(xs);
 const names = (db: Database, type: string) => (db.query(`SELECT name FROM sqlite_master WHERE type = '${type}'`).all() as Array<{ name: string }>).map((r) => r.name);
 
-test("F.4 history.db v2 migrates to v3 with its rows and a .bak-v2; the new tables are empty", () => {
+test("F.4 history.db v2 migrates through v3 to v4 with its rows and a .bak-v2; the new tables are empty", () => {
   const path = dbPath();
   const old = new Database(path);
   migrate(old, { path, migrations: HISTORY_MIGRATIONS.filter((m) => m.version <= 2), label: "history" });
@@ -27,7 +27,7 @@ test("F.4 history.db v2 migrates to v3 with its rows and a .bak-v2; the new tabl
   s.close();
   expect(existsSync(`${path}.bak-v2`)).toBe(true);
   const db = new Database(path);
-  expect((db.query("PRAGMA user_version").get() as { user_version: number }).user_version).toBe(3);
+  expect((db.query("PRAGMA user_version").get() as { user_version: number }).user_version).toBe(4);
   expect((db.query("SELECT count(*) AS n FROM sources").get() as { n: number }).n).toBe(1);
   expect((db.query("SELECT count(*) AS n FROM chunks").get() as { n: number }).n).toBe(1);
   for (const t of ["repo_heads", "repo_walk", "repo_files", "source_paths"]) {
@@ -119,4 +119,29 @@ test("K.3 a text shared with an embeddable source is still embedded; no keyword-
   all.putSource(src({ ref: "commit:p/" + "f".repeat(40), kind: "commit" }), [{ text: "commit chunk text here" }], 1);
   expect(all.coverage("A").chunks).toBe(1);
   all.close();
+});
+
+test("v4 upgrades populated v3 stores with a compact vector lookup and preserves model boundaries", () => {
+  const path = dbPath();
+  const old = new Database(path);
+  migrate(old, { path, migrations: HISTORY_MIGRATIONS.filter(m => m.version <= 3), label: "history" });
+  old.run("INSERT INTO chunks (ref, seq, text, text_hash) VALUES ('todo:1', 0, 'original', 'hash')");
+  old.run("INSERT INTO vectors (tag, text_hash, vec) VALUES ('A', 'hash', ?)", [new Uint8Array(vec(1, 2).buffer)]);
+  old.close();
+  const store = openHistoryStore(path);
+  try {
+    expect(existsSync(path + ".bak-v3")).toBe(true);
+    expect(store.countWithoutVector("A")).toBe(0);
+    expect(store.textsWithoutVector("A", 3)).toEqual([]);
+    expect(store.countWithoutVector("B")).toBe(1);
+    expect(store.textsWithoutVector("B", 3)).toEqual([{ textHash: "hash", text: "original" }]);
+    expect(store.addMissingPoints("A", 5)).toBe(1);
+  } finally { store.close(); }
+  const db = new Database(path, { readonly: true });
+  try {
+    expect(db.query("PRAGMA user_version").get()).toEqual({ user_version: 4 });
+    expect(db.query("SELECT hex(vec) AS bytes FROM vectors").get()).toEqual({ bytes: "0000803F00000040" });
+    expect(db.query("SELECT name FROM pragma_index_info('vectors_tag_hash') ORDER BY seqno").all())
+      .toEqual([{ name: "tag" }, { name: "text_hash" }]);
+  } finally { db.close(); }
 });

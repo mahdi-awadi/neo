@@ -103,4 +103,9 @@ export const HISTORY_MIGRATIONS: Migration[] = [
   { version: 1, name: "task history", up: base },
   { version: 2, name: "boilerplate recount", up: boilerplateRecount },
   { version: 3, name: "index the why", up: whyIndex },
+  // vectors is WITHOUT ROWID. Its primary tree also stores large embedding blobs.
+  // Keep the membership checks on a small, key-only tree instead.
+  { version: 4, name: "vector membership", up(db) {
+    db.run("CREATE INDEX vectors_tag_hash ON vectors (tag, text_hash)");
+  } },
 ];

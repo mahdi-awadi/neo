@@ -652,7 +652,7 @@ export function openHistoryStore(path: string, opts: Partial<StoreCfg> & { busyT
       return db
         .query(
           `SELECT c.text_hash AS textHash, MIN(c.text) AS text FROM chunks c LEFT JOIN sources s ON s.ref = c.ref
-           WHERE ${e.sql} AND NOT EXISTS (SELECT 1 FROM vectors v WHERE v.text_hash = c.text_hash AND v.tag = ?)
+           WHERE ${e.sql} AND NOT EXISTS (SELECT 1 FROM vectors v INDEXED BY vectors_tag_hash WHERE v.text_hash = c.text_hash AND v.tag = ?)
            GROUP BY c.text_hash
            ORDER BY MIN(COALESCE((SELECT p.key FROM json_each(?) p WHERE p.value = s.kind), 1000000)), MIN(c.id) LIMIT ?`,
         )
@@ -663,7 +663,7 @@ export function openHistoryStore(path: string, opts: Partial<StoreCfg> & { busyT
       const e = embeddable("c");
       return (
         db
-          .query(`SELECT count(DISTINCT c.text_hash) AS n FROM chunks c WHERE ${e.sql} AND NOT EXISTS (SELECT 1 FROM vectors v WHERE v.text_hash = c.text_hash AND v.tag = ?)`)
+          .query(`SELECT count(DISTINCT c.text_hash) AS n FROM chunks c WHERE ${e.sql} AND NOT EXISTS (SELECT 1 FROM vectors v INDEXED BY vectors_tag_hash WHERE v.text_hash = c.text_hash AND v.tag = ?)`)
           .get(...e.params, tag) as { n: number }
       ).n;
     },
