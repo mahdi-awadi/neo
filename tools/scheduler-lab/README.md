@@ -7,7 +7,7 @@ Keep [ADR 0133](../../docs/adr/0133-keep-a-single-scheduler.md) with the results
 ## Reproduce
 
 Use a quiet local host with Go 1.26, a C compiler for the race detector, Bash,
-Docker Compose v2 with local bind mounts and the checkout's Bun dependencies.
+GNU timeout, Docker Compose v2 with local bind mounts and the checkout's Bun dependencies.
 The initial build may fetch the pinned Go module and PostgreSQL image. To run
 offline, cache those first. Use a private output directory outside the checkout.
 
@@ -89,3 +89,16 @@ policy evaluation and provider adapters. SQLite WAL and PostgreSQL use their
 respective defaults on different storage paths. Extra database costs, real
 output quality and human waiting time remain unmeasured. A passing report
 cannot authorize a scheduler change.
+
+
+### Exercise bounds and memory samples
+
+Each synthetic subprocess has a four-minute deadline, including result read-back.
+Set `NEO_LAB_TIMEOUT_MS` to an integer from 1 to 600000 before running `run.sh`
+to change this per-exercise limit. The report records `timeoutMs`. The bound
+covers the subprocess group and leaves five seconds for termination. A timeout
+fails the rehearsal. It never relaxes parity or migration checks.
+
+The memory sampler discards a reading when a backend exits before its PSS can
+be read. Check `pgResource.discardedSamples` alongside `samples`. An empty
+sample set gives a null peak. A sampled peak can miss short spikes.

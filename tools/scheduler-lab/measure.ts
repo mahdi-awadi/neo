@@ -1,5 +1,6 @@
 // Only synthetic, in-memory ledgers are admitted. The Go process receives IDs,
 // states, synthetic ranks and a disposable socket, never a source DB path.
+import { exerciseTimeoutMs } from "./limits";
 import { Database } from "bun:sqlite";
 import { createHash } from "node:crypto";
 import { join } from "node:path";
@@ -10,20 +11,25 @@ import { projectReversal } from "./reverse";
 import { completionSamples, compareCompletion, type TerminalEvent } from "./completion";
 
 const sha = (obj: unknown) => createHash("sha256").update(JSON.stringify(obj)).digest("hex");
+const timeoutMs = exerciseTimeoutMs(process.env.NEO_LAB_TIMEOUT_MS);
 const home = process.env.HOME!;
 const env = { PATH: process.env.PATH, HOME: home, TMPDIR: home, GIT_ALLOW_PROTOCOL: "",
   GIT_CONFIG_NOSYSTEM: "1", GIT_CEILING_DIRECTORIES: home };
 
 function script(cmd: string[], input?: object) {
   const shadow = input !== undefined;
-  // A small parent keeps forked programs from inheriting the measuring Bun
-  // process's RSS high-water mark on Linux. The arguments stay separate.
-  const r = Bun.spawnSync(["/bin/sh", "-c", '"$@" || exit 1', "trial", ...cmd], {
-    cwd: home, timeout: 60000, stdout: "pipe", stderr: "pipe",
+  // GNU timeout owns the process group, including child Git processes. It also
+  // keeps the measuring Bun process's RSS high-water mark out of the samples.
+  const r = Bun.spawnSync(["/usr/bin/timeout", "--kill-after=5s", String(timeoutMs / 1000), ...cmd], {
+    cwd: home, stdout: "pipe", stderr: "pipe",
     env: shadow ? { NEO_LAB_SOCKET: process.env.NEO_LAB_SOCKET, GOMAXPROCS: "2", GOMEMLIMIT: "128MiB" } : env,
     stdin: shadow ? Buffer.from(JSON.stringify(input)) : "ignore",
   });
-  if (!r.success) throw Error("Lab exercise failed at " + (shadow ? cmd[1] : "Bun fixture"));
+  if (!r.success) {
+    const stage = shadow ? cmd[1] : "Bun fixture";
+    const reason = r.exitCode === 124 ? `timeout after ${timeoutMs} ms` : `exit ${r.exitCode}`;
+    throw Error(`Lab exercise failed at ${stage} (${reason})`);
+  }
   return JSON.parse(r.stdout.toString().trim().split("\n").at(-1)!);
 }
 
@@ -171,7 +177,7 @@ if (import.meta.main) {
   db.close();
   const proof = checkSnapshot(bin);
   const portfolios = [1,3,10].map(n => portfolio(bin,n,[1,2,3,4,5]));
-  console.log(JSON.stringify({ version: 2, at: new Date().toISOString(), bun: Bun.version, sqlite,
+  console.log(JSON.stringify({ version: 2, timeoutMs, at: new Date().toISOString(), bun: Bun.version, sqlite,
     scope: "Preloaded synthetic folder jobs, on-disk Bun/SQLite and Go/PostgreSQL. readyToDoneMs ends when the committed scripted result is read back. readyMs has different start boundaries and must not be compared. Go CPU/RSS excludes PostgreSQL. Restart reopens only its client.",
     ...proof, portfolios, runtime: "Bun/SQLite retained" }));
 }
