@@ -4,6 +4,7 @@
 // through i18next (./i18n.ts) — `t()` for markup (interpolated values escaped), `tx()` for plain text.
 // Live data: /api/state (polled), /stream (SSE, the bounded feed window — ADR-0014), and the paged
 // history endpoints (/api/threads, /api/threads/:id, /api/search — ADR-0017).
+import { consoleFragment, formattedMessage } from "./console-fragment";
 import { inboxView } from "./inbox-view";
 import { element, fileLabel, ltrNode, snippetNode } from "./console-nodes";
 import { formatStamp, stampHtml, stampParts } from "./time-format";
@@ -361,7 +362,7 @@ function renderProjects(): void {
     const d = document.createElement("div");
     d.className = "proj" + (p.active ? " on" : "");
     const busy = p.state === "working" || p.state === "quiet";
-    d.innerHTML = `<span class="dot ${p.state === "wedged" ? "" : busy ? "running" : "idle"}"></span><div class="meta"><div class="nm">${esc(p.name)}${ctxChip(p)}</div><div class="fo">${ltr(p.folder)} · ${esc(p.line || p.state)}</div></div>`;
+    d.replaceChildren(consoleFragment(`<span class="dot ${p.state === "wedged" ? "" : busy ? "running" : "idle"}"></span><div class="meta"><div class="nm">${esc(p.name)}${ctxChip(p)}</div><div class="fo">${ltr(p.folder)} · ${esc(p.line || p.state)}</div></div>`));
     d.onclick = () => {
       closeDrawer(false);
       setFilter(p.name);
@@ -370,7 +371,7 @@ function renderProjects(): void {
     };
     const k = document.createElement("button");
     k.className = "kbtn";
-    k.innerHTML = KILL_ICON;
+    k.replaceChildren(consoleFragment(KILL_ICON));
     k.title = tx("projects.kill");
     k.setAttribute("aria-label", tx("projects.kill"));
     // Two taps on every pointer (a destructive action; on a phone the button sits next to the row's own
@@ -383,7 +384,7 @@ function renderProjects(): void {
         if (killArms.get(p.id) !== at) return; // fired or re-armed since
         killArms.delete(p.id);
         k.classList.remove("arm");
-        k.innerHTML = KILL_ICON;
+        k.replaceChildren(consoleFragment(KILL_ICON));
         k.setAttribute("aria-label", tx("projects.kill"));
       }, Math.max(0, at + CONFIRM_WINDOW_MS - Date.now()));
     };
@@ -497,7 +498,7 @@ function renderDeploy(): void {
   el.hidden = !g;
   if (!g) return;
   // The sign stays with its number (`+87`, never `87+` in RTL): one LTR isolate. ltr() escapes.
-  el.innerHTML = tx("deploy.gap", { integration: ltr(g.integration), n: ltr("+" + g.commits), days: ltr(g.days) });
+  el.replaceChildren(consoleFragment(tx("deploy.gap", { integration: ltr(g.integration), n: ltr("+" + g.commits), days: ltr(g.days) })));
   el.title = tx("deploy.title", { integration: g.integration, n: g.commits, days: g.days, running: g.running, branch: g.branch });
   el.className = "tchip " + (g.high ? "deploy-high" : "own-sweep");
 }
@@ -524,8 +525,7 @@ function renderLoops(): void {
   const form = document.createElement("div");
   form.className = "card";
   const ph = (key: string) => esc(tx(key));
-  form.innerHTML =
-    `<h3>${t("loops.newTitle")}</h3>` +
+  form.replaceChildren(consoleFragment(`<h3>${t("loops.newTitle")}</h3>` +
     `<input id="lc-name" placeholder="${ph("loops.name")}" class="lci">` +
     `<input id="lc-sum" placeholder="${ph("loops.summary")}" class="lci">` +
     `<input id="lc-folder" placeholder="${ph("loops.folder")}" class="lci">` +
@@ -544,7 +544,7 @@ function renderLoops(): void {
     `<label class="ls"><input id="lc-obs" type="checkbox"${S.loopsObserveDefault === false ? "" : " checked"}> ${t("loops.observe")}</label>` +
     `<label class="ls"><input id="lc-pre" type="checkbox"> ${t("loops.preamble")}</label>` +
     `<button class="btn" data-act="create-loop">${t("loops.create")}</button>` +
-    `<div id="lc-err" class="ls" style="color:var(--danger)"></div>`;
+    `<div id="lc-err" class="ls" style="color:var(--danger)"></div>`));
   v.appendChild(form);
   const card = document.createElement("div");
   card.className = "card";
@@ -562,7 +562,7 @@ function renderLoops(): void {
     const fire = l.lastFire
       ? `<div class="ls">${tx("loops.lastFire", { at: ltr(stamp(l.lastFire.at)), outcome: iso(tx(`loops.fire.${l.lastFire.outcome}`, { defaultValue: String(l.lastFire.outcome) })), tokens: ltr(l.lastFire.tokens) })}</div>`
       : "";
-    row.innerHTML = `<div class="lm"><div class="lt">${esc(l.name)}</div><div class="ls">${esc(l.summary)} · ${esc(l.triggerDesc || "")}${esc(badge)}</div>${fire}</div>`;
+    row.replaceChildren(consoleFragment(`<div class="lm"><div class="lt">${esc(l.name)}</div><div class="ls">${esc(l.summary)} · ${esc(l.triggerDesc || "")}${esc(badge)}</div>${fire}</div>`));
     const chip = (key: string): void => {
       const c = document.createElement("span");
       c.className = "chip";
@@ -659,7 +659,7 @@ function renderUsage(): void {
   let h = spendCardsHtml(S.spend, u?.rateLimits ?? [], FMT, fmt, root.lang);
   $("ftl").textContent = paceFooter(S.spend, FMT) || tx("usage.title");
   if (!u) {
-    v.innerHTML = h + `<div class="card"><h3>${t("usage.title")}</h3><div class="empty">${t("usage.unavailable")}</div></div>`;
+    v.replaceChildren(consoleFragment(h + `<div class="card"><h3>${t("usage.title")}</h3><div class="empty">${t("usage.unavailable")}</div></div>`));
     return;
   }
   h += `<div class="card"><h3>${t("usage.limits")}</h3>`;
@@ -675,7 +675,7 @@ function renderUsage(): void {
     }
   }
   if (u.weeklyResetAt) h += `<div class="ls" style="margin-top:8px">${tx("usage.weeklyResets", { when: ltr(new Date(u.weeklyResetAt).toLocaleString(LOCALE)) })}</div>`;
-  v.innerHTML = h + "</div>";
+  v.replaceChildren(consoleFragment(h + "</div>"));
 }
 
 // Queue — per-project todo queues (ADR-0008): running first, then each queue in order.
@@ -722,10 +722,10 @@ function renderTodos(): void {
       `</div>`
     : "";
   if (!T.length) {
-    v.innerHTML = waitingCard + `<div class="card"><h3>${t("queue.title")}</h3><div class="empty">${t("queue.empty")}</div></div>`;
+    v.replaceChildren(consoleFragment(waitingCard + `<div class="card"><h3>${t("queue.title")}</h3><div class="empty">${t("queue.empty")}</div></div>`));
     return;
   }
-  v.innerHTML = waitingCard;
+  v.replaceChildren(consoleFragment(waitingCard));
   const by: Record<string, Any[]> = {};
   const order: string[] = [];
   T.forEach((x) => {
@@ -798,7 +798,7 @@ function renderTodos(): void {
                   ? t("queue.waiting", { id: (x.waitingOn || "").slice(0, 8) })
                   : ltr(x.position + ".");
       // ADR-0059: the todo's summary. ADR-0065: the row is one tap target that opens the todo's detail.
-      row.innerHTML = todoRowHtml(x, `<span>${lead}</span>`);
+      row.replaceChildren(consoleFragment(todoRowHtml(x, `<span>${lead}</span>`)));
       // ADR-0027: kept work — a failed todo or a waiting retry can be re-run (the same todo). ADR-0060: a run
       // held in an API wait resumes now (the same run, the brief re-sent once).
       const held = x.status === "running" && (x.limitResumesAt || x.apiResumesAt);
@@ -843,7 +843,7 @@ function renderRecent(): void {
     const tip = o.status === "interrupted" ? ` title="${esc(tx("recent.interrupted"))}"` : "";
     h += `<div class="rrow"><span${tip}>${ic}</span><div style="flex:1;min-width:0"><div>${esc(o.task)}</div><div class="rfo">${ltr(o.folder)}</div></div></div>`;
   });
-  v.innerHTML = h + "</div>" + renderContextEvents();
+  v.replaceChildren(consoleFragment(h + "</div>" + renderContextEvents()));
 }
 // The context-reset timeline (ADR-0021): every handoff, clear, deferral and resume, with its reason.
 const CTX_ICON: Record<string, string> = { handoff: "🔁", clear: "⚠️", deferred: "⏸", resumed: "▶", fresh: "🆕" };
@@ -1082,7 +1082,7 @@ function pushFeed(node: FeedNode, kind: string, project: string | null | undefin
 function feedMsg(html: string, kind: string, project: string | null | undefined, tone?: string, at: number = Date.now()): HTMLElement {
   const d = document.createElement("div") as FeedNode;
   d.className = "row " + (kind === "me" ? "me" : "out") + (tone ? ` tone-${tone}` : "");
-  d.innerHTML = html + stampOf(at);
+  d.replaceChildren(consoleFragment(html + stampOf(at)));
   enhanceCode(d);
   pushFeed(d, kind, project);
   return d;
@@ -1123,7 +1123,7 @@ function attachComposer(o: { form: string; box: string; note: string; input: str
   const render = () => {
     const all = s.list();
     box.hidden = all.length === 0;
-    box.innerHTML = all.map(chip).join("");
+    box.replaceChildren(consoleFragment(all.map(chip).join("")));
     sendBtn.disabled = busy || all.some((a) => a.state !== "ready"); // Send waits for every upload
     noteEl.hidden = note === "";
     noteEl.textContent = note;
@@ -1403,7 +1403,7 @@ function threadRow(r: Any): HTMLElement {
   d.dataset.id = String(r.id);
   d.dataset.state = r.state;
   d.dataset.act = "thread-open";
-  d.innerHTML = threadRowHtml(r);
+  d.replaceChildren(consoleFragment(threadRowHtml(r)));
   return d;
 }
 function loadThreads(reset: boolean): void {
@@ -1484,7 +1484,7 @@ function messageHtml(m: Any, html?: string): string {
   // Message text has no fixed direction (an English line in the Arabic console, or the reverse).
   // An assistant row arrives rendered by the server (m.html, ADR-0025); the operator's own text is escaped.
   const tone = m.tone ? ` tone-${esc(m.tone)}` : "";
-  return `<div class="tmsg ${m.role === "user" ? "user" : ""}${tone}"><div class="tw">${who} · ${ltr(stamp(m.at))}</div><div dir="auto" class="tx">${html ?? m.html ?? linesHtml(m.content)}</div></div>`;
+  return `<div class="tmsg ${m.role === "user" ? "user" : ""}${tone}"><div class="tw">${who} · ${ltr(stamp(m.at))}</div><div dir="auto" class="tx">${m.role === "user" ? html ?? linesHtml(m.content) : formattedMessage(html ?? m.html ?? linesHtml(m.content))}</div></div>`;
 }
 /** A decision card's body (ADR-0049): the context, then each question's numbered options with what
  *  each one does, the recommended one marked, and the recommendation. Worker text runs in its own
@@ -1546,7 +1546,7 @@ function renderThreadPane(v: Any): void {
     h += "</div>";
   }
   h += `<div class="tsect rfo">${t("threads.toolActions", { count: v.toolActions })}</div>`;
-  $("tbody").innerHTML = h;
+  $("tbody").replaceChildren(consoleFragment(h));
   enhanceCode($("tbody"));
   ($("tform") as HTMLFormElement).hidden = false;
   threadScroll.reset();
@@ -1561,7 +1561,7 @@ function olderMessages(): void {
       TH.msgNext = v.next;
       // Older lines go above the viewport: the line being read keeps its place.
       threadScroll.preserve(() => {
-        $("tmsgs").insertAdjacentHTML("afterbegin", (v.messages as Any[]).slice().reverse().map((m) => messageHtml(m)).join(""));
+        $("tmsgs").prepend(consoleFragment((v.messages as Any[]).slice().reverse().map((m) => messageHtml(m)).join("")));
         enhanceCode($("tmsgs"));
         if (!v.next) document.getElementById("tolder")?.remove();
       });
@@ -1572,7 +1572,7 @@ function olderMessages(): void {
 function appendThreadLine(m: Any, html?: string): void {
   const box = document.getElementById("tmsgs");
   if (!box) return;
-  box.insertAdjacentHTML("beforeend", messageHtml(m, html));
+  box.append(consoleFragment(messageHtml(m, html)));
   enhanceCode(box);
   threadScroll.contentAdded();
 }
@@ -1681,7 +1681,7 @@ function loadProjects(): void {
       const box = $("pjrows");
       const head = `<div class="pjhead"><h2>${t("pj.overview")}</h2><span>${tx("pj.count", { n: ltr(d.total) })}</span></div>`;
       const html = head + (rows.length ? rows.map(projectCard).join("") : `<div class="empty">${t("pj.empty")}</div>`);
-      box.innerHTML = html;
+      box.replaceChildren(consoleFragment(html));
       if (d.total > rows.length) box.append(element("div", "empty", tx("pj.more", { n: d.total - rows.length })));
     })
     .catch(() => {
@@ -1696,7 +1696,7 @@ function loadEnvironments(project: string): void {
     .then((d) => {
       const el = document.getElementById("pjenv");
       if (!el || PJ.open !== project) return;
-      el.innerHTML = d?.ok ? environmentsHtml({ frozen: !!d.frozen, targets: d.targets ?? [], cards: d.cards ?? [] }, FMT) : "";
+      el.replaceChildren(consoleFragment(d?.ok ? environmentsHtml({ frozen: !!d.frozen, targets: d.targets ?? [], cards: d.cards ?? [] }, FMT) : ""));
     })
     .catch(() => undefined);
 }
@@ -1705,7 +1705,7 @@ function loadHosts(): void {
   void fetch("/api/hosts", { cache: "no-store" })
     .then((r) => (r.ok ? r.json() : null))
     .then((d) => {
-      $("hostspanel").innerHTML = d?.ok ? hostsHtml(d.hosts ?? [], FMT) : "";
+      $("hostspanel").replaceChildren(consoleFragment(d?.ok ? hostsHtml(d.hosts ?? [], FMT) : ""));
     })
     .catch(() => undefined);
 }
@@ -1714,7 +1714,7 @@ function loadChangesets(): void {
   void fetch("/api/changesets?state=open", { cache: "no-store" })
     .then((r) => (r.ok ? r.json() : null))
     .then((d) => {
-      $("cspanel").innerHTML = d?.ok ? changesetsPanelHtml(d.items ?? [], FMT) : "";
+      $("cspanel").replaceChildren(consoleFragment(d?.ok ? changesetsPanelHtml(d.items ?? [], FMT) : ""));
     })
     .catch(() => undefined);
 }
@@ -1738,7 +1738,7 @@ function loadProjectDetail(project: string | undefined, url: string, render: (da
 function openChangeset(id: number): void {
   enterDetail("vprojects");
   loadProjectDetail(undefined, `/api/changesets/${id}`, (d) => {
-    if (d?.ok) $("pjbody").innerHTML = changesetSheetHtml(d, FMT);
+    if (d?.ok) $("pjbody").replaceChildren(consoleFragment(changesetSheetHtml(d, FMT)));
     else $("pjbody").replaceChildren(element("div", "fe", tx("pj.loadFailed")));
   });
 }
@@ -1769,7 +1769,7 @@ function loadCatalog(project: string): void {
     .then((d) => {
       const el = document.getElementById("pjcat");
       if (!el || PJ.open !== project) return;
-      el.innerHTML = d?.ok ? catalogBlockHtml(d, FMT) : "";
+      el.replaceChildren(consoleFragment(d?.ok ? catalogBlockHtml(d, FMT) : ""));
     })
     .catch(() => undefined);
 }
@@ -1786,7 +1786,7 @@ function compatCheck(el: HTMLElement): void {
     void fetch(`/api/compat?api=${encodeURIComponent(api)}`, { cache: "no-store" })
       .then((r) => (r.ok ? r.json() : null))
       .then((d) => {
-        if (d?.ok && box?.isConnected) box.outerHTML = matrixHtml(d, FMT);
+        if (d?.ok && box?.isConnected) box.replaceWith(consoleFragment(matrixHtml(d, FMT)));
       })
       .catch(() => undefined);
   });
@@ -1803,7 +1803,7 @@ function hostAck(el: HTMLElement): void {
 }
 function showProject(name: string): void {
   loadProjectDetail(name, `/api/projects/${encodeURIComponent(name)}`, (v) => {
-    if (!v) $("pjbody").innerHTML = `<div class="empty">${tx("pj.unknown", { name: iso(name) })}</div>`;
+    if (!v) $("pjbody").replaceChildren(consoleFragment(`<div class="empty">${tx("pj.unknown", { name: iso(name) })}</div>`));
     else renderProjectPane(v);
   });
 }
@@ -1959,7 +1959,7 @@ function renderProjectPane(v: Any): void {
   if (v.restartGated) h += pjSect("pj.sect.restart", (v.restartGated as Any[]).map((r) => `<div class="tart"><span dir="auto">${esc(r.title)}</span></div>`));
   // MEMORY — the project's auto-memory (W7 §11.3); only when the engine has the views and the project is tracked.
   if (v.memory) h += memoryPanelHtml(v.memory, v.name);
-  $("pjbody").innerHTML = h;
+  $("pjbody").replaceChildren(consoleFragment(h));
   loadEnvironments(v.name);
   loadCatalog(v.name);
   const box = $("pjatt");
@@ -1971,9 +1971,9 @@ function renderProjectPane(v: Any): void {
   if (!needs.length && !others.length) box.replaceChildren(element("div", "tart rfo", tx("pj.none")));
   const recount = (): void => {
     if (!box.isConnected) return;
-    $("pjatth").innerHTML = tx("pj.sect.needsYou", { n: ltr(others.length + box.querySelectorAll(".tart[data-att]").length) });
+    $("pjatth").replaceChildren(consoleFragment(tx("pj.sect.needsYou", { n: ltr(others.length + box.querySelectorAll(".tart[data-att]").length) })));
     const hk = document.getElementById("pjhk");
-    if (hk) $("pjhkh").innerHTML = tx("pj.sect.housekeeping", { n: ltr(hk.querySelectorAll(".tart[data-att]").length) });
+    if (hk) $("pjhkh").replaceChildren(consoleFragment(tx("pj.sect.housekeeping", { n: ltr(hk.querySelectorAll(".tart[data-att]").length) })));
   };
   [...needs, ...house].forEach((it) => {
     const row = document.createElement("div");
@@ -1983,7 +1983,7 @@ function renderProjectPane(v: Any): void {
     const from = it.fromProject ? `<span class="rfo" dir="auto">${tx("pj.noteFrom", { project: esc(it.fromProject) })}</span>` : "";
     // A note's kind (`question` too) and, once it moved on, its state (`acknowledged`, `answered`) — ADR-0050.
     const chip = it.noteKind ? `<span class="rfo">${tx(`notes.kind.${it.noteKind}`)}${it.noteState && it.noteState !== "open" ? " · " + tx(`notes.state.${it.noteState}`) : ""}</span>` : "";
-    row.innerHTML = attentionItemHtml(it, chip, from);
+    row.replaceChildren(consoleFragment(attentionItemHtml(it, chip, from)));
     attentionButtons(it, v.snoozeHours, row, row, (text) => {
       if (box.isConnected) $("pjnote").textContent = text;
     }, () => {
@@ -2099,10 +2099,9 @@ function changesForm(anchor: HTMLElement, id: number, version: number, stamp: st
   const form = document.createElement("form");
   form.className = "ireply pchanges";
   const uid = `pch-${id}-${anchor.querySelectorAll("form").length}`;
-  form.innerHTML =
-    `<label class="rfo" for="${uid}">${esc(tx("card.plan.changesLabel"))}</label>` +
+  form.replaceChildren(consoleFragment(`<label class="rfo" for="${uid}">${esc(tx("card.plan.changesLabel"))}</label>` +
     `<textarea id="${uid}" class="itx" rows="3" dir="auto" data-compose="send"></textarea>` +
-    `<button class="run" type="submit" data-compose-submit>${esc(tx("card.plan.changesSend"))}</button>`;
+    `<button class="run" type="submit" data-compose-submit>${esc(tx("card.plan.changesSend"))}</button>`));
   form.onsubmit = (ev) => {
     ev.preventDefault();
     const ta = form.querySelector("textarea")!;
@@ -2173,7 +2172,7 @@ function renderPins(): void {
       const m = document.createElement("button");
       m.type = "button";
       m.className = "chip pinmore";
-      m.innerHTML = PIN.all ? esc(tx("pins.less")) : tx("pins.more", { n: ltr(items.length) });
+      m.replaceChildren(consoleFragment(PIN.all ? esc(tx("pins.less")) : tx("pins.more", { n: ltr(items.length) })));
       m.onclick = () => ((PIN.all = !PIN.all), renderPins());
       list.appendChild(m);
     }
@@ -2184,9 +2183,8 @@ function renderPins(): void {
 function pinRow(it: Any, after: () => void): HTMLElement {
   const row = document.createElement("div");
   row.className = "pinr";
-  row.innerHTML =
-    `<div class="pw"><div class="pt"><strong>${iso(it.project ?? tx("pins.noProject"))}</strong>${needContext(it, tx(`pins.kind.${it.kind}`))}</div>` +
-    `<div class="py" dir="auto" title="${esc(it.why)}">${esc(it.why)}</div></div>`;
+  row.replaceChildren(consoleFragment(`<div class="pw"><div class="pt"><strong>${iso(it.project ?? tx("pins.noProject"))}</strong>${needContext(it, tx(`pins.kind.${it.kind}`))}</div>` +
+    `<div class="py" dir="auto" title="${esc(it.why)}">${esc(it.why)}</div></div>`));
   const a = document.createElement("button");
   a.type = "button";
   a.className = "pinact";
@@ -2196,7 +2194,7 @@ function pinRow(it: Any, after: () => void): HTMLElement {
   const x = document.createElement("button");
   x.type = "button";
   x.className = "pinx";
-  x.innerHTML = KILL_ICON;
+  x.replaceChildren(consoleFragment(KILL_ICON));
   x.title = tx("pins.hide");
   x.setAttribute("aria-label", tx("pins.hide"));
   x.onclick = () => void act(x, "/api/pin", { ref: it.ref, state: "unpinned" }, tx("pins.hidden")).then(after);
@@ -2270,7 +2268,7 @@ function renderItemSheet(d: Any): void {
   // An attention item: the project page's own renderer and buttons.
   const row = document.createElement("div");
   row.className = "tart";
-  row.innerHTML = attentionItemHtml(d.attention, "", "");
+  row.replaceChildren(consoleFragment(attentionItemHtml(d.attention, "", "")));
   body.appendChild(row);
   const note = document.createElement("div");
   note.className = "rfo";
@@ -2293,10 +2291,10 @@ function decisionBlock(dec: Any, done: () => void): HTMLElement {
   box.className = "itemb";
   box.dataset.subject = `dec:${dec.id}`;
   const meta = [dec.project ? iso(dec.project) : "", ltr(age(Date.now() - dec.createdAt))].filter(Boolean).join(" · ");
-  box.innerHTML = `<h2 dir="auto">${esc(dec.question)}</h2><div class="rfo">${meta}</div>${decisionCardHtml(dec.spec)}`;
+  box.replaceChildren(consoleFragment(`<h2 dir="auto">${esc(dec.question)}</h2><div class="rfo">${meta}</div>${decisionCardHtml(dec.spec)}`));
   if (!dec.answerable) {
     const fact = answerFactOf(dec, false);
-    box.insertAdjacentHTML("beforeend", `<div class="rfo who" dir="auto">${fact ? whoLineHtml(fact, tx, Date.now()) : tx("item.closed", { answer: iso(dec.answer ?? "") })}</div>`);
+    box.append(consoleFragment(`<div class="rfo who" dir="auto">${fact ? whoLineHtml(fact, tx, Date.now()) : tx("item.closed", { answer: iso(dec.answer ?? "") })}</div>`));
     return box;
   }
   const acts = document.createElement("div");
@@ -2333,14 +2331,14 @@ function decisionBlock(dec: Any, done: () => void): HTMLElement {
     // Several questions, or a multi-select one: pick in each, then one Submit (joined as Telegram joins it).
     const form = document.createElement("form");
     form.className = "ipicks";
-    form.innerHTML = qs
+    form.replaceChildren(consoleFragment(qs
       .map(
         (q, i) =>
           `<fieldset><legend dir="auto">${esc(q.header ? `${q.header}: ${q.question}` : q.question)}</legend>` +
           (q.options as string[]).map((label, o) => `<label dir="auto"><input type="${q.multiSelect ? "checkbox" : "radio"}" name="q${i}" value="${o}"> ${esc(label)}</label>`).join("") +
           `</fieldset>`,
       )
-      .join("") + `<button class="run" type="submit">${esc(tx("item.submit"))}</button>`;
+      .join("") + `<button class="run" type="submit">${esc(tx("item.submit"))}</button>`));
     form.onsubmit = (ev) => {
       ev.preventDefault();
       const picks = qs.map((_, i) => [...form.querySelectorAll<HTMLInputElement>(`input[name="q${i}"]:checked`)].map((x) => Number(x.value)));
@@ -2362,10 +2360,9 @@ function decisionBlock(dec: Any, done: () => void): HTMLElement {
   if (dec.closedBy === "text") {
     const form = document.createElement("form");
     form.className = "ireply";
-    form.innerHTML =
-      `<label class="rfo" for="itans">${esc(tx("item.reply.label"))}</label>` +
+    form.replaceChildren(consoleFragment(`<label class="rfo" for="itans">${esc(tx("item.reply.label"))}</label>` +
       `<textarea id="itans" class="itx" rows="3" dir="auto" data-compose="send" placeholder="${esc(tx("item.reply.placeholder"))}"></textarea>` +
-      `<button class="run" type="submit" data-compose-submit>${esc(tx("item.reply.send"))}</button>`;
+      `<button class="run" type="submit" data-compose-submit>${esc(tx("item.reply.send"))}</button>`));
     form.onsubmit = (ev) => {
       ev.preventDefault();
       const ta = form.querySelector("textarea")!;
@@ -2380,7 +2377,7 @@ function decisionBlock(dec: Any, done: () => void): HTMLElement {
 function settleCard(el: HTMLElement, fact?: { action: string; text?: string; via: string; at: number }): void {
   el.querySelectorAll(".acts").forEach((x) => x.remove());
   el.querySelectorAll(".who").forEach((x) => x.remove());
-  if (fact) el.insertAdjacentHTML("beforeend", `<div class="rfo who" dir="auto">${whoLineHtml(fact, tx, Date.now())}</div>`);
+  if (fact) el.append(consoleFragment(`<div class="rfo who" dir="auto">${whoLineHtml(fact, tx, Date.now())}</div>`));
 }
 /** Allow and Deny of one approval (ADR-0102): Allow first in the DOM, so it is on the right in Arabic. The engine
  *  decides; `after` gets the result (no `outcome` in its data: the engine did not answer, the buttons stay). */
@@ -2404,7 +2401,7 @@ function escalationBlock(dec: Any, done: () => void): HTMLElement {
   box.className = "itemb";
   box.dataset.subject = `dec:${dec.id}`;
   const meta = [dec.project ? iso(dec.project) : "", ltr(age(Date.now() - dec.createdAt))].filter(Boolean).join(" · ");
-  box.innerHTML = `<h2 dir="auto">${esc(tx("card.approval"))}</h2><div class="rfo">${meta}</div><div class="escr" dir="auto">${dec.html}</div>`;
+  box.replaceChildren(consoleFragment(`<h2 dir="auto">${esc(tx("card.approval"))}</h2><div class="rfo">${meta}</div><div class="escr" dir="auto">${formattedMessage(dec.html)}</div>`));
   enhanceCode(box);
   const state = escalationState(dec);
   if (state === "closed") {
@@ -2431,10 +2428,9 @@ function planBlock(pl: Any, done: () => void): HTMLElement {
   const box = document.createElement("div");
   box.className = "itemb";
   const href = mdFileHref(pl.file);
-  box.innerHTML =
-    `<h2 dir="auto">${esc(pl.title)}</h2><div class="rfo">${iso(pl.project)} · ${esc(tx(`threads.planState.${pl.state}`))} · ${ltr("v" + pl.version)}</div>` +
+  box.replaceChildren(consoleFragment(`<h2 dir="auto">${esc(pl.title)}</h2><div class="rfo">${iso(pl.project)} · ${esc(tx(`threads.planState.${pl.state}`))} · ${ltr("v" + pl.version)}</div>` +
     `<div class="rfo"><a class="mdl" href="${esc(href)}" download dir="ltr">${esc(tx("item.plan.download"))}</a> <span dir="ltr">${esc(pl.path)}</span></div>` +
-    `<div class="tmsg plandoc"><div class="tx" dir="auto">${esc(tx("item.plan.loading"))}</div></div><div class="acts stick"></div>`;
+    `<div class="tmsg plandoc"><div class="tx" dir="auto">${esc(tx("item.plan.loading"))}</div></div><div class="acts stick"></div>`));
   const doc = box.querySelector<HTMLElement>(".plandoc .tx")!;
   const dl = box.querySelector<HTMLElement>("a.mdl")!;
   dl.hidden = true;
@@ -2473,7 +2469,7 @@ function planBlock(pl: Any, done: () => void): HTMLElement {
     })
     .then((v: Any) => {
       if (typeof v?.html !== "string" || !v.html.trim()) throw new Error();
-      doc.innerHTML = v.html;
+      doc.replaceChildren(consoleFragment(formattedMessage(v.html)));
       enhanceCode(doc);
       dl.hidden = false;
       enableStarts();
@@ -2603,7 +2599,7 @@ function renderTodoSheet(d: Any): void {
     h += `<h4>${esc(tx("todoDetail.acceptance"))}</h4>` + (d.acceptance as Any[]).map((a) => `<div class="rfo" dir="auto">${a.passed ? "✓" : "○"} ${a.i18n ? tx(a.i18n.key, { branch: ltr(a.i18n.params.branch), todo: ltr(a.i18n.params.todo) }) : iso(a.text)} · ${esc(tx(`todoDetail.acceptKind.${a.kind}`))} · ${esc(tx(a.passed ? "todoDetail.acceptDone" : "todoDetail.acceptOpen"))}</div>`).join("");
   }
   h += `<details><summary>${esc(tx("todoDetail.brief"))}</summary><pre dir="auto">${esc(d.brief)}</pre></details><div class="acts" id="tdacts"></div>`;
-  $("tdbody").innerHTML = h;
+  $("tdbody").replaceChildren(consoleFragment(h));
   const acts = $("tdacts");
   const button = (label: string, cls: string, onclick: (b: HTMLButtonElement) => void): void => {
     const b = document.createElement("button");
@@ -2865,7 +2861,7 @@ es.onmessage = (ev) => {
   const e = JSON.parse(ev.data);
   if (e.type === "message") {
     // The body takes its direction from its own text (an English line in the Arabic UI stays LTR).
-    feedMsg((e.project ? `<span class="ptag">${esc(e.project)}</span>` : "") + `<div class="tx" dir="auto">${e.text}</div>`, "out", e.project, e.tone, e.at);
+    feedMsg((e.project ? `<span class="ptag">${esc(e.project)}</span>` : "") + `<div class="tx" dir="auto">${formattedMessage(e.text)}</div>`, "out", e.project, e.tone, e.at);
     if (e.threadId !== undefined && e.threadId === TH.open) appendThreadLine({ role: "assistant", project: e.project, at: e.at ?? Date.now(), tone: e.tone }, e.text);
   } else if (e.type === "echo") {
     feedMsg(ownRow(ownLine(e.text, [])), "me", filterProject, undefined, e.at);
@@ -2877,7 +2873,7 @@ es.onmessage = (ev) => {
   else if (e.type === "history_forget") {
     // `/forget` typed here (ADR-0067): the entry, then a link to it in the History tab, whose Forget button
     // asks for the reason and confirms.
-    feedMsg(`<div class="tx" dir="auto">${e.text}</div><div class="rfo">${esc(tx("history.forgetInTab"))} <a href="#history=${encodeURIComponent(e.ref)}">${ltr(e.ref)}</a></div>`, "out", null, undefined, e.at);
+    feedMsg(`<div class="tx" dir="auto">${formattedMessage(e.text)}</div><div class="rfo">${esc(tx("history.forgetInTab"))} <a href="#history=${encodeURIComponent(e.ref)}">${ltr(e.ref)}</a></div>`, "out", null, undefined, e.at);
   }
   else if (e.type === "sdk") {
     S.sdk = e.sdk;
@@ -2887,7 +2883,7 @@ es.onmessage = (ev) => {
     const c = document.createElement("div") as FeedNode;
     c.className = "escc";
     // The server renders the reason (a shell command as a code block); an older daemon sends text only.
-    c.innerHTML = "⚠ " + (e.html ?? esc(e.reason)) + stampOf(e.at ?? Date.now());
+    c.replaceChildren(consoleFragment("⚠ " + (e.html == null ? esc(e.reason) : formattedMessage(e.html)) + stampOf(e.at ?? Date.now())));
     enhanceCode(c);
     c.dataset.subject = `dec:${e.id}`;
     // The engine answered (decided, or already gone): the buttons become the who line. Else the card stays for another tap.

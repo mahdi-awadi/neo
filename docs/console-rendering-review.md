@@ -1,6 +1,18 @@
 # Console rendering review · 2026-12-18
 
-## Scope and evidence
+## Current rendering path
+
+[ADR 0138](adr/0138-console-fragments.md) covers the 44 remaining app insertions, the compatibility matrix replacement and five insertions in history, Markdown links and syntax highlighting. The TypeScript console modules now use DOM methods for insertion. Server HTML has a narrower policy than the console's local controls.
+
+The new Chromium test first reproduced a button and an action-bearing span inside a simulated message. It checks that formatting, code language, disabled task state and safe external links survive while console actions and local navigation are removed. A second check scans console TypeScript modules for direct HTML insertion. Run both with
+
+```sh
+bun --no-env-file test --timeout 120000 ./tests/console-rich-feed.test.ts ./tests/console-hardening.e2e.test.ts
+```
+
+The following entries describe earlier revisions, in order.
+
+## Initial review and evidence
 
 The review covers the operator console in `src/frontends/web/app.ts`. On revision
 `41003d8`, 83 lines used `innerHTML` or `insertAdjacentHTML`. After this change,
@@ -29,7 +41,7 @@ those malformed responses.
   navigation, loading and failure messages, and several decision labels now use
   DOM nodes. Panel counts and mixed-direction text retain their isolation.
 
-## Remaining review surface
+## Review surface before ADR 0138
 
 | Surface | Dependency and review requirement |
 | --- | --- |
@@ -38,7 +50,7 @@ those malformed responses.
 | Project, deployment, usage, queue, pins and decision templates | These mix escaped values, local templates and preformatted fragments. Review interpolations at the producer, including attributes, links and unescaped localization helpers. |
 | Static markup | Three button assignments use the local kill icon. Keep it independent of incoming data. |
 
-The remaining rich templates have no general browser-side HTML sanitizer. Keep
+At this stage the remaining rich templates had no general browser-side HTML sanitizer. Keep
 the security baseline unchanged. Review their server and client producers before
 expanding the set of trusted content sources.
 

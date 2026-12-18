@@ -4,6 +4,7 @@
 // can serve (absolute, `.md`, no hidden or `..` segment); the server checks everything again. The link
 // is dir="ltr", so a path stays left-to-right inside Arabic text.
 
+import { consoleFragment } from "./console-fragment";
 /** One path segment: no leading dot (hidden, `.` and `..` are never linked). Letters of any script. */
 const SEG = String.raw`[\p{L}\p{N}_@+~-][\p{L}\p{N}_.@+~-]*`;
 /** Not after a path or URL character (so `https://x/a.md` and `docs/a.md` stay text); not followed by
@@ -55,7 +56,7 @@ export function linkMdPaths(root: Node, title: string): void {
       a.dir = "ltr";
       a.title = title;
       a.textContent = m.path;
-      a.insertAdjacentHTML("beforeend", DOWNLOAD_ICON);
+      a.append(consoleFragment(DOWNLOAD_ICON));
       frag.append(a);
       at = m.end;
     }

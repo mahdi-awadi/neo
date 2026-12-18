@@ -261,7 +261,7 @@ test("the forget dialog isolates the entry's title (direction auto) and its ref 
   const html = forgetEntryHtml("plan:12", "Fees <b>plan</b>", f);
   expect(html).toBe('<bdi dir="ltr" class="ref">plan:12</bdi> <bdi>Fees &lt;b&gt;plan&lt;/b&gt;</bdi>');
   expect(forgetEntryHtml("todo:9", undefined, f)).toBe('<bdi dir="ltr" class="ref">todo:9</bdi>');
-  expect(PANEL).toContain('$("hfentry").innerHTML = forgetEntryHtml(');
+  expect(PANEL).toContain('$("hfentry").replaceChildren(consoleFragment(forgetEntryHtml(');
 });
 
 test("the query string carries only the filled fields", () => {

@@ -6,6 +6,7 @@
 // fact; "Forget" behind a confirm dialog that asks for the reason. The render functions are pure (they get
 // the page's escaping and translation helpers) so they are unit-tested; `mountHistory` wires the DOM once.
 // Every string comes from the catalogues; ids, dates, shas and counts are LTR isolates (`ltr`).
+import { consoleFragment } from "./console-fragment";
 import { RTL_SCRIPT, numbersLtr } from "../../engine/bidi";
 import { QUERY_KINDS } from "../../engine/history/defaults";
 import type { Provenance } from "../../engine/history/provenance";
@@ -249,13 +250,13 @@ export function mountHistory(d: PanelDeps): HistoryPanel {
   const draw = (s: PanelState): void => {
     state = s;
     const box = $("hres");
-    box.innerHTML = resultsHtml(s, f);
+    box.replaceChildren(consoleFragment(resultsHtml(s, f)));
     d.enhance(box);
   };
 
   // The kind chips: one toggle each (aria-pressed), from the engine's own list.
   const kinds = $("hkinds");
-  kinds.innerHTML = QUERY_KINDS.map((k) => `<button class="chip hkc" type="button" aria-pressed="false" data-kind="${f.esc(k)}">${f.esc(f.tx(`history.kind.${k}`))}</button>`).join("");
+  kinds.replaceChildren(consoleFragment(QUERY_KINDS.map((k) => `<button class="chip hkc" type="button" aria-pressed="false" data-kind="${f.esc(k)}">${f.esc(f.tx(`history.kind.${k}`))}</button>`).join("")));
   kinds.onclick = (ev) => {
     const b = (ev.target as HTMLElement).closest<HTMLElement>("[data-kind]");
     if (!b) return;
@@ -341,7 +342,7 @@ export function mountHistory(d: PanelDeps): HistoryPanel {
       if (!forgettable(ref)) return;
       target = ref;
       const hit = state.kind === "done" ? state.hits.find((h) => h.ref === ref) : undefined;
-      $("hfentry").innerHTML = forgetEntryHtml(ref, hit?.title, f);
+      $("hfentry").replaceChildren(consoleFragment(forgetEntryHtml(ref, hit?.title, f)));
       ($("hfreason") as HTMLTextAreaElement).value = "";
       dlg.showModal();
       $("hfreason").focus();

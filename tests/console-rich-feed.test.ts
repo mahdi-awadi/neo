@@ -2,7 +2,7 @@
 // with a copy button, rows coloured by tone, code and tables LTR in the Arabic UI. The highlighter is
 // pure (web/code-blocks.ts); the DOM wiring and the stylesheet are checked at source level.
 import { test, expect } from "bun:test";
-import { readFileSync } from "node:fs";
+import { readFileSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 import { COLLAPSE_LINES, HIGHLIGHT_MAX, highlightHtml, lineCount, resolveLang, shouldCollapse } from "../src/frontends/web/code-blocks";
 import en from "../src/frontends/web/locales/en/console.json";
@@ -69,8 +69,8 @@ test("copy button: catalogue labels in EN and AR, clipboard with feedback, one d
 test("rows carry their tone; thread history and escalations use the server's HTML", () => {
   expect(APP).toContain('(tone ? ` tone-${tone}` : "")'); // feed rows
   expect(APP).toContain('"out", e.project, e.tone, e.at)');
-  expect(APP).toContain("html ?? m.html ?? linesHtml(m.content)"); // thread history (own text line by line, ADR-0033)
-  expect(APP).toContain("e.html ?? esc(e.reason)"); // escalation card
+  expect(APP).toContain("formattedMessage(html ?? m.html ?? linesHtml(m.content))"); // thread history (own text line by line, ADR-0033)
+  expect(APP).toContain("e.html == null ? esc(e.reason) : formattedMessage(e.html)"); // escalation card
 });
 
 test("tones, syntax and diff colours exist in both themes", () => {
@@ -92,7 +92,7 @@ test("RTL: code, tables and the copy button stay LTR inside the Arabic UI", () =
 // Playwright (2026-10-07): an English line in the Arabic UI showed its full stop on the wrong side,
 // and code inside a block still wore the inline-code box (.row.out code outranked pre.code code).
 test("a feed message body has its own direction (dir=auto), apart from the project tag", () => {
-  expect(APP).toContain('<div class="tx" dir="auto">${e.text}</div>');
+  expect(APP).toContain('<div class="tx" dir="auto">${formattedMessage(e.text)}</div>');
   expect(CSS).toMatch(/\.row\.out \.ptag\{[^}]*float:inline-start/);
 });
 
@@ -128,4 +128,12 @@ test("a pruned feed row releases its code blocks from the observer; copy feedbac
   expect(CODE).toContain("forget(root");
   expect(APP).toContain("code.forget(o!)");
   expect(CODE).toContain("clearTimeout(");
+});
+
+test("console modules avoid direct HTML insertion", () => {
+  for (const file of readdirSync(WEB).filter(name => name.endsWith(".ts"))) {
+    expect(readFileSync(join(WEB, file), "utf8")).not.toMatch(/\.(?:innerHTML|outerHTML|insertAdjacentHTML)\b/);
+  }
+  expect(APP).toContain("formattedMessage(dec.html)");
+  expect(APP).toContain("formattedMessage(v.html)");
 });

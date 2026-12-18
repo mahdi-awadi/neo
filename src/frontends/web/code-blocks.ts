@@ -2,6 +2,7 @@
 // already escaped; here they get syntax colours and a copy button. Highlighting is lazy — a block is
 // coloured only when it scrolls into view, once — so a long feed stays fast. highlight.js core with a
 // small set of registered languages (no auto-detection: it is slow and guesses wrong on short output).
+import { consoleFragment } from "./console-fragment";
 import hljs from "highlight.js/lib/core";
 import bash from "highlight.js/lib/languages/bash";
 import css from "highlight.js/lib/languages/css";
@@ -76,7 +77,7 @@ export function createCodeEnhancer(label: (key: string, vars?: Record<string, nu
     if (!code) return;
     const html = highlightHtml(code.textContent ?? "", pre.dataset.lang ?? "");
     if (html !== undefined) {
-      code.innerHTML = html;
+      code.replaceChildren(consoleFragment(html));
       code.classList.add("hljs");
     }
   };
