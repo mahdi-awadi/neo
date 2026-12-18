@@ -53,7 +53,11 @@ const live = connectionSettings.refine(c => !findSecret(JSON.stringify(c))
   && c.scopes.every(s => c.actions.some(a => a.scope === s)));
 const identity = (scope: Identity) => schemaHash(connectionIdentity.parse(scope));
 const pin = (c: Connection, revision: number) => schemaHash({ connection: c, revision });
-const fileName = /^grant-[0-9a-f-]{36}\.json$/;
+const grantId = z.uuidv4();
+function grantFile(name: string) {
+  return name.length === 47 && name.startsWith("grant-") && name.endsWith(".json")
+    && name === name.toLowerCase() && grantId.safeParse(name.slice(6, -5)).success;
+}
 const refuse = <T extends string>(reason: T) => ({ ok: false as const, reason });
 type Row = { k: string; revision: number; config: string | null; file: string | null; retry_at: number };
 type Entry = { connection: Connection; revision: number };
@@ -110,7 +114,7 @@ export function openConnectionStore(dir = connectionDirectory(), { readOnly = fa
   }
   function retire(name: string) {
     // Retry only files explicitly retired by a committed rotation or revocation.
-    if (!fileName.test(name) || !intact()) return;
+    if (!grantFile(name) || !intact()) return;
     try { unlinkSync(join(dir, name)); } catch (e) { if ((e as NodeJS.ErrnoException).code !== "ENOENT") return; }
     try { db.run("DELETE FROM retired WHERE file=?", [name]); } catch { /* retried at next open */ }
   }
@@ -181,7 +185,7 @@ export function openConnectionStore(dir = connectionDirectory(), { readOnly = fa
   }
 
   function readToken(row: Row, c: Connection) {
-    if (!row.file || !fileName.test(row.file) || !intact()) return;
+    if (!row.file || !grantFile(row.file) || !intact()) return;
     const fd = openSync(join(dir, row.file), constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
     try {
       const stat = fstatSync(fd);

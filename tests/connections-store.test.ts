@@ -1,3 +1,4 @@
+import { Database } from "bun:sqlite";
 import { afterEach, expect, test } from "bun:test";
 import { chmodSync, existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -124,4 +125,21 @@ test("an open store stops issuing credentials when its private directory loses p
     expect(store.rotate(settings, 2, grant()).ok).toBe(false);
     expect(store.get(settings)?.revision).toBe(2);
   } finally { store.close(); }
+});
+
+test("recovery retires only generated grant filenames and preserves unrelated files", () => {
+  const dir = folder();
+  openConnectionStore(dir).close();
+  const owned = "grant-" + crypto.randomUUID() + ".json";
+  const unrelated = "grant-" + "0".repeat(36) + ".json";
+  const db = new Database(join(dir, "connections.sqlite"));
+  try {
+    for (const name of [owned, unrelated]) {
+      writeFileSync(join(dir, name), "fixture", { mode: 0o600 });
+      db.run("INSERT INTO retired(file) VALUES(?)", [name]);
+    }
+  } finally { db.close(); }
+  openConnectionStore(dir).close();
+  expect(existsSync(join(dir, owned))).toBe(false);
+  expect(existsSync(join(dir, unrelated))).toBe(true);
 });
