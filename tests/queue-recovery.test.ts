@@ -42,10 +42,11 @@ function fixture(overrides: Partial<TodoQueueDeps> = {}) {
     trust: openTrustStore(":memory:"), meter: createMeter({ windowBudgetUsd: 100, reservePct: 0.2 }),
     reply() {}, askApproval: async () => { clock += 25; return "deny"; },
   };
+  const lanes = () => ({ ...DEFAULT_LANES_CFG, worktreeRoot: join(root, "lanes") });
   const queue = createTodoQueue({
     ledger, registry, onFailure: () => "continue", retryBackoffMs: () => [50],
     uncommitted: () => [],
-    lanes: () => ({ ...DEFAULT_LANES_CFG, worktreeRoot: join(root, "lanes") }), ...overrides,
+    lanes, ...overrides,
     dispatchOpts: { ...overrides.dispatchOpts, start: start as never, now },
   });
   queue.setLauncher(() => ({ deps, replyChat: 1 }));
@@ -53,7 +54,7 @@ function fixture(overrides: Partial<TodoQueueDeps> = {}) {
   const submit = () => queue.submit(brief, deps, 1);
   const add = () => ledger.addTodo({ ...brief, folder, createdBy: "operator" }, now());
   const recover = () => queue.recover({ now: now(), lastCommit: () => undefined });
-  return { now, at: (ms: number) => { clock = ms; }, ledger, queue, runs, folder, submit, add, recover };
+  return { lanes, now, at: (ms: number) => { clock = ms; }, ledger, queue, runs, folder, submit, add, recover };
 }
 
 test("queue timing covers live approval, provider backoff and independent completion", async () => {
@@ -111,7 +112,7 @@ test("a synthetic dispatch end written by boot does not hide an interrupted veri
   f.ledger.setOrderStart(orderId, { verifyMode: "enforce" });
   f.ledger.recordEvent("verify_started", { orderId, at: 115 });
   expect(recoverInterruptedDispatches(f.ledger, { now: 120, windowMs: 100, lastCommit: () => undefined })).toBe(1);
-  const boot = createTodoQueue({ ledger: f.ledger, registry: createRegistry(), onFailure: () => "continue" });
+  const boot = createTodoQueue({ ledger: f.ledger, lanes: f.lanes, registry: createRegistry(), onFailure: () => "continue" });
   expect(boot.recover({ now: 120, lastCommit: () => undefined })).toBe(1);
   expect(f.ledger.todoById(1)?.failure).toBe("verify_unavailable");
 });
@@ -121,7 +122,7 @@ test("a permitted external effect is held across a lost claim instead of replayi
   f.queue.launcher()!.deps.askApproval = async () => "allow";
   await f.submit();
   expect(await f.runs[0]!.handlers.onEscalation("approved external action")).toBe("allow");
-  const boot = createTodoQueue({ ledger: f.ledger, registry: createRegistry(), onFailure: () => "continue" });
+  const boot = createTodoQueue({ ledger: f.ledger, lanes: f.lanes, registry: createRegistry(), onFailure: () => "continue" });
   expect(boot.recover({ now: 120, lastCommit: () => undefined })).toBe(1);
   expect(f.ledger.todoById(1)).toMatchObject({ status: "failed", failure: "effect_unknown", attempts: 0 });
   expect(listOpen(f.ledger, { now: 120 })).toHaveLength(1);
