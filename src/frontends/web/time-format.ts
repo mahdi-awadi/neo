@@ -49,11 +49,18 @@ function attr(s: string): string {
   return s.replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]!);
 }
 
+/** Shared timestamp values for text nodes and the existing markup renderer. */
+export function stampParts(at: number, now: number, lang: string, timeZone?: string) {
+  const stamp = formatStamp(at, now, lang, timeZone);
+  if (!stamp) return undefined;
+  return { stamp, instant: new Date(at).toISOString(), full: formats(lang, timeZone).full.format(at) };
+}
+
 /** One item's stamp as markup: the stamp is an LTR isolate (so it never reorders in Arabic), `datetime` holds
  *  the instant, and the tooltip carries the full local date and time. `title` builds the tooltip text from it. */
 export function stampHtml(at: number, now: number, lang: string, title: (when: string) => string, timeZone?: string): string {
-  const stamp = formatStamp(at, now, lang, timeZone);
-  if (!stamp) return "";
-  const full = formats(lang, timeZone).full.format(at);
-  return `<time class="ts" datetime="${new Date(at).toISOString()}" title="${attr(title(full))}"><bdi dir="ltr" class="ref">${attr(stamp)}</bdi></time>`;
+  const parts = stampParts(at, now, lang, timeZone);
+  if (!parts) return "";
+  const { stamp, instant, full } = parts;
+  return `<time class="ts" datetime="${instant}" title="${attr(title(full))}"><bdi dir="ltr" class="ref">${attr(stamp)}</bdi></time>`;
 }

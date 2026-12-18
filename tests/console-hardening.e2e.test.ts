@@ -50,3 +50,40 @@ test.skipIf(!run)("an approval from any session leaves the operator on their tab
   expect(await page.locator(".escc").first().evaluate((el) => getComputedStyle(el).whiteSpace)).toBe("pre-wrap");
   await page.close();
 }, 60_000);
+
+test.skipIf(!run)("file events link only UUID download paths and display names as text", async () => {
+  const page = await browser.newPage();
+  const valid = "/file?token=" + crypto.randomUUID();
+  await page.route("**/stream", route => route.fulfill({
+    contentType: "text/event-stream",
+    body: "retry: 60000\n\n" + [valid, "https://example.invalid/file", valid + "&other=1", "/file?token=bad"]
+      .map((url, i) => "data: " + JSON.stringify({ type: "file", name: "<b>report</b>" + i, url }) + "\n\n").join(""),
+  }));
+  await page.goto(demo.loginUrl);
+  const rows = page.locator("#feed .row", { hasText: "<b>report</b>" });
+  await rows.nth(3).waitFor();
+  expect(await rows.locator("b").count()).toBe(0);
+  expect(await rows.locator("a").count()).toBe(1);
+  expect(await rows.first().locator("a").getAttribute("href")).toBe(valid);
+  expect(await rows.first().locator("time[datetime]").count()).toBe(1);
+  await page.close();
+}, 60_000);
+
+test.skipIf(!run)("thread search accepts only highlight markers and valid thread IDs", async () => {
+  const page = await open();
+  await page.route("**/api/search?**", route => route.fulfill({ json: { rows: [
+    { threadId: 7, project: "<b>neo</b>", snippet: "&lt;tag&gt; <mark>found</mark> &amp; &amp;lt;", at: Date.now() },
+    { threadId: "unknown", snippet: "<b>unformatted</b>", at: Date.now() },
+  ] } }));
+  await page.locator('.tab[data-v="threads"]').click();
+  await page.locator("#tq").fill("found");
+  const hits = page.locator("#thits .thit");
+  await hits.nth(1).waitFor();
+  expect(await hits.locator("mark").textContent()).toBe("found");
+  expect(await hits.first().getAttribute("data-id")).toBe("7");
+  expect(await hits.first().textContent()).toContain("<tag> found & &lt;");
+  expect(await hits.locator("b").count()).toBe(0);
+  expect(await hits.nth(1).textContent()).toContain("<b>unformatted</b>");
+  expect(await hits.nth(1).getAttribute("data-act")).toBeNull();
+  await page.close();
+}, 60_000);

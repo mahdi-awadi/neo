@@ -4,7 +4,8 @@
 // through i18next (./i18n.ts) — `t()` for markup (interpolated values escaped), `tx()` for plain text.
 // Live data: /api/state (polled), /stream (SSE, the bounded feed window — ADR-0014), and the paged
 // history endpoints (/api/threads, /api/threads/:id, /api/search — ADR-0017).
-import { formatStamp, stampHtml } from "./time-format";
+import { element, fileLabel, ltrNode, snippetNode } from "./console-nodes";
+import { formatStamp, stampHtml, stampParts } from "./time-format";
 import { createConsoleI18n, isLang } from "./i18n";
 import { scorecardHtml } from "./scorecard-render";
 import { takeShare } from "./share";
@@ -273,7 +274,7 @@ function renderRepos(): void {
   if (sel.dataset.n === String(S.repos.length)) return;
   sel.dataset.n = String(S.repos.length);
   const cur = sel.value;
-  sel.innerHTML = "";
+  sel.replaceChildren();
   const none = document.createElement("option");
   none.value = "";
   none.textContent = tx("newProject.pickRepo");
@@ -299,7 +300,7 @@ function renderSdk(): void {
     : tx(codex ? "sdk.codexFoot" : api ? "sdk.claudeApiFoot" : "sdk.claudeFoot");
   $("sdk-foot").title = pending.map((entry: Any) => `${entry.name}: ${entry.blocked ? tx("sdk.switchBlocked") : tx("sdk.switchDraining")}`).join("\n");
   const box = $("sdkbox");
-  box.innerHTML = "";
+  box.replaceChildren();
   const choices =
     sdk.choices && sdk.choices.length
       ? sdk.choices
@@ -345,11 +346,13 @@ function renderProjects(): void {
   const box = $("projects");
   $("pcount").textContent = S.projects.length || "";
   if (!S.projects.length) {
-    box.innerHTML = `<div class="empty">${t("projects.empty")}<br>${t("projects.emptyHint")}</div>`;
+    const empty = element("div", "empty", tx("projects.empty"));
+    empty.append(element("br"), tx("projects.emptyHint"));
+    box.replaceChildren(empty);
     $("who").textContent = tx("projects.noneActive");
     return;
   }
-  box.innerHTML = "";
+  box.replaceChildren();
   let active: Any = null;
   S.projects.forEach((p: Any) => {
     const d = document.createElement("div");
@@ -408,17 +411,26 @@ function panelFrame(box: HTMLElement, p: { key: string; head: string; list: stri
   const focused = document.activeElement?.id === p.head;
   const top = document.getElementById(p.list)?.scrollTop ?? 0;
   box.classList.toggle("shut", shut);
-  box.innerHTML =
-    `<button class="pinh" type="button" id="${p.head}" aria-expanded="${shut ? "false" : "true"}" aria-controls="${p.list}" title="${esc(p.toggle)}">` +
-    `<span>${esc(p.title)}</span><span class="n">${ltr(p.count)}</span><span class="car" aria-hidden="true">▾</span></button><div class="pinl" id="${p.list}"></div>`;
-  const head = $(p.head);
+  const head = element("button", "pinh");
+  head.type = "button";
+  head.id = p.head;
+  head.title = p.toggle;
+  head.setAttribute("aria-expanded", String(!shut));
+  head.setAttribute("aria-controls", p.list);
+  const count = element("span", "n");
+  count.append(ltrNode(p.count));
+  const arrow = element("span", "car", "▾");
+  arrow.setAttribute("aria-hidden", "true");
+  head.append(element("span", "", p.title), count, arrow);
+  const list = element("div", "pinl");
+  list.id = p.list;
+  box.replaceChildren(head, list);
   head.onclick = () => {
     localStorage.setItem(p.key, shut ? "0" : "1");
     head.focus();
     render();
   };
   if (focused) head.focus();
-  const list = $(p.list);
   fill(list);
   list.scrollTop = top;
 }
@@ -428,13 +440,17 @@ function renderRunning(): void {
   const el = $("runstrip");
   const R: Any[] = S.running || [];
   el.hidden = !R.length;
-  if (!R.length) return void (el.innerHTML = "");
+  if (!R.length) return el.replaceChildren();
   const now = Date.now();
   panelFrame(el, { key: "neo.running.shut", head: "runh", list: "runl", title: tx("tools.running"), toggle: tx("tools.toggle"), count: R.length }, renderRunning, (list) => {
     for (const c of R) {
       const row = document.createElement("div");
       row.className = "runrow";
-      row.innerHTML = `<span class="rp">${iso(c.name)} · ${esc(c.tool)} · ${ltr(age(now - c.since))}</span><span class="rc" title="${esc(c.summary)}">${esc(c.summary)}</span>`;
+      const source = element("span", "rp");
+      source.append(element("bdi", "", c.name), " · ", String(c.tool), " · ", ltrNode(age(now - c.since)));
+      const summary = element("span", "rc", c.summary);
+      summary.title = c.summary;
+      row.append(source, summary);
       const control = (action: "stop" | "background", btn: Element) => {
         void cardAct(btn, { kind: "tool", sessionId: c.session, toolUseId: c.toolUseId, action }).then((r) => {
           if (r.text) feedMsg("⋯ " + esc(r.text), "me", null);
@@ -501,7 +517,7 @@ function openProject(): void {
 
 function renderLoops(): void {
   const v = $("vloops");
-  v.innerHTML = "";
+  v.replaceChildren();
   const form = document.createElement("div");
   form.className = "card";
   const ph = (key: string) => esc(tx(key));
@@ -529,7 +545,7 @@ function renderLoops(): void {
   v.appendChild(form);
   const card = document.createElement("div");
   card.className = "card";
-  card.innerHTML = `<h3>${t("loops.title")}</h3>`;
+  card.append(element("h3", "", tx("loops.title")));
   if (!S.loops.length) {
     const e = document.createElement("div");
     e.className = "empty";
@@ -1037,7 +1053,11 @@ function refreshFeed(reopen: boolean): void {
   ph.style.display = any ? "none" : "";
   ph.textContent = filterProject ? tx("feed.emptyFor", { project: filterProject }) : tx("feed.placeholder");
   fbar.classList.toggle("on", filterProject !== null);
-  if (filterProject !== null) fbar.innerHTML = `${t("feed.showing")} <b>${esc(filterProject)}</b><a data-act="clear-filter">${t("feed.showAll")}</a>`;
+  if (filterProject !== null) {
+    const clear = element("a", "", tx("feed.showAll"));
+    clear.dataset.act = "clear-filter";
+    fbar.replaceChildren(tx("feed.showing") + " ", element("b", "", filterProject), clear);
+  }
   if (any && reopen) feedScroll.reset();
 }
 function setFilter(p: string): void {
@@ -1117,11 +1137,11 @@ function attachComposer(o: { form: string; box: string; note: string; input: str
   const sendBtn = ($(o.form) as HTMLFormElement).querySelector<HTMLButtonElement>("button[type=submit]")!;
   const discard = (token: string) => void post("/upload/discard", { token }).catch(() => {});
   const status = (a: Attachment) =>
-    a.state === "uploading" ? t("feed.attUploading", { pct: a.progress }) : a.state === "failed" ? t("feed.attFailed") : "";
+    a.state === "uploading" ? tx("feed.attUploading", { pct: a.progress }) : a.state === "failed" ? tx("feed.attFailed") : "";
   const chip = (a: Attachment) =>
     `<div class="att ${a.state === "ready" ? "ok" : a.state === "failed" ? "err" : "up"}" role="listitem" data-id="${a.id}" style="--p:${a.progress}%">` +
     `<span class="an" title="${esc(a.name)}">${esc(a.name)}</span><span class="as">${iso(formatSize(a.size, LOCALE))}</span>` +
-    `<span class="ast" role="status">${status(a)}</span>` +
+    `<span class="ast" role="status">${esc(status(a))}</span>` +
     (a.state === "failed" ? `<button type="button" class="aretry" data-act="retry">${t("feed.attRetry")}</button>` : "") +
     `<button type="button" class="ax" data-act="remove" aria-label="${t("feed.attRemove", { name: a.name })}">${KILL_ICON}</button><i class="abar"></i></div>`;
   const render = () => {
@@ -1138,7 +1158,7 @@ function attachComposer(o: { form: string; box: string; note: string; input: str
     const el = box.querySelector<HTMLElement>(`.att[data-id="${id}"]`);
     if (!a || !el) return;
     el.style.setProperty("--p", `${a.progress}%`);
-    el.querySelector(".ast")!.innerHTML = status(a);
+    el.querySelector(".ast")!.textContent = status(a);
   };
   const upload = (id: number) => {
     const f = files.get(id);
@@ -1323,7 +1343,7 @@ const TH = {
 const threadScroll = stickyList($("tbody"));
 function fillSelect(id: string, values: string[], keyOf: (v: string) => string): void {
   const sel = $(id) as HTMLSelectElement;
-  sel.innerHTML = "";
+  sel.replaceChildren();
   values.forEach((v) => {
     const o = document.createElement("option");
     o.value = v;
@@ -1363,9 +1383,19 @@ function loadThreadProjects(): void {
     .then((d) => {
       const box = $("tprojects");
       const rows: Array<{ project: string; threads: number }> = d.rows || [];
-      const item = (project: string, label: string, n?: number) =>
-        `<div class="tp${TH.project === project ? " on" : ""}" data-act="thread-project" data-project="${esc(project)}"><span>${esc(label)}</span>${n === undefined ? "" : `<span class="n">${ltr(n)}</span>`}</div>`;
-      box.innerHTML = item("", tx("threads.allProjects")) + rows.map((r) => item(r.project, r.project, r.threads)).join("");
+      const item = (project: string, label: string, n?: number) => {
+        const row = element("div", TH.project === project ? "tp on" : "tp");
+        row.dataset.act = "thread-project";
+        row.dataset.project = project;
+        row.append(element("span", "", label));
+        if (n !== undefined) {
+          const count = element("span", "n");
+          count.append(ltrNode(n));
+          row.append(count);
+        }
+        return row;
+      };
+      box.replaceChildren(item("", tx("threads.allProjects")), ...rows.map(r => item(r.project, r.project, r.threads)));
     })
     .catch(() => {});
 }
@@ -1410,20 +1440,25 @@ function loadThreads(reset: boolean): void {
     .then((r) => r.json())
     .then((d) => {
       if (seq !== TH.seq) return;
-      if (reset) rows.innerHTML = "";
+      if (reset) rows.replaceChildren();
       document.getElementById("tmore")?.remove();
       (d.rows || []).forEach((r: Any) => rows.appendChild(threadRow(r)));
       TH.next = d.next;
-      if (!rows.children.length) rows.innerHTML = `<div class="empty">${t("threads.empty")}</div>`;
-      if (d.next) rows.insertAdjacentHTML("beforeend", `<button class="run tmore" id="tmore" data-act="threads-older">${t("threads.loadOlder")}</button>`);
+      if (!rows.children.length) rows.append(element("div", "empty", tx("threads.empty")));
+      if (d.next) {
+        const more = element("button", "run tmore", tx("threads.loadOlder"));
+        more.id = "tmore";
+        more.dataset.act = "threads-older";
+        rows.append(more);
+      }
     })
-    .catch(() => (rows.innerHTML = `<div class="empty">${t("threads.loadFailed")}</div>`));
+    .catch(() => { if (seq === TH.seq) rows.replaceChildren(element("div", "empty", tx("threads.loadFailed"))); });
 }
 /** The messages matching the search box (FTS5 snippets, safe HTML from the server); a hit opens its thread. */
 function loadHits(q: string, seq: number): void {
   const box = $("thits");
   if (!q) {
-    box.innerHTML = "";
+    box.replaceChildren();
     return;
   }
   const p = new URLSearchParams({ q, limit: "20" });
@@ -1433,17 +1468,24 @@ function loadHits(q: string, seq: number): void {
     .then((d) => {
       if (seq !== TH.seq) return;
       const rows: Any[] = d.rows || [];
-      box.innerHTML = rows.length
-        ? `<div class="sec">${t("threads.hits")}</div>` +
-          rows
-            .map((h) => {
-              const open = h.threadId === undefined ? "" : ` data-act="thread-open" data-id="${h.threadId}"`;
-              return `<div class="thit"${open}><div class="tm">${h.threadRef ? ltr(h.threadRef) + " · " : ""}${h.project ? iso(h.project) + " · " : ""}${ltr(stamp(h.at))}</div><div dir="auto">${h.snippet}</div></div>`;
-            })
-            .join("")
-        : "";
+      const results = document.createDocumentFragment();
+      if (rows.length) results.append(element("div", "sec", tx("threads.hits")));
+      for (const h of rows) {
+        const hit = element("div", "thit");
+        if (Number.isSafeInteger(h.threadId) && h.threadId > 0) {
+          hit.dataset.act = "thread-open";
+          hit.dataset.id = String(h.threadId);
+        }
+        const meta = element("div", "tm");
+        if (h.threadRef) meta.append(ltrNode(h.threadRef), " · ");
+        if (h.project) meta.append(element("bdi", "", h.project), " · ");
+        meta.append(ltrNode(stamp(h.at)));
+        hit.append(meta, snippetNode(h.snippet));
+        results.append(hit);
+      }
+      box.replaceChildren(results);
     })
-    .catch(() => (box.innerHTML = ""));
+    .catch(() => { if (seq === TH.seq) box.replaceChildren(); });
 }
 function openThread(id: number): void {
   // Files staged for another thread went to that thread's project: they never follow to this one.
@@ -1457,7 +1499,7 @@ function openThread(id: number): void {
       TH.msgNext = v.next;
       renderThreadPane(v);
     })
-    .catch(() => ($("tbody").innerHTML = `<div class="empty">${t("threads.loadFailed")}</div>`));
+    .catch(() => ($("tbody").replaceChildren(element("div", "empty", tx("threads.loadFailed")))));
 }
 function messageHtml(m: Any, html?: string): string {
   // ADR-0061: the chief of staff spoke to a project's session — labelled so, never as the project or "neo".
@@ -1664,9 +1706,9 @@ function loadProjects(): void {
       const head = `<div class="pjhead"><h2>${t("pj.overview")}</h2><span>${tx("pj.count", { n: ltr(d.total) })}</span></div>`;
       const html = head + (rows.length ? rows.map(projectCard).join("") : `<div class="empty">${t("pj.empty")}</div>`);
       box.innerHTML = html;
-      if (d.total > rows.length) box.insertAdjacentHTML("beforeend", `<div class="empty">${t("pj.more", { n: d.total - rows.length })}</div>`);
+      if (d.total > rows.length) box.append(element("div", "empty", tx("pj.more", { n: d.total - rows.length })));
     })
-    .catch(() => ($("pjrows").innerHTML = `<div class="empty">${t("pj.loadFailed")}</div>`));
+    .catch(() => ($("pjrows").replaceChildren(element("div", "empty", tx("pj.loadFailed")))));
 }
 /** The Environments panel (W5 §10.3): `GET /api/deploys?project=`. Any refusal or empty answer leaves it hidden, so a
  *  project without deploy targets, or an engine without deploys, shows nothing. */
@@ -1702,13 +1744,13 @@ function loadChangesets(): void {
 function openChangeset(id: number): void {
   enterDetail("vprojects");
   PJ.open = "";
-  $("pjbody").innerHTML = `<div class="fe">${t("pj.loading")}</div>`;
+  $("pjbody").replaceChildren(element("div", "fe", tx("pj.loading")));
   void fetch(`/api/changesets/${id}`, { cache: "no-store" })
     .then((r) => (r.ok ? r.json() : null))
     .then((d) => {
       $("pjbody").innerHTML = d?.ok ? changesetSheetHtml(d, FMT) : `<div class="fe">${t("pj.loadFailed")}</div>`;
     })
-    .catch(() => ($("pjbody").innerHTML = `<div class="fe">${t("pj.loadFailed")}</div>`));
+    .catch(() => ($("pjbody").replaceChildren(element("div", "fe", tx("pj.loadFailed")))));
 }
 /** Approve / Reject on the card: the plan-hash prefix goes with it; the engine refuses a stale card. */
 function csAnswer(el: HTMLElement): void {
@@ -1772,7 +1814,7 @@ function hostAck(el: HTMLElement): void {
 function showProject(name: string): void {
   PJ.open = name;
   document.querySelectorAll<HTMLElement>("#pjrows .trow").forEach((el) => el.classList.toggle("on", el.dataset.project === name));
-  $("pjbody").innerHTML = `<div class="fe">${t("pj.loading")}</div>`;
+  $("pjbody").replaceChildren(element("div", "fe", tx("pj.loading")));
   void fetch(`/api/projects/${encodeURIComponent(name)}`, { cache: "no-store" })
     .then((r) => (r.ok ? r.json() : null))
     .then((v) => {
@@ -1780,7 +1822,7 @@ function showProject(name: string): void {
       if (!v) $("pjbody").innerHTML = `<div class="empty">${tx("pj.unknown", { name: iso(name) })}</div>`;
       else renderProjectPane(v);
     })
-    .catch(() => ($("pjbody").innerHTML = `<div class="empty">${t("pj.loadFailed")}</div>`));
+    .catch(() => ($("pjbody").replaceChildren(element("div", "empty", tx("pj.loadFailed")))));
 }
 /** A section of the dashboard: its heading and its rows, or "nothing here". */
 function pjSect(key: string, rows: string[], vars?: Vars): string {
@@ -1940,7 +1982,7 @@ function renderProjectPane(v: Any): void {
   const box = $("pjatt");
   const reload = (): void => (loadPins(), showProject(v.name));
   for (const it of others) $("pjneeds").appendChild(pinRow(it, reload));
-  if (!needs.length && !others.length) box.innerHTML = `<div class="tart rfo">${t("pj.none")}</div>`;
+  if (!needs.length && !others.length) box.replaceChildren(element("div", "tart rfo", tx("pj.none")));
   const recount = (): void => {
     $("pjatth").innerHTML = tx("pj.sect.needsYou", { n: ltr(others.length + box.querySelectorAll(".tart[data-att]").length) });
     const hk = document.getElementById("pjhk");
@@ -2135,7 +2177,7 @@ function renderPins(): void {
   const items = PIN.items;
   PIN.at = Date.now();
   box.hidden = !items.length;
-  if (!items.length) return void (box.innerHTML = "");
+  if (!items.length) return box.replaceChildren();
   panelFrame(box, { key: "neo.pins.shut", head: "pinh", list: "pinl", title: tx("pins.title"), toggle: tx("pins.toggle"), count: items.length }, renderPins, (list) => {
     for (const it of PIN.all ? items : items.slice(0, PIN_SHOWN)) list.appendChild(pinRow(it, loadPins));
     if (items.length > PIN_SHOWN) {
@@ -2209,7 +2251,7 @@ function openItem(ref: string, btn: Element | null, quiet = false): void {
         if (!quiet) return toast(tx("item.notFound"), false);
         // Refreshed by an event and gone now: no button is left to press, and the page says why.
         $("tdbody").querySelectorAll(".acts").forEach((x) => x.remove());
-        return $("tdbody").insertAdjacentHTML("beforeend", `<div class="rfo" dir="auto">${esc(tx("item.notFound"))}</div>`);
+        return $("tdbody").append(Object.assign(element("div", "rfo", tx("item.notFound")), { dir: "auto" }));
       }
       SHEET.ref = ref;
       SHEET.subjects = itemSubjects(d);
@@ -2224,9 +2266,11 @@ function openItem(ref: string, btn: Element | null, quiet = false): void {
 }
 function renderItemSheet(d: Any): void {
   const kind = d.type === "attention" ? "attention" : d.type === "plan" ? "plan" : d.decision.html !== undefined ? "escalation" : d.decision.kind === "alert" ? "alert" : "decision";
-  $("tdhead").innerHTML = `<span class="tchip" id="tdtitle">${esc(tx(`pins.kind.${kind}`))}</span>`;
+  const title = element("span", "tchip", tx(`pins.kind.${kind}`));
+  title.id = "tdtitle";
+  $("tdhead").replaceChildren(title);
   const body = $("tdbody");
-  body.innerHTML = "";
+  body.replaceChildren();
   // Once the item is answered, approved or dropped, the strip reloads and the sheet closes.
   const done = (): void => {
     loadPins();
@@ -2377,9 +2421,9 @@ function escalationBlock(dec: Any, done: () => void): HTMLElement {
   if (state === "closed") {
     settleCard(box, answerFactOf(dec, true));
   } else if (state === "notWaiting") {
-    box.insertAdjacentHTML("beforeend", `<div class="rfo" dir="auto">${esc(tx("card.notWaiting"))}</div>`);
+    box.append(Object.assign(element("div", "rfo", tx("card.notWaiting")), { dir: "auto" }));
   } else {
-    box.insertAdjacentHTML("beforeend", `<div class="rfo" dir="auto">${esc(tx("card.allowHint"))}</div>`);
+    box.append(Object.assign(element("div", "rfo", tx("card.allowHint")), { dir: "auto" }));
     box.appendChild(escalationActions(dec.id, (r) => ((r.data as Any)?.outcome === undefined ? loadPins() : done())));
   }
   return box;
@@ -2499,7 +2543,7 @@ function verificationHtml(v: Any): string {
 function renderTodoSheet(d: Any): void {
   const now = Date.now();
   const when = (at?: number): string => (at ? `${ltr(stamp(at))} · ${tx("todoDetail.ago", { age: ltr(age(now - at)) })}` : "");
-  $("tdhead").innerHTML = `${ltr("#" + d.id)} <span class="tchip">${esc(tx(`todoDetail.status.${d.status}`))}</span>`;
+  $("tdhead").replaceChildren(ltrNode("#" + d.id), " ", element("span", "tchip", tx(`todoDetail.status.${d.status}`)));
   const rows: Array<[string, string]> = [
     ["todoDetail.project", iso(d.project)],
     ["todoDetail.lane", d.lane === "side" ? tx(d.customer ? "todoDetail.laneCustomer" : "todoDetail.laneSide", { kind: iso(tx(`queue.kind.${d.kind}`)) }) : esc(tx("todoDetail.laneMain"))],
@@ -2823,13 +2867,21 @@ es.onmessage = (ev) => {
       const d = (r.data ?? {}) as Any;
       if (d.outcome === undefined) return;
       settleCard(c, d.answer);
-      if (!d.answer) c.insertAdjacentHTML("beforeend", `<div class="rfo who" dir="auto">${esc(r.text)}</div>`);
+      if (!d.answer) c.append(Object.assign(element("div", "rfo who", r.text), { dir: "auto" }));
     }));
     pushFeed(c, "esc", null); // no tab switch: an approval from any session must not move the operator off their tab
   } else if (e.type === "file") {
     const d = document.createElement("div") as FeedNode;
     d.className = "row out";
-    d.innerHTML = `📎 <a href="${esc(e.url)}">${esc(e.name)}</a>` + stampOf(e.at ?? Date.now());
+    d.append("📎 ", fileLabel(e.name, e.url));
+    const time = stampParts(e.at ?? Date.now(), Date.now(), root.lang);
+    if (time) {
+      const node = element("time", "ts");
+      node.dateTime = time.instant;
+      node.title = tx("time.at", { when: time.full });
+      node.append(ltrNode(time.stamp));
+      d.append(node);
+    }
     pushFeed(d, "out", e.project);
   }
 };
