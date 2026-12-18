@@ -57,6 +57,14 @@
   "errorCount": "Errors",
   "playTrack": "Track",
   "bundleMatched": "Bundle digest matched",
+  "buildNumber": "Build number",
+  "versionCode": "Version code",
+  "rolloutFraction": "Rollout share",
+  "appleStage": {
+    "processing": "Build processing",
+    "expired": "Build expired",
+    "betaReview": "TestFlight review"
+  },
   "betaGroups": "TestFlight groups",
   "releaseDay": "Phased release day",
   "graphRenewal": "Review Graph API version by",

@@ -57,6 +57,14 @@
   "errorCount": "الأخطاء",
   "playTrack": "المسار",
   "bundleMatched": "بصمة الحزمة مطابقة",
+  "buildNumber": "رقم البناء",
+  "versionCode": "رمز الإصدار",
+  "rolloutFraction": "نسبة الطرح",
+  "appleStage": {
+    "processing": "معالجة البناء",
+    "expired": "انتهت صلاحية البناء",
+    "betaReview": "مراجعة TestFlight"
+  },
   "betaGroups": "مجموعات TestFlight",
   "releaseDay": "يوم الطرح التدريجي",
   "graphRenewal": "راجِع إصدار واجهة Graph قبل",

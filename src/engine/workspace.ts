@@ -45,7 +45,7 @@ export interface WorkspaceDeps {
   companion: boolean;
   now: number;
   products?: Array<{ product: Product; reviewed?: string }>;
-  services?: (project: string) => ServiceSummary[];
+  services?: (project: string, visible: (fact: ServiceSummary) => boolean) => ServiceSummary[];
   goals?: Goal[];
 }
 const safeName = (v: string) => /^[\w.-]{1,100}$/.test(v) && !findSecret(v);
@@ -139,8 +139,9 @@ export function workspaceView(d: WorkspaceDeps, environment: Environment = "dev"
   for (const p of projects) {
     // A review and its checks belong to one exact head. Never carry them
     // forward when the operator switches revisions or the latest SHA is unknown.
-    p.services = d.services?.(p.name).filter(s => s.environment === (environment === "prod" ? "production" : environment)
-      && (s.service !== "github" || (!!p.revision && s.revision === p.revision))) ?? [];
+    const visible = (s: ServiceSummary) => s.environment === (environment === "prod" ? "production" : environment)
+      && (s.service !== "github" || (!!p.revision && s.revision === p.revision));
+    p.services = d.services?.(p.name, visible).filter(visible) ?? [];
     p.goals = d.goals?.filter(g => g.project === p.name).map(g => goalView(d.ledger, g, d.now)) ?? [];
     const entry = graph.entry(p.name)?.entry;
     if (!entry || invalid) continue;

@@ -161,3 +161,33 @@ describe("read-only service evidence", () => {
     }
   });
 });
+
+test("release summaries distinguish processing, expiration and beta review without exposing opaque build labels", () => {
+  const apple = { service: "apple", bundle: "example.shop", build: "299" };
+  const build = (version: string, expired: boolean) => normalizeService(
+    servicePlan({ ...base, target: { ...apple, buildNumber: version } }),
+    { data: { ...storeBuild, attributes: { ...storeBuild.attributes, version, expired } } }, now, "import");
+  expect(build("42.11", false)).toMatchObject({ buildNumber: "42.11", appleStage: "processing", state: "healthy" });
+  expect(build("42", true)).toMatchObject({ buildNumber: "42", appleStage: "expired", state: "failed" });
+  expect(JSON.stringify(build("private-label", false))).not.toContain("private-label");
+  const review = servicePlan({ ...base, target: { ...apple, review: true } });
+  expect(normalizeService(review, { data: { id: "77", type: "betaAppReviewSubmissions",
+    attributes: { betaReviewState: "REJECTED" } } }, now, "import")).toMatchObject({ appleStage: "betaReview", state: "rejected" });
+  const firebase = servicePlan({ ...base, target: { service: "firebase", projectNumber: "123",
+    app: "1:123:android:ab12", release: "r17", build: "123" } });
+  expect(normalizeService(firebase, { name: firebaseName, buildVersion: "123" }, now, "import"))
+    .toMatchObject({ buildNumber: "123", state: "manual" });
+});
+
+test("Play shows only the selected version's rollout fraction and preserves unknown coverage", () => {
+  const plan = servicePlan({ ...base, target: { service: "play", package: "example.shop",
+    edit: "6917", track: "production", versionCode: "42" } });
+  const read = (userFraction?: unknown) => normalizeService(plan, { ...play, releases: [
+    { versionCodes: ["40"], status: "completed", userFraction: 1 },
+    { versionCodes: ["42"], status: "halted", userFraction },
+  ] }, now, "import");
+  expect(read(.3)).toMatchObject({ versionCode: "42", rolloutFraction: .3, state: "halted" });
+  expect(read(0).rolloutFraction).toBe(0);
+  expect(read().rolloutFraction).toBeUndefined();
+  for (const bad of [1.01, -.01, "0.5", null]) expect(() => read(bad)).toThrow();
+});

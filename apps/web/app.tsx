@@ -219,6 +219,10 @@ function Workspace() {
               {s.events !== undefined && <span>{t.eventCount} {s.events}</span>}
               {s.groups !== undefined && <span>{t.fingerprintGroups} {s.groups}</span>}
               {s.errors !== undefined && <span>{t.errorCount} {s.errors}</span>}
+              {s.appleStage && <span>{t.appleStage[s.appleStage]}</span>}
+              {s.buildNumber && <span>{t.buildNumber} <bdi dir="ltr">{s.buildNumber}</bdi></span>}
+              {s.versionCode && <span>{t.versionCode} <bdi dir="ltr">{s.versionCode}</bdi></span>}
+              {s.rolloutFraction !== undefined && <span>{t.rolloutFraction} <bdi>{percent.format(s.rolloutFraction)}</bdi></span>}
               {s.track && <span>{t.playTrack} <bdi>{s.track}</bdi></span>}
               {s.bundleMatched && <span>{t.bundleMatched}</span>}
               {s.vitals && <>

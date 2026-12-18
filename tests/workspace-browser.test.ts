@@ -240,3 +240,40 @@ test.skipIf(!available)("workspace rejects mismatched environment evidence and r
     expect(await selector.inputValue()).toBe("staging");
   } finally { await context.close(); server.stop(true); f.stop(); }
 }, 60000);
+
+for (const lang of ["en", "ar"] as const) {
+  test.skipIf(!available)("workspace shows release evidence without mixing builds or rollout stages " + lang, async () => {
+    const f = workspaceFixture(lang);
+    const server = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: req => f.app.fetch(req) });
+    const url = "http://127.0.0.1:" + server.port;
+    const context = await browser.newContext({ locale: lang, viewport: { width: 390, height: 844 } });
+    try {
+      await context.addCookies([{ name: "neo_session", value: f.token, url, httpOnly: true }]);
+      const page = await context.newPage();
+      await page.route("**/api/workspace?environment=dev", async route => {
+        const response = await route.fetch();
+        const data = await response.json();
+        for (const project of data.projects) {
+          const base = { source: "import", binding: "mapped", observedAt: f.now, revision: project.revision, count: 1 };
+          project.services = [
+            { ...base, service: "apple", state: "failed", appleStage: "expired", buildNumber: "18.5" },
+            { ...base, service: "apple", state: "rejected", appleStage: "betaReview" },
+            { ...base, service: "play", state: "halted", versionCode: "41", track: "beta", rolloutFraction: 0 },
+          ];
+        }
+        await route.fulfill({ json: data });
+      });
+      await page.goto(url + "/workspace");
+      const labels = lang === "en" ? en : ar;
+      const rows = page.locator(".secondary .check").filter({ hasText: "apple" });
+      expect(await rows.first().innerText()).toContain("18.5");
+      expect(await rows.first().innerText()).toContain(labels.appleStage.expired);
+      expect(await rows.last().innerText()).toContain(labels.appleStage.betaReview);
+      expect(await rows.last().innerText()).not.toContain("18.5");
+      const play = await page.locator(".secondary .check").filter({ hasText: "play" }).first().innerText();
+      expect(play).toContain("41");
+      expect(play).toContain(labels.rolloutFraction);
+      expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+    } finally { await context.close(); server.stop(true); f.stop(); }
+  }, 60000);
+}

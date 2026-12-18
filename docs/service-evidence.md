@@ -124,7 +124,11 @@ On rotation, revoke the old connection and configure a new pin. Archive or remov
 
 Outside Solo, `bun --no-env-file tools/services/index.ts read selection.json 2` explicitly requests one GET through the shared client. It requires the current settings revision and a matching unexpired grant installed through the [connection CLI](connection-rehearsal.md). There is no poller, redirect, automatic retry or provider write. A zero local budget cannot guarantee zero provider charges. Check provider terms first.
 
-The workspace shows a maximum of 64 current facts per project and filters by environment. A repeated snapshot replaces the same slot. Older and conflicting observations are refused. Reports expire after 24 hours. Rotation or revocation hides them immediately. To revoke the example, run `bun --no-env-file tools/connections/index.ts revoke shop dev ci`.
+The workspace shows up to 64 current facts per project in the selected environment. Neo filters out invalid, revoked and stale records before applying the limit. GitHub evidence must match the current revision. Multiple connections to the same Sentry issue in one account, environment and revision show the newest observation once. If timestamps match, open takes precedence over manual and resolved.
+
+The release panel displays numeric Firebase and Apple build numbers. Other build labels stay private. Apple build processing, expiry and TestFlight review have separate labels. Play shows the selected version code and its reported rollout percentage. Missing coverage stays blank, while a reported zero appears as zero.
+
+A repeated snapshot replaces the same slot. Older and conflicting observations are refused. Reports expire after 24 hours. Rotation or revocation hides them immediately. To revoke the example, run `bun --no-env-file tools/connections/index.ts revoke shop dev ci`.
 
 Neo keeps normalized status, count, issue reference and provenance in private `services.sqlite` alongside the settings store. Each input file is limited to 256 KiB. The importer never sends provider bodies to a model. The automated tests use provider-shaped fixtures and a simulated transport. Live account access, permissions and API compatibility still need provider-specific verification.
 

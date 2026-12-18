@@ -1,3 +1,4 @@
+import { Database } from "bun:sqlite";
 import { afterEach, expect, test } from "bun:test";
 import { chmodSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -121,4 +122,44 @@ test("expire an observation that goes stale before the storage transaction", asy
   let at = receipt.observedAt + 86_400_000 - 1;
   await expect(captureService(options, { receipt, response }, { now: () => at++ })).rejects.toThrow("stale");
   expect(summary()).toEqual([]);
+});
+
+test("Sentry aliases show one fresh incident per account, environment and revision, with open winning ties", async () => {
+  const { db, options, summary, receipt, response } = fixture();
+  const deps = { now: () => now };
+  await captureService(options, { receipt, response }, deps);
+  const alias = async (name: string, patch: Partial<typeof options.selection>, observedAt: number, status: string) => {
+    const selection = { ...options.selection, ...patch, name, credentialRef: "READ_" + name.toUpperCase() };
+    const plan = servicePlan(selection);
+    expect(db.configure(plan.connection).ok).toBe(true);
+    await captureService({ ...options, selection }, {
+      receipt: { ...receipt, ...plan.identity, account: selection.account, revision: selection.revision, observedAt },
+      response: { ...response, status, lastRelease: { version: selection.revision } },
+    }, deps);
+    return plan.identity;
+  };
+  await alias("alias", {}, receipt.observedAt, "resolved");
+  expect(summary().map(s => s.state)).toEqual(["open"]);
+  const latest = await alias("current", {}, now, "resolved");
+  expect(summary().map(s => s.state)).toEqual(["resolved"]);
+  expect(db.revoke(latest).ok).toBe(true);
+  expect(summary().map(s => s.state)).toEqual(["open"]);
+  await alias("dev", { environment: "dev" }, now, "unresolved");
+  await alias("other", { account: "second" }, now, "unresolved");
+  await alias("newhead", { revision: "b".repeat(40) }, now, "unresolved");
+  expect(summary()).toHaveLength(4);
+  expect(JSON.stringify(summary())).not.toMatch(/second|demo|alias|READ_|api\/0\/issues/);
+});
+
+test("invalid or unconfigured rows cannot crowd current service evidence out of the display limit", async () => {
+  const { directory, options, summary, receipt, response } = fixture();
+  await captureService(options, { receipt, response }, { now: () => now });
+  const db = new Database(join(directory, "services.sqlite"));
+  try {
+    db.exec(`WITH RECURSIVE seq(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM seq WHERE i<64)
+      INSERT INTO facts SELECT project_key,'missing'||i,env,version,observed,stamp,summary FROM facts,seq WHERE name='release'`);
+    expect(summary()).toHaveLength(1);
+    db.exec("UPDATE facts SET summary='{' WHERE name='missing1'");
+    expect(summary()).toHaveLength(1);
+  } finally { db.close(); }
 });

@@ -111,7 +111,8 @@ export async function captureService(input: Capture, source: Source, deps: { now
 }
 
 /** No network, credential lookup or database creation. Rotation and revocation hide old evidence immediately. */
-export function readServiceSummary(root: string, project: string, now = Date.now(), directory = connectionDirectory()): ServiceSummary[] {
+export function readServiceSummary(root: string, project: string, now = Date.now(), directory = connectionDirectory(),
+  visible: (fact: ServiceSummary) => boolean = () => true): ServiceSummary[] {
   let store: ConnectionStore | undefined;
   let db: Database | undefined;
   try {
@@ -119,15 +120,35 @@ export function readServiceSummary(root: string, project: string, now = Date.now
     store = openConnectionStore(directory, { readOnly: true });
     db = summaries(directory, true);
     const rows = db.query<Row, [string]>(
-      "SELECT * FROM facts WHERE project_key=? AND length(summary)<=1024 ORDER BY observed DESC LIMIT 64").all(projectKey);
+      "SELECT * FROM facts WHERE project_key=? AND length(summary)<=1024 ORDER BY observed DESC, name, env LIMIT 2048").iterate(projectKey);
     const result: ServiceSummary[] = [];
+    const incidents = new Map<string, number>();
+    const urgency = (fact: ServiceSummary) => fact.state === "open" ? 2 : fact.state === "manual" ? 1 : 0;
     for (const row of rows) {
-      const fact = summarySchema.safeParse(JSON.parse(row.summary)).data;
-      if (!fact || fact.observedAt !== row.observed || fact.environment !== row.env || !freshService(row.observed, now)) continue;
+      // Finish the final timestamp so tied incident aliases can still raise urgency.
+      if (result.length === 64 && row.observed < result[63]!.observedAt) break;
+      let raw: unknown;
+      try { raw = JSON.parse(row.summary); } catch { continue; }
+      const fact = summarySchema.safeParse(raw).data;
+      if (!fact || fact.observedAt !== row.observed || fact.environment !== row.env || !freshService(row.observed, now) || !visible(fact)) continue;
       const entry = store.get({ project, environment: fact.environment, name: row.name });
       if (!entry || entry.revision !== row.version || entry.connection.provider !== fact.service ||
         stamp(projectKey, row.version, entry.connection, fact) !== row.stamp) continue;
-      result.push(fact);
+      if (fact.service === "sentry") {
+        // The configured path pins the native issue even when a linked issue
+        // changes its display label. Compare only current, authorized facts.
+        const c = entry.connection;
+        const key = schemaHash([fact.environment, fact.revision, c.account, c.endpoint, c.actions[0]!.path]);
+        const index = incidents.get(key);
+        if (index !== undefined) {
+          const previous = result[index]!;
+          // Newest first. A simultaneous resolution cannot hide an open issue.
+          if (previous.observedAt === fact.observedAt && urgency(fact) > urgency(previous)) result[index] = fact;
+          continue;
+        }
+        if (result.length < 64) incidents.set(key, result.length);
+      }
+      if (result.length < 64) result.push(fact);
     }
     return result;
   } catch { return []; }

@@ -55,7 +55,7 @@ import { createCompanion } from "../engine/companion";
 import { workspaceOperations } from "../engine/workspace-operations";
 import { workspaceView } from "../engine/workspace";
 import { goalTriggers, loadWorkspaceSettings } from "../engine/workspace-goals";
-import { readServiceSummary } from "../engine/service-evidence";
+import { readServiceSummary, type ServiceSummary } from "../engine/service-evidence";
 import { registryCfgOf } from "../engine/deploy-cfg";
 import { isDeployKeyPath } from "../engine/deploy-boot";
 import { acceptedCatalogsOf, createProjectRegistry } from "../engine/project-registry";
@@ -165,7 +165,7 @@ export function createWebApp(deps: WebAppDeps): WebApp {
     ledger: deps.engine.ledger, registry: registry!, list, companion: devices, now: now() * 1000,
     activeFolders: deps.engine.registry.list().map(s => s.order.folder),
     ...settings,
-    ...(includeServices ? { services: (project: string) => readServiceSummary(deps.neoFolder ?? process.cwd(), project, now() * 1000, deps.serviceDirectory) } : {}),
+    ...(includeServices ? { services: (project: string, visible: (fact: ServiceSummary) => boolean) => readServiceSummary(deps.neoFolder ?? process.cwd(), project, now() * 1000, deps.serviceDirectory, visible) } : {}),
   }, environment);
   const companion = devices ? createCompanion({
     ledger: deps.engine.ledger, cards: channel.cards, admin: deps.admin, sessions: deps.sessions,

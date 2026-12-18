@@ -71,6 +71,10 @@ export function servicePlan(raw: unknown) {
 }
 export type ServicePlan = ReturnType<typeof servicePlan>;
 const bounded = z.number().int().nonnegative().max(200);
+// Only numeric build labels are suitable for the operator view. Other
+// identifiers are checked for a match but remain private.
+const buildNumber = z.string().max(32).regex(/^\d{1,12}(?:\.\d{1,12}){0,3}$/);
+const fraction = z.number().min(0).max(1);
 export const summarySchema = z.strictObject({
   service: z.enum(["github", "cloud", "firebase", "play", "apple", "meta", "sentry"]),
   environment: connectionIdentity.shape.environment, revision: commit,
@@ -80,6 +84,8 @@ export const summarySchema = z.strictObject({
   review: z.enum(["approved", "changes", "missing", "stale"]).optional(), checks: bounded.optional(), failedChecks: bounded.optional(),
   events: bounded.optional(), groups: bounded.optional(), errors: bounded.optional(),
   graph: graph.optional(), renewAt: z.number().int().positive().optional(), track: track.optional(),
+  buildNumber: buildNumber.optional(), versionCode: digits.optional(), rolloutFraction: fraction.optional(),
+  appleStage: z.enum(["processing", "expired", "betaReview"]).optional(),
   vitals: z.strictObject({
     through: z.number().int().positive(), versionCode: digits,
     crashRate: z.number().min(0).max(1).optional(), anrRate: z.number().min(0).max(1).optional(),
@@ -137,13 +143,15 @@ function projectResponse(plan: ServicePlan, raw: unknown): Pick<ServiceSummary, 
       const r = z.object({ name: text, buildVersion: text }).parse(raw);
       ensure("/v1/" + r.name === route(t)[1] && r.buildVersion === t.build);
       // App Distribution reports release availability, not the result of a tester's review.
-      return { binding: "mapped", state: "manual" };
+      return { binding: "mapped", state: "manual", buildNumber: buildNumber.safeParse(t.build).data };
     }
     case "play": {
-      const track = z.object({ track: text, releases: z.array(z.object({ status: text, versionCodes: z.array(digits).max(100) })).max(100) }).parse(raw);
+      const track = z.object({ track: text, releases: z.array(z.object({ status: text, versionCodes: z.array(digits).max(100), userFraction: z.unknown().optional() })).max(100) }).parse(raw);
       ensure(track.track === t.track);
       const release = one(track.releases, r => r.versionCodes.includes(t.versionCode));
-      return { binding: "mapped", track: t.track, state: status(release.status, { draft: "manual", inProgress: "pending", halted: "halted", completed: "healthy" }) };
+      return { binding: "mapped", track: t.track, versionCode: t.versionCode,
+        rolloutFraction: fraction.optional().parse(release.userFraction),
+        state: status(release.status, { draft: "manual", inProgress: "pending", halted: "halted", completed: "healthy" }) };
     }
     case "apple": {
       if ("phased" in t) {
@@ -167,14 +175,15 @@ function projectResponse(plan: ServicePlan, raw: unknown): Pick<ServiceSummary, 
           attributes: z.object({ betaReviewState: text }),
           relationships: z.object({ build: z.object({ data: z.object({ id: digits }) }) }).optional() }) }).parse(raw);
         ensure(!data.relationships || data.relationships.build.data.id === t.build);
-        return { binding: "mapped", state: status(data.attributes.betaReviewState, {
+        return { binding: "mapped", appleStage: "betaReview", state: status(data.attributes.betaReviewState, {
           REJECTED: "rejected", APPROVED: "healthy", IN_REVIEW: "pending", WAITING_FOR_REVIEW: "pending",
         }) };
       }
       const { data } = z.object({ data: z.object({ type: z.literal("builds"), id: digits,
         attributes: z.object({ version: text, processingState: text, expired: z.boolean() }) }) }).parse(raw);
       ensure(data.id === t.build && data.attributes.version === t.buildNumber);
-      return { binding: "mapped", state: data.attributes.expired ? "failed" :
+      return { binding: "mapped", buildNumber: buildNumber.safeParse(t.buildNumber).data,
+        appleStage: data.attributes.expired ? "expired" : "processing", state: data.attributes.expired ? "failed" :
         status(data.attributes.processingState, { VALID: "healthy", PROCESSING: "pending", FAILED: "failed", INVALID: "failed" }) };
     }
     case "meta": {

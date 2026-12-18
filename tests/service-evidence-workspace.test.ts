@@ -17,7 +17,7 @@ test("operator workspace isolates an imported Play rollout by project, environme
     const plan = servicePlan(selection);
     expect(store.configure(plan.connection).ok).toBe(true);
     const receipt = { ...plan.identity, account: selection.account, url: plan.url, revision: selection.revision, observedAt: f.now - 2000 };
-    const response = { track: "production", releases: [{ versionCodes: ["41"], status: "halted", releaseNotes: [{ text: "private export" }] }] };
+    const response = { track: "production", releases: [{ versionCodes: ["41"], status: "halted", userFraction: 0.125, releaseNotes: [{ text: "private export" }] }] };
     await captureService({ root: f.deps.neoFolder!, directory, selection, revision: 1 }, { receipt, response });
     const request = async (env: string) => {
       const result = await f.request("/api/workspace?environment=" + env);
@@ -30,7 +30,7 @@ test("operator workspace isolates an imported Play rollout by project, environme
     const production = await request("prod");
     expect(production.flatMap(p => p.services)).toHaveLength(1);
     expect(production.find(p => p.name === project)?.services[0]).toMatchObject({
-      service: "play", environment: "production", source: "import", binding: "mapped", revision: revision(project), state: "halted",
+      service: "play", environment: "production", source: "import", binding: "mapped", revision: revision(project), state: "halted", versionCode: "41", rolloutFraction: .125,
     });
     expect(store.revoke(plan.identity).ok).toBe(true);
     expect((await request("prod")).flatMap(p => p.services)).toEqual([]);
