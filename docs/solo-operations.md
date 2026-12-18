@@ -13,6 +13,7 @@ bun --no-env-file tools/ops/vault.ts keygen "$k"
 bun --no-env-file tools/ops/vault.ts seal host01.dev "$k" /absolute/path/to/ledger.db "$a"
 bun --no-env-file tools/ops/vault.ts restore host01.dev "$k" "$a" "$r"
 bun --no-env-file tools/ops/vault.ts health "$r" 10 900000
+bun --no-env-file tools/ops/vault.ts timing "$r"
 ```
 
 Generate the key once. Back it up separately and test recovery. Use fresh archive names. Rotate by encrypting a fresh snapshot under a new key and verifying it before retiring the old one. Without the matching key and scope an archive cannot be restored. Protect archive age and ordering separately to prevent accidental use of an older valid snapshot.
@@ -20,6 +21,10 @@ Generate the key once. Back it up separately and test recovery. Use fresh archiv
 The seal command copies SQLite with `VACUUM INTO`, encrypts with AES-256-GCM using a random 96-bit nonce and authenticates the format, nonce and scope. It decrypts into a private temporary directory and checks the bytes against the snapshot. Restore checks the authentication tag, SQLite integrity, current Neo schema version and required tables. Publishing uses an exclusive hard link on the destination filesystem, refuses existing files and stale SQLite sidecars, and never replaces a running ledger. Use private 0700 destination directories and 0600 keys and archives. Paths through symlinks are refused. Keep local scratch space separate from the archive tree. Allow room for two plaintext copies locally. A crash can strand plaintext under `.neo-plaintext-*` in the trusted temporary directory or `.neo-vault-*` in a local restore directory. Inspect and secure those private directories after interruption before syncing or reusing storage.
 
 Health is a read-only, one-shot operation. The limits above are examples. It counts queued and retry rows and checks age since creation, including delays. It returns aggregate data only. Exit 0 is within limits, 1 needs operator attention and 2 means the check could not complete. No model, webhook or background process is started.
+
+The read-only `timing` command reads one SQLite snapshot of retained tasks. It returns counts and milliseconds, excluding task text, project names, paths and IDs. Add `total` (usable checkpoints), `missing` and `invalid` to get the retained task count. Missing checkpoints can predate instrumentation or reflect disabled timing. Exit 1 flags invalid checkpoints, which are excluded from the calculations. Exit 2 means the command could not read the ledger.
+
+The elapsed p50, p95 and p99 and the five `verifiedMs` totals cover completed tasks with a worker start and a verified checkpoint. With no such sample, percentiles are absent and `verifiedMs` is null. The phase totals include elapsed time across attempts. Engine time includes queue waits and preparation, provider time covers the running phase, operator time covers holds, and retry and verification time are separate. A hold can include unattended time. Use the private pilot stopwatch to measure actual hands-on work. Compare the same workload and check coverage before drawing conclusions about the runtime.
 
 Before a real switchover, stop admission, fence the old writer and protect the original database and sidecars. Compare expected project and pending-work counts on the recovered copy, reconcile external effects since the snapshot and leave uncertain jobs held. Start a single writer only after independent verification. Observe queue age, duplicate receipts, disk use, application errors and provider spend. If a check fails, keep admission closed and reconcile before returning to the previous compatible database. Back up project files, configuration, bot secrets and connection grants separately under their own controls.
 

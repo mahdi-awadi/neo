@@ -3,7 +3,8 @@ import { writeFileSync, readFileSync, mkdtempSync, readdirSync, rmSync, statSync
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { openLedger } from "../src/engine/ledger";
-import { vault, queueHealth } from "../tools/ops/vault";
+import { recordQueuePhase } from "../src/engine/queue-timing";
+import { vault, queueHealth, queueTimings } from "../tools/ops/vault";
 
 function setup() {
   const root = mkdtempSync(join(tmpdir(), "neo-vault-"));
@@ -53,6 +54,9 @@ test("detects wrong scope, tampering, bad keys, unsafe destinations and stale SQ
     await expect(restore()).rejects.toThrow();
     rmSync(copy+"-wal");
     const bytes = readFileSync(bundle);
+    writeFileSync(bundle, bytes.subarray(0, -1));
+    await expect(restore()).rejects.toThrow();
+    expect(readdirSync(f.root)).not.toContain("restored.db");
     for (const at of [0,8,22,bytes.length-1]) {
       const altered = Buffer.from(bytes);
       altered[at] ^= 1;
@@ -111,4 +115,34 @@ test("global depth and oldest age require no todo body fetch, sort or sample tru
       owner:"operator", queued:0, oldestMs:0, alerts:[],
     });
   } finally {f.stop();}
+});
+
+test("timing reports only aggregates for retained, consistent queue checkpoints", () => {
+  const f = setup();
+  try {
+    expect(queueTimings(f.source)).toMatchObject({ missing: 1, total: 0, verified: 0, verifiedMs: null });
+    const add = () => f.ledger.addTodo({ project: "P01", folder: "/fixture", brief: "secret", createdBy: "operator", workClass: "interactive" }, 10).id;
+    const good = f.task.id;
+    recordQueuePhase(f.ledger, good, "queued", 10);
+    recordQueuePhase(f.ledger, good, ["eligible", "claimed", "started"], 20);
+    recordQueuePhase(f.ledger, good, "held", 35);
+    recordQueuePhase(f.ledger, good, "resumed", 45);
+    recordQueuePhase(f.ledger, good, "verifying", 50);
+    recordQueuePhase(f.ledger, good, "verified", 80);
+    f.ledger.updateTodo(good, { status: "done", endedAt: 80 });
+    recordQueuePhase(f.ledger, add(), "queued", 10);
+    const bad = add();
+    const snapshot = f.ledger.getMeta("queue-timing:v1:" + good)!.value as object;
+    f.ledger.setMeta("queue-timing:v1:" + bad, { ...snapshot, todoId: bad, engineMs: 999 }, 80);
+    f.ledger.updateTodo(bad, { status: "done" });
+    const stale = add();
+    f.ledger.setMeta("queue-timing:v1:" + stale, { ...snapshot, todoId: stale }, 80);
+    const report = queueTimings(f.source);
+    expect(report).toEqual({ missing: 0, invalid: 2, total: 2, unstarted: 1, started: 1, verified: 1,
+      p50Ms: 70, p95Ms: 70, p99Ms: 70,
+      verifiedMs: { engineMs: 10, providerMs: 20, operatorMs: 10, retryMs: 0, verifyMs: 30 } });
+    expect(JSON.stringify(report)).not.toMatch(/secret|sensitive|P01|fixture/);
+    symlinkSync(f.source, f.path("alias"));
+    expect(() => queueTimings(f.path("alias"))).toThrow();
+  } finally { f.stop(); }
 });

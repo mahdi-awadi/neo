@@ -1,5 +1,8 @@
 // Local, operator-run recovery tool. Never modifies the source ledger, resumes
 // a worker, or publishes plaintext before authentication and SQLite checks.
+import { Database } from "bun:sqlite";
+import { z } from "zod";
+import { queueTimingSummary, type QueueTimeline } from "../../src/engine/queue-timing";
 import { createCipheriv, createDecipheriv, randomBytes } from "node:crypto";
 import { appendFileSync, closeSync, constants, createReadStream, createWriteStream, fstatSync, fsyncSync, linkSync, lstatSync,
   mkdtempSync, openSync, readFileSync, readSync, realpathSync, rmSync, writeFileSync } from "node:fs";
@@ -50,7 +53,7 @@ function vacant(path: string) {
 async function seal(key: Buffer, scope: string, raw: string, target: string) {
   const iv = randomBytes(ivLength);
   const header = Buffer.concat([magic, iv]);
-  const cipher = createCipheriv("aes-256-gcm", key, iv);
+  const cipher = createCipheriv("aes-256-gcm", key, iv, { authTagLength: tagLength });
   cipher.setAAD(Buffer.concat([header, Buffer.from(scope)]));
   writeFileSync(target, header, { mode: 0o600, flag: "wx" });
   await pipeline(createReadStream(raw), cipher, createWriteStream(target, { flags: "a" }));
@@ -65,7 +68,7 @@ async function unseal(key: Buffer, scope: string, archive: string, target: strin
   try {
     requireFile(readSync(fd, header, 0, header.length, 0) === header.length && header.subarray(0,magic.length).equals(magic));
     requireFile(readSync(fd, tag, 0, tag.length, length - tag.length) === tag.length);
-    const cipher = createDecipheriv("aes-256-gcm", key, header.subarray(magic.length));
+    const cipher = createDecipheriv("aes-256-gcm", key, header.subarray(magic.length), { authTagLength: tagLength });
     cipher.setAAD(Buffer.concat([header, Buffer.from(scope)]));
     cipher.setAuthTag(tag);
     // Output is staged in an owner-only directory, then discarded on any error.
@@ -132,10 +135,56 @@ export function queueHealth(path: string, limits: { now:number; maxQueued:number
   return queueReport(ledger, limits);
 }
 
+const count = z.int().nonnegative();
+const checkpoint = z.object({
+  todoId: count, queuedAt: count, at: count, attempt: count, starts: count, elapsedMs: count,
+  phase: z.enum(["queued", "eligible", "claimed", "started", "held", "resumed", "retry", "verifying", "verified", "closed"]),
+  engineMs: count, providerMs: count, operatorMs: count, retryMs: count, verifyMs: count,
+});
+
+/** One read snapshot. Never fetch the brief, results, paths or private event bodies. */
+export function queueTimings(path: string) {
+  regular(path);
+  const db = new Database(path, { readonly: true });
+  const rows: QueueTimeline[] = [];
+  let missing = 0, invalid = 0;
+  const totals = { engineMs: 0, providerMs: 0, operatorMs: 0, retryMs: 0, verifyMs: 0 };
+  try {
+    const query = db.query<{ id: number; status: string; value: string | null }, []>(
+      `SELECT t.id, t.status, m.value FROM project_todos t
+       LEFT JOIN meta m ON m.key = 'queue-timing:v1:' || t.id`);
+    for (const row of query.iterate()) {
+      if (row.value === null) { missing++; continue; }
+      let raw: unknown;
+      try { raw = JSON.parse(row.value); } catch { invalid++; continue; }
+      const t = checkpoint.safeParse(raw).data;
+      if (!t || t.todoId !== row.id || t.at - t.queuedAt !== t.elapsedMs ||
+          t.engineMs + t.providerMs + t.operatorMs + t.retryMs + t.verifyMs !== t.elapsedMs ||
+          (t.phase === "verified" && (!t.starts || row.status !== "done"))) {
+        invalid++;
+        continue;
+      }
+      rows.push(t);
+      if (t.phase === "verified") {
+        for (const key of Object.keys(totals) as (keyof typeof totals)[]) {
+          totals[key] += t[key];
+          requireFile(Number.isSafeInteger(totals[key]));
+        }
+      }
+    }
+  } finally { db.close(); }
+  const summary = queueTimingSummary(rows);
+  return { ...summary, missing, invalid, verifiedMs: summary.verified ? totals : null };
+}
+
 if (import.meta.main) {
   const args = process.argv.slice(2);
   try {
-    if (args[0] === "health" && args.length === 4 && args.slice(2).every(n => /^\d+$/.test(n))) {
+    if (args[0] === "timing" && args.length === 2) {
+      const report = queueTimings(args[1]!);
+      console.log(JSON.stringify(report));
+      if (report.invalid) process.exitCode = 1;
+    } else if (args[0] === "health" && args.length === 4 && args.slice(2).every(n => /^\d+$/.test(n))) {
       const report = queueHealth(args[1]!, { now: Date.now(), maxQueued: Number(args[2]), maxAgeMs: Number(args[3]) });
       console.log(JSON.stringify(report));
       if (report.alerts.length) process.exitCode = 1;
