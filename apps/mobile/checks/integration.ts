@@ -8,7 +8,7 @@ import { createSessionStore } from "../../../src/engine/web-session";
 import { Phone } from "../src/phone.ts";
 
 // Bun only. All requests are in memory, with a fresh disposable ledger for each case.
-for (const scenario of ["approve", "revoked", "race", "stale", "offline", "changedDiff", "readOnly"]) {
+for (const scenario of ["approve", "lostAck", "lostRefresh", "revoked", "race", "stale", "offline", "changedDiff", "readOnly"]) {
   const now = () => 2_000_000;
   const sessions = createSessionStore({ secret: crypto.randomUUID(), ttlSec: 3600 });
   const cookie = sessions.issue(27, now()/1000);
@@ -49,6 +49,11 @@ for (const scenario of ["approve", "revoked", "race", "stale", "offline", "chang
       async fetch(url, init) {
           const response = await api.device(new Request(url, init));
           trace.push(new URL(url).pathname + " " + response.status);
+          const afterWrite = trace.includes("/companion/answer 200");
+          if (afterWrite && ((scenario === "lostAck" && url.endsWith("/answer")) ||
+              (scenario === "lostRefresh" && url.endsWith("/view") && phone.state().notice === "sent"))) {
+            await phone.network(false);
+          }
           return { status: response.status, redirected: false, url, headers: response.headers, text: async () => response.text() };
       }, now, async authenticate() {
           if (scenario === "revoked") assert.equal((await admin("revoke", {})).status, 200);
@@ -73,8 +78,20 @@ for (const scenario of ["approve", "revoked", "race", "stale", "offline", "chang
   assert(!/private|Secret test|\/tmp\//.test(JSON.stringify(phone.state())));
   await phone.confirm();
   await phone.confirm();
-  assert.equal(trace.filter(item => item.startsWith("/companion/answer")).length, scenario === "approve" ? 1 : 0);
-  assert.equal(ledger.decisionById(id)?.answer, scenario === "approve" ? "List" : scenario === "race" ? "Grid" : undefined);
+  const interrupted = scenario === "lostAck" || scenario === "lostRefresh";
+  if (interrupted) {
+      assert.equal(phone.state().online, false);
+      assert.equal(phone.state().notice, scenario === "lostAck" ? "unknownResult" : "sentRefreshFailed");
+      assert.equal(phone.state().fresh, false);
+      assert.equal(phone.state().review, null);
+      await phone.network(true);
+      assert.equal(phone.state().fresh, true);
+      assert.deepEqual(phone.state().inbox?.decisions, []);
+      await phone.confirm();
+  }
+  const sent = scenario === "approve" || interrupted;
+  assert.equal(trace.filter(item => item.startsWith("/companion/answer")).length, sent ? 1 : 0);
+  assert.equal(ledger.decisionById(id)?.answer, sent ? "List" : scenario === "race" ? "Grid" : undefined);
   if (scenario === "revoked") {
       assert.equal(phone.state().paired, false);
       assert.equal(phone.state().inbox, null);

@@ -36,6 +36,7 @@ export class Phone {
   private pending?: Pending;
   private active = false;
   private current?: AbortController;
+  private sending?: AbortSignal;
   private persisting?: AbortSignal;
   private storageWrite?: Promise<void>;
   private storageFailed = false;
@@ -55,6 +56,7 @@ export class Phone {
   }
 
   private stop() {
+    this.sending = undefined;
     this.current?.abort();
     this.current = undefined;
     this.pending = undefined;
@@ -133,11 +135,16 @@ export class Phone {
         this.update({ online: false, notice: "offline" });
         return;
       }
+      // Cancellation cannot tell us whether the server already committed an answer.
+      const prior = this.snapshot.notice;
+      const notice = this.sending ? "unknownResult"
+        : prior === "sent" && this.snapshot.busy ? "sentRefreshFailed"
+        : prior ?? "offline";
       this.stop();
-      this.update({ online: false, busy: false, fresh: false, review: null, notice: "offline" });
+      this.update({ online: false, busy: false, fresh: false, review: null, notice });
     } else {
-      this.update({ online: true, notice: null });
-      if (this.session) await this.refresh();
+      this.update({ online: true, notice: this.snapshot.notice === "offline" ? null : this.snapshot.notice });
+      if (this.session) await this.reload(true);
     }
   }
 
@@ -150,18 +157,19 @@ export class Phone {
     }
   }
 
-  private async run(work: (signal: AbortSignal) => Promise<void>) {
+  private async run(work: (signal: AbortSignal) => Promise<void>, retained: Screen["notice"] = null) {
     if (!this.active || this.snapshot.busy) return;
     const controller = new AbortController();
     this.current = controller;
-    this.update({ busy: true, notice: null });
+    this.update({ busy: true, notice: retained });
     try { await work(controller.signal); }
     catch (error) {
       if (controller.signal.aborted) return;
       const notice = error instanceof Refusal ? error.issue : "unavailable";
       if (notice === "expired") return this.forget(notice);
       this.pending = undefined;
-      this.update({ fresh: notice === "auth" && this.snapshot.fresh, review: null, notice });
+      this.update({ fresh: notice === "auth" && this.snapshot.fresh, review: null,
+        notice: notice === "unavailable" && retained ? retained : notice });
     } finally {
       if (this.current === controller) {
         this.current = undefined;
@@ -207,13 +215,20 @@ export class Phone {
     });
   }
 
-  async refresh() {
+  refresh() { return this.reload(false); }
+
+  private async reload(automatic: boolean) {
     const session = this.session;
     if (!session || !this.snapshot.online) return;
+    const prior = this.snapshot.notice;
+    const retained = prior === "unknownResult" || prior === "sentRefreshFailed" ? prior : null;
     await this.run(async signal => {
       this.cancel();
       await this.load(session, signal);
-    });
+      this.valid(session, signal);
+      // An automatic inbox read cannot prove who answered a missing question.
+      if (retained) this.update({ notice: automatic ? (retained === "unknownResult" ? retained : "sent") : null });
+    }, retained);
   }
 
   cancel() {
@@ -252,7 +267,13 @@ export class Phone {
       check();
       if (!sameDecision(latest, pending.view, pending.item)) throw new Refusal("stale");
       this.cancel(); // Consume before sending. Never replay after a timeout or ambiguous response.
-      const result = await exchange(this.device.fetch, { path: "answer", session, body: { challenge: pending.value.challenge } }, signal);
+      this.sending = signal;
+      let result: unknown;
+      try {
+        result = await exchange(this.device.fetch, { path: "answer", session, body: { challenge: pending.value.challenge } }, signal);
+      } finally {
+        if (this.sending === signal) this.sending = undefined;
+      }
       this.valid(session, signal);
       if (!acknowledged(result)) throw new Refusal("unknownResult");
       this.update({ notice: "sent", fresh: false, inbox: null });

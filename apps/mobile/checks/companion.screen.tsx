@@ -57,6 +57,21 @@ for (const locale of ["en", "ar"] as const) {
     expect(screen.queryByText("Sandbox")).toBeNull();
   });
 
+  test(locale + " identifies the question when several decisions share an answer", async () => {
+    const second = { ...item, id: "fixture-2", question: ar ? "أي خادم؟" : "Which server?" };
+    const inbox = { ...screenData.inbox!, decisions: [item, second] };
+    const { rerender } = await render(ui(locale, { ...screenData, inbox }));
+    const label = (question: string) => ar
+      ? `مراجعة الإجابة Sandbox عن السؤال ${question}`
+      : `Review answer Sandbox for the question ${question}`;
+    expect(screen.getByRole("button", { name: label(item.question) })).toBeEnabled();
+    await fireEvent.press(screen.getByRole("button", { name: label(second.question) }));
+    expect(phone.review).toHaveBeenCalledWith(second, 0);
+    expect(phone.confirm).not.toHaveBeenCalled();
+    await rerender(ui(locale, { ...screenData, inbox }, false));
+    expect(screen.queryByLabelText(label(second.question))).toBeNull();
+  });
+
   test(locale + " distinguishes uncertain delivery from a recorded answer and offers refresh", async () => {
     const { rerender } = await render(ui(locale, { ...screenData, fresh: false, notice: "unknownResult" }));
     expect(screen.getByText(ar ? /لم يتأكد استلام الإجابة/ : /Delivery is uncertain/)).toBeTruthy();
@@ -67,6 +82,20 @@ for (const locale of ["en", "ar"] as const) {
     await fireEvent.press(screen.getByRole("button", { name: ar ? "تحديث" : "Refresh" }));
     expect(phone.refresh).toHaveBeenCalledTimes(1);
     expect(phone.confirm).not.toHaveBeenCalled();
+  });
+
+  test(locale + " keeps delivery and secure storage alerts visible offline and hides them on lock", async () => {
+    const offline = { ...screenData, online: false, fresh: false };
+    const { rerender } = await render(ui(locale, { ...offline, notice: "unknownResult" }));
+    expect(screen.getByText(ar ? /لا يوجد اتصال/ : /Answers are disabled/)).toBeTruthy();
+    expect(screen.getByText(ar ? /لم يتأكد استلام الإجابة/ : /Delivery is uncertain/)).toBeTruthy();
+    await rerender(ui(locale, { ...offline, notice: "sentRefreshFailed", inbox: null }));
+    expect(screen.getByText(ar ? /سُجّلت الإجابة/ : /Answer recorded/)).toBeTruthy();
+    expect(screen.getByRole("button", { name: ar ? "تحديث" : "Refresh" })).toBeDisabled();
+    await rerender(ui(locale, { ...offline, notice: "sentRefreshFailed" }, false));
+    expect(screen.queryByText(ar ? /سُجّلت الإجابة/ : /Answer recorded/)).toBeNull();
+    await rerender(ui(locale, { ...offline, notice: "storage", paired: false, inbox: null }));
+    expect(screen.getByText(language(locale).t("notice.storage"))).toBeTruthy();
   });
 
   test(locale + " disables every answer when offline while retaining evidence", async () => {

@@ -35,7 +35,7 @@
     "refresh": "Refresh",
     "disconnect": "Disconnect",
     "forget": "Remove from phone",
-    "answer": "Review answer {{option}}",
+    "answer": "Review answer {{option}} for the question {{question}}",
     "hint": "Opens a review screen. Nothing is sent yet.",
     "scope": "Only routine questions appear here. Review sensitive requests on your computer."
   },

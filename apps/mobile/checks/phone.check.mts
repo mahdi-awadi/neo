@@ -371,3 +371,39 @@ test("a confirmed answer remains confirmed when the next inbox refresh fails", a
     assert.equal(sim.log.filter(r => r.path === "answer").length, 1);
   }
 });
+
+test("failed reconnection cannot erase an unanswered delivery question or replay a write", async () => {
+  for (const acknowledged of [false, true]) {
+    const { sim, phone, start } = rig();
+    await start();
+    await phone.review(row, 1);
+    const request = sim.request;
+    let sent = false;
+    sim.request = async (url, init) => {
+      const response = await request(url, init);
+      if (url.endsWith("/answer")) sent = true;
+      if (sent && (!acknowledged || url.endsWith("/view"))) {
+        await phone.network(false);
+        sim.request = request;
+      }
+      return response;
+    };
+    await phone.confirm();
+    const expected = acknowledged ? "sentRefreshFailed" : "unknownResult";
+    assert.equal(phone.state().notice, expected);
+    sim.status = 503;
+    await phone.network(true);
+    assert.equal(phone.state().notice, expected);
+    assert.equal(phone.state().fresh, false);
+    await phone.network(false);
+    assert.equal(phone.state().notice, expected);
+    sim.status = 200;
+    await phone.network(true);
+    assert.equal(phone.state().fresh, true);
+    assert.equal(phone.state().notice, acknowledged ? "sent" : "unknownResult");
+    await phone.confirm();
+    await phone.refresh();
+    assert.equal(phone.state().notice, null);
+    assert.equal(sim.log.filter(r => r.path === "answer").length, 1);
+  }
+});

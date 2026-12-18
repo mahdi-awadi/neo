@@ -120,7 +120,7 @@ export function CompanionScreen({ phone, state, active, now }: Props) {
     scroll.current?.scrollTo({ y: 0, animated: false });
     if (review) AccessibilityInfo.announceForAccessibility(t("review.title"));
   }, [review, state.paired, t]);
-  const message = state.online ? state.notice : "offline";
+  const messages = new Set([state.notice, state.online ? null : "offline"]);
   const status = state.busy ? "loading" : !state.online ? "offline" : state.fresh ? "online" : "readonly";
   if (!active) return <View style={s.private}><Label style={s.muted}>{t("private")}</Label></View>;
   return <KeyboardAvoidingView style={s.page} behavior={Platform.OS === "ios" ? "padding" : undefined}>
@@ -140,9 +140,9 @@ export function CompanionScreen({ phone, state, active, now }: Props) {
           </View>
           {inbox && state.syncedAt && <Label style={s.note}>{t("status.sync", { time: formatTime.format(state.syncedAt) })}</Label>}
         </View>}
-        {message && <View accessible accessibilityRole="alert" accessibilityLiveRegion="polite" style={s.banner}>
+        {Array.from(messages, message => message && <View key={message} accessible accessibilityRole="alert" accessibilityLiveRegion="polite" style={s.banner}>
           <Label style={message === "sent" || message === "disconnected" ? s.good : s.warning}>{t("notice." + message)}</Label>
-        </View>}
+        </View>)}
         {!state.paired && <Pair phone={phone} state={state} />}
         {inbox && !review && <>
           <View style={s.intro}>
@@ -172,7 +172,7 @@ export function CompanionScreen({ phone, state, active, now }: Props) {
           {inbox.decisions.map(item => <View key={item.id} style={s.panel}>
             <Label title style={s.strong}>{item.question}</Label>
             {item.options.map((option, i) => <Button key={i} text={option}
-              label={t("project.answer", { option })} hint={t("project.hint")}
+              label={t("project.answer", { option, question: item.question })} hint={t("project.hint")}
               disabled={locked} onPress={() => { void phone.review(item, i); }} />)}
           </View>)}
         </>}
