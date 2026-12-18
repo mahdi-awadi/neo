@@ -2051,27 +2051,39 @@ test("dispatchSpinPolicy wrapup also sends the wrap-up follow-up; a new commit c
   const { d } = makeDeps();
   const { ctl, start } = drivenStart();
   let head = "8694a46 feat: task 5";
+  let clock = Date.now(), reads = 0;
   await dispatchToProject("eticket-v3", "t", { ...d, dispatchProgressMs: 20, dispatchStallMs: 60_000, dispatchSpinDigests: 2, dispatchSpinPolicy: "wrapup" }, 1, {
     start: start as never,
     root,
-    lastCommit: () => head,
+    now: () => clock,
+    lastCommit: () => { reads++; return head; },
   });
-  while (!ctl.h) await settle(2); // the run starts in the background
-  let n = 0;
-  const beat = setInterval(() => (ctl.h!.onToolUse!(`b${n}`, "Bash", { command: `bun test --run ${n++}` }), ctl.h!.onActivity!("Bash: bun test")), 4);
-  await settle(120);
-  expect(ctl.followUps.filter((f) => f.includes("Commit any green work"))).toHaveLength(1);
-  const s = () => d.registry.list().find((x) => x.order.folder === join(root, "eticket-v3"))!;
-  expect(s().spinning).toBeDefined();
-  clearInterval(beat);
-  head = "9f1c2d0 feat: task 6";
-  ctl.h!.onToolUse!("x", "Bash", { command: "bun test" });
-  ctl.h!.onActivity!("Bash: bun test"); // one digest with the new HEAD, then quiet
-  // Observe the clear after the first new-HEAD digest; waiting three digests can mark a new spin.
-  const clearedBy = Date.now() + 1000;
-  while (s().spinning && Date.now() < clearedBy) await settle(2);
-  expect(s().spinning).toBeUndefined();
-  ctl.resolve!({ ok: true, sessionId: "s", summary: "done", costUsd: 0 });
+  while (!ctl.h) await settle(2);
+  // Advance exactly one digest at a time. Activity must be later than the previous tick,
+  // even when a loaded host schedules both callbacks in the same millisecond.
+  const digest = async (n: number) => {
+    const before = reads;
+    clock += 20;
+    ctl.h!.onToolUse!(`b${n}`, "Bash", { command: `bun test --run ${n}` });
+    ctl.h!.onActivity!("Bash: bun test");
+    const deadline = Date.now() + 1000;
+    while (reads === before && Date.now() < deadline) await settle(2);
+    expect(reads).toBe(before + 1);
+  };
+  const session = () => d.registry.list().find(x => x.order.folder === join(root, "eticket-v3"))!;
+  try {
+    await digest(1);
+    expect(session().spinning).toBeUndefined();
+    await digest(2);
+    expect(session().spinning).toBeDefined();
+    await digest(3);
+    expect(ctl.followUps.filter(f => f.includes("Commit any green work"))).toHaveLength(1);
+    head = "9f1c2d0 feat: task 6";
+    await digest(4);
+    expect(session().spinning).toBeUndefined();
+  } finally {
+    ctl.resolve!({ ok: true, sessionId: "s", summary: "done", costUsd: 0 });
+  }
 });
 
 test("the same tool call toolLoopLimit times in one turn → the same alert once; a turn end resets", async () => {
