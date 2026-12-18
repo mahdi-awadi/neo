@@ -81,6 +81,19 @@ test("local trial snapshots hide account details, reject extra fields and expire
       writeFileSync(file, JSON.stringify({...value,...patch}));
       expect(await panel()).toBeNull();
     }
+    for (const patch of [{}, {operatingIncluded:false}, {operatingIncluded:true, release:"revert"}]) {
+      writeFileSync(file,JSON.stringify({...value,decision:"proceed",savings:15,...patch}));
+      expect(await panel()).toBeNull();
+    }
+    for (const release of ["expand","review"]) {
+      const current = {...value, decision:"proceed", release, at:Date.now()-4000};
+      for (const releaseUntil of [undefined, Date.now()-1, current.at+300_002]) {
+        writeFileSync(file,JSON.stringify({...current,releaseUntil}));
+        expect(await panel()).toBeNull();
+      }
+      writeFileSync(file,JSON.stringify({...current,releaseUntil:Date.now()+60_000}));
+      expect(await panel()).toMatchObject({release});
+    }
     writeFileSync(file, JSON.stringify(value));
     chmodSync(file,0o644);
     expect(await panel()).toBeNull();

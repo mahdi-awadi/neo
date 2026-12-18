@@ -9,7 +9,7 @@ const revision = z.string().regex(/^[a-f0-9]{40}(?:[a-f0-9]{24})?$/);
 const fraction = z.number().min(0).max(1);
 const count = z.int().nonnegative();
 const money = z.number().nonnegative().max(1_000_000_000);
-// Two providers at the schema maximum still fit safely in integer millionths.
+// Two providers and four operating costs at the maximum fit in safe integer millionths.
 export const USD_SCALE = 1_000_000;
 export const micros = (usd: number) => Math.round(usd * USD_SCALE);
 const billedUsd = money.refine(v => micros(v) / USD_SCALE === v, "Use at most six decimal places for USD.");
@@ -19,7 +19,11 @@ const approval = { ref: id, operator: id, approvedAt: utc, validUntil: utc };
 const task = { task: id, project };
 const match = { ...task, ...route, model: id, baseline: revision, contract: hash };
 const arm = z.enum(["direct", "neo"]);
-const invoice = z.strictObject({ period: z.string().regex(/^20\d\d-(?:0[1-9]|1[0-2])$/), proof: id, totalUsd: billedUsd, verified: count });
+const period = z.string().regex(/^20\d\d-(?:0[1-9]|1[0-2])$/);
+const invoice = z.strictObject({ period, proof: id, totalUsd: billedUsd, verified: count });
+const overhead = { cloudUsd: billedUsd, playUsd: billedUsd, appleUsd: billedUsd, otherUsd: billedUsd };
+const estimate = z.strictObject({ ...overhead, providersUsd: billedUsd, proof: id });
+const operating = z.strictObject({ ...overhead, period, proof: id });
 export const inputs = {
   consent: z.strictObject({
     type: z.literal("consent"), ...approval, environment: z.literal("dev"),
@@ -47,13 +51,14 @@ export const inputs = {
   }),
   authorize: z.strictObject({
     type: z.literal("authorize"), ...approval, action: z.enum(["canary", "expand"]), target: id,
-    revision, maxLatencyMs: z.number().positive(), maxBacklog: count, budgetUsd: billedUsd,
+    revision, maxLatencyMs: z.number().positive(), maxBacklog: count, budgetUsd: billedUsd, estimate,
   }),
   health: z.strictObject({
     type: z.literal("health"), ref: id, target: id, revision, observedAt: utc, evidence: id,
     errors: count, latencyMs: z.number().nonnegative(), backlog: count, availablePct: fraction,
   }),
   invoice: z.strictObject({ type: z.literal("invoice"), ...route, direct: invoice, neo: invoice, workload: id, extraUsd: money }),
+  operating: z.strictObject({ type: z.literal("operating"), target: id, revision, workload: id, direct: operating, neo: operating }),
   revert: z.strictObject({ type: z.literal("revert"), operator: id, ref: id }),
 };
 export type Event = { [K in keyof typeof inputs]: z.infer<(typeof inputs)[K]> }[keyof typeof inputs];

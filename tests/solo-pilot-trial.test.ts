@@ -58,7 +58,7 @@ function fixture() {
     review: "outliers-" + size, nextScope: size === 10 ? "experiment" : "scope-" + (size === 1 ? 3 : 10),
   });
   const all = () => { stage(1); decide(1); stage(3); decide(3); stage(10); };
-  return { status, push, tick, arms, stage, decide, all, now: () => time, worksheet: () => comparisonSheet(journal,time) };
+  return { status, push, tick, arms, stage, decide, all, journal: () => structuredClone(journal), now: () => time, worksheet: () => comparisonSheet(journal,time) };
 }
 
 test("consent is specific, staged, dated and blocks uncertain, paid or inherited API routes", () => {
@@ -129,8 +129,10 @@ test("retains safety incidents and unexpected charges even before a pair complet
 });
 
 const reconcile = { type: "reconcile", ...route, scope: "scope-10", proof: "billing01", extraUsd: 0 };
+const overhead = { cloudUsd: 0, playUsd: 0, appleUsd: 0, otherUsd: 0 };
+const estimate = { ...overhead, providersUsd: 0, proof: "plan-costs" };
 const grant = (at: number, action = "canary") => ({
-  type: "authorize", action, operator: "op1", ref: "rollout-" + action, target: "private-a", revision: "a".repeat(40),
+  type: "authorize", estimate, action, operator: "op1", ref: "rollout-" + action, target: "private-a", revision: "a".repeat(40),
   approvedAt: iso(at), validUntil: iso(at + 86_400_000), maxLatencyMs: 500, maxBacklog: 1, budgetUsd: 100,
 });
 const health = (at: number) => ({
@@ -141,6 +143,61 @@ const bill = {
   type: "invoice", ...route, direct: { period: "2025-12", proof: "inv01", totalUsd: 90, verified: 34 },
   neo: { period: "2026-02", proof: "inv02", totalUsd: 75, verified: 34 }, workload: "comparable-a", extraUsd: 0,
 };
+const costs = {
+  type: "operating", target: "private-a", revision: "a".repeat(40), workload: bill.workload,
+  direct: { ...overhead, period: bill.direct.period, proof: "cost-before" },
+  neo: { ...overhead, period: bill.neo.period, proof: "cost-after" },
+};
+
+test("N43 requires a complete cost estimate within the approved budget, bound to the exact release", () => {
+  const review = new ReleaseReview(inputs.consent.parse(consent(10)), new Set(["subscription"]), ["prior"]);
+  expect(review.draft(start)).toMatchObject({ estimate: { providersUsd: null, cloudUsd: null, playUsd: null,
+    appleUsd: null, otherUsd: null, proof: "" } });
+  for (const invalid of [undefined, {...estimate, appleUsd: undefined}, {...estimate, playUsd: -1},
+    {...estimate, cloudUsd: .0000001}, {...estimate, otherUsd: null}]) {
+    expect(inputs.authorize.safeParse({...grant(start), estimate: invalid}).success).toBe(false);
+  }
+  const approve = (patch: Partial<typeof estimate>, ref = "rollout-canary") =>
+    review.apply(inputs.authorize.parse({...grant(start), ref, estimate: {...estimate, ...patch}}), start);
+  expect(() => approve({ proof: "PRIOR" })).toThrow();
+  expect(() => approve({ providersUsd: 99, playUsd: 1, appleUsd: .000001 })).toThrow();
+  approve({ providersUsd: 99, playUsd: 1 });
+  expect(() => approve({ providersUsd: 99, cloudUsd: 1 }, "redistributed")).toThrow();
+  expect(() => review.apply(inputs.health.parse({...health(start), evidence: "PLAN-COSTS"}), start)).toThrow();
+});
+
+test("N44 counts overhead once, rejects mismatches and never treats missing costs as zero", () => {
+  const at = start + 60 * 86_400_000;
+  function setup() {
+    const review = new ReleaseReview(inputs.consent.parse(consent(10)), new Set(["subscription"]));
+    review.apply(inputs.authorize.parse(grant(start)), start);
+    review.apply(inputs.health.parse(health(start)), start);
+    review.apply(inputs.invoice.parse(bill), at);
+    return review;
+  }
+  const review = setup();
+  expect(review.status(at)).toMatchObject({billingComplete: false, cashSavingsUsd: null, monthlySpendUsd:null});
+  expect(review.draft(at)).toMatchObject({type:"operating", workload:bill.workload,
+    neo:{period:bill.neo.period, cloudUsd:null}, direct:{period:bill.direct.period, appleUsd:null}});
+  for (const patch of [{target:"other"}, {revision:"b".repeat(40)}, {workload:"other"},
+    {direct:{...costs.direct,period:"2025-11"}}, {neo:{...costs.neo,proof:"INV01"}},
+    {neo:{...costs.neo,proof:"cost-BEFORE"}}]) {
+    expect(() => review.apply(inputs.operating.parse({...costs,...patch}),at)).toThrow();
+  }
+  const actual = inputs.operating.parse({...costs, direct:{...costs.direct, cloudUsd: 12},
+    neo:{...costs.neo, cloudUsd: 20, playUsd: 2, appleUsd: 2, otherUsd: 1}});
+  review.apply(actual, at);
+  expect(review.status(at)).toMatchObject({billingComplete:true, decision:"pending", cashSavingsUsd:2,
+    monthlySpendUsd:{direct:102,neo:100,budget:100}});
+  expect(() => review.apply(actual, at)).toThrow();
+  const over = setup();
+  over.apply(inputs.operating.parse({...actual, neo:{...actual.neo, otherUsd:1.000001}}),at);
+  expect(over.status(at)).toMatchObject({decision:"revert",cashSavingsUsd:null});
+  const higher = setup();
+  higher.apply(inputs.operating.parse({...costs, neo:{...costs.neo,cloudUsd:16}}),at);
+  expect(higher.status(at).cashSavingsUsd).toBeNull();
+});
+
 test("N44 requires canary reconfirmation after billing and a new expansion decision after a health gap", () => {
   const review = new ReleaseReview(inputs.consent.parse(consent(10)), new Set(["subscription"]));
   const at = start + 60 * 86_400_000;
@@ -148,6 +205,7 @@ test("N44 requires canary reconfirmation after billing and a new expansion decis
   review.apply(inputs.health.parse(health(start)), start);
   review.apply(inputs.health.parse({ ...health(at), evidence: "current" }), at);
   review.apply(inputs.invoice.parse(bill), at);
+  review.apply(inputs.operating.parse(costs), at);
   expect(review.status(at).decision).toBe("pending");
   expect(review.draft(at)).toMatchObject({ type: "authorize", action: "canary" });
   expect(() => review.apply(inputs.authorize.parse({ ...grant(at-1), ref: "before-bill" }), at)).toThrow();
@@ -158,11 +216,28 @@ test("N44 requires canary reconfirmation after billing and a new expansion decis
   }), now);
   observe(at);
   review.apply(inputs.authorize.parse(grant(at, "expand")), at);
-  expect(review.status(at).decision).toBe("expand");
+  expect(review.status(at)).toMatchObject({ decision:"expand", releaseUntil: at + 300_001 });
   observe(at + 300_000);
   expect(review.status(at + 300_000).decision).toBe("expand");
   observe(at + 600_001);
   expect(review.status(at + 600_001).decision).toBe("review");
+});
+
+test("N44 bounds expansion by the recorded review time and the first expiry", () => {
+  const review = new ReleaseReview(inputs.consent.parse(consent(10)), new Set(["subscription"]));
+  const at = start + 60 * 86_400_000;
+  review.apply(inputs.authorize.parse(grant(start)),start);
+  review.apply(inputs.health.parse(health(start)),start);
+  review.apply(inputs.invoice.parse(bill),at);
+  review.apply(inputs.operating.parse(costs),at);
+  expect(() => review.apply(inputs.authorize.parse({...grant(at),ref:"ROLLOUT-CANARY"}),at)).toThrow();
+  review.apply(inputs.authorize.parse({...grant(at),ref:"renew",validUntil:iso(at+60_000)}),at);
+  review.apply(inputs.health.parse({...health(at),ref:"renew",evidence:"fresh"}),at+1000);
+  expect(review.status(at+1000)).toMatchObject({decision:"review", releaseUntil:at+60_000});
+  expect(() => review.apply(inputs.authorize.parse(grant(at,"expand")),at+1000)).toThrow();
+  review.apply(inputs.authorize.parse({...grant(at+1000,"expand"),validUntil:iso(at+5000)}),at+1000);
+  expect(review.status(at+4999)).toMatchObject({decision:"expand", releaseUntil:at+5000});
+  expect(review.status(at+5000)).toMatchObject({decision:"review", releaseUntil:at+60_000});
 });
 
 test("N44 refuses invoice aliases for the same proof or an earlier canary reading", () => {
@@ -175,6 +250,7 @@ test("N44 refuses invoice aliases for the same proof or an earlier canary readin
     expect(() => review.apply(invoice, at)).toThrow();
   }
   review.apply(inputs.invoice.parse(bill), at);
+  review.apply(inputs.operating.parse(costs), at);
   expect(review.status(at).billingComplete).toBe(true);
 });
 
@@ -195,6 +271,7 @@ test("N44 sums both providers exactly at the budget boundary and never reports r
       direct: { ...bill.direct, proof: "inv03", totalUsd: .15 },
       neo: { ...bill.neo, proof: "inv04", totalUsd: .2 },
     }), at);
+    if (review.status(at).decision !== "revert") review.apply(inputs.operating.parse(costs), at);
     return review.status(at);
   };
   expect(compare(.3)).toMatchObject({ decision: "pending", billingComplete: true, cashSavingsUsd: null });
@@ -220,6 +297,25 @@ test("one, three and ten checkpoints require cumulative consent, review, invoice
   expect(() => f.push(grant(f.now(), "expand"))).toThrow();
 });
 
+test("sealed historical approvals without estimates preserve the worksheet but cannot report savings or resume", () => {
+  const f = fixture();
+  f.all(); f.push(reconcile); f.decide(10);
+  expect(() => f.push({...grant(f.now()),estimate:undefined})).toThrow();
+  f.push(grant(f.now())); f.push(health(f.now()));
+  const journal = f.journal();
+  const prior = journal.at(-2)!;
+  Reflect.deleteProperty(prior.event, "estimate");
+  prior.hash = h(JSON.stringify([journal.at(-3)!.hash,prior.at,prior.event]));
+  const last = journal.at(-1)!;
+  last.hash = h(JSON.stringify([prior.hash,last.at,last.event]));
+  expect(report(journal,f.now())).toMatchObject({pairs:30,decision:"hold",reasons:["legacy_release_costs_missing"],
+    release:{decision:"revert",cashSavingsUsd:null}});
+  expect(comparisonSheet(journal,f.now())).toBe(f.worksheet());
+  expect(() => record(journal,bill,f.now())).toThrow();
+  last.hash = prior.hash;
+  expect(() => report(journal,f.now())).toThrow();
+});
+
 test("expansion needs a fresh exact downstream grant and healthy canary, complete billing periods and comparable output", () => {
   const prepare = () => {
     const f = fixture(); f.all(); f.push(reconcile); f.decide(10);
@@ -231,6 +327,8 @@ test("expansion needs a fresh exact downstream grant and healthy canary, complet
   f.tick(60 * 86_400_000);
   expect(f.status().release.decision).not.toBe("review");
   f.push(bill);
+  expect(f.status().release).toMatchObject({ billingComplete: false, cashSavingsUsd: null });
+  f.push(costs);
   expect(f.status().release.decision).not.toBe("review");
   f.push({ ...grant(f.now()), ref: "recheck" });
   f.push({ ...health(f.now()), ref: "recheck", evidence: "health2" });
@@ -248,6 +346,7 @@ test("expansion needs a fresh exact downstream grant and healthy canary, complet
   for (const patch of [{ verified: 20 }, { totalUsd: 1000 }, { totalUsd: 90 }]) {
     const g = prepare(); g.tick(60 * 86_400_000);
     g.push({ ...bill, neo: { ...bill.neo, ...patch } });
+    if (g.status().release.decision !== "revert") g.push(costs);
     expect(g.status().release.cashSavingsUsd).toBeNull();
   }
 });
@@ -333,5 +432,7 @@ test("rollout evidence cannot reuse a pilot arm or the earlier account reconcili
   f.tick(60 * 86_400_000);
   expect(() => f.push({ ...bill, direct: { ...bill.direct, proof: "BILLING01" } })).toThrow();
   f.push(bill);
+  expect(() => f.push({...costs, neo:{...costs.neo, proof:"BILLING01"}})).toThrow();
+  f.push(costs);
   expect(f.status().release.decision).toBe("pending");
 });

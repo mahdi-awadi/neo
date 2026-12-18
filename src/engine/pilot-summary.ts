@@ -20,9 +20,15 @@ const breakdown = z.strictObject({
 export const pilotSnapshot = z.strictObject({
   v: z.literal(1), at: z.number().int().positive(), pairs: count,
   decision: z.enum(["hold","pending","proceed","review"]), release: z.enum(["pending","review","revert","expand"]),
+  releaseUntil: z.number().int().positive().optional(),
+  operatingIncluded: z.literal(true).optional(),
   savings: z.number().positive().nullable(),
   byProvider: z.strictObject({ subscription: breakdown, codex: breakdown }).nullable(),
-}).refine(s => s.byProvider ? s.byProvider.subscription.pairs + s.byProvider.codex.pairs === s.pairs : s.pairs === 0);
+}).refine(s => s.release === "review" || s.release === "expand"
+  ? s.decision === "proceed" && s.releaseUntil !== undefined && s.releaseUntil > s.at && s.releaseUntil <= s.at + 300_001
+  : s.releaseUntil === undefined)
+  .refine(s => s.savings === null || (s.operatingIncluded && s.decision === "proceed" && s.release !== "revert"))
+  .refine(s => s.byProvider ? s.byProvider.subscription.pairs + s.byProvider.codex.pairs === s.pairs : s.pairs === 0);
 export type PilotSnapshot = z.infer<typeof pilotSnapshot>;
 
 export function readPilotSnapshot(path: string | undefined, now: number): PilotSnapshot | null {
@@ -34,7 +40,8 @@ export function readPilotSnapshot(path: string | undefined, now: number): PilotS
       const st = fstatSync(fd);
       if (st.uid !== process.getuid?.() || !st.isFile() || st.nlink !== 1 || (st.mode & 0o077) || st.size > 8192) return null;
       const snap = pilotSnapshot.parse(JSON.parse(readFileSync(fd,"utf8")));
-      return now - snap.at < 300_000 && now >= snap.at ? snap : null;
+      if (now < snap.at || now >= snap.at + 300_000 || (snap.releaseUntil !== undefined && now >= snap.releaseUntil)) return null;
+      return snap;
     } finally { closeSync(fd); }
   } catch { return null; }
 }

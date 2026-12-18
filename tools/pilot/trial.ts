@@ -14,7 +14,8 @@ export type Journal = Array<{ at: number; event: Event; hash: string }>;
 const providers: Provider[] = ["subscription", "codex"];
 const arms = ["direct", "neo"] as const;
 const forbiddenEnv = new Set([...soloDeniedKeys(), "AZURE_OPENAI_API_KEY", "GOOGLE_API_KEY"]);
-const seal = (previous: string, at: number, event: Event) => digest(JSON.stringify([previous, at, event]));
+const legacyAuthorization = inputs.authorize.omit({ estimate:true });
+const seal = (previous: string, at: number, event: Event | z.infer<typeof legacyAuthorization>) => digest(JSON.stringify([previous, at, event]));
 type Running = { begin: Kind<"begin">; at: number; active: number; since?: number };
 type Task = { plan: Kind<"plan">; pair: Pair; tokens: Partial<Record<typeof arms[number], number | null>> };
 
@@ -89,11 +90,16 @@ class Trial {
     if (e.extraUsd || e.incidents) this.stopped = e.extraUsd ? "extra_spend" : "safety_incident";
   }
 
+  archiveRelease() {
+    requireFact(this.release && !this.stopped, "Unexpected historical release authorization.");
+    this.stopped = "legacy_release_costs_missing";
+  }
+
   apply(e: Event, at: number) {
     requireFact(!this.stopped, "This trial is stopped. Keep its evidence and start a new approved trial.");
     if (e.type === "stop") { this.stopped = e.reason; return; }
     if (this.release) {
-      requireFact(e.type === "authorize" || e.type === "health" || e.type === "invoice" || e.type === "revert",
+      requireFact(e.type === "authorize" || e.type === "health" || e.type === "invoice" || e.type === "operating" || e.type === "revert",
         "Trial closed. Only release evidence can be recorded.");
       this.release.apply(e, at);
       return;
@@ -253,11 +259,22 @@ function replay(journal: Journal, now: number) {
   requireFact(Array.isArray(journal) && journal.length <= 5000, "Invalid journal length.");
   let previous = "", last = 0;
   const trial = new Trial();
+  let archived = false;
   for (const row of journal) {
-    const event = parseEvent(row.event);
+    // Pre-inventory release rows remain readable only. Validate their original
+    // seals without inventing costs or applying any later release decisions.
+    const parsed = row.event?.type === "authorize" && !Object.hasOwn(row.event, "estimate")
+      ? { legacy: true, event: legacyAuthorization.parse(row.event) } as const
+      : { legacy: false, event: parseEvent(row.event) } as const;
+    const { legacy, event } = parsed;
     requireFact(Number.isSafeInteger(row.at) && row.at >= last && row.at <= now
       && row.hash === seal(previous, row.at, event), "Clock or journal integrity check failed.");
-    trial.apply(event, row.at);
+    if (legacy) {
+      if (!archived) trial.archiveRelease();
+      archived = true;
+    } else if (archived) {
+      requireFact(["health", "invoice", "revert", "stop"].includes(event.type), "Unexpected event in archived release.");
+    } else trial.apply(event, row.at);
     previous = row.hash;
     last = row.at;
   }
@@ -298,7 +315,9 @@ if (import.meta.main) {
           const stats = report(journal, now);
           // Explicit projection. No arm detail, timing or quota for incomplete pairs.
           const summary = pilotSnapshot.parse({ v: 1, at: now, pairs: stats.pairs, decision: stats.decision,
-            release: stats.release.decision, savings: stats.release.cashSavingsUsd,
+            release: stats.release.decision, releaseUntil: "releaseUntil" in stats.release ? stats.release.releaseUntil : undefined,
+            operatingIncluded: "monthlySpendUsd" in stats.release && stats.release.monthlySpendUsd ? true : undefined,
+            savings: stats.release.cashSavingsUsd,
             byProvider: "byProvider" in stats ? stats.byProvider : null });
           savePrivate(join(dir,"summary.json"), summary);
           return stats;

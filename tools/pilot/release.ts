@@ -3,7 +3,12 @@ import { micros, USD_SCALE, type Kind } from "./events";
 import { requireFact } from "./private";
 import type { Provider } from "./review";
 
-type Post = Kind<"health" | "authorize" | "invoice" | "revert">;
+type Post = Kind<"health" | "authorize" | "invoice" | "operating" | "revert">;
+const blankCosts = () => ({ cloudUsd: null, playUsd: null, appleUsd: null, otherUsd: null, proof: "" });
+function overhead(costs: Kind<"operating">["neo"] | Kind<"authorize">["estimate"]) {
+  return micros(costs.cloudUsd) + micros(costs.playUsd) + micros(costs.appleUsd) + micros(costs.otherUsd);
+}
+
 const MAX_AGE = 300_000;
 export function fresh(stamp: string, at: number) {
   const age = at - Date.parse(stamp);
@@ -22,6 +27,8 @@ export class ReleaseReview {
   health?: Kind<"health">;
   started?: number;
   private readonly bills = new Map<Provider, Kind<"invoice">>();
+  private operating?: Kind<"operating">;
+  private healthRecordedAt?: number;
   private billingCompletedAt?: number;
   private reconfirmed = false;
   private readonly grants = new Set<string>();
@@ -35,7 +42,7 @@ export class ReleaseReview {
   private recordProofs(...references: string[]) {
     const keys = new Set(references.map(ref => ref.toLowerCase()));
     requireFact(keys.size === references.length && [...keys].every(key => !this.proofs.has(key)),
-      "Use a distinct proof for each trial, reconciliation, health reading and invoice.");
+      "Use a distinct proof for each trial, reconciliation, estimate, health reading and bill.");
     for (const key of keys) this.proofs.add(key);
   }
 
@@ -48,29 +55,41 @@ export class ReleaseReview {
       const blank = () => ({ period: "", proof: "", totalUsd: null, verified: null });
       return { type: "invoice", provider: route.provider, account: route.account, direct: blank(), neo: blank(), workload: "", extraUsd: null };
     }
+    const first = this.bills.values().next().value;
+    if (g && first && !this.operating) {
+      return { type: "operating", target: g.target, revision: g.revision, workload: first.workload,
+        direct: { ...blankCosts(), period: first.direct.period }, neo: { ...blankCosts(), period: first.neo.period } };
+    }
     if (g && Date.parse(g.validUntil) > now && !ready.freshHealth && (!ready.billingComplete || this.reconfirmed))
       return { type: "health", ref: g.ref, target: g.target, revision: "", observedAt: "", evidence: "", errors: null,
         latencyMs: null, backlog: null, availablePct: null };
     return { type: "authorize", action: ready.decision === "review" ? "expand" : "canary",
       operator: this.scope.operator, ref: "", approvedAt: "", validUntil: "", target: g?.target ?? "",
+      estimate: g?.estimate ?? { ...blankCosts(), providersUsd: null },
       revision: g?.revision ?? "", maxLatencyMs: g?.maxLatencyMs ?? null, maxBacklog: g?.maxBacklog ?? null, budgetUsd: g?.budgetUsd ?? null };
   }
 
   status(now: number) {
     const bills = [...this.bills.values()];
-    const complete = bills.length === this.used.size && this.used.size > 0;
-    const comparable = complete && bills.every(b => b.direct.verified > 0 && b.neo.verified >= b.direct.verified);
-    const paid = bills.reduce((n, b) => n + micros(b.neo.totalUsd), 0);
-    const before = bills.reduce((n, b) => n + micros(b.direct.totalUsd), 0);
+    const complete = !!this.operating && bills.length === this.used.size && this.used.size > 0;
+    const comparable = bills.every(b => b.direct.verified > 0 && b.neo.verified >= b.direct.verified);
+    const paid = bills.reduce((n, b) => n + micros(b.neo.totalUsd), this.operating ? overhead(this.operating.neo) : 0);
+    const before = bills.reduce((n, b) => n + micros(b.direct.totalUsd), this.operating ? overhead(this.operating.direct) : 0);
     const budget = this.grant?.budgetUsd;
     const unsafe = this.reverted || bills.some(b => b.extraUsd > 0) || (budget !== undefined && paid > micros(budget))
-      || (complete && !comparable);
-    const current = this.grant && this.health && Date.parse(this.grant.validUntil) > now && fresh(this.health.observedAt, now);
+      || !comparable;
+    // Expiry is exclusive. A reading exactly five minutes old is still fresh.
+    const until = this.grant && this.health
+      ? Math.min(Date.parse(this.grant.validUntil), Date.parse(this.health.observedAt) + MAX_AGE + 1) : 0;
+    const current = this.health && until > now && fresh(this.health.observedAt, now);
     const expand = this.expansion && Date.parse(this.expansion.validUntil) > now;
     return {
       decision: unsafe ? "revert" : !(current && complete && this.reconfirmed) ? "pending" : expand ? "expand" : "review",
+      releaseUntil: !unsafe && current && complete && this.reconfirmed
+        ? (expand ? Math.min(until, Date.parse(this.expansion!.validUntil)) : until) : undefined,
       billingComplete: complete, freshHealth: !!current,
-      cashSavingsUsd: !unsafe && comparable && before > paid ? (before - paid) / USD_SCALE : null,
+      monthlySpendUsd: complete ? { direct: before / USD_SCALE, neo: paid / USD_SCALE, budget } : null,
+      cashSavingsUsd: !unsafe && complete && before > paid ? (before - paid) / USD_SCALE : null,
     };
   }
 
@@ -83,24 +102,30 @@ export class ReleaseReview {
     requireFact(this.status(at).decision !== "revert", "Expansion halted. Review the recovery plan.");
     if (e.type === "authorize") {
       requireFact(e.operator === this.scope.operator && fresh(e.approvedAt, at) && Date.parse(e.validUntil) > at
-        && !this.grants.has(e.ref), "A fresh, unique approval is required.");
+        && !this.grants.has(e.ref.toLowerCase()), "A fresh, unique approval is required.");
+      requireFact(overhead(e.estimate) + micros(e.estimate.providersUsd) <= micros(e.budgetUsd),
+        "The estimated monthly cost exceeds the approved budget.");
       if (this.grant) {
+        const original = this.grant.estimate;
+        requireFact((Object.keys(original) as (keyof typeof original)[]).every(k => original[k] === e.estimate[k]),
+          "Keep the approved cost estimate and its evidence unchanged.");
         requireFact(e.target === this.grant.target && e.revision === this.grant.revision
           && e.maxLatencyMs === this.grant.maxLatencyMs && e.maxBacklog === this.grant.maxBacklog
           && e.budgetUsd === this.grant.budgetUsd, "A different target, revision or budget requires separate evidence.");
       }
       if (e.action === "expand") {
-        requireFact(this.status(at).decision === "review" && this.health
-          && Date.parse(e.approvedAt) >= Date.parse(this.health.observedAt), "Review fresh canary and billing evidence first.");
+        requireFact(this.status(at).decision === "review" && this.healthRecordedAt !== undefined
+          && Date.parse(e.approvedAt) >= this.healthRecordedAt, "Review fresh canary and billing evidence first.");
         this.expansion = e;
       } else {
         requireFact(this.billingCompletedAt === undefined || Date.parse(e.approvedAt) >= this.billingCompletedAt,
-          "Reconfirm the canary after reviewing the final invoice.");
+          "Reconfirm the canary after reviewing all operating costs.");
+        if (!this.grant) this.recordProofs(e.estimate.proof);
         this.reconfirmed = this.billingCompletedAt !== undefined;
         this.grant = e;
-        this.expansion = this.health = undefined;
+        this.expansion = this.health = this.healthRecordedAt = undefined;
       }
-      this.grants.add(e.ref);
+      this.grants.add(e.ref.toLowerCase());
       return;
     }
     const g = this.grant;
@@ -112,12 +137,22 @@ export class ReleaseReview {
       // A new reading cannot revive an expansion after monitoring went stale.
       if (this.health && !fresh(this.health.observedAt, at)) this.expansion = undefined;
       this.health = e;
+      this.healthRecordedAt = at;
       this.started ??= Date.parse(e.observedAt);
       this.reverted = e.revision !== g.revision || e.errors > 0 || e.latencyMs > g.maxLatencyMs
         || e.backlog > g.maxBacklog || e.availablePct <= this.scope.reservePct;
       return;
     }
     const first = this.bills.values().next().value;
+    if (e.type === "operating") {
+      requireFact(!this.operating && first && this.bills.size === this.used.size && e.target === g.target
+        && e.revision === g.revision && e.workload === first.workload && e.direct.period === first.direct.period
+        && e.neo.period === first.neo.period, "Record one matching operating cost comparison after all provider invoices.");
+      this.recordProofs(e.direct.proof, e.neo.proof);
+      this.operating = e;
+      this.billingCompletedAt = at;
+      return;
+    }
     const before = month(e.direct.period), after = month(e.neo.period);
     requireFact(this.started !== undefined && before.end <= this.started && after.start >= this.started && after.end <= at
       && (!first || first.direct.period === e.direct.period && first.neo.period === e.neo.period && first.workload === e.workload),
@@ -127,6 +162,5 @@ export class ReleaseReview {
       "Use one invoice comparison per in-scope account.");
     this.recordProofs(e.direct.proof, e.neo.proof);
     this.bills.set(e.provider, e);
-    if (this.bills.size === this.used.size) this.billingCompletedAt = at;
   }
 }

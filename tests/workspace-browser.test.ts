@@ -162,6 +162,20 @@ for (const lang of ["en","ar"] as const) {
       expect(untimed).not.toContain(labels.active);
       expect(await modal.evaluate(el=>el.scrollWidth<=el.clientWidth+1)).toBe(true);
       expect(await modal.innerText()).not.toMatch(/\/ (30|٣٠)/);
+      await page.keyboard.press("Escape");
+      await page.clock.install();
+      const at = Date.now();
+      writeFileSync(f.deps.trialSummary,JSON.stringify({v:1,at,pairs:0,decision:"proceed",release:"expand",
+        releaseUntil:at+60_000,operatingIncluded:true,savings:0.000001,byProvider:null}));
+      await page.locator("#operations").click();
+      await modal.locator('[data-rollout="expand"]').waitFor({timeout:5000});
+      const saved = await page.evaluate(locale => new Intl.NumberFormat(locale,
+        {style:"currency",currency:"USD",maximumFractionDigits:6}).format(.000001),lang);
+      expect(await modal.innerText()).toContain(saved);
+      await page.clock.fastForward(61_000);
+      await modal.locator("[data-rollout]").waitFor({state:"hidden",timeout:3000});
+      expect(await modal.innerText()).toContain(labels.waiting);
+      expect(await modal.innerText()).not.toContain(saved);
       expect(outbound).toBe(0);
     } finally { await context.close();server.stop(true);f.stop(); }
   }, 60_000);

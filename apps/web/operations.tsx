@@ -1,4 +1,4 @@
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Activity, Cable, Clock3, Plus, Settings2, ShieldCheck, X } from "lucide-react";
 import type { Operations } from "../../src/engine/workspace-operations";
 import type en from "./en.json";
@@ -10,6 +10,20 @@ export function OperationsPanel({ disabled, project, environment, csrf, lang, t 
   const o = t.ops;
   const dialog = useRef<HTMLDialogElement>(null);
   const [data,setData] = useState<Operations>();
+  // A dialog can stay open longer than the canary reading or the underlying grant.
+  useEffect(() => {
+    const trial = data?.trial;
+    if (!trial) return;
+    const until = Math.min(trial.at + 300_000, trial.releaseUntil ?? Infinity);
+    const expire = () => setData(current => current?.trial === trial ? { ...current, trial:null } : current);
+    const check = () => { if (Date.now() >= until) expire(); };
+    const timer = window.setTimeout(expire, Math.max(0, Math.min(300_000, until - Date.now())));
+    document.addEventListener("visibilitychange",check);
+    return () => {
+      window.clearTimeout(timer);
+      document.removeEventListener("visibilitychange",check);
+    };
+  },[data?.trial]);
   const [status,setStatus] = useState<Label>();
   const [adding,setAdding] = useState(false);
   const [method,setMethod] = useState("GET");
@@ -98,7 +112,7 @@ export function OperationsPanel({ disabled, project, environment, csrf, lang, t 
                 </div>;
               })}
               <div className="opsRow"><span>{o.saved}</span><strong>{data.trial.savings === null?o.noBill:
-                new Intl.NumberFormat(lang,{style:"currency",currency:"USD"}).format(data.trial.savings)}</strong></div>
+                new Intl.NumberFormat(lang,{style:"currency",currency:"USD",maximumFractionDigits:6}).format(data.trial.savings)}</strong></div>
               <p>{o.at} · {new Date(data.trial.at).toLocaleString(lang)}</p>
             </>:<p>{o.waiting}</p>}
           </section>
