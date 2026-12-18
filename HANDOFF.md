@@ -6,6 +6,14 @@ eticket-v3; local edits/tests/commits only in this task. See `docs/release-polic
 Do not push, trigger/retry workflows, publish artifacts, deploy or alter remote CI configuration on the
 strength of an old handoff or automatic main-release workflow. Preserve work and safe migration handling.
 
+## Console continuation · 2026-12-18 UTC
+
+Local development revision `575c729` includes `8848bed`. The Projects pane keeps the latest selection when older project requests, change-set requests or pin actions finish. Three Chromium regressions failed before the fixes and passed afterward. The isolated panel test now gives Chromium 30 seconds per ordinary case after a five-second timeout. The commit scan flagged 34 medium HTML rendering findings and no high or critical findings. Keep the existing baseline.
+
+Root and web typechecks passed. Grouped credential-free Bun runs covered 671 files with 10,161 passes, 13 opt-in skips and zero failures. Eight browser files passed 42 cases including the six isolated panel cases, counting the child cases once. Nine authenticated probe files stayed off. The latest boot log still showed `cc2131b`. No restart or publication occurred.
+
+The private journal still returned `review` for three P01 pairs. Keep expansion on hold pending operator review and separate approval. No new trials or account checks ran.
+
 ## Resume checkpoint · 2026-12-18 UTC
 
 **Keep the service running.** The latest boot log reported `cc2131b` on dev with zero systemd restarts at inspection. Local development code is at `9740b32`. No restart, merge, publication, CI, provider call or rollout was performed. Historical instructions below do not grant permission.
