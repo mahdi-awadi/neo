@@ -2,7 +2,13 @@
 
 **Start here.** Continue the multi-project platform in `mahdi-awadi/neo`. The operator is Neo, a solo developer using Claude Code and ChatGPT Codex across ten projects. Optimize verified work per dollar and hands-on time. Keep both direct CLIs usable. The reported monthly baseline is USD 200 for Claude plus USD 100 for ChatGPT. No savings or platform-wide 10× improvement has been demonstrated.
 
-## Latest checkpoint · 2026-12-18 15:36 UTC
+## Local acceptance · 2026-12-18
+
+Use [the single-operator checks](solo-implementation.md#local-acceptance-for-one-operator) for the current plan. Run `bun --no-env-file tools/solo/check.ts`. There are 39 active tickets across 21 groups. N18–N22 remain parked under ADR 0133. Both SDK adapters still run scripted sandbox checks. No external tester is required.
+
+The pilot remains paused at three P01 pairs. The real pilot, live account access, native distribution, release and cost decisions below are historical context or optional future work under separate authority. Local results never approve those actions.
+
+## Earlier checkpoint · 2026-12-18 15:36 UTC
 
 The [current handoff](../HANDOFF.md) covers operating cost evidence, rollout expiry, GitHub attempts, Graph deadlines and regression results across all 688 files. The verified build is `8ea49762`. Later changes affect only a browser test and documentation. No real pilot observations were added.
 
@@ -116,15 +122,15 @@ For a private ten-project demo use the README command below. Use `ar` in place o
 NEO_WORKSPACE=1 NEO_WORKSPACE_CONNECTIONS=1 NEO_COMPANION=1 NEO_COMPANION_READ_ONLY=1 bun --no-env-file tools/console-demo/serve.ts --solo en
 ```
 
-## 3. Work that can proceed offline
+## 3. Repeatable local checks and future release boundaries
 
-- **N40–N41, mobile.** In `apps/mobile`, use Node 24.3+ and `npm ci --ignore-scripts --no-audit --no-fund`, then `npm run verify` and `npm run integration`. Read `docs/mobile.md`. Expo produced different executable Hermes bytes depending on which platform finished first. Repeat both orders in fresh output directories. Use the repository regression for full-byte comparisons. If the optional kit is present, also run `mobile/repro.py` with two export directories. The kit checks the supported Hermes format, including temporary compiler names and checksums. Test separate single-platform exports and verify platform IDs, assets and digests before adopting a fix. Keep exact artifact hashes and preserve the release block. Never use debug signing for release. Android needs the SDK and JDK, iOS needs Xcode on macOS. Check physical devices, screen readers, RTL, storage, biometric unlock, revocation and stale or offline answers. Only routine questions can be answered from a phone.
+- **N40–N41, mobile.** In `apps/mobile`, use Node 24.3+ and `npm ci --ignore-scripts --no-audit --no-fund`, then `npm run verify` and `npm run integration`. Read `docs/mobile.md`. The reversed-order Hermes exports now match. Repeat the regression after toolchain changes. Before distribution the operator checks signed builds, real devices, assistive technology, RTL, storage, biometric unlock and offline behavior. Only routine questions can be answered from a phone.
 - **N17–N23, runtime.** Keep Bun and SQLite as the single active scheduler. The Go and PostgreSQL alternative stays in `tools/scheduler-lab`. See ADR 0133, `tools/worker-lab/README.md` and the lab README. Recheck workload parity, CPU and memory limits, ownership fencing, recovery and host cost before proposing a switch. No dual dispatch.
 - **N24–N30, workspace.** Preserve exact revisions, cross-repository compatibility, environment isolation, signed CI deduplication and bilingual controls. Verify learning only on independent examples with expiry and rollback. Review the 73 existing raw HTML scanner warnings in `src/frontends/web/app.ts` against the baseline. See `docs/workspace.md` and `docs/solo-learning.md`.
-- **N31–N39, connections.** Follow `docs/connection-rehearsal.md` and `docs/service-evidence.md`. Use unique credential references. Verify separate worker identity, filesystem and Docker socket isolation before any host enablement. SDK status tools use approved credential-free images with networking disabled. HTTPS stays operator-only. GitHub, Cloud Run, Firebase, Play, Apple, Meta and incident reports used fixtures. Verify only approved, read-only scopes against live services. Crashlytics, store signing and actual tester outcomes remain separate.
+- **N31–N39, connections.** Follow `docs/connection-rehearsal.md` and `docs/service-evidence.md`. Use unique credential references. Verify separate worker identity, filesystem and Docker socket isolation before any host enablement. SDK status tools use approved credential-free images with networking disabled. HTTPS stays operator-only. GitHub, Cloud Run, Firebase, Play, Apple, Meta and incident reports used fixtures. Verify only approved, read-only scopes against live services. Use fixture Crashlytics reports locally. Store signing stays outside local acceptance.
 - **N42–N44, recovery and release.** Use `docs/solo-operations.md`, `tools/ops/check-container.sh` and `tools/ops/check-build.sh`. Set actual host retention and recovery targets. Check encrypted recovery on disposable data. Rehearse staging, Play internal and TestFlight using mocks. A real canary needs explicit target, revision, costs, rollback plan and approval. Verify running revision, errors, latency, backlog and quota before considering expansion.
 
-## 4. Unblock the real pilot
+## 4. Optional owner pilot under separate scope
 
 `docs/superpowers/plans/neo-solo-backlog.json` has all 44 acceptance criteria and dependencies. `docs/superpowers/plans/neo-solo-progress.json` records the local checks and the first limited pilot scope. Later tickets have local implementation and rehearsal evidence. Real paired observations are **3 of 30** as of this update.
 

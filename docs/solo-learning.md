@@ -87,11 +87,11 @@ The proposal prints the exact draft and its candidate harness digest. Scoring ne
 Review the draft, evidence and costs. Only a winning result and a separate explicit human approval of the exact score digest can change the isolated rule.
 
 ```bash
-learn approve "$evidence" "<score digest>" "<reviewer code>"
+learn approve "$evidence" "<score digest>" "<operator code>"
 learn rule "$evidence" P01
-learn revert "$evidence" "<reviewer code>"
+learn revert "$evidence" "<operator code>"
 ```
 
-Use `learn reject "$evidence" "<reviewer code>"` before approval to decline a proposal. `rule` gives the approved text for that project only, suitable for an isolated trial brief. It re-evaluates the private snapshot each time. A changed evaluation or review, expired approval, missing evidence or manual revert restores the earlier isolated lesson. The maximum probation period is the existing 14-day default. Nothing is copied to a live project or to a global skill directory.
+Use `learn reject "$evidence" "<operator code>"` before approval to decline a proposal. `rule` gives the approved text for that project only, suitable for an isolated trial brief. It re-evaluates the private snapshot each time. A changed evaluation or review, expired approval, missing evidence or manual revert restores the earlier isolated lesson. The maximum probation period is the existing 14-day default. Nothing is copied to a live project or to a global skill directory.
 
 The CLI returns 1 for unknown schema readings, missing or losing scores, expired trials or invalidated evidence. Refused input returns 2. Keep a single writer per directory. Preserve all records when investigating failures.

@@ -1,6 +1,17 @@
 {
   "version": 1,
   "source": "073dcf6e1175293c58f644ad195c5ae1fb7065bc",
+  "localAcceptance": {
+    "date": "2026-12-18",
+    "command": "bun --no-env-file tools/solo/check.ts",
+    "sections": [
+      { "args": "--through N27", "passed": 9, "total": 9 },
+      { "args": "--from N28", "passed": 12, "total": 12 }
+    ],
+    "activeTickets": 39,
+    "parked": ["N18", "N19", "N20", "N21", "N22"],
+    "scope": "Offline checks only. Original pilot and release states below remain separate."
+  },
   "states": {
     "N01": {
       "status": "Verified",
@@ -80,7 +91,7 @@
     },
     "N20": {
       "status": "",
-      "note": "A network-disabled worker refused a foreign project, API billing, writes and an expired epoch on both adapters. Replayed grants failed. Deployment needs independent verification of filesystem, socket and identity isolation."
+      "note": "A network-disabled worker refused a foreign project, API billing, writes and an expired epoch on both adapters. Replayed grants failed. The replay checks UID, mounts, sockets, privileges, network routes and cgroup limits. A live host needs its own verification."
     },
     "N21": {
       "status": "",
@@ -140,7 +151,7 @@
     },
     "N35": {
       "status": "",
-      "note": "Cloud Run logs require matching project, location, service and revision. Firebase supports App Distribution and optional build-specific Crashlytics samples. Local fixtures cover Android and iOS, conflicting IDs, redaction and revocation. Live permissions and tester outcomes remain unverified."
+      "note": "Cloud Run logs require matching project, location, service and revision. Firebase supports App Distribution and optional build-specific Crashlytics samples. Local fixtures cover Android and iOS, conflicting IDs, redaction and revocation. Live permissions remain unverified. Distribution reports do not establish device behavior."
     },
     "N36": {
       "status": "",
@@ -160,7 +171,7 @@
     },
     "N40": {
       "status": "",
-      "note": "Screen-reader labels identify the question for identical options. English and Arabic views keep delivery and secure storage alerts visible offline and hide them on lock. Local tests passed for 26 protocol checks, 30 screen tests and nine in-memory API scenarios. Reversed platform exports matched. Signed native builds, physical devices, OS safeguards and assistive technology still need verification."
+      "note": "Screen-reader labels identify the question for identical options. English and Arabic views keep delivery and secure storage alerts visible offline and hide them on lock. Local tests passed for 26 protocol checks, 30 screen tests and nine in-memory API scenarios. Reversed platform exports matched. Before distribution the operator must verify signed builds, real devices, OS safeguards and assistive technology."
     },
     "N41": {
       "status": "",

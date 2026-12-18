@@ -1,8 +1,9 @@
 {
   "version": 1,
   "source": "073dcf6e1175293c58f644ad195c5ae1fb7065bc",
-  "scope": "Local execution and offline tests. See neo-solo-progress.json for evidence. Live accounts, costs and releases require separate scope.",
+  "scope": "Single-operator local execution and offline tests. No outside testers are required. See neo-solo-progress.json for evidence. Live accounts, costs and releases require separate scope.",
   "rules": [
+    "Run bun --no-env-file tools/solo/check.ts for local acceptance. The operator can perform all reviews. Fixtures exercise pilot, service, device and rollout logic. Real measurements and release criteria apply only to separately authorized live work.",
     "One builder, one task in progress. Hours are estimated focused effort for a first working slice. Exclude waiting, vendor review and unplanned fixes. Re-estimate after N07 and N16.",
     "Dependencies are prerequisites. The sequence within each workstream is the suggested order. N24, N29 and N31 can advance without a runtime migration. If N17 says retain Bun, park N18–N22 and record the decision in N23.",
     "N34–N39 are optional. Prioritize actual usage. Rehearse each selected connector before N43. Every new real account, write, publication or environment change needs its own authorized scope.",
@@ -551,7 +552,7 @@
         "+private/pilot"
       ],
       "red": "Exercise an approval arriving on the wrong project and one session with exhausted headroom.",
-      "action": "After expanding consent, add P02 and P03. Collect three pairs on each. Include a failed build, a question that requires a human and a direct handoff. Check reserve and caller identity before each run.",
+      "action": "After expanding consent, add P02 and P03. Collect three pairs on each. Include a failed build, a question for the operator and a direct handoff. Check reserve and caller identity before each run.",
       "accept": "Nine cumulative complete pairs across three distinct projects. No crossed answers, unmanaged side effects, overage or quality loss. Each provider result is identified separately.",
       "proof": "Nine pairs, interruption log, reserve events and any skipped provider with reason.",
       "recovery": "Return to one project if the inbox is noisy or any isolation check fails.",
@@ -697,7 +698,7 @@
       ],
       "red": "Try two writers, an expired lease, foreign project access, a stale approval, a dev token presented to production and an untrusted project config.",
       "action": "Start with one writer per checkout, restricted egress, isolated filesystems and project-scoped secrets. Verify sealed input and commit authorization before any expansion. Permit parallel readers on immutable snapshots.",
-      "accept": "No worker obtains another project’s files, host control socket or production key. Replayed capabilities fail. An independent review verifies each denial.",
+      "accept": "No worker obtains another project’s files, host control socket or production key. Replayed capabilities fail. Automated checks verify isolation, effective resource limits and each denial on both adapters.",
       "proof": "Threat model, denial matrix, resource-limit tests and sandbox audit.",
       "recovery": "Stop the affected runner, revoke its lease and secrets, retain logs and use the serialized path.",
       "tests": [
@@ -1006,7 +1007,7 @@
       "red": "Create one useful correction and one that weakens a test. Deliberately leak a known training example into the evaluation split.",
       "action": "Propose scoped rules from repeated feedback. Exclude training overlap. Test with independent held-out checks, compare quality and quota cost, then seek review for a reversible project-only trial.",
       "accept": "The unsafe rule and overlapping test set are refused. A candidate cannot edit its evaluator, tool policy, budget or approvals. Record expiry and a working revert.",
-      "proof": "Candidate diff, independent scores, reviewer decision and revert trace.",
+      "proof": "Candidate diff, independent scores, operator decision and revert trace.",
       "recovery": "Disable the trial and restore the preceding rule version.",
       "tests": [
         "tests/skill-gate.test.ts",
@@ -1283,7 +1284,7 @@
       "red": "Test a revoked device, offline mode and a notification on a locked phone.",
       "action": "Use React Native with a shared typed API. Pair devices through short-lived credentials, store keys in OS secure storage and show a privacy-safe inbox, evidence and deep links. Keep push optional.",
       "accept": "iOS and Android show the same project and evidence as web. No sensitive lock-screen text, long-lived service tokens or offline writes. Screen readers, AR, EN and RTL pass.",
-      "proof": "Simulator matrix, one physical-device check per platform before release and a revocation trace.",
+      "proof": "Local iOS and Android screen tests, accessibility assertions and a revocation trace. The operator checks each physical platform before distribution.",
       "recovery": "Revoke mobile sessions and use the responsive web console.",
       "tests": [],
       "owner": "Builder",

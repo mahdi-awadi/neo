@@ -15,6 +15,8 @@ and, optionally, customer-message reading (Gemini).
 
 ## Try the multi-project workspace
 
+For the [local acceptance suite and prerequisites](docs/solo-implementation.md#local-acceptance-for-one-operator), run `bun --no-env-file tools/solo/check.ts`. It uses fixtures and requires no outside testers.
+
 Run from a development checkout with Bun 1.3.11. This loopback demo uses ten synthetic projects, a temporary login and read-only phone pairing.
 
 ```sh

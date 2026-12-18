@@ -6,6 +6,14 @@ eticket-v3; local edits/tests/commits only in this task. See `docs/release-polic
 Do not push, trigger/retry workflows, publish artifacts, deploy or alter remote CI configuration on the
 strength of an old handoff or automatic main-release workflow. Preserve work and safe migration handling.
 
+## Single-operator local acceptance · 2026-12-18
+
+See [local acceptance](docs/solo-implementation.md#local-acceptance-for-one-operator). The 39 active tickets passed their grouped local checks in two sections, 9/9 through N27 and 12/12 from N28. ADR 0133 parks N18–N22. Bun and SQLite remain active. No outside tester is needed.
+
+A busy Docker host timed out during a denial case. The replay now allows 45 seconds per container and still rejects timeouts. Both adapters passed read-only success, cancellation and all four denial cases. MCP passed ten standalone checks and the repeated group. The final summary parser change passed ten focused tests and recognized both the captured MCP and focused reports. The earlier full repository regression is recorded below.
+
+The original pilot remains paused at three assistant-observed pairs. There was no live service access, device verification, pilot expansion, spending, publication or deployment in this acceptance run. Keep those decisions separate.
+
 ## Rollout costs and service evidence · 2026-12-18 15:36 UTC
 
 Read the [release evidence instructions](docs/solo-pilot.md) before using the recorder. Canary estimates cover providers, hosting, both stores and remaining expenses. The new `operating` event compares actual costs after the provider invoices. Sealed approvals without estimates keep their comparison sheet under a read-only hold. The English and Arabic Operations panel removes expired results and shows only verified aggregate savings. A synthetic 30-pair journal exercised this path without using pilot data or accounts.

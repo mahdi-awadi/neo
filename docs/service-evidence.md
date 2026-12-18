@@ -85,7 +85,7 @@ bun --no-env-file tools/services/index.ts import selection.json 1 receipt.json r
 | Apple | Add an `identity` object and provide the related app export below. | Match the app ID, bundle, selected build or version URL, declared team and Git revision. |
 | Sentry | Add the decimal string `projectId` to the target. Provide `events` and, optionally, the GitHub or Linear `issue` export above. | Up to 200 event records must have `eventID`, `projectID`, `groupID`, `dateCreated`, `release.version` and a `fingerprints` array. Neo checks the project, Sentry group, commit and age, collapses repeated IDs and counts fingerprint groups within this sample. The provider's total count stays separate. No event text, user, fingerprint or stack trace is saved. |
 
-The stock Google Cloud and Play reads cover only the scoped resources listed above. Store signing checks still require separate evidence. App Store team membership and Firebase tester outcomes remain operator checks.
+The stock Google Cloud and Play reads cover only the scoped resources listed above. Store signing checks still require separate evidence. The operator verifies App Store team membership before live use. Firebase distribution fixtures require no tester enrollment.
 
 ### Import a Firebase Crashlytics sample
 

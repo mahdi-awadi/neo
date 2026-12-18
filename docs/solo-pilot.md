@@ -65,7 +65,7 @@ The terminal reports include `projectComparisons` for each anonymous project. `j
 
 ## Record a trial from the terminal
 
-Use `tools/pilot/trial.ts` when you want Neo to time both arms and keep the evidence across sessions. The earlier `review.ts` accepts existing summaries. The recorder adds consent, independent review, invoice and release checkpoints. Neither command runs the work. The recorder has no project reader, queue, provider client, login, deployment or payment capability.
+Use `tools/pilot/trial.ts` when you want Neo to time both arms and keep the evidence across sessions. The earlier `review.ts` accepts existing summaries. The recorder adds consent, a separate operator review, invoice and release checkpoints. Neither command runs the work. The recorder has no project reader, queue, provider client, login, deployment or payment capability.
 
 Use an owned private directory outside the checkout. The journal contains private identifiers and measurement evidence. Share only the aggregate status after reviewing it. Start in a clean shell without API credentials. All timestamps use ISO UTC with a trailing Z. Use references to evidence kept separately, never passwords, tokens, raw invoices, private prompts or customer data.
 
