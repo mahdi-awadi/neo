@@ -48,4 +48,4 @@ bun --no-env-file build apps/web/app.tsx --target browser --minify --define 'pro
 )
 check_tree
 bun --no-env-file tools/ops/build-evidence.ts "$out" "$revision" "$tree" > "$out/development.json"
-cat "$out/development.json"
+bun --no-env-file tools/ops/build-evidence.ts --verify "$out" "$revision" "$tree"

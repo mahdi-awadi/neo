@@ -61,6 +61,17 @@ Run `bun --no-env-file tools/ops/check-mobile-repro.ts` from the repository root
 
 The export script selects Metro’s path-based module IDs so the platform that finishes first cannot change the other platform’s IDs. The Hermes wrapper compiles from Expo’s temporary directory using the relative name `index.js`. This keeps the random directory out of the bytecode. The original bundle bytes are hashed without rewriting them. Both exports remain unsigned and blocked for release.
 
+### Recheck a saved development inventory
+
+The local build check rereads its receipt and recomputes the recorded hashes from disk. To repeat that read-only check later, supply the original output directory and the Git revision used to build it. Choose the revision from your build record independently of the receipt.
+
+```sh
+bun --no-env-file tools/ops/build-evidence.ts --verify "$output_dir" \
+  "$(git rev-parse "$revision^{commit}")" "$(git rev-parse "$revision^{tree}")"
+```
+
+The check requires distinct Android and iOS bundles. It verifies the pinned Hermes v99 header, declared byte length and format-defined SHA-1 footer checksum before computing SHA-256 digests of the original bytes. It compares all recorded mobile assets, workspace files, dependency scan and SBOM hashes, revision identifiers and release blocks. A Hermes format upgrade needs a corresponding verifier update. An unsigned receipt only establishes local consistency. Anyone who can replace both the files and the receipt can change the evidence. Store signing, provenance and release approval remain separate.
+
 #### Linux verification on 2026-12-17
 
 At `c39dabb` with Node 24.22.3 and Bun 1.3.11, the two original export orders changed both Hermes source hashes. Each single-platform build matched the source hash for the run where that platform finished first. Absolute compiler input names added separate variation even for identical source. The new exports matched byte for byte per platform in both orders, in standalone exports and in the clean development inventory. Each platform referenced one PNG. The checks verified the Hermes v99 length and footer checksum separately from the SHA-256 receipts.
