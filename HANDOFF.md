@@ -6,6 +6,14 @@ eticket-v3; local edits/tests/commits only in this task. See `docs/release-polic
 Do not push, trigger/retry workflows, publish artifacts, deploy or alter remote CI configuration on the
 strength of an old handoff or automatic main-release workflow. Preserve work and safe migration handling.
 
+## Codex continuation · 2026-12-18 04:14 UTC
+
+The requested 15-minute checkpoint is for the active Codex turn. The mistaken Neo schedule was removed with its definition. No worker ran. Do not create a replacement service or grant a Neo worker write access. The daemon remains at `1ac2411`. No release, live account, additional pilot or restart is authorized.
+
+Local changes through `ebbbef5d` check connection store isolation, preserve unrelated files on recovery, separate human timings by project and provider, and reject recycled pilot proof during rollout review. Operations shows the human sample in English and Arabic. Phone evidence checks drop superseded choices. The ledger health command accepts an optional free-space threshold. The [ticket record](docs/solo-implementation.md) keeps human and deployment evidence separate from local tests.
+
+The 29 connection tests and the network-disabled SDK fixture passed across runs. Recovery passed seven cases. Six change-set scenarios passed with an explicit overall timeout. Mobile passed 11 server cases, seven in-memory scenarios, 19 Node checks and 18 screen cases. Workspace and pilot reporting passed 19 tests including Chromium. A medium grant filename scanner finding led to stricter UUID validation and a clear rescan. The grouped engine checks started before that fix. The committed connection store suite passed all six cases on rerun.
+
 ## Neo Solo continuation · 2026-12-18 03:26 UTC
 
 **Live service.** The authorized restart reached `1ac2411` with zero interrupted sessions. The latest boot log still showed that revision and systemd reported zero automatic restarts. The following engine changes need separate activation. Keep one Bun scheduler, SQLite and both TypeScript adapters. Go migration work is parked.

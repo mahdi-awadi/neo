@@ -64,7 +64,7 @@
     },
     "N16": {
       "status": "",
-      "note": "The ten-project decision needs 30 pairs, 20 joint passes timed by a human, at least 30% lower median active time, comparable verification, no extra spend or safety incidents and operator review. No human savings have been established."
+      "note": "The ten-project decision needs 30 pairs, 20 joint passes timed by a human, at least 30% lower median active time, comparable verification, no extra spend or safety incidents and operator review. Per-project results show median paired minutes saved for human-timed joint passes. An exact 30% reduction passes the cohort threshold. No human savings have been established."
     },
     "N17": {
       "status": "",
@@ -124,7 +124,7 @@
     },
     "N31": {
       "status": "",
-      "note": "Operator-only development settings create and revoke versioned read descriptors without browser secrets. Credentials and rotation stay in the CLI. The private plaintext grant store needs isolation from workers."
+      "note": "Operator-only development settings create and revoke versioned read descriptors without browser secrets. Credentials and rotation stay in the CLI. Unexpected files block worker permits and reads. An open store rechecks its permissions and database identity before issuing credentials. The private plaintext grant store still needs host isolation."
     },
     "N32": {
       "status": "",
@@ -164,11 +164,11 @@
     },
     "N41": {
       "status": "",
-      "note": "One-time answers recheck the recorded order, revision, test proof, risk and diff counts. Stale, offline, read-only, revoked and competing answers fail. Unrecorded edits are outside that guarantee. Sensitive actions remain unavailable."
+      "note": "One-time answers recheck the recorded order, revision, test proof, risk and diff counts. Stale, offline, read-only, revoked and competing answers fail. Delayed evidence checks cannot replace a newer phone selection. Unrecorded edits are outside that guarantee. Sensitive actions remain unavailable."
     },
     "N42": {
       "status": "",
-      "note": "The 2026-12-18 Docker drill restored all 1,000 synthetic tasks across ten projects in 120 ms. Median warm queue health query time fell from 13.17 to 0.21 ms over 31 samples. Real host recovery limits, storage and costs remain open. The vault enforces 16-byte authentication tags and rejects truncated archives. The timing CLI emits aggregates only."
+      "note": "The 2026-12-18 Docker drill restored all 1,000 synthetic tasks across ten projects in 120 ms. Median warm queue health query time fell from 13.17 to 0.21 ms over 31 samples. Real host recovery limits, storage and costs remain open. The vault enforces 16-byte authentication tags and rejects truncated archives. The timing CLI emits aggregates only. The health CLI can check a minimum free space limit on the ledger filesystem."
     },
     "N43": {
       "status": "",
@@ -176,7 +176,7 @@
     },
     "N44": {
       "status": "",
-      "note": "Local tests require distinct invoice and health proofs, exact budget checks, post-invoice canary confirmation and renewed review after a health gap. The three P01 pairs provide no evidence of cash savings. No authorized rollout or comparable invoices exist."
+      "note": "Local tests require distinct proofs across trial arms, reconciliations, invoices and health readings, exact budget checks, post-invoice canary confirmation and renewed review after a health gap. The three P01 pairs provide no evidence of cash savings. No authorized rollout or comparable invoices exist."
     }
   }
 }
