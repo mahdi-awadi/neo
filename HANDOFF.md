@@ -6,6 +6,16 @@ eticket-v3; local edits/tests/commits only in this task. See `docs/release-polic
 Do not push, trigger/retry workflows, publish artifacts, deploy or alter remote CI configuration on the
 strength of an old handoff or automatic main-release workflow. Preserve work and safe migration handling.
 
+## Store evidence and release rehearsal · 2026-12-18 13:41 UTC
+
+The [service guide](docs/service-evidence.md) covers the optional Apple identity pin and Play `import-bundle` command. The first checks the related app ID and bundle in an export. Team, origin and revision are operator attestations. The second compares the original upload bytes with a configured digest and provider export. Only the CLI receipt reports the local file match. Neither check verifies signing.
+
+At `b4a2181f`, the scanned and unscanned web, mobile and manifest directories matched byte for byte. The offline dependency scan found zero high or critical issues and the SBOM lists 960 components. Publication remains blocked. Both simulated mobile fixes refused the previous approval and test results. All six local deployment scenarios passed, including rollback, a forward-only migration hold and recovery without repeating migration.
+
+The pinned Bun 1.3.11 image became available. All ten broker tests passed with its isolated MCP fixture. The English and Arabic container checks covered the ten-project Workspace, read-only phone pairing and revocation. The same pinned runtime recovered 1,006 generated tasks in 388 ms with the expected archive, pending decision and cutoff.
+
+Root and web typechecks passed. The full Bun run began during edits and ended with 10,233 passes, 24 skips and four failures. All four passed in separate reruns. The Telegram fixture now writes the reviewed file and tests a changed plan. The dispatch test now advances one digest at a time and passed ten independent repeats. The phone-panel wrapper timed out in the combined run and passed alone in 49 seconds. The 13 local opt-in cases passed separately. Eleven live probes stayed off. There was no live rollout, pilot run, remote CI or daemon restart.
+
 ## Service imports and phone feedback · 2026-12-18 12:34 UTC
 
 Firebase selections with `crashlyticsBundle` require [local evidence](docs/service-evidence.md). Workspace shows aggregate issue and error counts for one build. The iOS CLI check used synthetic data and verified redaction in SQLite and removal from the summary after revocation. Meta subscription status is independent of the operator's version review date. Webhook observations alone do not claim a current subscription.

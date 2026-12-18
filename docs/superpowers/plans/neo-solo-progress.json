@@ -144,11 +144,11 @@
     },
     "N36": {
       "status": "",
-      "note": "Track, rollout, version and bundle checks use an existing Play edit. Workspace shows the selected version and distinguishes zero rollout from unknown coverage. Daily crash and ANR rates require a matching package, version, digest and reporting day. Live reporting and store signing remain unverified. No edit was created or promoted."
+      "note": "Play imports check the package, edit, track, version, rollout and optional daily vitals. The import-bundle command compares a local upload with both the configured SHA-256 and exported bundle. The synthetic CLI test kept a halted rollout halted and refused changed bytes. Signing identity and live store access remain unverified."
     },
     "N37": {
       "status": "",
-      "note": "App Store Connect and TestFlight show numeric build numbers, processing, expiry, beta review, beta group counts and phased release state. Bundle, team and revision mapping need operator review. No live submission or signing occurred."
+      "note": "Apple build, beta review, group and phased release imports can require matching app ID and bundle evidence. The CLI rehearsal confirmed revocation. English and Arabic views show a match without exposing identifiers. The operator attests the team, Git revision and origin. Signing and live access remain unverified."
     },
     "N38": {
       "status": "",
@@ -168,11 +168,11 @@
     },
     "N42": {
       "status": "",
-      "note": "The 2026-12-18 local Bun recovery drill restored all 1,006 generated tasks across ten projects in 180 ms, preserved a pending decision and excluded a later write. The vault checks required columns against a fresh schema. Verify and restore can select an exact encrypted archive with its independently saved SHA-256 digest. The earlier container drill covered 1,000 queued tasks. See docs/solo-operations.md. Real host recovery limits, storage and costs remain open."
+      "note": "The 2026-12-18 pinned Bun container restored all 1,006 generated tasks across ten projects in 388 ms. The local Bun run took 180 ms. Both preserved the pending decision and excluded a later write. Verify and restore check the ledger schema and can require an independent archive digest. See docs/solo-operations.md. Real host recovery limits, storage and costs remain open."
     },
     "N43": {
       "status": "",
-      "note": "On clean d207fecf the scanned and unscanned inventories matched for web, iOS, Android and eight dependency inputs. The fresh Trivy scan covered four manifests with zero high or critical findings. The SBOM lists 960 components. Version 2 receipts cover the copied dependency files and raw mobile metadata. Six earlier local mock deployment checks covered rollback and migration holds. Channel credentials, signing and live drills remain outstanding."
+      "note": "On clean b4a2181f the scanned and unscanned exports matched byte for byte for web, iOS, Android and eight dependency inputs. The local scan reported zero high or critical findings and 960 SBOM components. The mock Play internal and TestFlight fixes each refused old approvals, old tests, missing signatures and skipped staging. No live release occurred. Channel credentials, costs, signing and live drills remain outstanding."
     },
     "N44": {
       "status": "",
