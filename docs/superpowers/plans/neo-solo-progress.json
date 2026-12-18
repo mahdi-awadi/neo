@@ -136,7 +136,7 @@
     },
     "N34": {
       "status": "",
-      "note": "Actions, checks, PR reviews and signed deliveries are checked against repository and head. A changed head invalidates old results. No live review or pipeline was requested."
+      "note": "Workflow reports are scoped to the current revision, account, environment, run and selected pull. Duplicate pins show one result. Higher attempts supersede delayed earlier reports, and a plain success cannot hide separate failing checks. No live review or pipeline was requested."
     },
     "N35": {
       "status": "",
@@ -152,7 +152,7 @@
     },
     "N38": {
       "status": "",
-      "note": "Workspace distinguishes active and inactive Graph subscriptions from operator review deadlines. Signed delivery samples do not imply an active subscription. No live app access, posting, messaging or listener was enabled."
+      "note": "Graph version reminders appear once per account, app, version, environment and deadline. Separate subscription results stay visible. Signed deliveries do not imply an active subscription. No live app access, posting, messaging or listener was enabled."
     },
     "N39": {
       "status": "",
@@ -172,11 +172,11 @@
     },
     "N43": {
       "status": "",
-      "note": "On clean b4a2181f the scanned and unscanned exports matched byte for byte for web, iOS, Android and eight dependency inputs. The local scan reported zero high or critical findings and 960 SBOM components. The mock Play internal and TestFlight fixes each refused old approvals, old tests, missing signatures and skipped staging. No live release occurred. Channel credentials, costs, signing and live drills remain outstanding."
+      "note": "At 8ea49762 the scanned and unscanned exports matched for web, iOS, Android and eight dependency inputs. The scan found zero high or critical issues with 960 SBOM components. First canary approval requires a provider, cloud, store and other cost estimate within budget. Simulated fixes require their own approval and tests. Real estimates, channel credentials, signing and deployment remain outstanding."
     },
     "N44": {
       "status": "",
-      "note": "Local tests require distinct proofs across trial arms, reconciliations, invoices and health readings, exact budget checks, post-invoice canary confirmation and renewed review after a health gap. The three P01 pairs provide no evidence of cash savings. No authorized rollout or comparable invoices exist."
+      "note": "Local review includes operating costs once across all providers, checks monthly totals in millionths of a dollar and requires renewed approval after all bills. Operations hides expired decisions even in an open dialog. Historical approvals without estimates preserve the worksheet on hold. The three P01 pairs establish no cash savings. No authorized rollout or comparable invoices exist."
     }
   }
 }

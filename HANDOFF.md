@@ -6,6 +6,16 @@ eticket-v3; local edits/tests/commits only in this task. See `docs/release-polic
 Do not push, trigger/retry workflows, publish artifacts, deploy or alter remote CI configuration on the
 strength of an old handoff or automatic main-release workflow. Preserve work and safe migration handling.
 
+## Rollout costs and service evidence · 2026-12-18 15:36 UTC
+
+Read the [release evidence instructions](docs/solo-pilot.md) before using the recorder. Canary estimates cover providers, hosting, both stores and remaining expenses. The new `operating` event compares actual costs after the provider invoices. Sealed approvals without estimates keep their comparison sheet under a read-only hold. The English and Arabic Operations panel removes expired results and shows only verified aggregate savings. A synthetic 30-pair journal exercised this path without using pilot data or accounts.
+
+[Service imports](docs/service-evidence.md) combine duplicate GitHub run observations by attempt and preserve separate blocking PR checks. Graph version reminders no longer repeat the same deadline for multiple subscriptions. Revoking a connection removes its evidence.
+
+The clean scanned and offline builds at `8ea49762` matched byte for byte for web, mobile and manifest directories. The SBOM lists 960 components with zero high or critical scan findings. Root and web typechecks passed. The grouped Bun run covered 688 files. One Arabic pin test initially opened in English. After switching through the console language control in `32743fdb`, all six tests in that file passed and the Arabic case passed three additional runs. Counting the corrected file once gives 10,245 passes and 24 skips. The 13 local opt-in cases then passed separately across the MCP, deployment and change-set fixtures. Eleven live probes stayed off.
+
+The [tracker](docs/solo-implementation.md) keeps the pilot at three real pairs, pending operator review. Only synthetic data was used in this checkpoint. The remaining evidence requires authorized pilot work with human timing, approved accounts and host isolation checks, native device verification, agreed recovery limits, signing, a separately authorized rollout and comparable billing records. Go migration remains parked. No remote CI, publication, deployment or daemon restart occurred.
+
 ## Phone delivery and accessibility · 2026-12-18 14:59 UTC
 
 At `bc50bd31`, two in-memory ledger scenarios interrupted the connection after an answer was recorded. Loss of the acknowledgement showed uncertain delivery. Loss of the next inbox read retained confirmation. Each scenario sent one answer, including after reconnect. The offline banner no longer hides these messages or secure storage warnings. English and Arabic screen-reader labels include the question when choices repeat. See the [mobile guide](docs/mobile.md).
