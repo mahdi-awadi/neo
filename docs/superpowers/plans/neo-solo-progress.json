@@ -160,11 +160,11 @@
     },
     "N40": {
       "status": "",
-      "note": "Disconnect clears access locally before contacting Neo. Resume waits for secure storage. Pairing reserves its slot while Neo checks the project and survives neither expiry nor revocation. Tests passed for 25 protocol checks, 22 screen tests and seven in-memory API scenarios. Both unsigned Expo inventories matched with reversed platform order. Signed native apps, devices, OS safeguards and screen readers need verification."
+      "note": "Screen-reader labels identify the question for identical options. English and Arabic views keep delivery and secure storage alerts visible offline and hide them on lock. Local tests passed for 26 protocol checks, 30 screen tests and nine in-memory API scenarios. Reversed platform exports matched. Signed native builds, physical devices, OS safeguards and assistive technology still need verification."
     },
     "N41": {
       "status": "",
-      "note": "One-time answers recheck the recorded order, revision, test proof, risk and diff counts. Stale, offline, read-only, revoked and competing answers fail. Delayed evidence checks cannot replace a newer phone selection. The phone distinguishes uncertain delivery from a failed refresh after acknowledgement. Neither automatically retries the answer. Unrecorded edits are outside that guarantee. Sensitive actions remain unavailable."
+      "note": "One-time answers recheck the recorded order, revision, test proof, risk and diff counts. Stale, offline, read-only, revoked and competing answers fail. The phone distinguishes lost acknowledgements from lost inbox refreshes through network transitions. Reconnection sent no duplicate answer in either ledger scenario. Unrecorded edits are outside this guarantee. Sensitive actions remain unavailable."
     },
     "N42": {
       "status": "",

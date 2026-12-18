@@ -6,6 +6,12 @@ eticket-v3; local edits/tests/commits only in this task. See `docs/release-polic
 Do not push, trigger/retry workflows, publish artifacts, deploy or alter remote CI configuration on the
 strength of an old handoff or automatic main-release workflow. Preserve work and safe migration handling.
 
+## Phone delivery and accessibility · 2026-12-18 14:59 UTC
+
+At `bc50bd31`, two in-memory ledger scenarios interrupted the connection after an answer was recorded. Loss of the acknowledgement showed uncertain delivery. Loss of the next inbox read retained confirmation. Each scenario sent one answer, including after reconnect. The offline banner no longer hides these messages or secure storage warnings. English and Arabic screen-reader labels include the question when choices repeat. See the [mobile guide](docs/mobile.md).
+
+The host and network-disabled container each passed 26 protocol and 30 screen checks, type checking and both Hermes exports. Nine in-memory integrations, 20 targeted Bun tests and the root typecheck passed. Reversing platform order reproduced both host bundles and metadata. Both bundle digests matched the clean development receipt. The dependency scan found zero high or critical issues with 960 SBOM components. Device accessibility, native signing and live transport remain unverified. No release or service restart occurred.
+
 ## Store evidence and release rehearsal · 2026-12-18 13:41 UTC
 
 The [service guide](docs/service-evidence.md) covers the optional Apple identity pin and Play `import-bundle` command. The first checks the related app ID and bundle in an export. Team, origin and revision are operator attestations. The second compares the original upload bytes with a configured digest and provider export. Only the CLI receipt reports the local file match. Neither check verifies signing.
