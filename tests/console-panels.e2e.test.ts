@@ -21,7 +21,7 @@ const POLL_WAIT = 20_000;
 // fake workers and browser fixtures. Keep every browser assertion in a clean Bun process.
 if (process.env.NEO_PANELS_BROWSER_CHILD !== "1") {
   test.skipIf(!run)("console panels in an isolated browser process", async () => {
-    const result = await runCommand([process.execPath, "test", import.meta.path], {
+    const result = await runCommand([process.execPath, "--no-env-file", "test", "--timeout", "30000", import.meta.path], {
       cwd: process.cwd(), env: { NEO_PANELS_BROWSER_CHILD: "1" },
       timeoutMs: 90_000, maxOutputChars: 20_000,
     });
