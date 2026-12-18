@@ -1,4 +1,5 @@
 import { expect, test } from "bun:test";
+import { createHash } from "node:crypto";
 import { mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
@@ -79,3 +80,48 @@ test("CLI reads Meta secrets on stdin and emits only the dated action for a veri
     expect(invoke("services", "summary", "shop").result).toHaveLength(1);
   } finally { rmSync(root, { recursive: true, force: true }); }
 }, 30_000);
+
+test("Play import compares the local upload with both the configured digest and provider export", () => {
+  const root = mkdtempSync(join(tmpdir(), "play-artifact-")), dir = join(root, "settings");
+  const artifact = join(root, "private-upload.aab");
+  const bytes = Buffer.concat([Buffer.from("PK\x03\x04"), Buffer.alloc(300_000, 42)]);
+  const digest = createHash("sha256").update(bytes).digest("hex");
+  const json = (file: string, value: unknown) => writeFileSync(join(root, file), JSON.stringify(value));
+  function invoke(tool: "services" | "connections", ...args: string[]) {
+    const proc = Bun.spawnSync([process.execPath, "--no-env-file", resolve("tools", tool, "index.ts"), "--store-dir", dir, ...args],
+      { cwd: root, stdout: "pipe", stderr: "pipe", env: { HOME: root, PATH: process.env.PATH } });
+    const output = proc.stdout.toString();
+    expect(output + proc.stderr.toString()).not.toContain("private-upload");
+    expect(output).not.toContain(digest);
+    return { exit: proc.exitCode, result: JSON.parse(output) };
+  }
+  try {
+    const base = { project: "shop", environment: "dev", name: "play", account: "demo", revision: "c".repeat(40) };
+    const edit = "https://androidpublisher.googleapis.com/androidpublisher/v3/applications/example.shop/edits/45";
+    json("selection", { ...base, credentialRef: "SHOP_PLAY", scope: "fixture.read",
+      target: { service: "play", package: "example.shop", track: "beta", versionCode: "42", edit: "45", bundleSha256: digest } });
+    json("descriptor", invoke("services", "plan", "selection").result);
+    expect(invoke("connections", "configure", "descriptor").exit).toBe(0);
+    json("receipt", { ...base, observedAt: Date.now(), url: edit + "/tracks/beta" });
+    json("track", { track: "beta", releases: [{ versionCodes: ["42"], status: "halted" }] });
+    const supply = (sha256: string) => json("list", { url: edit + "/bundles", bundles: [{ versionCode: 42, sha256 }] });
+    const load = (path: string) => invoke("services", "import-bundle", "selection", "1", "receipt", "track", "list", path);
+    writeFileSync(artifact, bytes);
+    supply("a".repeat(64));
+    expect(load(artifact).exit).toBe(1);
+    supply(digest);
+    symlinkSync(artifact, join(root, "link.aab"));
+    expect(load(join(root, "link.aab")).exit).toBe(1);
+    expect(load("private-upload.aab").exit).toBe(1);
+    writeFileSync(join(root, "other.zip"), bytes);
+    expect(load(join(root, "other.zip")).exit).toBe(1);
+    writeFileSync(artifact, bytes.subarray(0, -1));
+    expect(load(artifact).exit).toBe(1);
+    expect(invoke("services", "summary", "shop").result).toEqual([]);
+    writeFileSync(artifact, bytes);
+    expect(load(artifact).result).toMatchObject({ localBundleMatched: true, bundleMatched: true, state: "halted" });
+    const [saved] = invoke("services", "summary", "shop").result;
+    expect(saved.bundleMatched).toBe(true);
+    expect(saved.localBundleMatched).toBeUndefined();
+  } finally { rmSync(root, { recursive: true, force: true }); }
+}, 60_000);

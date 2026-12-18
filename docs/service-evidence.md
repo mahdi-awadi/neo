@@ -112,6 +112,18 @@ Use an authorized [Crashlytics BigQuery export](https://firebase.google.com/docs
 
 Include 1–200 events from the 24 hours ending at the observed time. Use UTC timestamps and `ANDROID` or `IOS`. Neo counts each distinct event once and refuses conflicting copies of an event ID. The panel shows unique issues and counts for `FATAL`, `NON_FATAL` and `ANR`. Non-fatal events alone leave the result manual. A sample cannot establish a crash rate, tester acceptance or release readiness. Neo stores aggregate counts only. Keep the source files private.
 
+### Compare a Play upload with the export
+
+Use the original Android App Bundle and an independently recorded SHA-256 from the build. Configure the Play selection with that digest in `bundleSha256`. To check the local bytes as part of the import, run the following command with the actual configuration revision and absolute upload path.
+
+```sh
+bun --no-env-file tools/services/index.ts import-bundle selection.json 1 receipt.json response.json supplement.json /private/shop-release.aab
+```
+
+The command reads a nonempty regular `.aab` file up to 4 GiB in chunks. It rejects a symlink at the final path, a changed file during hashing, or a mismatch between the local digest, selection and exported bundle for that version. A failed check leaves earlier evidence intact.
+
+Only this command's output includes `localBundleMatched`. The stored `bundleMatched` flag still describes the configured digest and provider export. A halted rollout stays halted. The check neither parses the archive nor authenticates its signature. Verify signing independently and keep signing keys out of Neo.
+
 ### Add daily Android vitals to a verified bundle
 
 Use an existing authorized Play Developer Reporting export. On the Play supplement above, optionally add a `vitals` array with one or both rows below. This example shows the local import format. Copy the complete daily fractions for a single version code from the user-perceived crash and ANR reports. Preserve the actual end of the reporting day as a UTC instant. Supply rates as fractions between zero and one, with up to eight decimal places. Omit a missing metric. Zero means an observed zero.
