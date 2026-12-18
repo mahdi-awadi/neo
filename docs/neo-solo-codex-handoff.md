@@ -2,7 +2,19 @@
 
 **Start here.** Continue the multi-project platform in `mahdi-awadi/neo`. The operator is Neo, a solo developer using Claude Code and ChatGPT Codex across ten projects. Optimize verified work per dollar and hands-on time. Keep both direct CLIs usable. The reported monthly baseline is USD 200 for Claude plus USD 100 for ChatGPT. No savings or platform-wide 10× improvement has been demonstrated.
 
-## Latest checkpoint · 2026-12-17 UTC
+## Latest checkpoint · 2026-12-18 UTC
+
+Keep the existing service at boot revision `cc2131b`. The development branch includes `251f070` for invoice and health checks and `9740b32` for the scheduler lab. The intervening test fixes cover reminder timing, Web Share cache versions, history reconciliation, agent waits and isolation from unrelated worktrees. No service activation, publication, provider trial or live account check took place.
+
+**Verification.** Clean development builds at `f5aa8cd` and `9740b32` produced matching workspace and mobile inventories, with 960 SBOM components and no high or critical findings across four manifests. The signed channels remain blocked. Eight Chromium files passed 39 tests. The Docker console checked ten projects, read-only pairing and revocation in both languages. Encrypted recovery restored 1,000 generated tasks exactly. Mock deployment passed six cases and network-isolated stdio passed nine. See the [rendering review](console-rendering-review.md) for remaining HTML dependencies.
+
+**Test accounting.** Root and web typechecks passed. The grouped Bun runs and retries covered 671 tracked files with 10,167 passes and seven skips. All seven passed separately in the mock deployment and stdio runs. Counting those seven once and adding the 39 Chromium cases gives 10,213 passing checks across 679 non-live files. Nine authenticated probe files stayed off. Counts combine revisions and retries. Use the normal 0022 mask inside a private temporary directory for permission fixtures. A restrictive 0077 mask changed their directory modes. Run repeated history fixtures in separate Bun processes because the test preload removes its temporary root at teardown.
+
+**Runtime.** All three scheduler cohorts matched with the default 240-second fixture limit. Seven lab tests, 21 Go race tests, 12 transfer interruptions, migration replay and restoration passed. PostgreSQL exposed one CPU, 384 MiB and 80 processes. The host was busy. Retain the single Bun and SQLite scheduler.
+
+**Operator decisions.** The private journal still reports review for three P01 pairs. The time comparison excludes assistant and unknown timings from human savings. After the final invoice the rollout recorder now requires a new canary approval and matching health reading. A health gap requires renewed review. No invoice or human time savings have been established. Keep the scope at one project pending review. The previous checkpoint below is historical.
+
+## Previous checkpoint · 2026-12-17 UTC
 
 **Leave the service running.** The operator chose to keep the current service. The boot ledger still reported `cc2131b` on `dev` after verification. The local development build at `e3787a6` includes `39620e3` (discard corrupt shares), `2a504f9` (exact reserve cutoffs) and the finished timestamp work (localized dates, invalid-date guards and formatter reuse). The previous boot included uncommitted timestamp edits. Do not assume it includes the final fixes.
 

@@ -6,7 +6,15 @@ eticket-v3; local edits/tests/commits only in this task. See `docs/release-polic
 Do not push, trigger/retry workflows, publish artifacts, deploy or alter remote CI configuration on the
 strength of an old handoff or automatic main-release workflow. Preserve work and safe migration handling.
 
-## Neo Solo · local Codex continuation
+## Resume checkpoint · 2026-12-18 UTC
+
+**Keep the service running.** The latest boot log reported `cc2131b` on dev with zero systemd restarts at inspection. Local development code is at `9740b32`. No restart, merge, publication, CI, provider call or rollout was performed. Historical instructions below do not grant permission.
+
+**Local verification.** The [machine handoff](docs/neo-solo-codex-handoff.md) and [44-ticket tracker](docs/solo-implementation.md) cover the changes. The scheduler lab passed 4,500 scripted executions, all twelve transfer interruptions and 21 Go race tests. Keep Bun and SQLite active. The rollout recorder checks distinct proof references, exact USD amounts, post-invoice confirmation and health expiry. Both typechecks passed.
+
+**Next decision.** The existing private P01 journal returned review for three matched comparisons. Neo must review the journal before any expansion. Two more approved owned development checkouts and six more matched pairs would be needed for the three-project stage. Do not start new trials or use live accounts. No human or cash savings have been established. Signed native builds, physical devices, service permissions, real host recovery targets, live rollout approval and comparable invoices remain open.
+
+## Earlier Neo Solo checkpoint
 
 Start with the [machine handoff](docs/neo-solo-codex-handoff.md) and [44-ticket evidence tracker](docs/solo-implementation.md).
 

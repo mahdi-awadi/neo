@@ -56,7 +56,7 @@
     },
     "N14": {
       "status": "Ready for review",
-      "note": "Three P01 comparisons passed on both sides. Median elapsed times were 68 seconds direct and 69 seconds through Neo. Assistant-supervised timing cannot establish human time savings. The journal awaits operator review."
+      "note": "Three P01 comparisons passed on both sides. Median elapsed times were 68 seconds direct and 69 seconds through Neo. The recorder excludes assistant and unknown timings from human time savings. The private journal awaits operator review."
     },
     "N15": {
       "status": "",
@@ -64,7 +64,7 @@
     },
     "N16": {
       "status": "",
-      "note": "The ten-project decision needs 30 pairs, 20 joint passes, at least 30% lower median active time, comparable verification, no extra spend or safety incidents and operator review. Current results are unknown."
+      "note": "The ten-project decision needs 30 pairs, 20 joint passes timed by a human, at least 30% lower median active time, comparable verification, no extra spend or safety incidents and operator review. No human savings have been established."
     },
     "N17": {
       "status": "",
@@ -84,7 +84,7 @@
     },
     "N21": {
       "status": "",
-      "note": "All 4,500 scripted tasks matched expected stored results. A local repeat on 2026-12-17 confirmed all three cohorts with no secondary dispatches or duplicate results. The repeat used a 240-second process timeout because a standalone Bun fixture took 70 seconds. The following timings are from the earlier run. At ten projects, p90 from ready to completion was 167.53 ms on Bun, 17.88 ms on Go and 17.92 ms after Go reconnect. Work and host load vary. A real performance and cost advantage remains unproven."
+      "note": "On 2026-12-18 all 4,500 scripted executions matched at one, three and ten projects across Bun, Go and Go reconnect. No duplicate results or secondary dispatches occurred. The lab kept 6,186 complete PostgreSQL memory samples and discarded 57. The peak sampled PSS was 44,281 KiB. Host contention prevents a runtime or cost conclusion."
     },
     "N22": {
       "status": "",
@@ -112,7 +112,7 @@
     },
     "N28": {
       "status": "",
-      "note": "The authenticated workspace passed English and Arabic phone and desktop browser checks, stale answers, keyboard navigation and automated accessibility checks. Operations shows queue health, plan settings, rollback warnings and scoped connections."
+      "note": "The 2026-12-18 Chromium runs passed 39 cases across eight files, including bilingual Workspace, console panels, mobile controls and Web Share. Download routes, thread highlights and status labels use constrained DOM rendering. See docs/console-rendering-review.md for remaining HTML paths."
     },
     "N29": {
       "status": "",
@@ -132,7 +132,7 @@
     },
     "N33": {
       "status": "",
-      "note": "Typed GETs and captured signed events enforce scope, bounded output and replay checks. The event importer opens no listener. Live requests are disabled in Solo."
+      "note": "Typed GETs and captured signed events enforce scope, bounded output and replay checks. Service evidence now rechecks Solo admission and freshness before storage. The event importer opens no listener. Live requests are disabled in Solo."
     },
     "N34": {
       "status": "",
@@ -160,7 +160,7 @@
     },
     "N40": {
       "status": "",
-      "note": "Expo exported both Hermes bundles and generated iOS and Android projects. At c39dabb, both export orders and standalone builds produced identical bytes per platform. See docs/mobile.md for hashes. Nineteen Node checks, 18 screen tests and seven in-memory API scenarios passed. Signed native apps, devices, OS safeguards and screen readers need verification."
+      "note": "Both unsigned Expo exports on clean 9740b32 matched the f5aa8cd and e3787a6 bundle and asset digests. The inventory validates the Hermes v99 envelope and footer. Earlier checks covered 19 Node tests, 18 screen tests and seven in-memory API scenarios. Signed native apps, devices, OS safeguards and screen readers need verification."
     },
     "N41": {
       "status": "",
@@ -168,15 +168,15 @@
     },
     "N42": {
       "status": "",
-      "note": "The 2026-12-17 Docker drill recovered all 1,000 generated tasks across ten projects. Warm median queue health query time fell from 6.62 to 0.20 ms over 31 samples. Real host recovery limits, storage and costs remain open."
+      "note": "The 2026-12-18 Docker drill restored all 1,000 synthetic tasks across ten projects in 120 ms. Median warm queue health query time fell from 13.17 to 0.21 ms over 31 samples. Real host recovery limits, storage and costs remain open."
     },
     "N43": {
       "status": "",
-      "note": "Six deployment checks cover rollback and migration holds. The clean e3787a6 development inventory on 2026-12-17 covered four manifests and 960 SBOM components with no high or critical dependency findings. Both mobile inventories matched 96341d9. Channel credentials, signing and live drills remain outstanding."
+      "note": "The clean 9740b32 development build on 2026-12-18 verified all receipts against the source commit, tree and artifacts. The scan covered four manifests with no high or critical findings. The SBOM lists 960 components. Six local mock deployment checks passed, including rollback and migration holds. Channel credentials, signing and live drills remain outstanding."
     },
     "N44": {
       "status": "",
-      "note": "Three pairs provide no evidence of cash savings. No authorized rollout cohort or before-and-after invoice comparison exists. Both subscriptions remain unchanged."
+      "note": "Local tests require distinct invoice and health proofs, exact budget checks, post-invoice canary confirmation and renewed review after a health gap. The three P01 pairs provide no evidence of cash savings. No authorized rollout or comparable invoices exist."
     }
   }
 }
