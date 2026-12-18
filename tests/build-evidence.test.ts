@@ -2,8 +2,8 @@ import { test, expect } from "bun:test";
 import { renameSync, mkdtempSync, mkdirSync, writeFileSync, rmSync, symlinkSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { createHash } from "node:crypto";
-import { join } from "node:path";
-import { developmentInventory, dependencyCoverage, developmentEvidence, verifyDevelopmentEvidence } from "../tools/ops/build-evidence";
+import { dirname, join } from "node:path";
+import { artifactInventory, verifyArtifactInventory, developmentInventory, dependencyCoverage, developmentEvidence, verifyDevelopmentEvidence } from "../tools/ops/build-evidence";
 
 // Minimal envelope for the pinned Hermes v99 header and its format-defined footer.
 function bytecode(payload: string, version = 99, lengthDelta = 0) {
@@ -100,7 +100,12 @@ test("offline verification binds the recorded revision, exact artifacts, scan, S
     mkdirSync(f.dir("web"));
     for (const name of ["index.html", "style.css", "app.js"]) f.put("web/" + name, "fixture");
     const rows = ["bun.lock","apps/web/bun.lock","apps/mobile/package-lock.json","tools/scheduler-lab/go.mod"].map(Target => ({Target, Class:"lang-pkgs"}));
+    const manifests = ["package.json", "bun.lock", "apps/web/package.json", "apps/web/bun.lock",
+      "apps/mobile/package.json", "apps/mobile/package-lock.json", "tools/scheduler-lab/go.mod", "tools/scheduler-lab/go.sum"];
+    for (const name of manifests) mkdirSync(dirname(f.dir("manifests/" + name)), { recursive: true });
     const inputs = [
+      ...manifests.map(name => ["manifests/" + name, "manifest"]),
+      ["mobile/metadata.json", JSON.stringify(f.description)],
       ["mobile/" + path, "asset"],
       ["web/app.js", "fixture"],
       ["dependencies.json", JSON.stringify({ Results: rows })],
@@ -108,6 +113,19 @@ test("offline verification binds the recorded revision, exact artifacts, scan, S
     ];
     for (const [name, data] of inputs) f.put(name, data);
     const commit = "1".repeat(40), tree = "2".repeat(40);
+    const inventory = await artifactInventory(f.root, commit, tree);
+    expect(inventory.dependencies.status).toBe("unscanned");
+    expect(inventory.dependencies.files).toHaveLength(8);
+    expect(inventory.deployment).toBe("blocked");
+    expect(inventory).not.toHaveProperty("sbom");
+    expect(inventory.dependencies).not.toHaveProperty("highOrCritical");
+    f.put("artifacts.json", JSON.stringify(inventory));
+    await verifyArtifactInventory(f.root, commit, tree);
+    f.put("development.json", JSON.stringify(inventory));
+    await expect(verifyDevelopmentEvidence(f.root, commit, tree)).rejects.toThrow("mismatch");
+    f.put("manifests/bun.lock", "other");
+    await expect(verifyArtifactInventory(f.root, commit, tree)).rejects.toThrow("mismatch");
+    f.put("manifests/bun.lock", "manifest");
     const receipt = JSON.stringify(await developmentEvidence(f.root, commit, tree));
     f.put("development.json", receipt);
     const verify = (rev = commit) => verifyDevelopmentEvidence(f.root, rev, tree);

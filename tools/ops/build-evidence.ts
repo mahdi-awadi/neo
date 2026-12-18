@@ -56,20 +56,40 @@ export function dependencyCoverage(scan:unknown):boolean {
   }))}).safeParse(scan).data?.Results;
   return !!rows && rows.length === manifestNames.length && manifestNames.every(n=>rows.some(r=>r.Target===n));
 }
-export async function developmentEvidence(root: string, commit: string, tree: string) {
+export async function artifactInventory(root: string, commit: string, tree: string) {
   if (!root || ![commit, tree].every(v => v && /^[a-f0-9]{40}$/.test(v))) throw Error("Invalid build identity");
   const mobile = await developmentInventory(join(root,"mobile"));
+  const files = [...manifestNames, "package.json", "apps/web/package.json", "apps/mobile/package.json",
+    "tools/scheduler-lab/go.sum"].sort().map(name => ({ name, sha256: hash(localBytes(root, "manifests/" + name)) }));
+  const metadataSha256 = hash(localBytes(root, "mobile/metadata.json", 1_048_576));
+  const workspace = ["index.html","style.css","app.js"].map(name=>({name,sha256:hash(localBytes(root,"web/"+name))}));
+  return {
+    version:2, commit, tree, kind:"local artifact inventory", ...mobile, metadataSha256,
+    workspace:{digest:hash(canonicalJson(workspace)),channel:"staging",files:workspace,publishable:false},
+    dependencies:{status:"unscanned",files}, deployment:"blocked",
+    reasons:["unsigned_development_exports","no_store_or_cloud_approval","billing_unverified","dependency_scan_missing"],
+  };
+}
+
+export async function verifyArtifactInventory(root: string, commit: string, tree: string) {
+  const saved = JSON.parse(localBytes(root, "artifacts.json", 1_048_576).toString());
+  const actual = await artifactInventory(root, commit, tree);
+  if (!isDeepStrictEqual(saved, actual)) throw Error("Artifact inventory mismatch");
+  return actual;
+}
+
+export async function developmentEvidence(root: string, commit: string, tree: string) {
+  const inventory = await artifactInventory(root, commit, tree);
   const scan = localBytes(root,"dependencies.json",64*1024*1024);
   const sbom = localBytes(root,"sbom.cdx.json",64*1024*1024);
   const components = z.object({bomFormat:z.literal("CycloneDX"),components:z.array(z.unknown()).nonempty()})
     .parse(JSON.parse(sbom.toString())).components.length;
   if (!dependencyCoverage(JSON.parse(scan.toString()))) throw Error();
-  const workspace = ["index.html","style.css","app.js"].map(name=>({name,sha256:hash(localBytes(root,"web/"+name))}));
   return {
-    version:1, commit, tree, kind:"local development evidence", ...mobile,
-    workspace:{digest:hash(canonicalJson(workspace)),channel:"staging",files:workspace,publishable:false},
-    sbom:{sha256:hash(sbom),components}, dependencies:{sha256:hash(scan),manifests:manifestNames,highOrCritical:0},
-    deployment:"blocked", reasons:["unsigned_development_exports","no_store_or_cloud_approval","billing_unverified"],
+    ...inventory, kind:"local development evidence",
+    sbom:{sha256:hash(sbom),components},
+    dependencies:{status:"scanned",files:inventory.dependencies.files,sha256:hash(scan),manifests:manifestNames,highOrCritical:0},
+    reasons:inventory.reasons.filter(reason => reason !== "dependency_scan_missing"),
   };
 }
 
@@ -83,11 +103,14 @@ export async function verifyDevelopmentEvidence(root: string, commit: string, tr
 if (import.meta.main) {
   try {
     const args = process.argv.slice(2);
-    const verify = args[0] === "--verify";
-    if (verify) args.shift();
+    const mode = args[0]?.startsWith("--") ? args.shift() : undefined;
+    const build = mode === "--verify" ? verifyDevelopmentEvidence
+      : mode === "--artifacts" ? artifactInventory
+      : mode === "--verify-artifacts" ? verifyArtifactInventory
+      : mode === undefined ? developmentEvidence : undefined;
+    if (!build) throw Error("Unknown mode");
     if (args.length !== 3) throw Error("Expected output directory, commit and tree");
     const [root, commit, tree] = args;
-    const build = verify ? verifyDevelopmentEvidence : developmentEvidence;
     console.log(JSON.stringify(await build(root, commit, tree), null, 2));
   } catch { console.error("Build evidence incomplete or invalid. Run tools/ops/check-build.sh with fresh local outputs."); process.exitCode=1; }
 }

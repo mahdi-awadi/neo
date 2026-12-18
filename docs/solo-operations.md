@@ -45,3 +45,19 @@ tools/ops/check-build.sh "$HOME/neo-local-receipts-001" "$HOME/neo-trivy-cache"
 ```
 
 The first argument must be a new absolute path outside the checkout. The command builds the workspace, exports iOS and Android bytecode, generates a CycloneDX bill of materials and records file SHA-256 digests alongside the clean Git revision and tree. The result in `development.json` labels all channels blocked. The HTML is a console template and requires the authenticated server. Hermes bytecode needs a compatible native runtime. For a release, separately verify the native artifacts, channel identity, signing, provider costs, recovery options, fresh authorization and current health. Never treat a local report as proof of a deployed build.
+
+### Verify development builds without a vulnerability database
+
+Use a fresh destination outside the checkout. The artifact inventory checks the clean Git revision and tree, compares eight copied dependency files with Git before and after the build, and records the web files, mobile metadata, Hermes bundles and assets. Recheck the saved inventory with the original commit and tree.
+
+```sh
+out="$HOME/neo-artifacts-$(git rev-parse --short=8 HEAD)"
+revision=$(git rev-parse HEAD)
+tree=$(git rev-parse 'HEAD^{tree}')
+tools/ops/check-build.sh --artifacts-only "$out"
+bun --no-env-file tools/ops/build-evidence.ts --verify-artifacts "$out" "$revision" "$tree"
+```
+
+This mode writes `artifacts.json` with `dependencies.status` set to `unscanned` and deployment blocked. It produces no vulnerability count, SBOM or `development.json`. Run the full command above in a new directory when a current database is available. The full command always requires the scan.
+
+Version 2 receipts cover the copied manifests and raw mobile metadata. To verify a historical version 1 receipt, use the verifier from its recorded revision. These local comparisons can detect changed files against a saved receipt. They cannot authenticate the writer of that receipt.
