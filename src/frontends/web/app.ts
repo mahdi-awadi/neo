@@ -1659,7 +1659,7 @@ function renderAttention(e: Any): void {
 }
 
 // ── Projects (P6, spec §9): one card per project · one project's dashboard ──────────────────────
-const PJ = { open: undefined as string | undefined, seq: 0 };
+const PJ = { open: undefined as string | undefined, seq: 0, detailSeq: 0 };
 /** Health reuses the thread-state chip colours: ok green, attention amber, down red, unknown plain. */
 const HEALTH_CLASS: Record<string, string> = { ok: "st-done", attention: "st-waiting", down: "st-failed", unknown: "" };
 const SEV_ICON: Record<string, string> = { high: "🔴", normal: "🟡", low: "⚪" };
@@ -1708,7 +1708,9 @@ function loadProjects(): void {
       box.innerHTML = html;
       if (d.total > rows.length) box.append(element("div", "empty", tx("pj.more", { n: d.total - rows.length })));
     })
-    .catch(() => ($("pjrows").replaceChildren(element("div", "empty", tx("pj.loadFailed")))));
+    .catch(() => {
+      if (seq === PJ.seq) $("pjrows").replaceChildren(element("div", "empty", tx("pj.loadFailed")));
+    });
 }
 /** The Environments panel (W5 §10.3): `GET /api/deploys?project=`. Any refusal or empty answer leaves it hidden, so a
  *  project without deploy targets, or an engine without deploys, shows nothing. */
@@ -1740,17 +1742,29 @@ function loadChangesets(): void {
     })
     .catch(() => undefined);
 }
+/** Projects and change-sets share a pane. Even reopening the same project supersedes an earlier request. */
+function loadProjectDetail(project: string | undefined, url: string, render: (data: Any | null) => void): void {
+  const seq = ++PJ.detailSeq;
+  PJ.open = project;
+  document.querySelectorAll<HTMLElement>("#pjrows .trow").forEach((el) => el.classList.toggle("on", el.dataset.project === project));
+  const body = $("pjbody");
+  body.replaceChildren(element("div", "fe", tx("pj.loading")));
+  void fetch(url, { cache: "no-store" })
+    .then((r) => (r.ok ? r.json() : null))
+    .then((data) => {
+      if (seq === PJ.detailSeq) render(data);
+    })
+    .catch(() => {
+      if (seq === PJ.detailSeq) body.replaceChildren(element("div", "empty", tx("pj.loadFailed")));
+    });
+}
 /** One change-set's sheet (plan, handoffs, matrices) in the project pane. */
 function openChangeset(id: number): void {
   enterDetail("vprojects");
-  PJ.open = "";
-  $("pjbody").replaceChildren(element("div", "fe", tx("pj.loading")));
-  void fetch(`/api/changesets/${id}`, { cache: "no-store" })
-    .then((r) => (r.ok ? r.json() : null))
-    .then((d) => {
-      $("pjbody").innerHTML = d?.ok ? changesetSheetHtml(d, FMT) : `<div class="fe">${t("pj.loadFailed")}</div>`;
-    })
-    .catch(() => ($("pjbody").replaceChildren(element("div", "fe", tx("pj.loadFailed")))));
+  loadProjectDetail(undefined, `/api/changesets/${id}`, (d) => {
+    if (d?.ok) $("pjbody").innerHTML = changesetSheetHtml(d, FMT);
+    else $("pjbody").replaceChildren(element("div", "fe", tx("pj.loadFailed")));
+  });
 }
 /** Approve / Reject on the card: the plan-hash prefix goes with it; the engine refuses a stale card. */
 function csAnswer(el: HTMLElement): void {
@@ -1812,17 +1826,10 @@ function hostAck(el: HTMLElement): void {
   void act(el, "/api/hosts/acknowledge", { name: el.dataset.name ?? "" }).then(() => loadHosts());
 }
 function showProject(name: string): void {
-  PJ.open = name;
-  document.querySelectorAll<HTMLElement>("#pjrows .trow").forEach((el) => el.classList.toggle("on", el.dataset.project === name));
-  $("pjbody").replaceChildren(element("div", "fe", tx("pj.loading")));
-  void fetch(`/api/projects/${encodeURIComponent(name)}`, { cache: "no-store" })
-    .then((r) => (r.ok ? r.json() : null))
-    .then((v) => {
-      if (PJ.open !== name) return;
-      if (!v) $("pjbody").innerHTML = `<div class="empty">${tx("pj.unknown", { name: iso(name) })}</div>`;
-      else renderProjectPane(v);
-    })
-    .catch(() => ($("pjbody").replaceChildren(element("div", "empty", tx("pj.loadFailed")))));
+  loadProjectDetail(name, `/api/projects/${encodeURIComponent(name)}`, (v) => {
+    if (!v) $("pjbody").innerHTML = `<div class="empty">${tx("pj.unknown", { name: iso(name) })}</div>`;
+    else renderProjectPane(v);
+  });
 }
 /** A section of the dashboard: its heading and its rows, or "nothing here". */
 function pjSect(key: string, rows: string[], vars?: Vars): string {
@@ -1980,10 +1987,14 @@ function renderProjectPane(v: Any): void {
   loadEnvironments(v.name);
   loadCatalog(v.name);
   const box = $("pjatt");
-  const reload = (): void => (loadPins(), showProject(v.name));
+  const reload = (): void => {
+    loadPins();
+    if (box.isConnected) showProject(v.name);
+  };
   for (const it of others) $("pjneeds").appendChild(pinRow(it, reload));
   if (!needs.length && !others.length) box.replaceChildren(element("div", "tart rfo", tx("pj.none")));
   const recount = (): void => {
+    if (!box.isConnected) return;
     $("pjatth").innerHTML = tx("pj.sect.needsYou", { n: ltr(others.length + box.querySelectorAll(".tart[data-att]").length) });
     const hk = document.getElementById("pjhk");
     if (hk) $("pjhkh").innerHTML = tx("pj.sect.housekeeping", { n: ltr(hk.querySelectorAll(".tart[data-att]").length) });
@@ -1997,7 +2008,9 @@ function renderProjectPane(v: Any): void {
     // A note's kind (`question` too) and, once it moved on, its state (`acknowledged`, `answered`) — ADR-0050.
     const chip = it.noteKind ? `<span class="rfo">${tx(`notes.kind.${it.noteKind}`)}${it.noteState && it.noteState !== "open" ? " · " + tx(`notes.state.${it.noteState}`) : ""}</span>` : "";
     row.innerHTML = attentionItemHtml(it, chip, from);
-    attentionButtons(it, v.snoozeHours, row, row, (text) => ($("pjnote").textContent = text), () => {
+    attentionButtons(it, v.snoozeHours, row, row, (text) => {
+      if (box.isConnected) $("pjnote").textContent = text;
+    }, () => {
       recount();
       loadProjects();
     });
@@ -2007,7 +2020,7 @@ function renderProjectPane(v: Any): void {
       b.className = "chip";
       b.type = "button";
       b.textContent = tx(it.pinned ? "pins.unpin" : "pins.pin");
-      b.onclick = () => void act(b, "/api/pin", { ref: `att:${it.id}`, state: it.pinned ? null : "pinned" }, tx(it.pinned ? "pins.unpinned" : "pins.pinned")).then(() => (loadPins(), showProject(v.name)));
+      b.onclick = () => void act(b, "/api/pin", { ref: `att:${it.id}`, state: it.pinned ? null : "pinned" }, tx(it.pinned ? "pins.unpinned" : "pins.pinned")).then(reload);
       row.appendChild(b);
     }
     (needRefs.has(`att:${it.id}`) ? box : $("pjhk")).appendChild(row);

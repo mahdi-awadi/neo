@@ -87,3 +87,68 @@ test.skipIf(!run)("thread search accepts only highlight markers and valid thread
   expect(await hits.nth(1).getAttribute("data-act")).toBeNull();
   await page.close();
 }, 60_000);
+
+for (const source of ["project", "change-set"] as const) {
+  test.skipIf(!run)(`a late ${source} response cannot replace a newly opened project`, async () => {
+    const page = await open();
+    try {
+      await page.locator('.tab[data-v="projects"]').click();
+      const project = page.locator("#pjrows .pjopen").first();
+      await project.waitFor();
+      // Hold the first detail request until the real project pane has rendered.
+      const release = await page.evaluateHandle((source) => {
+        const original = window.fetch;
+        const pending = Promise.withResolvers<Response>();
+        const prefix = source === "project" ? "/api/projects/" : "/api/changesets/";
+        window.fetch = new Proxy(original, {
+          apply(target, receiver, args) {
+            if (!String(args[0]).startsWith(prefix)) return Reflect.apply(target, receiver, args);
+            window.fetch = original;
+            return pending.promise;
+          },
+        });
+        if (source === "project") document.querySelector<HTMLElement>("#pjrows .pjopen")!.click();
+        else {
+          const button = document.createElement("button");
+          Object.assign(button.dataset, { act: "cs-open", id: "7" });
+          document.getElementById("cspanel")!.append(button);
+          button.click();
+        }
+        return () => source === "project" ? pending.reject(new Error("offline")) : pending.resolve(Response.json({ ok: false }));
+      }, source);
+      await project.click();
+      const title = page.locator("#pjbody .ttitle");
+      await title.waitFor();
+      const name = await title.innerText();
+      await release.evaluate((finish) => finish());
+      expect(await title.allTextContents()).toEqual([name]);
+    } finally {
+      await page.close();
+    }
+  }, 60_000);
+}
+
+test.skipIf(!run)("hiding a pin still refreshes the strip without reopening a previous project", async () => {
+  const page = await open();
+  try {
+    await page.locator('.tab[data-v="projects"]').click();
+    await page.locator('#pjrows [data-project="neo"] .pjopen').click();
+    const held = Promise.withResolvers<void>();
+    await page.route("**/api/pin", async (route) => {
+      await held.promise;
+      await route.fulfill({ json: { ok: true } });
+    });
+    const posting = page.waitForRequest("**/api/pin");
+    await page.locator("#pjneeds .pinx").first().click();
+    await posting;
+    await page.locator('#pjrows [data-project="eticket-v3"] .pjopen').click();
+    const title = page.locator("#pjbody .ttitle");
+    await title.filter({ hasText: "eticket-v3" }).waitFor();
+    const refreshed = page.waitForRequest("**/api/needs-you?**");
+    held.resolve();
+    await refreshed;
+    expect(await title.allTextContents()).toEqual(["eticket-v3"]);
+  } finally {
+    await page.close();
+  }
+}, 60_000);
