@@ -6,6 +6,16 @@ eticket-v3; local edits/tests/commits only in this task. See `docs/release-polic
 Do not push, trigger/retry workflows, publish artifacts, deploy or alter remote CI configuration on the
 strength of an old handoff or automatic main-release workflow. Preserve work and safe migration handling.
 
+## Build verification and versioned approvals · 2026-12-18 11:37 UTC
+
+**Builds.** The pinned scanner was available again. Its public database refreshed in a private temporary directory with no repository mount. On clean `d207fecf`, the full scan covered four manifests with zero high or critical findings and 960 SBOM components. The scanned and unscanned modes matched on the web and mobile artifacts and all eight dependency files. A modified Go checksum file and an unscanned receipt substituted for a scanned one both failed verification. See [the build instructions](docs/solo-operations.md).
+
+**Checksums.** Two medium scanner findings concern the existing SHA-1 footer required by Hermes v99 and its test fixture. It checks bytecode format integrity. Receipts hash the complete bundles with SHA-256. No scanner finding was suppressed.
+
+**Approvals.** At `f00214aa`, a versioned plan card rechecks the reviewed text before queueing work or resuming a held worker. Changed, missing, oversized or unavailable content prevents the action. The main checkout must match when selected in place of a worktree. Ticking checkboxes remains progress on the reviewed version. Turning off delivery still permits direct unversioned commands.
+
+**Local verification.** The focused run passed 338 tests across 17 files. Chromium passed 14 phone and console card cases. These changes remain local. The running service has not been restarted.
+
 ## Workspace, services and mobile · 2026-12-18 05:25 UTC
 
 Disconnect clears local phone access before the server request. Workspace guards against stale environment responses and hidden pairing codes. Firebase and Apple show numeric builds, Apple separates processing, expiry and beta review, and Play shows the selected rollout. Current authorized facts count toward the display limit after filtering. Sentry aliases collapse by issue, account, environment and revision.

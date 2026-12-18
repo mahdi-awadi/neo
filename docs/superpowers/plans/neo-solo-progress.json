@@ -112,7 +112,7 @@
     },
     "N28": {
       "status": "",
-      "note": "Workspace blocks actions during refresh, discards hidden pairing codes and retries mismatched environments. Console plan actions wait for a rendered preview or a fetched Markdown attachment. English and Arabic browser tests cover release displays. See docs/console-rendering-review.md for remaining HTML paths."
+      "note": "Workspace blocks actions during refresh, discards hidden pairing codes and retries mismatched environments. Console plan actions wait for a rendered preview or a fetched Markdown attachment. Versioned build actions recheck the plan text before resuming a worker or queueing work, including a main checkout selected from a worktree. See docs/console-rendering-review.md for remaining HTML paths."
     },
     "N29": {
       "status": "",
@@ -172,7 +172,7 @@
     },
     "N43": {
       "status": "",
-      "note": "The clean 6e0aebc1 development build on 2026-12-18 verified all receipts against the source commit, tree and artifacts. The scan covered four manifests with no high or critical findings. The SBOM lists 960 components. Six local mock deployment checks passed, including rollback and migration holds. The later unsigned exports matched in both build orders. The pinned Trivy image and cache were unavailable for a fresh scan. Channel credentials, signing and live drills remain outstanding."
+      "note": "On clean d207fecf the scanned and unscanned inventories matched for web, iOS, Android and eight dependency inputs. The fresh Trivy scan covered four manifests with zero high or critical findings. The SBOM lists 960 components. Version 2 receipts cover the copied dependency files and raw mobile metadata. Six earlier local mock deployment checks covered rollback and migration holds. Channel credentials, signing and live drills remain outstanding."
     },
     "N44": {
       "status": "",
