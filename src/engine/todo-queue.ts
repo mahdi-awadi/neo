@@ -38,7 +38,7 @@ import { msgRef } from "./trace";
 import { summarizeBrief, todoLabel, todoTitle } from "./todo-title";
 import { faults } from "./fault";
 import { classifyEnd, nextRetry, retryBrief } from "./todo-retry";
-import { recordQueuePhase, type QueuePhase } from "./queue-timing";
+import { readQueueTimeline, recordQueuePhase, type QueuePhase } from "./queue-timing";
 import { clearHelperProgress, HELPER_STOP } from "./helper-progress";
 import { recoveryHold, requiresEffectReview } from "./todo-recovery";
 import { apiWait } from "./api-retry";
@@ -1958,12 +1958,23 @@ export function createTodoQueue(q: TodoQueueDeps): TodoQueue {
       if (reverifying.has(id)) return `#${id} is being re-verified already.`;
       reverifying.add(id);
       try {
+        const startedAt = now();
         const r = await hub.reverify(t.orderId, by === "operator" ? "operator" : "company");
         if (!r.ok) return r.text;
         const changed = nativeReverifyHold(ledger, t, by, now());
         if (changed) return changed;
         // Observe records only (spec 7.4); enforce moves the todo per section 5.
         if (hub.modeFor(t.project) !== "enforce") return `${r.text} (observe mode: the todo is unchanged)`;
+        // Replay the completed check atomically. A crash or refused check must
+        // never leave a failed todo with a running verification clock.
+        if (q.queueTiming !== false) faults.guard("todo.recheckTiming", () => ledger.transaction(() => {
+          const row = ledger.todoById(id);
+          if (row?.orderId !== t.orderId || row?.status !== t.status) return;
+          const previous = readQueueTimeline(ledger, id, startedAt);
+          if (!previous?.starts || previous.at > startedAt || (previous.phase !== "closed" && previous.phase !== "held")) return;
+          recordQueuePhase(ledger, id, "verifying", startedAt, t.orderId);
+          recordQueuePhase(ledger, id, previous.phase, now(), t.orderId);
+        }), { todo: id });
         return `${r.text}\n${await api.applyVerdict(id, r.end)}`;
       } finally {
         reverifying.delete(id);

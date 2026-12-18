@@ -48,7 +48,7 @@ export function recordQueuePhase(ledger: Ledger, todoId: number, input: QueuePha
     }
     // A manual retry or re-verification reopens a failed attempt. The time awaiting intervention
     // belongs to the operator. A worker self-report by itself never becomes a verified sample.
-    if (t.phase === "closed") t = through({ ...t, phase: phases[0] === "verifying" ? "queued" : "held" }, at);
+    if (t.phase === "closed") t = through({ ...t, phase: "held" }, at);
     // Synchronous transitions at one instant share a checkpoint and one SQLite transaction.
     for (const phase of phases) {
       if (phase === "verified" && !t.starts) return;

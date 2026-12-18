@@ -36,7 +36,7 @@
     },
     "N09": {
       "status": "Verified",
-      "note": "Recovery preserves pauses, holds ambiguous effects and refuses the fourth identical helper call at a limit of three. A rejected PR fork with no work may retry cold once. See tests/queue-recovery.test.ts and tests/pr-round-dispatch.test.ts. Retry promotion and answer delivery roll back on failed positioning. Each lane is reordered once per group. Early exits close their clocks."
+      "note": "Recovery preserves pauses, holds ambiguous effects and refuses the fourth identical helper call at a limit of three. A rejected PR fork with no work may retry cold once. See tests/queue-recovery.test.ts and tests/pr-round-dispatch.test.ts. Retry promotion and answer delivery roll back on failed positioning. Each lane is reordered once per group. Early exits close their clocks. Manual verification separates the operator delay from the completed check in tests/todo-verify.test.ts."
     },
     "N10": {
       "status": "Verified",
