@@ -16,7 +16,7 @@ test("the main plan runs local Bun suites in phase order and includes both opera
     return paths;
   });
   expect(new Set(files).size).toBe(files.length);
-  for (const name of ["smoke", "provider-router", "session-runner", "daemon-launch-admission", "telegram-commands", "web", "scheduler", "heartbeat", "gemini-email", "planner-browser"]) {
+  for (const name of ["smoke", "daemon-data", "backup-schedule", "provider-router", "session-runner", "daemon-launch-admission", "telegram-commands", "web", "scheduler", "heartbeat", "gemini-email", "planner-browser"]) {
     expect(files).toContain("./tests/" + name + ".test.ts");
   }
 });

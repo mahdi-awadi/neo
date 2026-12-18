@@ -15,6 +15,8 @@ import { cronDueBetween } from "../trigger";
 import { backupName, type BackupCfg } from "./cfg";
 import { drillArgs } from "./drill";
 import { snapshotArgs } from "./run";
+import { parseSnapshotName } from "./rotate";
+import { z } from "zod";
 
 export interface BackupJob {
   /** `snapshot:<name>` or `drill`. */
@@ -149,6 +151,18 @@ function lastJsonLine(stdout: string): Record<string, unknown> | undefined {
   }
 }
 
+const checkedFile = z.object({
+  name: z.string(), file: z.string(), counts: z.record(z.string(), z.int().nonnegative()),
+});
+const snapshotReceipt = z.object({
+  ok: z.literal(true), file: z.string(), deleted: z.array(z.string()),
+  manifest: checkedFile.extend({
+    bytes: z.int().positive(), rawBytes: z.int().positive(), ms: z.int().nonnegative(),
+    integrity: z.literal("ok"), sha256: z.string().regex(/^[a-f0-9]{64}$/),
+  }),
+});
+const drillReceipt = z.object({ ok: z.literal(true), checked: z.array(checkedFile) });
+
 export function createBackupSchedule(deps: BackupScheduleDeps): BackupSchedule {
   const { cfg, events } = deps;
   const now = deps.now ?? Date.now;
@@ -160,19 +174,31 @@ export function createBackupSchedule(deps: BackupScheduleDeps): BackupSchedule {
   const failing = new Map<string, BackupFailure>();
   const lastOk: Record<string, number> = {};
 
-  const succeed = (job: BackupJob, out: Record<string, unknown>): void => {
+  const succeed = (job: BackupJob, out: unknown): boolean => {
     if (job.kind === "snapshot") {
-      const m = (out.manifest ?? {}) as { bytes?: number; rawBytes?: number; ms?: number; counts?: Record<string, number> };
-      const counts = Object.values(m.counts ?? {});
+      const receipt = snapshotReceipt.safeParse(out);
+      if (!receipt.success) return false;
+      const { manifest: m, file, deleted } = receipt.data;
+      const parsed = parseSnapshotName(file);
+      if (m.name !== job.name || m.file !== file || !parsed || parsed.name !== m.name || parsed.compressed !== cfg.compress) return false;
+      const counts = Object.values(m.counts);
       events("backup_done", {
-        job: job.id, name: job.name, bytes: m.bytes ?? 0, rawBytes: m.rawBytes ?? 0, ms: m.ms ?? 0,
-        tables: counts.length, rows: counts.reduce((a, b) => a + b, 0), deleted: Array.isArray(out.deleted) ? out.deleted.length : 0,
+        job: job.id, name: job.name, bytes: m.bytes, rawBytes: m.rawBytes, ms: m.ms,
+        tables: counts.length, rows: counts.reduce((a, b) => a + b, 0), deleted: deleted.length,
       });
     } else {
-      events("backup_drill", { ok: true, checked: Array.isArray(out.checked) ? out.checked.length : 0 });
+      const receipt = drillReceipt.safeParse(out);
+      if (!receipt.success) return false;
+      const remaining = new Set(cfg.databases.map(db => backupName(db.path)));
+      for (const { name, file } of receipt.data.checked) {
+        if (!remaining.delete(name) || parseSnapshotName(file)?.name !== name) return false;
+      }
+      if (remaining.size) return false;
+      events("backup_drill", { ok: true, checked: receipt.data.checked.length });
     }
     failing.delete(job.id);
     lastOk[job.id] = now();
+    return true;
   };
 
   const failed = (job: BackupJob, code: string, reason: string): void => {
@@ -208,7 +234,8 @@ export function createBackupSchedule(deps: BackupScheduleDeps): BackupSchedule {
     }
     if (run.code === 0 && !run.timedOut) {
       const out = lastJsonLine(run.stdout);
-      return out ? succeed(job, out) : failed(job, "bad_output", "the child printed no result");
+      if (!succeed(job, out)) failed(job, "bad_output", "missing or inconsistent backup result");
+      return;
     }
     const f = failureOf(run, cfg.timeoutMs);
     failed(job, f.code, f.reason);

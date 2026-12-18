@@ -3,14 +3,14 @@
 import { runChecks, suite, type Check } from "./solo/check";
 
 export const phases = [
-  suite("P0", "configuration and test runner", "smoke mvp-acceptance solo-acceptance"),
+  suite("P0", "configuration and test runner", "smoke daemon-data mvp-acceptance solo-acceptance"),
   suite("P1", "orders and governed execution", "orders provider-router governor budget session-runner ledger pipeline telegram-commands daemon-launch-admission"),
   suite("P1", "Codex boundaries", "codex-workspace codex-session-conflict codex-mcp-bridge worker-network worker-profile"),
   suite("P2", "follow-ups, resume and headroom", "registry idle sdk-resume session-runner-spend budget-ledger budget-pace pipeline-spend usage"),
   suite("P2", "context and skill selection", "context-meter context-policy session-runner-context codebase-memory dispatch-telemetry skill-set"),
   suite("P3", "operator authentication and console", "admin telegram-auth web-session web-channel web console-history console-rich-feed"),
   suite("P3", "console browser", "console-hardening.e2e"),
-  suite("Loops", "triggers, goals and scheduling", "goal trigger loop-runner project-loop scheduler loops loop-context-gate heartbeat"),
+  suite("Loops", "triggers, goals and scheduling", "goal trigger loop-runner project-loop scheduler loops loop-context-gate heartbeat backup-schedule backup-run backup-rotate"),
   suite("Loops", "authoring and persistence", "create-loop-tool loop-validate loop-defs loop-state"),
   suite("P3b", "isolated email drafting", "gemini-email inbox-actions card-actions-kinds history-firewall"),
   suite("P4", "dashboard and planner", "dashboard project-dashboard workspace planner workspace-operations"),

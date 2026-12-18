@@ -12,7 +12,8 @@ import { inboxSecretOf } from "./engine/bearer";
 import { createToolNotices, DEFAULT_TOOL_CONTROL_CFG } from "./engine/tool-control";
 import { clearToolCards, postToolNotices, sweepToolCards } from "./frontends/telegram-tool-cards";
 import { DEFAULT_LANES_CFG } from "./engine/lanes";
-import { mkdirSync, readFileSync } from "node:fs";
+import { readFileSync } from "node:fs";
+import { ensureDaemonData } from "./engine/daemon-data";
 import { createHash } from "node:crypto";
 import { homedir } from "node:os";
 import { basename, isAbsolute, join } from "node:path";
@@ -176,7 +177,7 @@ async function main(): Promise<void> {
   /** The `pr` config, read live; absent = the defaults (every PR switch off, ADR-0097). */
   const prCfg = (): PrCfg => cfg.pr ?? DEFAULT_PR_CFG;
   for (const w of contextPolicyWarnings(cfg.contextPolicy)) console.log(`  WARN: ${w}`);
-  mkdirSync("data", { recursive: true });
+  ensureDaemonData(process.cwd());
   const busyTimeoutMs = cfg.sqliteBusyTimeoutMs;
   const ledger = openLedger(LEDGER_PATH, { routeKeep: cfg.routeKeep, eventsKeep: cfg.eventsKeep, decisionsKeep: cfg.decisionsKeep, toolActionsKeep: cfg.toolActionsKeep, busyTimeoutMs });
   configureNativeHandoffs(ledger);
