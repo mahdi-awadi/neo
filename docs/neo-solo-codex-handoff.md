@@ -4,7 +4,7 @@
 
 ## Local acceptance · 2026-12-18
 
-Use [the single-operator checks](solo-implementation.md#local-acceptance-for-one-operator) for the current plan. Run `bun --no-env-file tools/solo/check.ts`. There are 39 active tickets across 21 groups. N18–N22 remain parked under ADR 0133. Both SDK adapters still run scripted sandbox checks. No external tester is required.
+Use [the single-operator checks](solo-implementation.md#local-acceptance-for-one-operator) for the current plan. Run `bun --no-env-file tools/solo/check.ts`. There are 39 active tickets across 37 groups. All 75 regression files named in the plan are included. Each ticket has separate local and original evidence in the progress file. N18–N22 remain parked under ADR 0133. Both SDK adapters still run scripted sandbox checks. No external tester is required.
 
 The pilot remains paused at three P01 pairs. The real pilot, live account access, native distribution, release and cost decisions below are historical context or optional future work under separate authority. Local results never approve those actions.
 

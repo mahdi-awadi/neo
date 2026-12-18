@@ -1,8 +1,8 @@
 import { expect, test } from "bun:test";
-import { existsSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { tickets } from "../docs/superpowers/plans/neo-solo-backlog.json";
-import { checks, bunPassed, parked, selectChecks } from "../tools/solo/check";
+import { checks, bunPassed, parked, selectChecks, localResults } from "../tools/solo/check";
 
 test("the local plan covers every ticket once and explicitly parks the Go migration", () => {
   expect(parked).toEqual(["N18", "N19", "N20", "N21", "N22"]);
@@ -48,4 +48,49 @@ test("resuming runs all remaining groups and rejects unknown checkpoints", () =>
   expect(selectChecks(["--through", "N41"]).at(-1)?.name).toBe("mobile integration");
   expect(() => selectChecks(["--from", "N18"])).toThrow();
   expect(() => selectChecks(["--from"])).toThrow();
+});
+
+test("every named backlog regression is in the fixed local suite", () => {
+  const commands = new Set(checks.flatMap(check => check.cmd));
+  const required = new Set(tickets.flatMap(ticket => ticket.tests));
+  expect([...required].filter(path => !commands.has("./" + path))).toEqual([]);
+});
+
+test("every group must pass before its ticket can be reported locally", () => {
+  const groups = selectChecks(["--from", "N40"]);
+  const results = new Map(groups.map(group => [group, true]));
+  results.set(groups[1]!, false);
+  expect(localResults(results)).toEqual({
+    N40: "failed", N41: "failed", N42: "passed", N43: "passed", N44: "passed",
+  });
+  results.delete(groups[1]!);
+  expect(localResults(results).N40).toBe("incomplete");
+  expect(localResults(new Map())).toEqual({});
+});
+
+test("failed shared regressions also fail the other tickets that name them", () => {
+  const results = new Map(checks.map(check => [check, true]));
+  results.set(checks.find(check => check.name === "browser actions")!, false);
+  const report = localResults(results);
+  expect(report.N07).toBe("failed");
+  expect(report.N28).toBe("failed");
+  expect(report.N29).toBe("passed");
+  expect(Object.keys(report)).toHaveLength(tickets.length - parked.length);
+});
+
+test("the tracker accounts for every original ticket and matches the evidence guide", () => {
+  const read = (file: string) => readFileSync(join(import.meta.dir, "../docs", file), "utf8");
+  const progress = JSON.parse(read("superpowers/plans/neo-solo-progress.json"));
+  const guide = read("solo-implementation.md");
+  expect(Object.keys(progress.states)).toEqual(tickets.map(ticket => ticket.id));
+  expect(progress.localAcceptance.parked).toEqual(parked);
+  expect(progress.localAcceptance.activeTickets).toBe(tickets.length - parked.length);
+  for (const ticket of tickets) {
+    const { status, note } = progress.states[ticket.id];
+    expect(status.trim()).not.toBe("");
+    expect(note.trim()).not.toBe("");
+    if (ticket.id >= "N13") {
+      expect(guide.includes("| " + ticket.id + " · " + ticket.title + " | " + status + " | " + note + " |")).toBe(true);
+    }
+  }
 });

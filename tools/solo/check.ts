@@ -2,6 +2,7 @@
 import { mkdtempSync, rmSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
+import { tickets } from "../../docs/superpowers/plans/neo-solo-backlog.json";
 
 const root = join(import.meta.dir, "../..");
 const bun = [process.execPath, "--no-env-file"];
@@ -27,7 +28,7 @@ type Check = {
 
 function suite(ids: string, name: string, tests: string): Check {
   const paths = tests.split(" ").map(file => "./tests/" + file + ".test.ts");
-  return { ids: ids.split(" "), name, cmd: [...bun, "test", "--timeout", "120000", ...paths],
+  return { ids: ids ? ids.split(" ") : [], name, cmd: [...bun, "test", "--timeout", "120000", ...paths],
     accept: output => bunPassed(output, paths.length) };
 }
 
@@ -53,20 +54,36 @@ function scenariosPassed(output: string) {
 }
 
 export const checks: Check[] = [
-  suite("N01 N02 N03", "baseline and policy", "solo-acceptance fixed-limits governor-instruction-files governor-worker-rules session-runner-tool-output policy-prod-reach brief-ceilings standing-rules"),
-  suite("N04 N05", "billing", "solo solo-worker direct-meter spend-view-direct budget-solo"),
-  suite("N06 N07", "offline inbox", "console-solo.e2e"),
-  suite("N08 N09 N10 N11 N12", "queue and handoff", "queue-timing queue-liveness queue-recovery verify-hub native-handoff portfolio-benchmark"),
+  suite("N01", "baseline", "solo-acceptance fixed-limits governor-instruction-files policy-prod-reach session-runner-tool-output main-workspace-tools"),
+  suite("N02", "worker policy", "governor-worker-rules governor-hook"),
+  suite("N03", "prompt and history limits", "brief-ceilings standing-rules history-firewall"),
+  suite("N04", "billing", "solo solo-worker budget-solo provider-router claude-auth sdk-choice-persistence worker-env tools-catalogue budget-pace budget session-runner-spend"),
+  suite("N05", "direct usage", "direct-meter spend-view-direct usage-meter-cli ledger-spend-direct console-usage-pace console-usage-rtl"),
+  suite("N06", "decision isolation", "needs-you needs-you-detail project-view console-needs-you web-card-action card-actions-fence"),
+  suite("N07", "offline inbox", "console-solo.e2e"),
+  suite("", "browser actions", "console-card-actions.e2e"),
+  suite("", "phone pins", "console-pins-mobile.e2e"),
+  suite("", "console hardening", "console-hardening.e2e"),
+  suite("N08", "queue timings", "queue-timing trace trace-dispatch todo-queue verify-metrics"),
+  suite("N09", "recovery", "queue-liveness queue-recovery liveness liveness-wiring api-retry todo-pause-operator-order pr-round-dispatch todo-verify"),
+  suite("N10", "verification reuse", "verify-hub context-pack verify-scorecard golden-grade replay-runner-golden"),
+  suite("N11", "native handoff", "native-handoff session-status trust-fence verify-revision"),
+  suite("N12", "portfolio queue", "portfolio-benchmark queue-main-workspace"),
   suite("N13 N14 N15 N16", "synthetic timing comparisons", "solo-pilot-trial solo-pilot"),
-  suite("N17 N23", "retained runtime", "ledger worker-protocol worker-lab"),
+  suite("N17 N23", "retained runtime", "ledger worker-protocol worker-lab codex-mcp-bridge main-workspace-compose lane-worktree worker-network"),
   { ids: [], name: "isolated SDK replays", stdoutOnly: true, cmd: ["bash", "tools/worker-lab/check.sh"],
     accept: workerPassed },
-  suite("N24 N25", "repository rehearsal", "project-graph product-rehearsal changeset-harness.e2e"),
-  suite("N26 N27", "promotion and goals", "promotion-rehearsal workspace-goals"),
-  suite("N28", "workspace browser", "workspace-browser"),
-  suite("N29 N30", "sources and corrections", "source-record-cli correction-trial correction-trial-cli"),
+  suite("N24", "product graph", "project-graph changeset-cfg deploy-manifest"),
+  suite("N25", "repository rehearsal", "product-rehearsal changeset-machine changeset-runner compat-loop changeset-harness.e2e"),
+  suite("N26", "promotion", "promotion-rehearsal deploy-evidence deploy-machine deploy-health deploy-taps"),
+  suite("N27", "recurring responsibilities", "workspace-goals workspace-specialist triggers loop-gate loop-state skill-set"),
+  suite("N28", "workspace", "workspace"),
+  suite("", "workspace browser", "workspace-browser"),
+  suite("N29", "sources", "source-record source-record-cli codebase-memory"),
+  suite("N30", "corrections", "correction-trial correction-trial-cli skill-gate skill-proposals golden-proof"),
   suite("N31", "connection storage", "connections-store connections-cli"),
   { ids: ["N32"], name: "isolated MCP", cmd: ["bash", "tools/connections/check-stdio.sh"], accept: output => bunPassed(output, 1) },
+  suite("", "MCP argument isolation", "mcp-argv-secrets"),
   suite("N33", "typed clients", "connections-client connections"),
   suite("N34 N35 N36 N37 N38 N39", "service fixtures", "service-evidence service-evidence-store service-evidence-signals service-evidence-cli service-evidence-workspace"),
   suite("N40 N41", "phone approvals", "companion"),
@@ -74,7 +91,7 @@ export const checks: Check[] = [
     accept: mobilePassed },
   { ids: [], name: "mobile integration", mobile: true, cmd: [...bun, "checks/integration.ts"],
     accept: scenariosPassed },
-  suite("N42", "operations", "ops-drill vault operations-rehearsal workspace-operations"),
+  suite("N42", "operations", "ops-drill vault operations-rehearsal workspace-operations incident-tick"),
   { ids: [], name: "ten-project restore", stdoutOnly: true, cmd: ["bash", "tools/ops/check-container.sh"],
     accept: output => {
       const r = JSON.parse(output);
@@ -96,9 +113,30 @@ export function selectChecks(args: string[]) {
   return checks.slice(0, end);
 }
 
+// An unlabeled follow-up belongs to the preceding ticket group, including on partial runs.
+export function localResults(results: ReadonlyMap<Check, boolean>) {
+  const report: Record<string, "passed" | "failed" | "incomplete"> = {};
+  for (let start = 0; start < checks.length;) {
+    let end = start + 1;
+    while (end < checks.length && !checks[end].ids.length) end++;
+    const outcomes = checks.slice(start, end).map(group => results.get(group));
+    if (outcomes.some(value => value !== undefined)) {
+      const status = outcomes.includes(false) ? "failed" : outcomes.includes(undefined) ? "incomplete" : "passed";
+      for (const id of checks[start].ids) report[id] = status;
+    }
+    start = end;
+  }
+  // Shared suites execute once. A failed suite invalidates all its consumers in this run.
+  const failed = new Set([...results].flatMap(([group, ok]) => ok ? [] : group.cmd));
+  for (const ticket of tickets) {
+    if (report[ticket.id] && ticket.tests.some(file => failed.has("./" + file))) report[ticket.id] = "failed";
+  }
+  return report;
+}
+
 if (import.meta.main) {
   const selected = selectChecks(process.argv.slice(2));
-  let passed = 0;
+  const results = new Map<Check, boolean>();
   for (const check of selected) {
     const home = mkdtempSync(join(tmpdir(), "neo-accept-"));
     const label = [...check.ids, check.name].join(" ");
@@ -120,9 +158,10 @@ if (import.meta.main) {
       const output = check.stdoutOnly
         ? stdout : stdout + "\n" + result.stderr.toString().trim();
       if (!result.success || !check.accept(output)) throw new Error();
-      passed++;
+      results.set(check, true);
       console.log("PASS", label);
     } catch {
+      results.set(check, false);
       const cwd = check.mobile ? "cd apps/mobile && " : "";
       const optIn = check.ids.includes("N25") ? "NEO_CHANGESET_HARNESS=1 " : "";
       console.error("FAIL", label, reason, "·", cwd + optIn + check.cmd.join(" "));
@@ -130,6 +169,8 @@ if (import.meta.main) {
       rmSync(home, { recursive: true, force: true });
     }
   }
+  const passed = [...results.values()].filter(Boolean).length;
+  console.log(JSON.stringify({ localOnly: true, partial: selected !== checks, tickets: localResults(results), parked }));
   console.log(selected === checks ? "Full run" : "Partial run", passed + "/" + selected.length, "local checks passed. Go migration parked. No live pilot, billing or release verification.");
   if (passed !== selected.length) process.exitCode = 1;
 }

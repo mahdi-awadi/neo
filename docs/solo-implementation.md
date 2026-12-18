@@ -1,8 +1,8 @@
 # Neo Solo implementation and evidence
 
-**Local acceptance passed on 2026-12-18.** All 21 check groups passed across 39 active tickets. Five migration tickets are parked. The operator can repeat the checks without an outside tester.
+**Local acceptance passed on 2026-12-18.** All 37 check groups passed across 39 active tickets. Five migration tickets are parked. The operator can repeat the checks without an outside tester.
 
-The original tracker has 44 tickets. N01–N12 passed their local acceptance checks. N13 has a time-limited private scope for one development checkout. N14 has three matched comparisons ready for operator review. Check the private journal before any further runs. Later software and local rehearsals can be inspected now. They do not grant authority to launch a trial or change production.
+The original tracker has 44 tickets. Each ticket has a `localResult` from the last recorded run and a separate `status` for the original scope. A passing fixture cannot satisfy a real pilot or billing requirement. N01–N12 passed their original acceptance checks. N13 has a time-limited private scope for one development checkout. N14 has three matched comparisons ready for operator review. Check the private journal before any further runs. Later software and local rehearsals can be inspected now. They do not grant authority to launch a trial or change production.
 
 The goal is to save active developer time while preserving the existing Claude and ChatGPT subscriptions. The current reference is $200 plus $100 per month, based on the operator's report. No additional subscription was purchased or changed. A faster local benchmark cannot establish lower spend or a tenfold improvement.
 
@@ -13,6 +13,8 @@ Follow the [README](../README.md#try-the-multi-project-workspace) for a temporar
 ## Local acceptance for one operator
 
 Run `bun --no-env-file tools/solo/check.ts` from the root. Install root and mobile dependencies first. Use Bun 1.3.11, Node 24.3+ with npm, Git, Playwright Chromium and Linux Docker on the default local socket with cgroup v2. Cache the pinned [Bun image](../tools/worker-lab/check.sh) first. The runner uses disposable home directories and offline npm. It runs checks sequentially, continues after failures and exits unsuccessfully if any group fails or skips tests. No outside tester, account login or real pilot journal is required.
+
+The runner uses a fixed list of test paths. It checks that all 75 unique regression files named in the backlog are present. Shared checks run once. A failed shared check flags every affected ticket in the selected run. Browser, worker, MCP, phone and recovery groups also require their follow-up checks. The final JSON line contains local results by ticket, a partial-run flag and the parked IDs. It carries no authority to open a pilot, publish or spend.
 
 For shorter sessions, append `--through N27` and then `--from N28` to the same command. Both report partial results. The first includes all groups up to and including promotion and goals. The second runs the remaining groups starting with the workspace browser. Resume an interrupted check at its ticket group. A partial run never certifies earlier work.
 
@@ -36,7 +38,7 @@ The table below tracks evidence for the original criteria separately. Keep the p
 - The local change-set and deployment harnesses are separate opt-in integration tests. They use temporary repositories and disposable infrastructure. Keep real SDK probes disabled in credential-free runs.
 - See the [original ticket criteria](superpowers/plans/neo-solo-backlog.json) and [dependency-aware progress](superpowers/plans/neo-solo-progress.json). An open ticket can have useful tested software pending an operator decision or real evidence.
 
-## Remaining tickets and local results
+## Evidence and limits for N13–N44
 
 | Ticket | Original scope | Result and remaining evidence |
 | --- | --- | --- |

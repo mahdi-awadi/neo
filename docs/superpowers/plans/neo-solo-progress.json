@@ -5,188 +5,232 @@
     "date": "2026-12-18",
     "command": "bun --no-env-file tools/solo/check.ts",
     "sections": [
-      { "args": "--through N27", "passed": 9, "total": 9 },
-      { "args": "--from N28", "passed": 12, "total": 12 }
+      { "args": "", "passed": 37, "total": 37 }
     ],
+    "namedRegressionFiles": 75,
     "activeTickets": 39,
     "parked": ["N18", "N19", "N20", "N21", "N22"],
     "scope": "Offline checks only. Original pilot and release states below remain separate."
   },
   "states": {
     "N01": {
+      "localResult": "passed",
       "status": "Verified",
       "note": "Reproduced the six original failures on 073dcf6e with Bun 1.3.11 and SQLite 3.51.2. Five suites gave 85 passes and six failures. See baseline.md."
     },
     "N02": {
+      "localResult": "passed",
       "status": "Verified",
       "note": "The worker tests now separate the allowed Bun reporter rewrite from denied shell timeouts. Monitor remains denied. Foreign MCP arguments still pass through policy checks. See tests/session-runner-tool-output.test.ts and tests/policy-prod-reach.test.ts."
     },
     "N03": {
+      "localResult": "passed",
       "status": "Verified",
       "note": "Generated briefs measured 4,012 / 5,704 / 6,047 characters against unchanged ceilings of 4,027 / 5,706 / 6,056. Tests cover both sides of the argument budget and confirm that refused searches never launch."
     },
     "N04": {
+      "localResult": "passed",
       "status": "Verified",
       "note": "Solo is opt-in. A saved paid selection, ambiguous login, denied reserve or expired overage confirmation holds the worker. Both injected subscription fixtures start once. An interrupted probe starts nothing. See ADR 0130. Live accounts remain untested."
     },
     "N05": {
+      "localResult": "passed",
       "status": "Verified",
       "note": "Per-provider usage separates direct and Neo observations, marks unsupported direct Codex readings and stale windows, and counts duplicate SDK evidence once. A helper with no separate reading remains unknown. See tests/spend-view-direct.test.ts."
     },
     "N06": {
+      "localResult": "passed",
       "status": "Verified",
       "note": "The Projects console displays ten synthetic projects with four actionable items, including two unrelated decisions numbered 42. Confirmed by tests/console-solo.e2e.test.ts."
     },
     "N07": {
+      "localResult": "passed",
       "status": "Verified",
       "note": "English and Arabic at phone and desktop widths. Each case had one accepted action, one stale conflict, nine unchanged projects, no worker starts and no outbound calls. See the browser records and checks.json."
     },
     "N08": {
+      "localResult": "passed",
       "status": "Verified",
       "note": "Queue events now record bounded labels and per-attempt checkpoints. Fake-clock and restart cases in tests/queue-timing.test.ts cover missing ends and unstarted work. The first queued row and size record replace a full backlog read. The read-only timing report separates missing and invalid checkpoints and aggregates phase totals for verified work."
     },
     "N09": {
+      "localResult": "passed",
       "status": "Verified",
       "note": "Recovery preserves pauses, holds ambiguous effects and refuses the fourth identical helper call at a limit of three. A rejected PR fork with no work may retry cold once. See tests/queue-recovery.test.ts and tests/pr-round-dispatch.test.ts. Retry promotion and answer delivery roll back on failed positioning. Each lane is reordered once per group. Early exits close their clocks. Manual verification separates the operator delay from the completed check in tests/todo-verify.test.ts."
     },
     "N10": {
+      "localResult": "passed",
       "status": "Verified",
       "note": "Opt-in verification reuse cut simulated reviewer calls from four to three while both fixtures verified four of five attempts. Held-out checks still run. See docs/solo-review-reuse.md. No real cost estimate."
     },
     "N11": {
+      "localResult": "passed",
       "status": "Verified",
       "note": "/native supports take, inspect, return and cancel. Native handoff tests cover stale, foreign and expired changes, a single clean commit and new verification. See ADR 0131. Native permissions and billing remain with the operator."
     },
     "N12": {
+      "localResult": "passed",
       "status": "Verified",
       "note": "Ten projects, p90 wait in the local queue. git 110.68 to 98.79 ms (1.120×), folder 49.35 to 18.85 ms (2.618×). No missing, duplicate or starved tasks. Scripted workers, five paired traces per project count. See the benchmark reports."
     },
     "N13": {
+      "localResult": "passed",
       "status": "Scope recorded",
       "note": "The private journal records one development scope, the Codex subscription route, operator-confirmed spending controls, reserve and expiry. Check validity and live headroom before each run. See docs/solo-pilot.md."
     },
     "N14": {
+      "localResult": "passed",
       "status": "Ready for review",
       "note": "Three P01 comparisons passed on both sides. Median elapsed times were 68 seconds direct and 69 seconds through Neo. The recorder excludes assistant and unknown timings from human time savings. The private journal awaits operator review."
     },
     "N15": {
-      "status": "",
+      "localResult": "passed",
+      "status": "Needs observations",
       "note": "Expansion requires a separate decision and nine cumulative pairs across three approved projects. Only the first project has observations."
     },
     "N16": {
-      "status": "",
+      "localResult": "passed",
+      "status": "Needs a decision",
       "note": "The ten-project decision needs 30 pairs, 20 joint passes timed by a human, at least 30% lower median active time, comparable verification, no extra spend or safety incidents and operator review. Per-project results show median paired minutes saved for human-timed joint passes. Operations displays the human sample size by provider. An exact 30% reduction passes the cohort threshold. No human savings have been established."
     },
     "N17": {
-      "status": "",
+      "localResult": "passed",
+      "status": "Retain Bun pending N16",
       "note": "Keep the Bun scheduler, SQLite and both TypeScript SDK adapters. ADR 0133 records the choice. Reconsider after the N16 evaluation if measured scheduler delays justify it."
     },
     "N18": {
-      "status": "",
+      "localResult": "parked",
+      "status": "Isolated lab",
       "note": "PostgreSQL restore, migration replay, stale leases and four process termination windows passed in the disposable Go lab. The lab has 21 Go race tests. No daemon uses it."
     },
     "N19": {
-      "status": "",
+      "localResult": "parked",
+      "status": "Isolated lab",
       "note": "Both scripted SDK transports passed success and cancellation checks. TypeScript and Go reject malformed frames. No provider credentials, real model calls or paid fallback were used."
     },
     "N20": {
-      "status": "",
+      "localResult": "parked",
+      "status": "Isolated lab",
       "note": "A network-disabled worker refused a foreign project, API billing, writes and an expired epoch on both adapters. Replayed grants failed. The replay checks UID, mounts, sockets, privileges, network routes and cgroup limits. A live host needs its own verification."
     },
     "N21": {
-      "status": "",
+      "localResult": "parked",
+      "status": "Isolated lab",
       "note": "On 2026-12-18 all 4,500 scripted executions matched at one, three and ten projects across Bun, Go and Go reconnect. No duplicate results or secondary dispatches occurred. The lab kept 6,186 complete PostgreSQL memory samples and discarded 57. The peak sampled PSS was 44,281 KiB. Host contention prevents a runtime or cost conclusion."
     },
     "N22": {
-      "status": "",
+      "localResult": "parked",
+      "status": "Rehearsal",
       "note": "Reversal covered 1, 3 and 10 projects, 42 generated jobs and 14 simulated receipts. Twelve transfer interruption cases and restoration into paused SQLite copies passed. Live ownership transfer and mapping every policy remain unverified."
     },
     "N23": {
-      "status": "",
+      "localResult": "passed",
+      "status": "Migration parked",
       "note": "The Neo daemon remains the only scheduler. ADR 0133 records ownership and recovery. Further Go migration work is parked. The formal N16 evaluation remains open."
     },
     "N24": {
-      "status": "",
+      "localResult": "passed",
+      "status": "Local implementation",
       "note": "The accepted product graph maps exact identities and affected consumers. Ambiguous checkout names, unknown targets and cross-environment identities fail closed. See docs/workspace.md."
     },
     "N25": {
-      "status": "",
+      "localResult": "passed",
+      "status": "Local integration",
       "note": "Six local change-set tests exercised temporary repositories, a failing Android check, scoped replay and an iOS compatibility hold. No user repositories were used."
     },
     "N26": {
-      "status": "",
+      "localResult": "passed",
+      "status": "Rehearsal",
       "note": "The workspace checks manifest identity, image digests and revision-bound verification. Promotion and rollback use synthetic artifacts. Production isolation remains unverified."
     },
     "N27": {
-      "status": "",
+      "localResult": "passed",
+      "status": "Local integration",
       "note": "Signed CI goals bind the specific project, revision, task and specialist profile. Tests cover redelivery, limits, stale claims, matching verification and a hold after repeated failure. No provider pipeline was started."
     },
     "N28": {
-      "status": "",
+      "localResult": "passed",
+      "status": "Local integration",
       "note": "Workspace blocks actions during refresh, discards hidden pairing codes and retries mismatched environments. Console plan actions wait for a rendered preview or a fetched Markdown attachment. Versioned build actions recheck the plan text before resuming a worker or queueing work, including a main checkout selected from a worktree. See docs/console-rendering-review.md for remaining HTML paths."
     },
     "N29": {
-      "status": "",
+      "localResult": "passed",
+      "status": "Local implementation",
       "note": "The local schema checker records source identity, expiry and uncertainty. Repeating an unchanged schema batch required zero schema reads. No remote crawler or continuous model use is enabled."
     },
     "N30": {
-      "status": "",
+      "localResult": "passed",
+      "status": "Local implementation",
       "note": "Correction trials compare distinct training and evaluation data, record scoped receipts, reject protected changes and support expiry and reversal. They do not modify live agent policy automatically."
     },
     "N31": {
-      "status": "",
+      "localResult": "passed",
+      "status": "Local integration",
       "note": "Operator-only development settings create and revoke versioned read descriptors without browser secrets. Credentials and rotation stay in the CLI. Unexpected files block worker permits and reads. An open store rechecks its permissions and database identity before issuing credentials. The private plaintext grant store still needs host isolation."
     },
     "N32": {
-      "status": "",
+      "localResult": "passed",
+      "status": "Isolated integration",
       "note": "Claude and Codex accept a shared status tool for pinned, network-disabled, credential-free Docker images. Tests include revocation, scope, replay and cancellation. HTTPS stays operator-only. Real sessions and host isolation remain unverified."
     },
     "N33": {
-      "status": "",
+      "localResult": "passed",
+      "status": "Local integration",
       "note": "Typed GETs and captured signed events enforce scope, bounded output and replay checks. Service evidence now rechecks Solo admission and freshness before storage. The event importer opens no listener. Live requests are disabled in Solo."
     },
     "N34": {
-      "status": "",
+      "localResult": "passed",
+      "status": "Fixture verified",
       "note": "Workflow reports are scoped to the current revision, account, environment, run and selected pull. Duplicate pins show one result. Higher attempts supersede delayed earlier reports, and a plain success cannot hide separate failing checks. No live review or pipeline was requested."
     },
     "N35": {
-      "status": "",
+      "localResult": "passed",
+      "status": "Fixture verified",
       "note": "Cloud Run logs require matching project, location, service and revision. Firebase supports App Distribution and optional build-specific Crashlytics samples. Local fixtures cover Android and iOS, conflicting IDs, redaction and revocation. Live permissions remain unverified. Distribution reports do not establish device behavior."
     },
     "N36": {
-      "status": "",
+      "localResult": "passed",
+      "status": "Fixture verified",
       "note": "Play imports check the package, edit, track, version, rollout and optional daily vitals. The import-bundle command compares a local upload with both the configured SHA-256 and exported bundle. The synthetic CLI test kept a halted rollout halted and refused changed bytes. Signing identity and live store access remain unverified."
     },
     "N37": {
-      "status": "",
+      "localResult": "passed",
+      "status": "Fixture verified",
       "note": "Apple build, beta review, group and phased release imports can require matching app ID and bundle evidence. The CLI rehearsal confirmed revocation. English and Arabic views show a match without exposing identifiers. The operator attests the team, Git revision and origin. Signing and live access remain unverified."
     },
     "N38": {
-      "status": "",
+      "localResult": "passed",
+      "status": "Fixture verified",
       "note": "Graph version reminders appear once per account, app, version, environment and deadline. Separate subscription results stay visible. Signed deliveries do not imply an active subscription. No live app access, posting, messaging or listener was enabled."
     },
     "N39": {
-      "status": "",
+      "localResult": "passed",
+      "status": "Fixture verified",
       "note": "Scoped incident imports group Sentry events, discard payloads and correlate GitHub or Linear issues. Only the latest authorized observation per Sentry issue, account, environment and revision counts toward the display limit. Open incidents win timestamp ties. No live issue or comment was created. See docs/service-evidence.md."
     },
     "N40": {
-      "status": "",
+      "localResult": "passed",
+      "status": "Development exports",
       "note": "Screen-reader labels identify the question for identical options. English and Arabic views keep delivery and secure storage alerts visible offline and hide them on lock. Local tests passed for 26 protocol checks, 30 screen tests and nine in-memory API scenarios. Reversed platform exports matched. Before distribution the operator must verify signed builds, real devices, OS safeguards and assistive technology."
     },
     "N41": {
-      "status": "",
+      "localResult": "passed",
+      "status": "Local integration",
       "note": "One-time answers recheck the recorded order, revision, test proof, risk and diff counts. Stale, offline, read-only, revoked and competing answers fail. The phone distinguishes lost acknowledgements from lost inbox refreshes through network transitions. Reconnection sent no duplicate answer in either ledger scenario. Unrecorded edits are outside this guarantee. Sensitive actions remain unavailable."
     },
     "N42": {
-      "status": "",
+      "localResult": "passed",
+      "status": "Local recovery",
       "note": "The 2026-12-18 pinned Bun container restored all 1,006 generated tasks across ten projects in 388 ms. The local Bun run took 180 ms. Both preserved the pending decision and excluded a later write. Verify and restore check the ledger schema and can require an independent archive digest. See docs/solo-operations.md. Real host recovery limits, storage and costs remain open."
     },
     "N43": {
-      "status": "",
+      "localResult": "passed",
+      "status": "Rehearsal",
       "note": "At 8ea49762 the scanned and unscanned exports matched for web, iOS, Android and eight dependency inputs. The scan found zero high or critical issues with 960 SBOM components. First canary approval requires a provider, cloud, store and other cost estimate within budget. Simulated fixes require their own approval and tests. Real estimates, channel credentials, signing and deployment remain outstanding."
     },
     "N44": {
-      "status": "",
+      "localResult": "passed",
+      "status": "Needs billing evidence",
       "note": "Local review includes operating costs once across all providers, checks monthly totals in millionths of a dollar and requires renewed approval after all bills. Operations hides expired decisions even in an open dialog. Historical approvals without estimates preserve the worksheet on hold. The three P01 pairs establish no cash savings. No authorized rollout or comparable invoices exist."
     }
   }

@@ -6,6 +6,12 @@ eticket-v3; local edits/tests/commits only in this task. See `docs/release-polic
 Do not push, trigger/retry workflows, publish artifacts, deploy or alter remote CI configuration on the
 strength of an old handoff or automatic main-release workflow. Preserve work and safe migration handling.
 
+## Expanded local checks · 2026-12-18 16:35 UTC
+
+The full [Solo command](docs/solo-implementation.md#local-acceptance-for-one-operator) passed 37/37 groups in one run. It now includes all 75 unique regression files listed in the plan. The runner reports local results per ticket, accounts for follow-up checks and flags failures shared across tickets. Both TypeScript checks passed. The previous 21-group run below is historical.
+
+The [tracker](docs/superpowers/plans/neo-solo-progress.json) records 39 passing local results and five parked migrations. All 44 original statuses now match their evidence, including the 30 previously blank entries. The P01 pilot remains paused at three pairs. No operator decisions, release authority or live measurements were inferred.
+
 ## Single-operator local acceptance · 2026-12-18
 
 See [local acceptance](docs/solo-implementation.md#local-acceptance-for-one-operator). The 39 active tickets passed their grouped local checks in two sections, 9/9 through N27 and 12/12 from N28. ADR 0133 parks N18–N22. Bun and SQLite remain active. No outside tester is needed.
