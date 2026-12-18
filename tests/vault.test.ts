@@ -161,3 +161,52 @@ test("the optional ledger disk limit alerts on low space without exposing the pa
     expect(queueHealth(f.source, limits)).not.toHaveProperty("freeMiB");
   } finally { f.stop(); }
 });
+
+test("an independently saved digest distinguishes two valid archives of the same ledger and scope", async () => {
+  const f = setup();
+  try {
+    const { key, source, bundle, copy, scope } = f;
+    await vault(["keygen", key]);
+    const first = await vault(["seal", scope, key, source, bundle]);
+    const digest = new Bun.CryptoHasher("sha256").update(readFileSync(bundle)).digest("hex");
+    expect(first).toMatchObject({ archiveSha256: digest });
+    const newer = f.path("second");
+    f.ledger.addTodo({ project:"P02", folder:"/fixture", brief:"later", createdBy:"operator", workClass:"interactive" });
+    await vault(["seal", scope, key, source, newer]);
+    const files = readdirSync(f.root).sort();
+    const verifyCli = (path: string) => Bun.spawnSync([process.execPath, "--no-env-file",
+      join(import.meta.dir, "../tools/ops/vault.ts"), "verify", scope, key, path, digest], { timeout: 15000 });
+    const good = verifyCli(bundle);
+    expect(good.exitCode).toBe(0);
+    expect(JSON.parse(good.stdout.toString())).toMatchObject({ published:false, archiveSha256:digest });
+    const wrongArchive = verifyCli(newer);
+    expect(wrongArchive.exitCode).toBe(2);
+    expect(wrongArchive.stdout.length).toBe(0);
+    expect(wrongArchive.stderr.toString()).not.toContain(f.root);
+    const verified = await vault(["verify", scope, key, bundle, digest]);
+    expect(verified).toMatchObject({ verified: true, archiveSha256: digest, published: false });
+    expect(JSON.stringify(verified)).not.toContain(f.root);
+    for (const bad of [newer, bundle]) {
+      const wrong = bad === newer ? digest : "bad";
+      await expect(vault(["verify", scope, key, bad, wrong])).rejects.toThrow();
+      await expect(vault(["restore", scope, key, bad, copy, wrong])).rejects.toThrow();
+    }
+    expect(readdirSync(f.root).sort()).toEqual(files);
+    expect(await vault(["restore", scope, key, bundle, copy, digest])).toMatchObject({ archiveSha256: digest, published: true });
+    expect(openLedger(copy, { readonly:true }).queueCounts().queued).toBe(1);
+  } finally { f.stop(); }
+}, 30000);
+
+test("a current schema number cannot hide a missing ledger table or column", async () => {
+  const { Database } = await import("bun:sqlite");
+  for (const sql of ["DROP TABLE meta", "ALTER TABLE orders RENAME COLUMN task TO missing_task"]) {
+    const f = setup();
+    try {
+      await vault(["keygen", f.key]);
+      const db = new Database(f.source);
+      try { db.exec(sql); } finally { db.close(); }
+      await expect(vault(["seal", f.scope, f.key, f.source, f.bundle])).rejects.toThrow();
+      expect(readdirSync(f.root)).not.toContain("bundle");
+    } finally { f.stop(); }
+  }
+}, 30000);

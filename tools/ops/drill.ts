@@ -1,5 +1,6 @@
 // Repeatable dev recovery and a narrow benchmark of the same aggregate query.
 // Only generated work is accepted. No paths, accounts or active scheduler inputs.
+import { isDeepStrictEqual } from "node:util";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -52,18 +53,45 @@ export async function recoveryBenchmark(policy:Policy) {
       }
       if (JSON.stringify(readings[0])!==JSON.stringify(readings[1])) throw Error("Queue disagreement");
     }
+    // Keep the timed query workload unchanged. Exercise every other retained
+    // state only during the recovery phase, including a linked pending decision.
+    const retry = before.listTodos({statuses:["queued"],limit:1})[0]!;
+    before.updateTodo(retry.id, {status:"retry",attempts:1,retryAt:now+60_000});
+    const project = "P01", folder = "/fixture/P01";
+    const decision = before.openDecision({kind:"decision", project, folder, question:"private synthetic hold"}, now);
+    const question = before.decisionById(decision);
+    const extra = ["running","waiting","awaiting-acceptance","done","failed","cancelled"] as const;
+    for (const status of extra) {
+      const row = before.addTodo({project,folder,brief:"private synthetic "+status,createdBy:"operator",workClass:"interactive"}, now);
+      before.updateTodo(row.id, {status, startedAt:now, attempts:1,
+        ...(status === "waiting" ? {waitingOn:decision} : {})});
+    }
+    const rows = before.listTodos({});
+    const expected = aggregate();
     await vault(["keygen",key]);
     const sealed = await vault(["seal","fixture.dev",key,source,archive]);
-    const rows = before.listTodos({statuses:["queued"]});
+    if (!sealed.archiveSha256) throw Error("Missing archive identity");
+    const verified = await vault(["verify","fixture.dev",key,archive,sealed.archiveSha256]);
+    const later = before.addTodo({project,folder,brief:"after snapshot",createdBy:"operator",workClass:"interactive"}, now+1);
     const started = performance.now();
-    await vault(["restore","fixture.dev",key,archive,dest]);
+    const receipt = await vault(["restore","fixture.dev",key,archive,dest,sealed.archiveSha256]);
     const fresh = openLedger(dest,{readonly:true});
-    const restored = fresh.listTodos({statuses:["queued"]});
+    const restored = fresh.listTodos({});
     const measured = queueReport(fresh,limits);
-    const recoveredExactly = rows.length === policy.tasks && measured.queued === policy.tasks &&
-      JSON.stringify(rows) === JSON.stringify(restored) && JSON.stringify(measured) === JSON.stringify(aggregate());
+    const states: Record<string,number> = {};
+    for (const row of restored) states[row.status] = (states[row.status] ?? 0) + 1;
+    const recovery = {
+      archiveMatched: verified.published === false && receipt.published === true &&
+        verified.archiveSha256 === sealed.archiveSha256 && receipt.archiveSha256 === sealed.archiveSha256,
+      decisionMatched: question?.status === "open" && isDeepStrictEqual(question, fresh.decisionById(decision)) &&
+        restored.some(row => row.status === "waiting" && row.waitingOn === decision),
+      laterWritesExcluded: !fresh.todoById(later.id), states,
+    };
+    const recoveredExactly = recovery.archiveMatched && recovery.decisionMatched && recovery.laterWritesExcluded &&
+      states.queued === policy.tasks-1 && states.retry === 1 && extra.every(status => states[status] === 1) &&
+      measured.queued === policy.tasks && isDeepStrictEqual(rows,restored) && isDeepStrictEqual(measured,expected);
     const restoreMs = Math.ceil(performance.now()-started);
-    return { version:1, scope:"frozen synthetic dev ledger", projects:10, policy,
+    return { version:2, recovery, scope:"frozen synthetic dev ledger", projects:10, policy,
       result:recoveryVerdict(recoveredExactly, restoreMs, policy.maxRestoreMs), recoveredExactly,
       queued:measured.queued, alerts:measured.alerts, owner:measured.owner, restoreMs, snapshotBytes:sealed.bytes,
       measurements:{scope:"warm local queue depth and age query only",original:sample(originalTimes),aggregate:sample(aggregateTimes)} };

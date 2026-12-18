@@ -5,6 +5,8 @@ test("a fresh, encrypted restore has the same ten queues and aggregate observati
   expect(report.result).toBe("passed");
   expect(report.queued).toBe(20);
   expect(report.recoveredExactly).toBe(true);
+  expect(report.recovery).toEqual({ archiveMatched:true, decisionMatched:true, laterWritesExcluded:true,
+    states:{ queued:19, retry:1, running:1, waiting:1, "awaiting-acceptance":1, done:1, failed:1, cancelled:1 } });
   expect(report.alerts).toEqual(["depth","wait"]);
   expect(JSON.stringify(report)).not.toMatch(/private|sensitive|P01|\.db|\.key/);
   expect(report.measurements.aggregate.samples).toBe(3);

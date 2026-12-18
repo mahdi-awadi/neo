@@ -3,14 +3,15 @@
 import { Database } from "bun:sqlite";
 import { z } from "zod";
 import { queueTimingSummary, type QueueTimeline } from "../../src/engine/queue-timing";
-import { createCipheriv, createDecipheriv, randomBytes } from "node:crypto";
+import { createCipheriv, createDecipheriv, createHash, randomBytes } from "node:crypto";
 import { appendFileSync, closeSync, constants, createReadStream, createWriteStream, fstatSync, fsyncSync, linkSync, lstatSync,
   mkdtempSync, openSync, readFileSync, readSync, realpathSync, rmSync, statfsSync, writeFileSync } from "node:fs";
 import { dirname, isAbsolute, join, resolve } from "node:path";
+import { Transform } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import { integrityOf, sha256Of, vacuumCopy, countsOf } from "../../src/engine/backup/run";
 import { tmpdir } from "node:os";
-import { LATEST_LEDGER_VERSION } from "../../src/engine/ledger-migrations";
+import { LATEST_LEDGER_VERSION, migrate } from "../../src/engine/ledger-migrations";
 import { queueReport } from "../../src/engine/queue-health";
 import { openLedger } from "../../src/engine/ledger";
 
@@ -61,25 +62,54 @@ async function seal(key: Buffer, scope: string, raw: string, target: string) {
 }
 
 async function unseal(key: Buffer, scope: string, archive: string, target: string) {
-  const length = regular(archive, true).size;
+  const info = regular(archive, true);
+  const length = info.size;
+  const digest = createHash("sha256");
   requireFile(length > headerSize + tagLength);
   const header = Buffer.alloc(headerSize), tag = Buffer.alloc(tagLength);
   const fd = openSync(archive, constants.O_RDONLY | constants.O_NOFOLLOW);
   try {
+    const opened = fstatSync(fd);
+    requireFile(opened.dev === info.dev && opened.ino === info.ino && opened.size === length &&
+      opened.nlink === 1 && opened.uid === process.getuid?.() && !(opened.mode & 0o077));
     requireFile(readSync(fd, header, 0, header.length, 0) === header.length && header.subarray(0,magic.length).equals(magic));
     requireFile(readSync(fd, tag, 0, tag.length, length - tag.length) === tag.length);
     const cipher = createDecipheriv("aes-256-gcm", key, header.subarray(magic.length), { authTagLength: tagLength });
     cipher.setAAD(Buffer.concat([header, Buffer.from(scope)]));
     cipher.setAuthTag(tag);
+    // Hash the same bytes we authenticate, including the header and trailing tag.
+    digest.update(header);
+    const observe = new Transform({
+      transform(chunk, _encoding, done) { digest.update(chunk); done(null, chunk); },
+    });
     // Output is staged in an owner-only directory, then discarded on any error.
     await pipeline(createReadStream(archive, { fd, autoClose: false, start: header.length, end: length - tag.length - 1 }),
-      cipher, createWriteStream(target, { flags: "wx", mode: 0o600 }));
+      observe, cipher, createWriteStream(target, { flags: "wx", mode: 0o600 }));
   } finally { closeSync(fd); }
   requireFile(integrityOf(target) === "ok");
+  return digest.update(tag).digest("hex");
+}
+
+// Compare with a fresh in-memory ledger. Never run migrations on the snapshot.
+function checkSchema(path: string) {
+  const columns = (db: Database) => db.query<{ tbl: string; col: string; type: string; pk: number }, []>(
+    `SELECT m.name AS tbl, c.name AS col, c.type AS type, c.pk AS pk
+     FROM sqlite_master m JOIN pragma_table_info(m.name) c
+     WHERE m.type='table' AND m.name NOT GLOB 'sqlite_*'`).all().map(row => JSON.stringify(row));
+  const reference = new Database(":memory:");
+  try {
+    migrate(reference, { path: ":memory:" });
+    const actual = new Database(path, { readonly: true });
+    try {
+      actual.exec("PRAGMA trusted_schema=OFF");
+      const found = new Set(columns(actual));
+      requireFile(columns(reference).every(column => found.has(column)));
+    } finally { actual.close(); }
+  } finally { reference.close(); }
 }
 
 export async function vault(argv: string[]) {
-  const [action, scope, keyFile, source, dest] = argv;
+  const [action, scope, keyFile, source, dest, pin] = argv;
   if (action === "keygen" && argv.length === 2) {
     vacant(scope!);
     writeFileSync(scope!, randomBytes(32), { mode: 0o600, flag: "wx" });
@@ -87,44 +117,52 @@ export async function vault(argv: string[]) {
     sync(dirname(scope!));
     return { ok: true };
   }
-  if ((action !== "seal" && action !== "restore") || !keyFile || !source || !scope || !dest || argv.length !== 5 ||
+  const expected = action === "verify" ? dest : pin;
+  if ((action !== "seal" && action !== "restore" && action !== "verify") || !keyFile || !source || !scope || !dest ||
+      (argv.length !== 5 && !(action === "restore" && argv.length === 6)) ||
+      (expected !== undefined && !/^[0-9a-f]{64}$/.test(expected)) ||
       !/^[A-Za-z0-9_-]{1,64}\.(dev|staging|prod)$/.test(scope)) throw new Error("Invalid arguments");
-  vacant(dest);
+  if (action !== "verify") vacant(dest);
   regular(source);
   const key = secret(keyFile);
   const start = performance.now();
-  const dir = mkdtempSync(join(dirname(dest), ".neo-vault-"));
-  let local: string | undefined;
+  let dir: string | undefined, local: string | undefined;
   try {
+    dir = mkdtempSync(join(action === "verify" ? tmpdir() : dirname(dest), ".neo-vault-"));
     // An archive directory can be synced off-host. Write only ciphertext there.
     if (action === "seal") {
       local = mkdtempSync(join(tmpdir(), ".neo-plaintext-"));
       const base = realpathSync(dirname(dest));
       requireFile(!realpathSync(local).startsWith(base + "/"));
     }
+    if (action === "verify") requireFile(!realpathSync(dir).startsWith(realpathSync(dirname(source)) + "/"));
     const restored = join(local ?? dir, "restored");
+    let archiveSha256: string;
     let output = restored;
     if (action === "seal") {
       const copy = join(local!, "snapshot");
       vacuumCopy(source,copy);
       output = join(dir, "bundle");
       await seal(key, scope, copy, output);
-      await unseal(key, scope, output, restored);
+      archiveSha256 = await unseal(key, scope, output, restored);
       requireFile(await sha256Of(copy) === await sha256Of(restored));
-    } else await unseal(key, scope, source, restored);
+    } else archiveSha256 = await unseal(key, scope, source, restored);
+    if (expected !== undefined) requireFile(archiveSha256 === expected);
     const { counts, userVersion } = countsOf(restored);
-    requireFile(userVersion === LATEST_LEDGER_VERSION &&
-      ["orders","decisions","events","project_todos"].every(table => Object.hasOwn(counts, table)));
+    requireFile(userVersion === LATEST_LEDGER_VERSION);
+    checkSchema(restored);
     const size = regular(output, true).size;
-    sync(output);
-    vacant(dest);
-    linkSync(output,dest); // Atomic, exclusive publication on the same filesystem.
-    sync(dirname(dest));
-    return { ok:true, verified:true, userVersion, bytes:size, tables:Object.keys(counts).length, ms:Math.ceil(performance.now()-start) };
+    if (action !== "verify") {
+      sync(output);
+      vacant(dest);
+      linkSync(output,dest); // Atomic, exclusive publication on the same filesystem.
+      sync(dirname(dest));
+    }
+    return { ok:true, verified:true, archiveSha256, published:action !== "verify", userVersion, bytes:size, tables:Object.keys(counts).length, ms:Math.ceil(performance.now()-start) };
   } finally {
     key.fill(0);
     if (local) rmSync(local,{recursive:true,force:true});
-    rmSync(dir,{recursive:true,force:true});
+    if (dir) rmSync(dir,{recursive:true,force:true});
   }
 }
 
