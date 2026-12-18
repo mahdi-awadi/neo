@@ -34,6 +34,8 @@ The operator can refresh the phone after collection. Counts expire with ledger e
 
 ## Security boundaries
 
+Pairing codes and paired devices share a limit of 32 per running server. A code being redeemed occupies one slot until the project check finishes, the code expires or the operator revokes access. A failed check consumes the code. Request a fresh one to try again.
+
 - The only persistent application session data is a short-lived bearer credential, HTTPS origin and expiry in Expo SecureStore. iOS uses a non-migrating passcode-protected Keychain entry. Android uses encrypted storage backed by the Keystore and disables app backup. No fallback writes plain text.
 - The app requests native screen capture prevention and iOS app-switcher protection before rendering private content. If setup fails it offers the web console. Treat a device with a compromised OS, keyboard or development debugger as untrusted.
 - The app accepts only the exact `neo-companion://inbox` link for foreground refresh. No URL supplies a pairing code, project, server or answer. All network requests stay on the manually selected HTTPS origin, reject redirects and omit cookies. The application has no analytics SDK.

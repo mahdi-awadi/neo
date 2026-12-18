@@ -312,3 +312,40 @@ test("a delayed review cannot replace the phone's newer selection or submit a su
     expect(f.ledger.decisionById(id)?.answer).toBe("Grid");
   }
 });
+
+test("an in-flight pairing holds one slot until it succeeds, fails or is revoked", async () => {
+  for (const outcome of ["paired", "failed", "revoked"]) {
+    const f = fixture();
+    const code = await f.code();
+    for (let i = 1; i < 32; i++) await f.code();
+    const projects = f.deps.projects;
+    const pending = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    Object.assign(f.deps, { projects: async () => {
+      f.deps.projects = projects;
+      pending.resolve();
+      await release.promise;
+      if (outcome === "failed") throw Error("unavailable");
+      return projects();
+    } });
+    const slow = f.send("pair", undefined, { code });
+    await pending.promise;
+    try {
+      expect((await f.send("pair", undefined, { code })).status).toBe(401);
+      expect((await f.admin("code", { project: "P01" })).status).toBe(429);
+      if (outcome === "revoked") {
+        expect((await f.admin("revoke", {})).status).toBe(200);
+        await f.code();
+      }
+    } finally { release.resolve(); }
+    const result = await slow;
+    expect(result.status).toBe(outcome === "paired" ? 200 : outcome === "failed" ? 503 : 401);
+    expect((await f.send("pair", undefined, { code })).status).toBe(401);
+    if (outcome === "paired") {
+      expect((await f.admin("code", { project: "P01" })).status).toBe(429);
+      const { token } = await result.json() as { token: string };
+      expect((await f.send("disconnect", token, {})).status).toBe(200);
+    }
+    await f.code();
+  }
+}, 30000);

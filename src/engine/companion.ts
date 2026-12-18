@@ -100,7 +100,7 @@ async function body(req: Request): Promise<unknown> {
 
 export function createCompanion(d: Dependencies) {
   let generation = 0;
-  const codes = new Map<string, Grant & { sessionEnd: number }>();
+  const codes = new Map<string, Grant & { sessionEnd: number; pairing?: boolean }>();
   const devices = new Map<string, Device>();
   const valid = (g?: Grant): g is Grant => !!g && g.expiresAt > d.now() && d.admin.isAdmin(g.owner);
   const audit = (event: "paired" | "revoked" | "answered" | "disconnected", decision?: string) =>
@@ -177,16 +177,21 @@ export function createCompanion(d: Dependencies) {
       if (!data) return reply(400);
       const digest = key(data.code);
       const grant = codes.get(digest);
-      codes.delete(digest);
-      if (!grant || !valid(grant)) return reply(401);
-      const snapshot = generation;
-      const target = await project(grant.project);
-      if (generation !== snapshot || !valid(grant) || target?.binding !== grant.binding) return reply(401);
-      const token = secret();
-      const expiresAt = grant.sessionEnd;
-      audit("paired");
-      devices.set(key(token), { binding: grant.binding, project: grant.project, owner: grant.owner, expiresAt });
-      return reply(200, { token, expiresAt } satisfies Paired);
+      if (!grant || grant.pairing || !valid(grant)) return reply(401);
+      // Reserve the slot while checking the project. A concurrent caller
+      // cannot redeem this code or allocate its slot to another device.
+      grant.pairing = true;
+      try {
+        const target = await project(grant.project);
+        if (codes.get(digest) !== grant || !valid(grant) || target?.binding !== grant.binding) return reply(401);
+        const token = secret();
+        const expiresAt = grant.sessionEnd;
+        audit("paired");
+        devices.set(key(token), { binding: grant.binding, project: grant.project, owner: grant.owner, expiresAt });
+        return reply(200, { token, expiresAt } satisfies Paired);
+      } finally {
+        if (codes.get(digest) === grant) codes.delete(digest);
+      }
     }
     const match = /^Bearer ([\w-]{43})$/.exec(req.headers.get("authorization") ?? "");
     if (!match) return reply(401);
