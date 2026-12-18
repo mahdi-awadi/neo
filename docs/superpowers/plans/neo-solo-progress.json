@@ -64,7 +64,7 @@
     },
     "N16": {
       "status": "",
-      "note": "The ten-project decision needs 30 pairs, 20 joint passes timed by a human, at least 30% lower median active time, comparable verification, no extra spend or safety incidents and operator review. Per-project results show median paired minutes saved for human-timed joint passes. An exact 30% reduction passes the cohort threshold. No human savings have been established."
+      "note": "The ten-project decision needs 30 pairs, 20 joint passes timed by a human, at least 30% lower median active time, comparable verification, no extra spend or safety incidents and operator review. Per-project results show median paired minutes saved for human-timed joint passes. Operations displays the human sample size by provider. An exact 30% reduction passes the cohort threshold. No human savings have been established."
     },
     "N17": {
       "status": "",
@@ -160,7 +160,7 @@
     },
     "N40": {
       "status": "",
-      "note": "Both unsigned Expo exports on clean 9740b32 matched the f5aa8cd and e3787a6 bundle and asset digests. The inventory validates the Hermes v99 envelope and footer. Earlier checks covered 19 Node tests, 18 screen tests and seven in-memory API scenarios. Signed native apps, devices, OS safeguards and screen readers need verification."
+      "note": "The unsigned Expo exports on clean 6e0aebc1 matched across reversed platform order for both Hermes bundles and assets. The inventory validates the Hermes v99 envelope and footer. Earlier checks covered 19 Node tests, 18 screen tests and seven in-memory API scenarios. Signed native apps, devices, OS safeguards and screen readers need verification."
     },
     "N41": {
       "status": "",
@@ -168,11 +168,11 @@
     },
     "N42": {
       "status": "",
-      "note": "The 2026-12-18 Docker drill restored all 1,000 synthetic tasks across ten projects in 120 ms. Median warm queue health query time fell from 13.17 to 0.21 ms over 31 samples. Real host recovery limits, storage and costs remain open. The vault enforces 16-byte authentication tags and rejects truncated archives. The timing CLI emits aggregates only. The health CLI can check a minimum free space limit on the ledger filesystem."
+      "note": "The 2026-12-18 Docker drill restored all 1,000 synthetic tasks across ten projects in 63 ms at 6e0aebc1. The original and aggregate warm queue health queries took median times of 9.28 and 0.23 ms over 31 samples. Real host recovery limits, storage and costs remain open. The vault enforces 16-byte authentication tags and rejects truncated archives. The timing CLI emits aggregates only. The health CLI can check a minimum free space limit on the ledger filesystem."
     },
     "N43": {
       "status": "",
-      "note": "The clean 9740b32 development build on 2026-12-18 verified all receipts against the source commit, tree and artifacts. The scan covered four manifests with no high or critical findings. The SBOM lists 960 components. Six local mock deployment checks passed, including rollback and migration holds. Channel credentials, signing and live drills remain outstanding."
+      "note": "The clean 6e0aebc1 development build on 2026-12-18 verified all receipts against the source commit, tree and artifacts. The scan covered four manifests with no high or critical findings. The SBOM lists 960 components. Six local mock deployment checks passed, including rollback and migration holds. Channel credentials, signing and live drills remain outstanding."
     },
     "N44": {
       "status": "",

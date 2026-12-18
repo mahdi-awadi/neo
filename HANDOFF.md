@@ -6,13 +6,17 @@ eticket-v3; local edits/tests/commits only in this task. See `docs/release-polic
 Do not push, trigger/retry workflows, publish artifacts, deploy or alter remote CI configuration on the
 strength of an old handoff or automatic main-release workflow. Preserve work and safe migration handling.
 
-## Codex continuation · 2026-12-18 04:14 UTC
+## Codex continuation · 2026-12-18 04:36 UTC
 
-The requested 15-minute checkpoint is for the active Codex turn. The mistaken Neo schedule was removed with its definition. No worker ran. Do not create a replacement service or grant a Neo worker write access. The daemon remains at `1ac2411`. No release, live account, additional pilot or restart is authorized.
+The requested 15-minute checkpoint is for the active Codex turn. Two checks ran here. A Codex turn cannot resume itself once it has ended. The unintended Neo schedule was removed and neither of its two checks launched a worker. Do not recreate it. The daemon remains active at `1ac2411` with zero automatic restarts. No further activation, publication, CI, live account check or pilot expansion took place.
 
-Local changes through `ebbbef5d` check connection store isolation, preserve unrelated files on recovery, separate human timings by project and provider, and reject recycled pilot proof during rollout review. Operations shows the human sample in English and Arabic. Phone evidence checks drop superseded choices. The ledger health command accepts an optional free-space threshold. The [ticket record](docs/solo-implementation.md) keeps human and deployment evidence separate from local tests.
+**Development revision `6e0aebc1`.** The connection store checks private permissions and database identity, refuses mixed worker stores and preserves unrelated files. The grant filename warning led to a regression test, canonical UUID checks and a clear rescan. Older phone choices cannot displace newer ones during evidence checks. Operations distinguishes verified and human-timed samples. Pilot results include per-project paired minutes, and release evidence cannot reuse pilot proofs. The ledger can report a disk-space threshold. See [ticket evidence](docs/solo-implementation.md).
 
-The 29 connection tests and the network-disabled SDK fixture passed across runs. Recovery passed seven cases. Six change-set scenarios passed with an explicit overall timeout. Mobile passed 11 server cases, seven in-memory scenarios, 19 Node checks and 18 screen cases. Workspace and pilot reporting passed 19 tests including Chromium. A medium grant filename scanner finding led to stricter UUID validation and a clear rescan. The grouped engine checks started before that fix. The committed connection store suite passed all six cases on rerun.
+**Verification.** Root, web and mobile typechecks passed. The grouped engine runs across local commits covered 671 files with 10,178 passes and 13 opt-in skips after rerunning the full 85-file group affected by the new cleanup regression. The six change-set, six deployment and one network-disabled SDK checks passed separately. The eight Chromium files passed 42 cases counting the isolated panel checks once. This gives 10,233 passing cases across 679 files with retries. Nine authenticated probes stayed off. Mobile independently passed 19 protocol tests, 18 screen cases and seven in-memory scenarios.
+
+**Rehearsal.** The clean local build receipts verified against `6e0aebc1`. The two unsigned mobile exports matched when built in reverse order. The inventory includes 960 components with zero high or critical findings across four manifests. The disposable recovery drill restored all 1,000 tasks across ten projects exactly in 63 ms. These measurements do not establish production recovery or human savings.
+
+**Next evidence.** The private journal still reports three P01 pairs, all jointly verified, zero human timings. N14 requires the operator's signed decision. N15 requires a new scope naming two further owned dev checkouts, current eligibility and reserve evidence, then six new matched pairs. Keep official TypeScript adapters, Bun and SQLite. Signed native builds, physical devices, scoped service grants, production recovery objectives, rollout approval and comparable invoices remain outstanding.
 
 ## Neo Solo continuation · 2026-12-18 03:26 UTC
 
