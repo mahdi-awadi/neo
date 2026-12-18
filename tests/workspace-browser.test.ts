@@ -256,6 +256,9 @@ for (const lang of ["en", "ar"] as const) {
         for (const project of data.projects) {
           const base = { source: "import", binding: "mapped", observedAt: f.now, revision: project.revision, count: 1 };
           project.services = [
+            { ...base, service: "meta", state: "manual", graph: "v23.0", subscriptionActive: false, renewAt: data.at },
+            { ...base, service: "meta", state: "manual", graph: "v23.0", subscriptionActive: true, renewAt: data.at + 1 },
+            { ...base, service: "meta", state: "manual", source: "webhook", graph: "v23.0", renewAt: data.at - 1 },
             { ...base, service: "firebase", state: "failed", buildNumber: "42",
               crashlytics: { issues: 2, fatal: 3, nonfatal: 4, anr: 0 } },
             { ...base, service: "apple", state: "failed", appleStage: "expired", buildNumber: "18.5" },
@@ -275,6 +278,13 @@ for (const lang of ["en", "ar"] as const) {
       const play = await page.locator(".secondary .check").filter({ hasText: "play" }).first().innerText();
       expect(play).toContain("41");
       expect(play).toContain(labels.rolloutFraction);
+      const meta = page.locator(".secondary .check").filter({ hasText: "meta" });
+      expect(await meta.first().innerText()).toContain(labels.subscriptionInactive);
+      expect(await meta.first().innerText()).toContain(labels.graphReviewDue);
+      expect(await meta.nth(1).innerText()).toContain(labels.subscriptionActive);
+      expect(await meta.nth(1).innerText()).toContain(labels.graphRenewal);
+      expect(await meta.last().innerText()).not.toContain(labels.subscriptionActive);
+      expect(await meta.last().innerText()).not.toContain(labels.subscriptionInactive);
       const crashes = await page.locator(".secondary .check").filter({ hasText: "firebase" }).first().innerText();
       for (const [label, value] of [[labels.crashIssues, 2], [labels.crashFatal, 3], [labels.crashNonfatal, 4], [labels.crashAnr, 0]])
         expect(crashes).toContain(label + " " + value);

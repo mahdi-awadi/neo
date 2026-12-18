@@ -236,3 +236,13 @@ test("Crashlytics associates a bounded, deduplicated sample with one Firebase re
     expect(readServiceSummary(root, scope.project, now+86_400_000, directory)).toEqual([]);
   } finally { store.close(); rmSync(root,{recursive:true,force:true}); }
 });
+
+test("a Graph version review date does not mask an inactive subscription", () => {
+  const target = { service:"meta", graph:"v23.0", app:"1472", object:"page", renewAt:new Date(now).toISOString() };
+  const plan = servicePlan({ ...base, target });
+  for (const active of [true, false]) {
+    const result = normalizeService(plan, { data:[{ object:"page", active, callback_url:"private" }] }, now, "import");
+    expect(result).toMatchObject({ state:"manual", subscriptionActive:active, renewAt:now });
+    expect(JSON.stringify(result)).not.toContain("private");
+  }
+});

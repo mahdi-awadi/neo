@@ -87,7 +87,7 @@ export const summarySchema = z.strictObject({
   runAttempt: z.number().int().positive().optional(),
   review: z.enum(["approved", "changes", "missing", "stale"]).optional(), checks: bounded.optional(), failedChecks: bounded.optional(),
   events: bounded.optional(), groups: bounded.optional(), errors: bounded.optional(),
-  graph: graph.optional(), renewAt: z.number().int().positive().optional(), track: track.optional(),
+  graph: graph.optional(), subscriptionActive: z.boolean().optional(), renewAt: z.number().int().positive().optional(), track: track.optional(),
   buildNumber: buildNumber.optional(), versionCode: digits.optional(), rolloutFraction: fraction.optional(),
   crashlytics: z.strictObject({ issues: bounded, fatal: bounded, nonfatal: bounded, anr: bounded }).optional(),
   appleStage: z.enum(["processing", "expired", "betaReview"]).optional(),
@@ -196,7 +196,7 @@ function projectResponse(plan: ServicePlan, raw: unknown): Pick<ServiceSummary, 
         fields: z.array(z.object({ version: text.optional() })).max(100).optional() })).max(100), paging: z.object({ next: z.never().optional() }).optional() }).parse(raw);
       const subscription = one(r.data, entry => entry.object === t.object);
       ensure(!subscription.fields?.some(f => f.version !== undefined && f.version !== t.graph));
-      return { binding: "mapped", graph: t.graph, ...(t.renewAt && { renewAt: Date.parse(t.renewAt) }),
+      return { binding: "mapped", graph: t.graph, subscriptionActive: subscription.active, ...(t.renewAt && { renewAt: Date.parse(t.renewAt) }),
         state: subscription.active && !t.renewAt ? "healthy" : "manual" };
     }
     case "sentry": {

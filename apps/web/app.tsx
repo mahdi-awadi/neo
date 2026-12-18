@@ -239,7 +239,8 @@ function Workspace() {
               {s.betaGroups !== undefined && <span>{t.betaGroups} {s.betaGroups}</span>}
               {s.phasedDay !== undefined && <span>{t.releaseDay} {s.phasedDay}</span>}
               {s.graph && <bdi>{s.graph}</bdi>}
-              {s.renewAt && <span>{t.graphRenewal} {stamp(s.renewAt)}</span>}
+              {s.subscriptionActive !== undefined && <span>{s.subscriptionActive ? t.subscriptionActive : t.subscriptionInactive}</span>}
+              {s.renewAt && <span>{s.renewAt <= view.at ? t.graphReviewDue : t.graphRenewal} {stamp(s.renewAt)}</span>}
               {revision(s.revision)}
               <small>{s.binding === "mapped" ? t.mapped : t.observed} · {t[s.source]} · {stamp(s.observedAt)}</small>
             </div>)}

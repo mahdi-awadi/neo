@@ -124,6 +124,10 @@ Use an existing authorized Play Developer Reporting export. On the Play suppleme
 
 Replace the sample date. The reporting period must have ended less than seven days before capture. Both metrics must cover the same day. The operator attests that the export covers the whole version across tracks and includes every page. The reader checks the metric set, app, version, bundle digest, date and rate bounds. It rejects duplicate or partial records. The daily figures cannot change the track's rollout state. Neo never initiates a reporting query.
 
+### Check a Meta subscription and its review date
+
+The subscription response supplies the active or inactive flag. A signed delivery alone cannot establish the current subscription status. To track a review date, set `renewAt` on the Meta target to a UTC timestamp and update the connection pin. Workspace marks the review due when its server snapshot reaches that timestamp. Refresh the page to update the comparison. The date comes from the operator and does not establish a provider deadline or renew a subscription.
+
 ## Verify a captured GitHub or Meta delivery
 
 This is an offline verifier for an existing receiver's export. It opens no listener and performs no action on an external service. Use a distinct webhook secret for each installation or app. Protect the operator's selection, settings directory and secret separately from workers and the project. Keep the secret outside version control. Pass a JSON object containing the single `value` field through protected standard input. Use a high-entropy secret of 32 to 256 ASCII letters, digits or the characters `._~+/-`.
