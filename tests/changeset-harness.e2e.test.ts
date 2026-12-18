@@ -255,6 +255,9 @@ async function goLiveRelease(key: string, files: Record<string, string>): Promis
   return head;
 }
 
+// These cases build several repositories and run real subprocesses. Keep the
+// individual Git and contract timeouts intact while budgeting for the full case.
+const scenarioTimeoutMs = 120_000;
 const d = describe.skipIf(!ENABLED);
 
 d("W6 T24 change-set end to end (AC E.1)", () => {
@@ -311,7 +314,7 @@ d("W6 T24 change-set end to end (AC E.1)", () => {
     expect(w.said.filter((s) => s.priority === "result").length).toBe(1);
     expect(w.ledger.listOpenDecisions().filter((x) => x.orderId?.startsWith("engine:changeset-leg:")).length).toBe(0);
     expect(git(w.folders.shop!, "show", "HEAD:openapi.yaml")).toBe(NEW.trim());
-  });
+  }, scenarioTimeoutMs);
 
   test("a consumer failure pauses only the contract leg and raises one decision; the other consumer goes on", async () => {
     await createAndApprove();
@@ -336,7 +339,7 @@ d("W6 T24 change-set end to end (AC E.1)", () => {
     expect(state("contract")).toBe("paused");
     expect(w.ledger.openTodoForLeg(L("contract").id)).toBeUndefined();
     expect(cs().state).toBe("needs_operator");
-  });
+  }, scenarioTimeoutMs);
 
   test("a consumer that did not migrate fails the contract leg's gate, naming it (real consumer check)", async () => {
     await createAndApprove();
@@ -354,7 +357,7 @@ d("W6 T24 change-set end to end (AC E.1)", () => {
     expect(L("contract").reason).toContain("shop-web");
     expect(L("contract").gate!.cells.find((c) => c.consumer === "shop-admin" && c.env === "prod")!.result).toBe("pass");
     expect(L("contract").gate!.cells.find((c) => c.consumer === "shop-web" && c.env === "prod")!.result).toBe("fail");
-  });
+  }, scenarioTimeoutMs);
 
   test("a cancel after the expand leg is live leaves it live; nothing starts afterwards and nothing is reverted", async () => {
     await createAndApprove();
@@ -375,7 +378,7 @@ d("W6 T24 change-set end to end (AC E.1)", () => {
     expect(git(w.folders["shop-web"]!, "show", "HEAD:usage.txt")).toBe(OLD.trim());
     expect(w.said.filter((s) => s.priority === "result").length).toBe(1);
     expect(w.ledger.listOpenDecisions().length).toBe(0);
-  });
+  }, scenarioTimeoutMs);
 
   test("a library provider is live by its release tag: the change-set reaches done (edges 14, 23)", async () => {
     rmSync(w.root, { recursive: true, force: true });
@@ -397,7 +400,7 @@ d("W6 T24 change-set end to end (AC E.1)", () => {
     await ticks(3);
     expect(cs().state).toBe("done");
     expect(legs().map((l) => l.state)).toEqual(Array(4).fill("live"));
-  });
+  }, scenarioTimeoutMs);
 });
 
 d("N25 shop with web and two mobile clients", () => {
@@ -496,5 +499,5 @@ d("N25 shop with web and two mobile clients", () => {
     await answer("changeset-leg", legDecisionRef(1, "contract", "coverage"), "keepBoth");
     expect(state("contract")).toBe("skipped");
     writeProof("compatibility", { expand, failure: { ...broken, result: failure.result }, passed, candidate, removal, adoption, action: "keepBoth", retained: expanded });
-  });
+  }, scenarioTimeoutMs);
 });
