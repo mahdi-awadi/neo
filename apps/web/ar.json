@@ -64,6 +64,7 @@
   "buildNumber": "رقم البناء",
   "versionCode": "رمز الإصدار",
   "rolloutFraction": "نسبة الطرح",
+  "appleAppMatched": "تطابق معرّف التطبيق ومعرّف الحزمة",
   "appleStage": {
     "processing": "معالجة البناء",
     "expired": "انتهت صلاحية البناء",

@@ -82,6 +82,7 @@ bun --no-env-file tools/services/index.ts import selection.json 1 receipt.json r
 | Firebase | Add `crashlyticsBundle` to the target, then attach the Crashlytics sample below. | Match the app, release, revision, platform, bundle and build. A fatal crash or app freeze marks the sample failed. |
 | Cloud Run | A Cloud Logging `entries.list` result for one revision with up to 200 entries and no continuation token. | The monitored resource must match project, location, service and revision. Each record needs an insert ID, timestamp and severity. Neo deduplicates insert ID and timestamp pairs and marks errors or worse as failed. Export only the needed fields from an already authorized log view. Neo never queries logs or stores message bodies. |
 | Play | Add `bundleSha256` to the target using the expected lowercase SHA-256 of the signed upload. Supply `url` and the `bundles` array from `.../applications/{package}/edits/{edit}/bundles`. | Exactly one bundle must match both the track's version code and the expected digest. This verifies correspondence with an export. It cannot authenticate the signing identity. The bundle pin requires local evidence. |
+| Apple | Add an `identity` object and provide the related app export below. | Match the app ID, bundle, selected build or version URL, declared team and Git revision. |
 | Sentry | Add the decimal string `projectId` to the target. Provide `events` and, optionally, the GitHub or Linear `issue` export above. | Up to 200 event records must have `eventID`, `projectID`, `groupID`, `dateCreated`, `release.version` and a `fingerprints` array. Neo checks the project, Sentry group, commit and age, collapses repeated IDs and counts fingerprint groups within this sample. The provider's total count stays separate. No event text, user, fingerprint or stack trace is saved. |
 
 The stock Google Cloud and Play reads cover only the scoped resources listed above. Store signing checks still require separate evidence. App Store team membership and Firebase tester outcomes remain operator checks.
@@ -123,6 +124,28 @@ Use an existing authorized Play Developer Reporting export. On the Play suppleme
 ```
 
 Replace the sample date. The reporting period must have ended less than seven days before capture. Both metrics must cover the same day. The operator attests that the export covers the whole version across tracks and includes every page. The reader checks the metric set, app, version, bundle digest, date and rate bounds. It rejects duplicate or partial records. The daily figures cannot change the track's rollout state. Neo never initiates a reporting query.
+
+### Match an Apple release to an app
+
+Add `"identity":{"appId":"1234567","teamId":"AB12345678"}` to an Apple target before configuring the connection. This changes the pin and requires a local import. Existing targets without this field retain their operator mapping and show no match indicator.
+
+For build processing, beta review or groups, export [the app for the selected build](https://developer.apple.com/documentation/appstoreconnectapi/get-v1-builds-_id_-app). Put the returned JSON under `response` in the supplement. Use the actual capture time in milliseconds, at or before the primary receipt and less than 24 hours earlier.
+
+```json
+{
+  "teamId": "AB12345678",
+  "revision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+  "observedAt": 1768046400000,
+  "url": "https://api.appstoreconnect.apple.com/v1/builds/299/app",
+  "response": {
+    "data": { "type": "apps", "id": "1234567", "attributes": { "bundleId": "example.shop" } }
+  }
+}
+```
+
+For phased releases, use [the selected App Store version](https://developer.apple.com/documentation/appstoreconnectapi/get-v1-appstoreversions-_id_) at `https://api.appstoreconnect.apple.com/v1/appStoreVersions/234?include=app` instead. Its app relationship must point to the sole included app. Replace the example version ID with the configured one.
+
+The operator attests the account, team, export origin and Git revision. Confirm team membership and signing separately. The Workspace match indicator only covers the app ID and bundle in the export. A rejected review remains rejected.
 
 ### Check a Meta subscription and its review date
 

@@ -64,6 +64,7 @@
   "buildNumber": "Build number",
   "versionCode": "Version code",
   "rolloutFraction": "Rollout share",
+  "appleAppMatched": "App ID and bundle matched",
   "appleStage": {
     "processing": "Build processing",
     "expired": "Build expired",

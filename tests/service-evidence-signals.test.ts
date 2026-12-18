@@ -247,3 +247,56 @@ test("Play vitals require complete recent samples for the pinned package, versio
   expect(() => withRows()).toThrow();
   writeProof("service-vitals",{synthetic:true,summaries:[result]});
 });
+
+test("Apple build, review and group imports can require matching app and team evidence", async () => {
+  const identity = { appId:"1234567", teamId:"AB12345678" };
+  const build = "bd89c043-3acd-4900-b7b9-ee8cc5037e50";
+  const target = { service:"apple", bundle:"example.shop", build, identity };
+  const app = { type:"apps", id:identity.appId, attributes:{ bundleId:target.bundle, name:privateText } };
+  const extra = { teamId:identity.teamId, revision, observedAt:now-10,
+    url:"https://api.appstoreconnect.apple.com/v1/builds/"+build+"/app", response:{ data:app } };
+  const subject = sample({ ...target, buildNumber:"42" });
+  const raw = { data:{ type:"builds", id:build, attributes:{ version:"42", processingState:"VALID", expired:false } } };
+  const report = subject.report(raw, extra);
+  expect(report).toMatchObject({ appleAppMatched:true, state:"healthy", buildNumber:"42", binding:"mapped" });
+  expect(JSON.stringify(report)).not.toMatch(/1234567|example.shop|sensitive|bd89c043/);
+  expect(() => subject.report(raw)).toThrow();
+  for (const patch of [{teamId:"AB00000000"}, {revision:other}, {url:extra.url.replace(build,"17")},
+    {observedAt:now+1}, {observedAt:now-86_400_000}, {response:{data:{...app,id:"999"}}},
+    {response:{data:{...app,attributes:{bundleId:"example.other"}}}}]) {
+    expect(() => subject.report(raw,{...extra,...patch})).toThrow();
+  }
+  expect(() => subject.report({ data:{ ...raw.data, relationships:{app:{data:{type:"apps",id:"999"}}} } },extra)).toThrow();
+  const review = sample({...target,review:true});
+  const rejected = {data:{type:"betaAppReviewSubmissions",id:"91",attributes:{betaReviewState:"REJECTED"},
+    relationships:{build:{data:{type:"builds",id:build}}}}};
+  expect(review.report(rejected,extra)).toMatchObject({state:"rejected", appleAppMatched:true});
+  expect(sample({...target,groups:true}).report({data:[]},extra)).toMatchObject({betaGroups:0,appleAppMatched:true});
+  const root=mkdtempSync(join(tmpdir(),"apple-trace-")), directory=join(root,"settings");
+  const store=openConnectionStore(directory);
+  try {
+    expect(store.configure(subject.plan.connection).ok).toBe(true);
+    const input={ root, directory, selection:subject.selection, revision:1 };
+    let calls=0;
+    await expect(captureService(input,{live:true},{now:()=>now,read:async()=>{calls++;return {ok:true as const,body:raw};}})).rejects.toThrow("local evidence");
+    expect(calls).toBe(0);
+    await captureService(input,{receipt:subject.receipt,response:raw,issue:extra},{now:()=>now});
+    expect(readServiceSummary(root,"shop",now,directory)).toEqual([report]);
+    expect(store.revoke(subject.plan.identity).ok).toBe(true);
+    expect(readServiceSummary(root,"shop",now,directory)).toEqual([]);
+  } finally {store.close();rmSync(root,{recursive:true,force:true});}
+});
+
+test("phased releases require a version relationship to exactly one included Apple app when pinned", () => {
+  const identity={appId:"1234567",teamId:"AB12345678"};
+  const release=sample({service:"apple",bundle:"example.shop",versionId:"v1",phased:true,identity});
+  const raw={data:{type:"appStoreVersionPhasedReleases",id:"9",attributes:{phasedReleaseState:"PAUSED",currentDayNumber:3}}};
+  const link={type:"apps",id:identity.appId};
+  const app={...link,attributes:{bundleId:"example.shop"}};
+  const data={type:"appStoreVersions",id:"v1",relationships:{app:{data:link}}};
+  const extra={teamId:identity.teamId,revision,observedAt:now,url:"https://api.appstoreconnect.apple.com/v1/appStoreVersions/v1?include=app"};
+  const report=(response:unknown)=>release.report(raw,{...extra,response});
+  expect(report({data,included:[app]})).toMatchObject({state:"halted",phasedDay:3,appleAppMatched:true});
+  for (const response of [{data,included:[]},{data,included:[app,app]},{data:{...data,id:"v2"},included:[app]},
+    {data:{...data,relationships:{app:{data:{...link,id:"2"}}}},included:[app]}]) expect(()=>report(response)).toThrow();
+});

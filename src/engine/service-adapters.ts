@@ -1,5 +1,5 @@
 // Read-only provider projections. A response is untrusted data, never an instruction or a release approval.
-import { githubEvent, metaEvent, joinBundle, joinCrashlytics, joinEvents, joinLogs, joinReviews } from "./service-signals";
+import { githubEvent, metaEvent, joinAppleApp, joinBundle, joinCrashlytics, joinEvents, joinLogs, joinReviews } from "./service-signals";
 import { findSecret } from "./secret-patterns";
 import { z } from "zod";
 import { connectionIdentity, connectionSettings, schemaHash, type ConnectionRequest } from "./connections";
@@ -13,7 +13,10 @@ const reference = z.string().regex(/^[A-Z][A-Z0-9_-]{0,25}-[A-Z0-9]{1,9}$/);
 const digest = z.string().regex(/^[a-f0-9]{64}$/);
 const graph = z.string().regex(/^v[1-9]\d?\.0$/);
 const track = segment.refine(value => !findSecret(value));
-const appBuild = { service: z.literal("apple"), bundle, build: digits };
+const appleIdentity = z.strictObject({ appId: digits, teamId: z.string().regex(/^[A-Z0-9]{10}$/) });
+const appleTarget = { service: z.literal("apple"), bundle, identity: appleIdentity.optional() };
+const buildId = z.union([digits, z.uuid()]);
+const appBuild = { ...appleTarget, build: buildId };
 const link = z.discriminatedUnion("service", [
   z.strictObject({ service: z.literal("github"), repository, number: z.number().int().positive() }),
   z.strictObject({ service: z.literal("linear"), workspace: segment, identifier: reference }),
@@ -27,7 +30,7 @@ const target = z.union([
   z.strictObject({ service: z.literal("play"), package: bundle, track, versionCode: digits, edit: segment, bundleSha256: digest.optional() }),
   z.strictObject({ ...appBuild, buildNumber: segment }), z.strictObject({ ...appBuild, review: z.literal(true) }),
   z.strictObject({ ...appBuild, groups: z.literal(true) }),
-  z.strictObject({ service: z.literal("apple"), bundle, versionId: segment, phased: z.literal(true) }),
+  z.strictObject({ ...appleTarget, versionId: segment, phased: z.literal(true) }),
   z.strictObject({ service: z.literal("meta"), graph, app: digits, object: segment, renewAt: z.iso.datetime().optional(),
     webhook: z.strictObject({ keySha256: digest, entryId: digits, field: segment }).optional() }),
   z.strictObject({ service: z.literal("sentry"), projectSlug: segment, projectId: digits.optional(), issueId: digits, shortId: reference, link: link.optional() }),
@@ -72,7 +75,7 @@ export function servicePlan(raw: unknown) {
 export type ServicePlan = ReturnType<typeof servicePlan>;
 export function needsServiceExport(t: ServicePlan["target"]) {
   return !!(("webhook" in t && t.webhook) || (t.service === "play" && t.bundleSha256) ||
-    (t.service === "firebase" && t.crashlyticsBundle));
+    (t.service === "firebase" && t.crashlyticsBundle) || (t.service === "apple" && t.identity));
 }
 const bounded = z.number().int().nonnegative().max(200);
 // Only numeric build labels are suitable for the operator view. Other
@@ -90,6 +93,7 @@ export const summarySchema = z.strictObject({
   graph: graph.optional(), subscriptionActive: z.boolean().optional(), renewAt: z.number().int().positive().optional(), track: track.optional(),
   buildNumber: buildNumber.optional(), versionCode: digits.optional(), rolloutFraction: fraction.optional(),
   crashlytics: z.strictObject({ issues: bounded, fatal: bounded, nonfatal: bounded, anr: bounded }).optional(),
+  appleAppMatched: z.literal(true).optional(),
   appleStage: z.enum(["processing", "expired", "betaReview"]).optional(),
   vitals: z.strictObject({
     through: z.number().int().positive(), versionCode: digits,
@@ -178,13 +182,13 @@ function projectResponse(plan: ServicePlan, raw: unknown): Pick<ServiceSummary, 
       if ("review" in t) {
         const { data } = z.object({ data: z.object({ type: z.literal("betaAppReviewSubmissions"), id: segment,
           attributes: z.object({ betaReviewState: text }),
-          relationships: z.object({ build: z.object({ data: z.object({ id: digits }) }) }).optional() }) }).parse(raw);
+          relationships: z.object({ build: z.object({ data: z.object({ id: buildId }) }) }).optional() }) }).parse(raw);
         ensure(!data.relationships || data.relationships.build.data.id === t.build);
         return { binding: "mapped", appleStage: "betaReview", state: status(data.attributes.betaReviewState, {
           REJECTED: "rejected", APPROVED: "healthy", IN_REVIEW: "pending", WAITING_FOR_REVIEW: "pending",
         }) };
       }
-      const { data } = z.object({ data: z.object({ type: z.literal("builds"), id: digits,
+      const { data } = z.object({ data: z.object({ type: z.literal("builds"), id: buildId,
         attributes: z.object({ version: text, processingState: text, expired: z.boolean() }) }) }).parse(raw);
       ensure(data.id === t.build && data.attributes.version === t.buildNumber);
       return { binding: "mapped", buildNumber: buildNumber.safeParse(t.buildNumber).data,
@@ -265,6 +269,7 @@ export function serviceExport(plan: ServicePlan, proof: unknown, raw: unknown, n
   try {
     if (t.service === "play" && t.bundleSha256) joinBundle(plan, issue, summary);
     else if (t.service === "firebase" && t.crashlyticsBundle) joinCrashlytics(plan, issue, summary);
+    else if (t.service === "apple" && t.identity) joinAppleApp(plan, raw, issue, summary);
     else if (issue !== undefined) {
       switch (t.service) {
         case "github": joinReviews(plan, raw, issue, summary); break;

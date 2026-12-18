@@ -261,7 +261,7 @@ for (const lang of ["en", "ar"] as const) {
             { ...base, service: "meta", state: "manual", source: "webhook", graph: "v23.0", renewAt: data.at - 1 },
             { ...base, service: "firebase", state: "failed", buildNumber: "42",
               crashlytics: { issues: 2, fatal: 3, nonfatal: 4, anr: 0 } },
-            { ...base, service: "apple", state: "failed", appleStage: "expired", buildNumber: "18.5" },
+            { ...base, service: "apple", state: "failed", appleStage: "expired", buildNumber: "18.5", appleAppMatched: true },
             { ...base, service: "apple", state: "rejected", appleStage: "betaReview" },
             { ...base, service: "play", state: "halted", versionCode: "41", track: "beta", rolloutFraction: 0 },
           ];
@@ -273,6 +273,8 @@ for (const lang of ["en", "ar"] as const) {
       const rows = page.locator(".secondary .check").filter({ hasText: "apple" });
       expect(await rows.first().innerText()).toContain("18.5");
       expect(await rows.first().innerText()).toContain(labels.appleStage.expired);
+      expect(await rows.first().innerText()).toContain(labels.appleAppMatched);
+      expect(await rows.last().innerText()).not.toContain(labels.appleAppMatched);
       expect(await rows.last().innerText()).toContain(labels.appleStage.betaReview);
       expect(await rows.last().innerText()).not.toContain("18.5");
       const play = await page.locator(".secondary .check").filter({ hasText: "play" }).first().innerText();

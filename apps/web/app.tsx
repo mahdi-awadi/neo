@@ -226,6 +226,7 @@ function Workspace() {
                 <span>{t.crashAnr} {s.crashlytics.anr}</span>
               </>}
               {s.appleStage && <span>{t.appleStage[s.appleStage]}</span>}
+              {s.appleAppMatched && <span>{t.appleAppMatched}</span>}
               {s.buildNumber && <span>{t.buildNumber} <bdi dir="ltr">{s.buildNumber}</bdi></span>}
               {s.versionCode && <span>{t.versionCode} <bdi dir="ltr">{s.versionCode}</bdi></span>}
               {s.rolloutFraction !== undefined && <span>{t.rolloutFraction} <bdi>{percent.format(s.rolloutFraction)}</bdi></span>}

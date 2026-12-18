@@ -122,6 +122,46 @@ export function joinLogs(plan: ServicePlan, record: unknown, summary: ServiceSum
   if (summary.errors) summary.state = "failed";
 }
 
+// The team and commit are operator attestations. App ID and bundle come
+// from the related App Store Connect resource and stay outside the summary.
+const appleAppRef = z.object({ type: z.literal("apps"), id: string });
+const appleApp = appleAppRef.extend({ attributes: z.object({ bundleId: string }) });
+const appleTrace = z.strictObject({
+  teamId: string, revision: sha, observedAt: id, url: string, response: z.unknown(),
+});
+
+export function joinAppleApp(plan: ServicePlan, raw: unknown, record: unknown, summary: ServiceSummary) {
+  const t = plan.target;
+  if (t.service !== "apple" || !t.identity) throw Error("missing Apple identity");
+  const trace = appleTrace.parse(record);
+  const age = summary.observedAt - trace.observedAt;
+  same(age >= 0 && age < 86_400_000 && trace.teamId === t.identity.teamId && trace.revision === plan.revision);
+  const api = "https://api.appstoreconnect.apple.com/v1/";
+  let app: z.infer<typeof appleApp>;
+  if ("phased" in t) {
+    same(trace.url === api + "appStoreVersions/" + t.versionId + "?include=app");
+    const version = z.object({
+      data: z.object({ type: z.literal("appStoreVersions"), id: string,
+        relationships: z.object({ app: z.object({ data: appleAppRef }) }) }),
+      included: z.tuple([appleApp]), errors: z.never().optional(),
+    }).parse(trace.response);
+    app = version.included[0];
+    same(version.data.id === t.versionId && version.data.relationships.app.data.id === app.id);
+  } else {
+    same(trace.url === api + "builds/" + t.build + "/app");
+    app = z.object({ data: appleApp, errors: z.never().optional() }).parse(trace.response).data;
+    if ("buildNumber" in t) {
+      const build = z.object({ data: z.object({ relationships: z.object({
+        app: z.object({ data: appleAppRef.optional() }).optional(),
+      }).optional() }) }).parse(raw);
+      const link = build.data.relationships?.app?.data;
+      same(!link || link.id === app.id);
+    }
+  }
+  same(app.id === t.identity.appId && app.attributes.bundleId === t.bundle);
+  summary.appleAppMatched = true;
+}
+
 // Only the app, release and Git revision are operator-supplied. Each export
 // row independently identifies its platform, bundle and build. Never persist IDs.
 const crashSample = z.strictObject({
@@ -203,12 +243,17 @@ export function webhookKey(value: unknown) {
   const secret = z.string().regex(/^[a-zA-Z0-9._~+/-]{32,256}$/).parse(value);
   return createHash("sha256").update(secret).digest("hex");
 }
+function matchesWebhookKey(value: string, expected: string) {
+  const digest = webhookKey(value);
+  return timingSafeEqual(Buffer.from(digest, "hex"), Buffer.from(expected, "hex"));
+}
+
 export function metaEvent(plan: ServicePlan, raw: unknown, secret: string, now: number): ServiceSummary {
   try {
     const t = plan.target;
     if (t.service !== "meta" || !t.webhook) throw Error("missing pin");
     const { body, signature, app } = request.parse(raw);
-    same(app === t.app && timingSafeEqual(Buffer.from(webhookKey(secret), "hex"), Buffer.from(t.webhook.keySha256, "hex")) &&
+    same(app === t.app && matchesWebhookKey(secret, t.webhook.keySha256) &&
       verifySignedBody(body, signature, secret));
     const event = payload.parse(JSON.parse(body));
     same(event.object === t.object && (!event.app_id || event.app_id === t.app));
@@ -237,7 +282,7 @@ export function githubEvent(plan: ServicePlan, raw: unknown, secret: string, now
     const t = plan.target;
     if (t.service !== "github" || !t.webhook) throw Error("missing pin");
     const { body, signature } = request.omit({ app: true }).parse(raw);
-    same(timingSafeEqual(Buffer.from(webhookKey(secret), "hex"), Buffer.from(t.webhook.keySha256, "hex")) &&
+    same(matchesWebhookKey(secret, t.webhook.keySha256) &&
       verifySignedBody(body, signature, secret));
     const delivery = completion.parse(JSON.parse(body));
     const run = delivery.workflow_run;
