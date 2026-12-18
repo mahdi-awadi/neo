@@ -108,3 +108,29 @@ test("the planned start order includes incomplete pairs", () => {
   r.pairs[1]!.neo.verified = null;
   expect(assessPilot(r, now).decision).toBe("pending");
 });
+
+test("the 30 percent boundary accepts exactly 2.1 minutes against 3 without rounding a miss into a pass", () => {
+  const r = complete();
+  for (const pair of r.pairs) {
+    pair.direct.activeMinutes = 3;
+    pair.neo.activeMinutes = 2.1;
+  }
+  expect(assessPilot(r, now).decision).toBe("review");
+  for (const pair of r.pairs) pair.neo.activeMinutes = 2.100001;
+  expect(assessPilot(r, now).decision).toBe("hold");
+});
+
+test("project comparisons show matched human time saved and exclude unverified or assistant observations", () => {
+  const r = complete(3);
+  r.pairs[0]!.neo.activeMinutes = 12;
+  r.pairs[3]!.timingSource = "assistant";
+  r.pairs[6]!.direct.verified = false;
+  for (const i of [1,4,7]) r.pairs[i]!.timingSource = "unknown";
+  const result = assessPilot(r, now);
+  expect(result.byProject).toEqual({ P01: 3, P02: 3, P03: 3 });
+  expect(result.projectComparisons).toEqual({
+    P01: { jointPasses: 2, timedJointPasses: 1, medianMinutesSaved: -2 },
+    P02: { jointPasses: 3, timedJointPasses: 0, medianMinutesSaved: null },
+    P03: { jointPasses: 3, timedJointPasses: 3, medianMinutesSaved: 3 },
+  });
+});

@@ -61,6 +61,8 @@ Use separate files for cohorts of 1, 3 and 10 projects. Carry earlier pairs forw
 
 A review returns code 0 only for a sample ready for human review. Pending or held samples return 1. Malformed input returns 2. Retain failures. The ten-project threshold uses 30 or more complete pairs and at least 20 joint successes timed by a human. Median active minutes on those joint successes must fall at least 30% without a lower overall verification rate. Any extra spend or incident stops the trial. Check actual invoices across comparable billing periods before claiming cash savings. An empty template is deliberately pending.
 
+The terminal reports include `projectComparisons` for each anonymous project. `jointPasses` counts pairs where both arms passed. `timedJointPasses` counts the subset timed by a human. `medianMinutesSaved` is the median of direct minus Neo active minutes across that subset. Negative values mean Neo took more hands-on time. A null value means there are no qualifying measurements. The overall 30% decision still compares the two cohort medians.
+
 ## Record a trial from the terminal
 
 Use `tools/pilot/trial.ts` when you want Neo to time both arms and keep the evidence across sessions. The earlier `review.ts` accepts existing summaries. The recorder adds consent, independent review, invoice and release checkpoints. Neither command runs the work. The recorder has no project reader, queue, provider client, login, deployment or payment capability.

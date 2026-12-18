@@ -128,9 +128,19 @@ export function assessPilot(record: Pilot, now = Date.now()) {
   if (record.size === 10) {
     if (totals.jointPasses < 20) pending.add("insufficient_joint_success");
     else if (timedJointPasses < 20 || totals.activeReduction === null) pending.add("insufficient_human_timing");
-    else if (totals.neo.activeMedian! > totals.direct.activeMedian! * .7) hold.add("time_target_missed");
+    // Allow one unit of floating-point error at the threshold (e.g. 2.1 / 3).
+    else if (totals.activeReduction + Number.EPSILON < .3) hold.add("time_target_missed");
   }
+  // Keep the decision based on the cohort medians. Paired differences
+  // separately show projects where Neo requires more operator time.
+  const projectComparisons = Object.fromEntries([...byProject.keys()].map(project => {
+    const joint = valid.filter(p => p.project === project && p.direct.verified && p.neo.verified);
+    const timed = joint.filter(humanTiming);
+    return [project, { jointPasses: joint.length, timedJointPasses: timed.length,
+      medianMinutesSaved: median(timed.map(p => p.direct.activeMinutes - p.neo.activeMinutes)) }];
+  }));
   return {
+    projectComparisons,
     decision: hold.size ? "hold" : pending.size ? "pending" : "review",
     reasons: [...hold, ...pending], ...totals, timedJointPasses, byProject: Object.fromEntries(byProject),
     byProvider: { subscription: summarize(valid.filter(p => p.provider === "subscription")),
