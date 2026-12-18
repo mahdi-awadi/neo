@@ -4,7 +4,7 @@
 
 ## Latest checkpoint · 2026-12-18 03:26 UTC
 
-See the [current handoff](../HANDOFF.md) for verification and remaining work through `0921750`. The service reached `1ac2411` after the approved restart. The operator requested a 15-minute [continuation loop](loops.md#neo-solo-continuation). Verify its live or observe status before making assumptions about automated edits. The one-project human review and the approval limits still apply.
+See the [current handoff](../HANDOFF.md) for verification and remaining work through `97a33576`. The service reached `1ac2411` after the approved restart. Continue implementation in this Codex conversation. The unintended Neo schedule was removed. The one-project human review and the approval limits still apply.
 
 ## Earlier checkpoint · 2026-12-18 UTC
 
