@@ -567,8 +567,8 @@ export function createCardActions(deps: CardActionsDeps): CardActions {
       case "send": {
         const held = sending.get(a.id);
         if (held) return { outcome: "busy", code: "busy", params: { surface: held } };
+        if (item.status === "with-agent") return fail("refused", "refused", "A draft is running — wait for it.");
         if (a.text?.trim() && a.text.trim() !== item.draft) {
-          if (item.status === "with-agent") return fail("refused", "refused", "A draft is running — wait for it.");
           inbox.setDraft(a.id, a.text.trim());
         }
         const fresh = inbox.get(a.id) ?? item;

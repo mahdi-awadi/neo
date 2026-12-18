@@ -180,7 +180,7 @@ export async function sendInboxReply(
   const text = reply.trim();
   if (!item || !text) return "failed";
   if (sendsInFlight.has(item.id)) return "busy";
-  if (item.status === "replied" || (opts.draftVersion !== undefined && item.draftVersion !== opts.draftVersion)) return "stale";
+  if (item.status === "with-agent" || item.status === "replied" || (opts.draftVersion !== undefined && item.draftVersion !== opts.draftVersion)) return "stale";
   sendsInFlight.add(item.id);
   try {
     const sent = await sendViaGateway(

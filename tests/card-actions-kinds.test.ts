@@ -334,6 +334,24 @@ describe("inbox items", () => {
     expect(await f.cards.apply({ kind: "inbox", id: it.id, action: "send" }, web)).toMatchObject({ outcome: "already" });
   });
 
+  test("a redraft blocks a stale Send both before and after the approval prompt", async () => {
+    const f = fixture({ gateway: true });
+    const it = newItem(f);
+    f.inbox.setDraft(it.id, "first");
+    const send = { kind:"inbox", id:it.id, action:"send", stamp:"1" } as const;
+    f.inbox.setStatus(it.id, "with-agent");
+    expect(await f.cards.apply(send, telegram)).toMatchObject({outcome:"refused"});
+    expect(f.desk.pending()).toHaveLength(0);
+    f.inbox.setStatus(it.id, "drafted");
+    expect(await f.cards.apply(send, web)).toMatchObject({code:"sendAsked"});
+    await tick();
+    f.inbox.setStatus(it.id, "with-agent");
+    f.desk.answer(f.desk.pending()[0]!.id, "allow", {via:"telegram",operatorId:7});
+    await tick();
+    expect(f.fetched).toEqual([]);
+    expect(f.inbox.get(it.id)?.status).toBe("with-agent");
+  });
+
   test("drafting runs the tainted brief with zero tools and announces the item when it ends", async () => {
     const f = fixture();
     const it = newItem(f);

@@ -152,3 +152,58 @@ test.skipIf(!run)("hiding a pin still refreshes the strip without reopening a pr
     await page.close();
   }
 }, 60_000);
+
+test.skipIf(!run)("inbox refresh keeps local edits and never applies a new stamp to the old draft", async () => {
+  const page = await browser.newPage();
+  const values = { from:"a@example.invalid", subject:"<b>Subject</b>", text:"<i>Message</i>", channel:"email", geminiEmail:true };
+  const draft = { ...values, id:crypto.randomUUID(), status:"drafted", stamp:"1", draft:"<b>First draft</b>" };
+  const fresh = { ...values, id:crypto.randomUUID(), status:"new", stamp:"0" };
+  let subject = "first";
+  const actions: any[] = [];
+  await page.route("**/api/inbox?*", route => route.fulfill({ json:{items:[{...fresh,id:subject,subject,status:"replied"},fresh,draft]} }));
+  await page.route("**/api/card-action", route => {
+    actions.push(route.request().postDataJSON());
+    return route.fulfill({json:{ok:true,code:"drafting"}});
+  });
+  const refresh = async (label:string) => {
+    subject = label;
+    await page.locator('.tab[data-v="inbox"]').click();
+    await page.locator("#vinbox .isubj").filter({hasText:label}).first().waitFor();
+  };
+  try {
+    await page.goto(demo.loginUrl);
+    await refresh("start");
+    const box = page.locator("#draft-" + draft.id);
+    const notes = page.locator("#notes-" + draft.id);
+    const instructions = page.locator("#instr-" + fresh.id);
+    expect(await box.inputValue()).toBe(draft.draft);
+    expect(await page.locator("#vinbox .isubj b, #vinbox .ibody i").count()).toBe(0);
+    expect(await page.locator("#vinbox").textContent()).toContain("Gemini");
+    expect(await box.getAttribute("data-compose")).toBe("text");
+    for (const field of [notes,instructions]) {
+      expect(await field.getAttribute("data-compose")).toBe("send");
+      expect(await field.getAttribute("rows")).toBe("1");
+      expect(await field.getAttribute("dir")).toBe("auto");
+    }
+    await box.fill("my edit");
+    await notes.fill("my revision");
+    await instructions.fill("my instructions");
+    await refresh("second");
+    expect(await box.inputValue()).toBe("my edit");
+    expect(await notes.inputValue()).toBe("my revision");
+    expect(await instructions.inputValue()).toBe("my instructions");
+    draft.stamp = "2";
+    draft.draft = "new version";
+    await refresh("third");
+    expect(await box.inputValue()).toBe("new version");
+    expect(await notes.inputValue()).toBe("");
+    expect(await page.locator("#ir-" + draft.id).getAttribute("data-stamp")).toBe("2");
+    expect(await page.locator("#ir-" + draft.id + " [role=status]").textContent()).toContain("my edit");
+    await box.press("Enter");
+    expect(actions).toHaveLength(0);
+    await notes.fill("use current version");
+    const posted = page.waitForRequest("**/api/card-action");
+    await notes.press("Enter");
+    expect((await posted).postDataJSON()).toMatchObject({kind:"inbox",id:draft.id,action:"draft",stamp:"2",text:"use current version"});
+  } finally {await page.close();}
+},60000);

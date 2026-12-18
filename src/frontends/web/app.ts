@@ -4,6 +4,7 @@
 // through i18next (./i18n.ts) — `t()` for markup (interpolated values escaped), `tx()` for plain text.
 // Live data: /api/state (polled), /stream (SSE, the bounded feed window — ADR-0014), and the paged
 // history endpoints (/api/threads, /api/threads/:id, /api/search — ADR-0017).
+import { inboxView } from "./inbox-view";
 import { element, fileLabel, ltrNode, snippetNode } from "./console-nodes";
 import { formatStamp, stampHtml, stampParts } from "./time-format";
 import { createConsoleI18n, isLang } from "./i18n";
@@ -121,6 +122,8 @@ function subjectEls(subject: string): HTMLElement[] {
 }
 /** Every element of a card takes its new stamp (a button reads it at the press). */
 function applyStamp(subject: string, stamp: string): void {
+  // The inbox replaces the draft and its version together after a successful read.
+  if (subject.startsWith("inbox:")) return;
   for (const el of subjectEls(subject)) if (el.dataset.stamp !== undefined || el.tagName === "BUTTON") el.dataset.stamp = stamp;
 }
 /** One card button (ADR-0102): the action goes to the one route, `POST /api/card-action`, and the reply is worded from
@@ -866,46 +869,18 @@ function renderContextEvents(): string {
 }
 
 // Inbox — customer messages the operator reviews (plain data, no AI until 'send to agent').
-function loadInbox(): Promise<void> {
-  return fetch("/api/inbox?_=" + Date.now(), { cache: "no-store" })
-    .then((r) => r.json())
-    .then((d) => renderInbox(d.items || []))
-    .catch(() => {});
-}
-function renderInbox(items: Any[]): void {
-  const nw = items.filter((i) => i.status === "new").length;
-  const bd = $("ibadge");
-  bd.textContent = nw ? " " + nw : "";
-  bd.className = "ibadge" + (nw ? " on" : "");
-  const v = $("vinbox");
-  if (!items.length) {
-    v.innerHTML = `<div class="card"><h3>${t("inbox.titleEmpty")}</h3><div class="empty">${t("inbox.empty")}</div></div>`;
-    return;
-  }
-  const ph = (key: string) => esc(tx(key));
-  let h = `<div class="card"><h3>${t("inbox.title")}</h3>`;
-  items.forEach((i) => {
-    const id = esc(i.id);
-    h += `<div class="irow" id="ir-${id}" data-subject="inbox:${id}" data-stamp="${esc(i.stamp ?? "")}">`;
-    h += `<div class="imeta"><span class="ist ist-${esc(i.status)}">${t(`inbox.status.${i.status}`)}</span> <b>${esc(i.fromName || i.from)}</b> <span class="rfo">&lt;${ltr(i.from)}&gt; · ${esc(i.channel)}</span><button class="idel" title="${ph("inbox.deleteTitle")}" data-act="inbox-delete" data-id="${id}">${t("inbox.delete")}</button></div>`;
-    h += `<div class="isubj">${i.subject ? esc(i.subject) : t("inbox.noSubject")}</div>`;
-    h += `<div class="ibody">${esc((i.text || "").slice(0, 800))}</div>`;
-    if (i.geminiEmail && i.status !== "replied") h += `<div class="rfo">${t("inbox.geminiEmail")}</div>`;
-    if (i.status === "new") {
-      h += `<div class="iact"><textarea class="iinp" id="instr-${id}" rows="1" dir="auto" data-compose="send" placeholder="${ph("inbox.instructions")}"></textarea><button class="run" data-act="inbox-agent" data-compose-submit data-id="${id}">${t("inbox.sendToAgent")}</button></div>`;
-    } else if (i.status === "with-agent") {
-      h += `<div class="iact"><span class="rfo">${t("inbox.drafting")}</span></div>`;
-    } else if (i.status === "drafted") {
-      h += `<div class="rfo" style="margin-top:9px">${t("inbox.draftHint")}</div>`;
-      h += `<textarea class="itx" id="draft-${id}" dir="auto" data-compose="text">${esc(i.draft || "")}</textarea>`;
-      h += `<div class="iact"><button class="run ok" data-act="inbox-send" data-id="${id}">${t("inbox.sendToCustomer")}</button>`;
-      h += `<textarea class="iinp" id="notes-${id}" rows="1" dir="auto" data-compose="send" placeholder="${ph("inbox.notes")}"></textarea><button class="run" data-act="inbox-redraft" data-compose-submit data-id="${id}">${t("inbox.redraft")}</button></div>`;
-    } else if (i.status === "replied") {
-      h += `<div class="rfo" style="margin-top:7px">${t("inbox.replied")}${i.draft ? ` — "${esc(i.draft.slice(0, 90))}…"` : ""}</div>`;
-    }
-    h += "</div>";
-  });
-  v.innerHTML = h + "</div>";
+const renderInbox = inboxView($("vinbox"), $("ibadge"), tx);
+let inboxRequest = 0;
+async function loadInbox(): Promise<void> {
+  const request = ++inboxRequest;
+  try {
+    const response = await fetch("/api/inbox?_=" + Date.now(), { cache: "no-store", signal: AbortSignal.timeout(POLL_MS) });
+    if (request !== inboxRequest) return;
+    if (response.status === 401 || response.status === 403) { renderInbox([]); return; }
+    if (!response.ok) return;
+    const data = await response.json();
+    if (request === inboxRequest && Array.isArray(data?.items)) renderInbox(data.items);
+  } catch { /* Keep unsaved work on a transient connection failure. */ }
 }
 /** The draft version the inbox card showed, to send with the press (a changed draft is refused, not sent). */
 function inboxStampOf(id: string): { stamp?: string } {

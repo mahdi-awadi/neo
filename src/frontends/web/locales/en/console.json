@@ -272,6 +272,7 @@
     "deleteTitle": "Delete this message",
     "noSubject": "(no subject)",
     "instructions": "optional instructions for the agent…",
+    "unsaved": "This message changed. Your earlier edits are shown below for reference only.",
     "geminiEmail": "Drafting shares this email and your notes with Gemini. API charges may apply.",
     "sendToAgent": "▶ Send to agent",
     "drafting": "⏳ the company is drafting a reply…",

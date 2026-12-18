@@ -78,9 +78,10 @@ test("the main, thread and new-project boxes are multi-line compose boxes that s
 });
 
 test("inbox instructions and notes are compose boxes that send; the customer draft and loop prompt only grow", () => {
-  expect(APP).toMatch(/<textarea class="iinp" id="instr-\$\{id\}" rows="1" dir="auto" data-compose="send"/);
-  expect(APP).toMatch(/<textarea class="iinp" id="notes-\$\{id\}" rows="1" dir="auto" data-compose="send"/);
-  expect(APP).toMatch(/<textarea class="itx" id="draft-\$\{id\}" dir="auto" data-compose="text"/);
+  const inbox = readFileSync(join(WEB, "inbox-view.ts"), "utf8");
+  expect(inbox).toContain('box.dataset.compose = draft ? "text" : "send"');
+  for (const name of ["instr", "notes", "draft"]) expect(inbox).toContain('field(id, "' + name + '"');
+  expect(inbox).not.toContain("innerHTML");
   expect(APP).toMatch(/<textarea id="lc-prompt" class="itx" dir="auto" data-compose="text"/);
   expect(APP).not.toMatch(/<input class="iinp"/);
 });
