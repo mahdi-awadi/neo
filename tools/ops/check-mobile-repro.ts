@@ -1,7 +1,7 @@
 // Offline integration regression. Compare exact artifacts, including Hermes debug data.
 import { deepStrictEqual, notEqual } from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { developmentInventory } from "./build-evidence";
@@ -20,6 +20,7 @@ try {
   const forward = await build("ios", "android");
   const reverse = await build("android", "ios");
   deepStrictEqual(reverse, forward);
+  deepStrictEqual(readFileSync(join(root, "ios/metadata.json")), readFileSync(join(root, "android/metadata.json")));
   console.log(JSON.stringify(forward, null, 2));
 } finally {
   rmSync(root, { recursive: true, force: true });

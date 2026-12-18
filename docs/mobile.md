@@ -57,9 +57,9 @@ The export writes iOS and Android Hermes bundles under `dist/`. The last command
 
 ### Reproducible development exports
 
-Run `bun --no-env-file tools/ops/check-mobile-repro.ts` from the repository root with the frozen dependencies installed. The check reverses the platform order in two fresh exports and compares the SHA-256 receipts for both bundles and their assets. Use Linux or macOS with the same toolchain for both builds.
+Run `bun --no-env-file tools/ops/check-mobile-repro.ts` from the repository root with the frozen dependencies installed. The check reverses the platform order in two fresh exports and compares the SHA-256 receipts for both bundles and their assets. It also compares the exact bytes of `metadata.json`. Use Linux or macOS with the same toolchain for both builds.
 
-The export script selects Metro’s path-based module IDs so the platform that finishes first cannot change the other platform’s IDs. The Hermes wrapper compiles from Expo’s temporary directory using the relative name `index.js`. This keeps the random directory out of the bytecode. The original bundle bytes are hashed without rewriting them. Both exports remain unsigned and blocked for release.
+The export script selects Metro’s path-based module IDs so the platform that finishes first cannot change the other platform’s IDs. The script sorts the platform keys in Metro’s metadata because their original order depends on completion time. It preserves asset order and bundle paths. The Hermes wrapper compiles from Expo’s temporary directory using the relative name `index.js`. This keeps the random directory out of the bytecode. The original bundle bytes are hashed without rewriting them. Both exports remain unsigned and blocked for release.
 
 ### Recheck a saved development inventory
 
@@ -70,7 +70,7 @@ bun --no-env-file tools/ops/build-evidence.ts --verify "$output_dir" \
   "$(git rev-parse "$revision^{commit}")" "$(git rev-parse "$revision^{tree}")"
 ```
 
-The check requires distinct Android and iOS bundles. It verifies the pinned Hermes v99 header, declared byte length and format-defined SHA-1 footer checksum before computing SHA-256 digests of the original bytes. It compares all recorded mobile assets, workspace files, dependency scan and SBOM hashes, revision identifiers and release blocks. A Hermes format upgrade needs a corresponding verifier update. An unsigned receipt only establishes local consistency. Anyone who can replace both the files and the receipt can change the evidence. Store signing, provenance and release approval remain separate.
+The check requires distinct Android and iOS bundles. It verifies the pinned Hermes v99 header, declared byte length and format-defined SHA-1 footer checksum before computing SHA-256 digests of the original bytes. It compares all recorded mobile assets, raw mobile metadata, workspace files, eight copied dependency inputs, dependency scan and SBOM hashes, revision identifiers and release blocks. A Hermes format upgrade needs a corresponding verifier update. An unsigned receipt only establishes local consistency. Anyone who can replace both the files and the receipt can change the evidence. Store signing, provenance and release approval remain separate.
 
 #### Linux verification on 2026-12-17
 

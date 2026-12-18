@@ -10,6 +10,8 @@ strength of an old handoff or automatic main-release workflow. Preserve work and
 
 **Builds.** The pinned scanner was available again. Its public database refreshed in a private temporary directory with no repository mount. On clean `d207fecf`, the full scan covered four manifests with zero high or critical findings and 960 SBOM components. The scanned and unscanned modes matched on the web and mobile artifacts and all eight dependency files. A modified Go checksum file and an unscanned receipt substituted for a scanned one both failed verification. See [the build instructions](docs/solo-operations.md).
 
+**Reproducibility.** The next clean build at `2f0b5c89` produced matching Hermes bundles and assets but reversed the platform keys in Metro metadata. The export script now sorts those keys. Fresh exports with reversed platform order matched on raw metadata, both bundles and assets.
+
 **Checksums.** Two medium scanner findings concern the existing SHA-1 footer required by Hermes v99 and its test fixture. It checks bytecode format integrity. Receipts hash the complete bundles with SHA-256. No scanner finding was suppressed.
 
 **Approvals.** At `f00214aa`, a versioned plan card rechecks the reviewed text before queueing work or resuming a held worker. Changed, missing, oversized or unavailable content prevents the action. The main checkout must match when selected in place of a worktree. Ticking checkboxes remains progress on the reviewed version. Turning off delivery still permits direct unversioned commands.
