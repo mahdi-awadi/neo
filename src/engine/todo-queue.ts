@@ -296,6 +296,13 @@ export function createTodoQueue(q: TodoQueueDeps): TodoQueue {
   const timing = (id: number, phase: QueuePhase | readonly QueuePhase[], at = now(), orderId?: string): void => {
     if (q.queueTiming !== false) faults.guard("todo.timing", () => recordQueuePhase(ledger, id, phase, at, orderId), { todo: id });
   };
+  /** A terminal refusal has no worker completion callback to stop its clock. */
+  const closeUnrun = (id: number, status: "cancelled" | "failed", result: string,
+    extra: { failure?: string; waitingOn?: null } = {}) => {
+    const endedAt = now();
+    ledger.updateTodo(id, { status, endedAt, result, ...extra });
+    timing(id, "closed", endedAt);
+  };
   /** Every todo the queue makes (ADR-0059): with its summary — the one it carries (a continuation keeps its
    *  task's), else the brief's own at once. A new brief also asks the summarizer for a better line, which
    *  replaces it only if the code accepts it (todo-summary.ts). */
@@ -421,7 +428,7 @@ export function createTodoQueue(q: TodoQueueDeps): TodoQueue {
   /** A customer todo that ended before it ran (ADR-0093): cancelled with the reason, recorded, and the operator is told
    *  on the customer launcher's stream. Never silent. */
   const dropCustomer = (t: TodoRow, text: string, deps: DispatchDeps | undefined, event: string, data: Record<string, unknown>): void => {
-    ledger.updateTodo(t.id, { status: "cancelled", endedAt: now(), result: text });
+    closeUnrun(t.id, "cancelled", text);
     ledger.recordEvent(event, { folder: t.folder, data: { project: t.project, id: t.id, ...data }, cause: t.cause });
     if (deps) void faults.guard("todo.customerDropLine", () => deps.reply(CUSTOMER_CHAT, `✗ customer #${t.id} (${t.project}): ${text}`, t.project), { todo: t.id });
   };
@@ -430,7 +437,7 @@ export function createTodoQueue(q: TodoQueueDeps): TodoQueue {
   /** A PR round that cannot start as its lane (Codex, lanes off, no worktree, a diverged branch) fails with the text:
    *  it never joins the main queue, where it would work on the wrong branch (ADR-0097). The gate raises the next round. */
   const failPrRound = (t: TodoRow, text: string): void => {
-    ledger.updateTodo(t.id, { status: "failed", endedAt: now(), result: text, failure: "pr_lane" });
+    closeUnrun(t.id, "failed", text, { failure: "pr_lane" });
     ledger.recordEvent("todo_pr_round_failed", { folder: t.folder, data: { project: t.project, id: t.id, link: t.prLinkId, round: t.prRound, reason: text }, cause: t.cause });
   };
   const toMainLane = (t: TodoRow, why: string, deps?: DispatchDeps): void => {
@@ -681,7 +688,7 @@ export function createTodoQueue(q: TodoQueueDeps): TodoQueue {
   interface Sibling { t: TodoRow; claim: MainClaim; prepared?: PreparedMainWorkspace }
   const cancelSibling = (row: TodoRow, text: string): void => {
     const cur = ledger.todoById(row.id);
-    if (cur && (cur.status === "queued" || cur.status === "running" || cur.status === "retry")) ledger.updateTodo(row.id, { status: "cancelled", endedAt: now(), result: text });
+    if (cur && (cur.status === "queued" || cur.status === "running" || cur.status === "retry")) closeUnrun(row.id, "cancelled", text);
     settleWait(row);
   };
   /** The sibling attempts of `t`, claimed and prepared, or undefined to run once (the reason is one event). */
@@ -755,7 +762,7 @@ export function createTodoQueue(q: TodoQueueDeps): TodoQueue {
       if (s.role === "keep") {
         // The kept attempt's end gets today's full effects, once (finish reads its own row by the order id).
         if (end) await finish(end, l);
-        else if (ledger.todoById(s.t.id)?.status === "running") ledger.updateTodo(s.t.id, { status: "failed", endedAt: now(), result: "best of N: no attempt reported an end" });
+        else if (ledger.todoById(s.t.id)?.status === "running") closeUnrun(s.t.id, "failed", "best of N: no attempt reported an end");
         await q.mainWorkspace!.finalized(captured, result, { success: end?.ok === true,
           verified: ledger.todoById(captured.todoId)?.status === "done" && ["ready", "no_change_needed"].includes(end?.verdict?.verdict ?? ledger.orderFacts(captured.orderId).verdict ?? ""), headSha: end?.workspace?.headSha });
       } else {
@@ -818,7 +825,7 @@ export function createTodoQueue(q: TodoQueueDeps): TodoQueue {
     // A best-of-N sibling row is started only by its live group (ADR-0120). Found on its own (after a restart, or its
     // group already ended), it is cancelled: it never runs, and so never lands, alone.
     if (t.bestOf !== undefined && !pre) {
-      ledger.updateTodo(t.id, { status: "cancelled", endedAt: now(), result: `best of N: attempt of #${t.bestOf} without its group (an engine restart); not run` });
+      closeUnrun(t.id, "cancelled", `best of N: attempt of #${t.bestOf} without its group (an engine restart); not run`);
       ledger.recordEvent("todo_best_of_n_orphan", { folder: t.folder, data: { project: t.project, id: t.id, of: t.bestOf }, cause: t.cause });
       settleWait(t);
       return { kind: "refused", reason: "best_of_n_orphan", text: "Not started: a best-of-N attempt without its group." };
@@ -832,7 +839,7 @@ export function createTodoQueue(q: TodoQueueDeps): TodoQueue {
     const ci = ciAdmission(ledger, t, now());
     const cancelStaleCi = (): LaunchOutcome => {
       const text = "The CI assignment expired or changed. Review the current failure before starting another task.";
-      ledger.updateTodo(t.id, { status: "cancelled", endedAt: now(), result: text });
+      closeUnrun(t.id, "cancelled", text);
       ledger.recordEvent("workspace_goal_stale", { folder: t.folder, data: { project: t.project, id: t.id } });
       settleWait(t);
       return { kind: "refused", reason: "goal_stale", text };
@@ -854,7 +861,7 @@ export function createTodoQueue(q: TodoQueueDeps): TodoQueue {
       const on = (q.branchOf ?? branchOf)(t.folder);
       if (link && on !== link.headBranch) {
         const text = `Not started: this PR round needs ${t.folder} on branch ${link.headBranch}, but it is on ${on ?? "no branch"}. The round was taken back; its events wait for the next one.`;
-        ledger.updateTodo(t.id, { status: "failed", endedAt: now(), result: text, failure: "pr_branch" });
+        closeUnrun(t.id, "failed", text, { failure: "pr_branch" });
         if (t.prRound !== undefined) ledger.releasePrRound(t.prLinkId, t.prRound, now());
         ledger.recordEvent("todo_pr_round_failed", { folder: t.folder, data: { project: t.project, id: t.id, link: t.prLinkId, round: t.prRound, reason: text }, cause: t.cause });
         return { kind: "refused", reason: "pr_branch", text };
@@ -1051,7 +1058,7 @@ export function createTodoQueue(q: TodoQueueDeps): TodoQueue {
       }
       if (r.reason === "best_of_n_orphan" || r.reason === "goal_stale") continue;
       if (r.reason === "not_found") {
-        ledger.updateTodo(next.id, { status: "failed", endedAt: now(), result: "the project folder was not found at release" });
+        closeUnrun(next.id, "failed", "the project folder was not found at release");
         settleWait(next);
         parents.delete(next.id);
         refresh(l.deps, next.cause);
@@ -1461,7 +1468,7 @@ export function createTodoQueue(q: TodoQueueDeps): TodoQueue {
         continue;
       }
       if (r.reason === "not_found") {
-        ledger.updateTodo(next.id, { status: "failed", endedAt: now(), result: "the project folder was not found at release" });
+        closeUnrun(next.id, "failed", "the project folder was not found at release");
         continue;
       }
       if (r.reason === "customer_fence") {
@@ -1484,15 +1491,23 @@ export function createTodoQueue(q: TodoQueueDeps): TodoQueue {
     }
   };
 
-  /** Due retries go back to the HEAD of their queue — they were ahead of what was queued after them;
-   *  the oldest due ends up first (ADR-0027). Run before any release decision, so a brief that arrives
-   *  before the tick never jumps a retry that is already due. */
+  /** Keep each lane in input order. Changing status, timing and position together
+   * prevents a crash from losing the retry or detaching a partially applied answer. */
+  const requeueFirst = (rows: TodoRow[], resume: (row: TodoRow) => void): void => {
+    if (!rows.length) return;
+    ledger.transaction(() => {
+      for (const group of Map.groupBy(rows, t => JSON.stringify([t.folder, t.lane])).values()) {
+        for (const t of group) resume(t);
+        ledger.moveTodo(group.map(t => t.id), 1);
+      }
+    });
+  };
+  /** Oldest due first, ahead of later submissions (ADR-0027). */
   const promoteDue = (): void => {
-    for (const t of ledger.dueTodoRetries(now()).reverse()) {
+    requeueFirst(ledger.dueTodoRetries(now()), t => {
       ledger.updateTodo(t.id, { status: "queued", retryAt: null });
       timing(t.id, "queued", t.retryAt ?? now());
-      ledger.moveTodo(t.id, 1);
-    }
+    });
   };
 
   /** After a handoff at the "task done" boundary (ADR-0029): queue the continuation at the head, park
@@ -1715,7 +1730,7 @@ export function createTodoQueue(q: TodoQueueDeps): TodoQueue {
       const r = await launch(t, { deps, replyChat: CUSTOMER_CHAT }, false);
       if (r.kind !== "refused") return `${r.text} (todo #${t.id}) ${sizeNote(sized)}`;
       if (r.reason === "customer_fence" || r.reason === "not_found" || r.reason.startsWith("lane_")) {
-        ledger.updateTodo(t.id, { status: "cancelled", endedAt: now(), result: r.text });
+        closeUnrun(t.id, "cancelled", r.text);
         refresh(deps, p.cause);
         return r.text;
       }
@@ -1913,7 +1928,7 @@ export function createTodoQueue(q: TodoQueueDeps): TodoQueue {
           return r.text;
         }
         // Held (cooldown, reserve, reload): refused exactly as before — this brief is not kept.
-        ledger.updateTodo(t.id, { status: "cancelled", endedAt: now(), result: `refused: ${r.reason}` });
+        closeUnrun(t.id, "cancelled", `refused: ${r.reason}`);
         refresh(deps, p.cause);
         return r.text;
       }
@@ -2038,7 +2053,7 @@ export function createTodoQueue(q: TodoQueueDeps): TodoQueue {
           continue;
         }
         const why = dec ? `${dec.status}${dec.answer ? `: ${dec.answer}` : ""}` : "not found";
-        ledger.updateTodo(t.id, { status: "cancelled", endedAt: now(), result: `its decision #${t.waitingOn.slice(0, 8)} closed (${why})`, waitingOn: null });
+        closeUnrun(t.id, "cancelled", `its decision #${t.waitingOn.slice(0, 8)} closed (${why})`, { waitingOn: null });
         cancelled.push(t.id);
       }
       if (resumed.length || cancelled.length) ledger.recordEvent("todos_orphans_released", { data: { resumed, cancelled } });
@@ -2047,14 +2062,13 @@ export function createTodoQueue(q: TodoQueueDeps): TodoQueue {
 
     decisionAnswered(decisionId, question, answer) {
       const parked = ledger.todosWaitingOn(decisionId);
-      for (const t of parked.reverse()) {
+      requeueFirst(parked, t => {
         const brief = `${t.brief}\n\n${answerLine(decisionId, question, answer)}`;
         ledger.updateTodo(t.id, { status: "queued", waitingOn: null, brief });
         timing(t.id, ["resumed", "queued"]);
-        ledger.moveTodo(t.id, 1);
         ledger.recordEvent("todo_resumed", { folder: t.folder, data: { project: t.project, id: t.id, decision: decisionId }, cause: t.cause });
-        refresh(launcher()?.deps, t.cause);
-      }
+      });
+      for (const t of parked) refresh(launcher()?.deps, t.cause);
       if (parked.length === 0) {
         // Answered while the run's handoff is still writing its note: nothing is parked YET. Hold the
         // answer for that order's continuation instead of letting the caller open a second session.
@@ -2083,7 +2097,7 @@ export function createTodoQueue(q: TodoQueueDeps): TodoQueue {
         return t;
       }
       void this.pump();
-      return ledger.todoById(parked[parked.length - 1]!.id);
+      return ledger.todoById(parked[0]!.id);
     },
 
     recover(opts) {
@@ -2192,7 +2206,7 @@ export function createTodoQueue(q: TodoQueueDeps): TodoQueue {
         } else if ((t.orderId && live.has(t.orderId)) || projectBusy(registry, t.folder)) {
           return `#${id} is running — stop it with /kill ${t.project}; cancel only removes queued todos.`;
         }
-        ledger.updateTodo(id, { status: "cancelled", endedAt: now(), result: "cleared: no live run" });
+        closeUnrun(id, "cancelled", "cleared: no live run");
         settleWait(t);
         parents.delete(id);
         refresh(launcher()?.deps, t.cause);

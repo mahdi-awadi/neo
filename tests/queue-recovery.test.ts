@@ -298,3 +298,77 @@ test("automatic retries keep the helper fingerprint, an explicit operator retry 
   f.queue.retry(1);
   expect(f.ledger.getMeta("todo-helper:v1:1")).toBeUndefined();
 });
+
+test("due retries move once per lane in due order and stay retryable if repositioning fails", async () => {
+  const f = fixture();
+  f.queue.setLauncher(() => undefined); // Inspect both lanes before either can dispatch.
+  const waiting = f.add();
+  const retries = [90, 75, 75, 101].map(retryAt => {
+    const t = f.add();
+    f.ledger.updateTodo(t.id, { status: "retry", retryAt });
+    return t.id;
+  });
+  const side = f.ledger.addTodo({ project: "test-project", folder: f.folder, brief: "side",
+    workClass: "interactive", createdBy: "operator", lane: "side", laneKind: "read-only" }, f.now());
+  f.ledger.updateTodo(side.id, { status: "retry", retryAt: 80 });
+  const move = f.ledger.moveTodo;
+  f.ledger.moveTodo = () => { throw new Error("simulated failure"); };
+  await expect(f.queue.pump()).rejects.toThrow("simulated failure");
+  expect(f.ledger.dueTodoRetries(100).length).toBe(4);
+  expect(f.ledger.listEvents({ kind: "queue_timing" })).toHaveLength(0);
+  let moves = 0;
+  f.ledger.moveTodo = (id, position) => { moves++; move(id, position); };
+  await f.queue.pump();
+  await f.queue.pump();
+  expect(moves).toBe(2);
+  const queued = (lane: "main" | "side") => f.ledger.listTodos({ folder: f.folder, statuses: ["queued"], lane }).map(t => t.id);
+  expect(queued("main")).toEqual([retries[1], retries[2], retries[0], waiting.id]);
+  expect(queued("side")).toEqual([side.id]);
+  expect(() => move([waiting.id, side.id], 1)).toThrow("one lane");
+  expect(() => move([waiting.id, waiting.id], 1)).toThrow("distinct");
+  expect(f.ledger.todoById(retries[3]!)?.status).toBe("retry");
+  expect(f.ledger.listEvents({ kind: "queue_timing" })).toHaveLength(4);
+  expect(f.runs).toHaveLength(0);
+});
+
+test("clearing a stale run or orphaned question stops the queue clock", () => {
+  const f = fixture();
+  const a = f.add(), b = f.add();
+  f.ledger.updateTodo(a.id, { status: "running" });
+  f.ledger.updateTodo(b.id, { status: "waiting", waitingOn: "missing" });
+  f.at(135);
+  f.queue.releaseOrphans();
+  f.queue.cancel(a.id);
+  for (const id of [a.id, b.id]) {
+    expect(f.ledger.todoById(id)?.status).toBe("cancelled");
+    expect(readQueueTimeline(f.ledger, id, 1000)).toMatchObject({ phase: "closed", elapsedMs: 35 });
+  }
+});
+
+test("an answer requeues parked siblings exactly once after a failed move", () => {
+  const f = fixture();
+  f.queue.setLauncher(() => undefined);
+  const backlog = f.add();
+  const parked = [f.add(), f.add()];
+  for (const t of parked) f.ledger.updateTodo(t.id, { status: "waiting", waitingOn: "question" });
+  const move = f.ledger.moveTodo;
+  f.ledger.moveTodo = () => { throw new Error("failed move"); };
+  const answer = () => f.queue.decisionAnswered("question", "which?", "answer-marker");
+  expect(answer).toThrow("failed move");
+  expect(f.ledger.todosWaitingOn("question")).toHaveLength(2);
+  f.ledger.moveTodo = move;
+  expect(answer()?.id).toBe(parked[0]!.id);
+  expect(f.ledger.listTodos({ statuses: ["queued"] }).map(t => t.id)).toEqual([...parked.map(t => t.id), backlog.id]);
+  for (const t of parked) expect(f.ledger.todoById(t.id)?.brief.match(/answer-marker/g)).toHaveLength(1);
+});
+
+test("an orphaned best-of-N attempt closes its timing without starting a worker", async () => {
+  const f = fixture();
+  const t = f.add();
+  f.ledger.updateTodo(t.id, { bestOf: 999 });
+  f.at(130);
+  await f.queue.pump();
+  expect(f.runs).toHaveLength(0);
+  expect(f.ledger.todoById(t.id)?.status).toBe("cancelled");
+  expect(readQueueTimeline(f.ledger, t.id, 1000)).toMatchObject({ phase: "closed", elapsedMs: 30, starts: 0 });
+});

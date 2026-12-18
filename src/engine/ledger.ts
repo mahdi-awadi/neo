@@ -1216,8 +1216,8 @@ export interface Ledger {
    *  result naming #byId and keeping the old one. #byId was dispatched after they stopped, so it was
    *  their redo; a sibling queued alongside them is not touched (ADR-0027 §6). Returns the closed ids. */
   closeSupersededTodos(threadId: number, folder: string, byId: number, at: number): number[];
-  /** Move a queued todo to a 1-based position among its project's queued todos (clamped). */
-  moveTodo(id: number, position: number): void;
+  /** Move one queued todo or an ordered group within a single lane to a clamped 1-based position. */
+  moveTodo(id: number | readonly number[], position: number): void;
   /** Folders that have at least one queued todo, oldest queue head first. */
   queuedTodoFolders(): string[];
   /** Main lane length, or the current one-based FIFO rank of a specific queued todo. */
@@ -5038,17 +5038,27 @@ export function openLedger(
       return rows.map((r) => r.id).sort((a, b) => a - b);
     },
     moveTodo(id, position) {
-      const t = todoById(id);
-      if (!t || t.status !== "queued") return;
-      const ids = (
-        // Positions are per lane (ADR-0057): a side todo never shifts the main queue's numbers.
-        db.query(`SELECT id FROM project_todos WHERE folder = ? AND status = 'queued' AND lane = ? ORDER BY position, id`).all(t.folder, t.lane) as Array<{ id: number }>
-      )
-        .map((r) => r.id)
-        .filter((x) => x !== id);
-      ids.splice(Math.max(0, Math.min(ids.length, position - 1)), 0, id);
+      const moving = typeof id === "number" ? [id] : id;
+      if (!moving.length) return;
+      const t = todoById(moving[0]!);
+      if (!t || t.status !== "queued") {
+        if (typeof id === "number") return;
+        throw new Error("Cannot move an inactive queue group");
+      }
+      const selected = new Set(moving);
+      const rows = db.query(`SELECT id, position FROM project_todos WHERE folder = ? AND status = 'queued' AND lane = ? ORDER BY position, id`)
+        .all(t.folder, t.lane) as Array<{ id: number; position: number }>;
+      const previous = new Map(rows.map(row => [row.id, row.position]));
+      if (selected.size !== moving.length || !moving.every(x => previous.has(x))) {
+        throw new Error("Queue group must contain distinct queued todos in one lane");
+      }
+      const rest = rows.filter(row => !selected.has(row.id)).map(row => row.id);
+      const at = Math.max(0, Math.min(rest.length, position - 1));
+      const ids = rest.slice(0, at).concat(moving, rest.slice(at));
       const q = db.query(`UPDATE project_todos SET position = ? WHERE id = ?`);
-      db.transaction(() => ids.forEach((x, i) => q.run(i + 1, x)))();
+      db.transaction(() => ids.forEach((x, i) => {
+        if (previous.get(x) !== i + 1) q.run(i + 1, x);
+      }))();
     },
     queuedMainCount(folder, throughId) {
       const row = throughId === undefined
