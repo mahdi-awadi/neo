@@ -6,6 +6,14 @@ eticket-v3; local edits/tests/commits only in this task. See `docs/release-polic
 Do not push, trigger/retry workflows, publish artifacts, deploy or alter remote CI configuration on the
 strength of an old handoff or automatic main-release workflow. Preserve work and safe migration handling.
 
+## Operations and verification reports · 2026-12-19
+
+`45ca47b9` adds [read-only activity](docs/solo-operations.md) alongside queue depth. A running task can have a long gap in order events while child processes still exist. Review live state before any maintenance. A manual pause or open plan requires an operator decision. Do not treat either as permission to resume or approve.
+
+`e7cc202c` distinguishes tasks with no recorded verdict from explicit unreported verdicts and failures in [metrics](docs/metrics.md). Retries count once. Dispatch success alone cannot establish developer time savings or cash savings.
+
+The two changes passed 74 focused tests and both typechecks. The full Solo run passed 37/37 groups across 39 active tickets. Five migration tickets remain parked. No production restart, live backup write, approval, cancellation, publication or CI run. Check the latest scheduled backup result and the prerequisites below before activation.
+
 ## Production checks and local fixes · 2026-12-18 19:55 UTC
 
 Neo is already in production. The Solo pilot measures matched comparisons separately. Production activity alone cannot establish developer time savings, verified solves or invoice savings.
