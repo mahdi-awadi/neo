@@ -19,6 +19,8 @@ export interface VerifiedStats {
   /** Orders counted from `outcomes.tokens` (no journal rows) while other orders in the cohort come from the journal.
    *  Written only when > 0. A cohort with no journal rows at all is the old figure and reports none (spec A.14). */
   uncorrected?: number;
+  /** Distinct tasks without any verdict across all attempts in this cohort. Omitted at zero. */
+  withoutVerdict?: number;
 }
 
 const SOLVED = new Set(["ready", "no_change_needed"]);
@@ -39,6 +41,7 @@ export function verifiedStats(ledger: VerifiedReader, c: Cohort): VerifiedStats 
 
   const tokensByTodo = new Map<number, number>();
   const solved = new Set<number>();
+  const withVerdict = new Set<number>();
   const unreportedTodos = new Set<number>();
   const todos = new Set<number>();
   let claimMismatch = 0;
@@ -58,6 +61,7 @@ export function verifiedStats(ledger: VerifiedReader, c: Cohort): VerifiedStats 
     const t = booked ? sum(booked) : sum(r.tokens) + ledger.verificationsForOrder(r.orderId).reduce((a, v) => a + sum(v.tokens), 0);
     totalTokens += t;
     tokensByTodo.set(todo, (tokensByTodo.get(todo) ?? 0) + t);
+    if (r.verdict) withVerdict.add(todo);
     if (r.verdict && SOLVED.has(r.verdict)) solved.add(todo);
     if (r.verdict === "unreported") unreportedTodos.add(todo);
     if (r.claimStatus && r.verdict && r.claimStatus !== r.verdict) claimMismatch++;
@@ -70,6 +74,7 @@ export function verifiedStats(ledger: VerifiedReader, c: Cohort): VerifiedStats 
   for (const todo of solved) solvedTokens += tokensByTodo.get(todo) ?? 0;
 
   return {
+    ...(todos.size > withVerdict.size ? { withoutVerdict: todos.size - withVerdict.size } : {}),
     todos: todos.size, solved: solved.size, unreported, claimMismatch, orders: rows.length, totalTokens,
     tokensPerSolved: solved.size ? totalTokens / solved.size : null,
     solvedOnlyTokensPerSolved: solved.size ? solvedTokens / solved.size : null,
@@ -86,6 +91,7 @@ export function verifiedLine(s: VerifiedStats): string {
     `verified ${ltr(`${s.solved}/${s.todos}`)}`,
     `${tok(s.tokensPerSolved)} tokens per solved`,
     `${tok(s.solvedOnlyTokensPerSolved)} solved-only`,
+    ...(s.withoutVerdict ? [`${ltr(s.withoutVerdict)} without verdict`] : []),
     `${ltr(s.unreported)} unreported`,
     `${ltr(s.claimMismatch)} claim mismatches`,
     ...(s.uncorrected ? [`${ltr(s.uncorrected)} uncorrected`] : []),

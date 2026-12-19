@@ -149,3 +149,17 @@ test("A.14 a reader without orderTokens, or a ledger with no journal rows, gives
   expect(verifiedStats(plain as never, { since: 0, until: 1000 }).totalTokens).toBe(150);
   expect("uncorrected" in verifiedStats(led, { since: 0, until: 1000 })).toBe(false);
 });
+
+test("missing verdicts count tasks once and stay separate from a reported failure or an unreported verdict", () => {
+  const led = openLedger(":memory:");
+  add(led, "no1", { todo: 1 });
+  add(led, "no2", { todo: 1 });
+  add(led, "try", { todo: 2 });
+  add(led, "retry", { todo: 2, verdict: "ready" });
+  add(led, "fail", { todo: 3, verdict: "failed" });
+  add(led, "missing-report", { todo: 4, verdict: "unreported" });
+  add(led, "outside", { todo: 5, created: 1100, ended: 1200 });
+  const result = verifiedStats(led, { since: 0, until: 1000 });
+  expect(result).toMatchObject({ todos: 4, orders: 6, solved: 1, withoutVerdict: 1, unreported: 1 });
+  expect(verifiedLine(result)).toContain("\u20661\u2069 without verdict");
+});

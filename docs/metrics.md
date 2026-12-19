@@ -25,6 +25,8 @@ text line) counts, over the same window, the todos whose orders ran, how many we
 diagnosis), `tokensPerSolved` and `solvedOnlyTokensPerSolved`. It is the same `verifiedStats` the `/usage` command uses
 (`/usage` adds one line per project with verification on, last 7 days). `null` when nothing was solved.
 
+`verified.withoutVerdict` counts tasks for which **none** of the attempts in the cohort has a recorded verdict. It is omitted at zero. A retry with a verdict removes the task from this count. An explicit `unreported` verdict counts separately. Read this figure alongside solved totals before interpreting an apparent drop in success. A dispatch can finish while verification is disabled, and missing evidence cannot establish a failure or a verified solve.
+
 **Scorecard and review fix rate** (ADR-0115, spec §5, §6 1.6). `scorecard` (`src/engine/verify-scorecard.ts`) is
 pure over the ledger, with no model call. It counts one project's orders that have `verify_mode` set, with an outcome
 in the window (`outcomes.at`). It reports:
