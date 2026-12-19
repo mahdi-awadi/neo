@@ -157,6 +157,15 @@ no todo) and `Neo-Plan`. The engine gives the values. The mode is `history.trail
 
 A search for `Neo-Todo: 1189` finds todo 1189 and its linked commits.
 
+## Investigating slow indexing passes
+
+A `history_pass` event records total milliseconds and `stepMs` when a pass changed the index or found a
+feed gap. The step durations include database and service waits. The final step covers backlog and
+coverage queries. Between steps the indexer yields to pending requests. The total includes those
+intervals, and individual steps are rounded to milliseconds. A slow step alone cannot establish
+how long a console request was blocked. Compare it with request timings over the same interval.
+Earlier events have no step breakdown.
+
 ## The end-to-end check
 
 `bun tools/history/w7-check.ts` runs the whole W7 flow on a temp repository, a temp memory folder and an

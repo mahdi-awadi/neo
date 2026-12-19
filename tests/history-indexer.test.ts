@@ -62,6 +62,31 @@ describe("freshness and the feed", () => {
     expect(b.embedCalls()).toBe(calls);
   });
 
+  test("a pass yields after boilerplate and reports elapsed time by step", async () => {
+    const b = setup();
+    const ix = indexer(b);
+    await ix.tick(T0);
+    const thread = operatorThread(b.led);
+    b.led.addTodo(todo({ brief: "Check the refund path when a passenger cancels a confirmed booking.", cause: { msgId: thread, threadId: thread } }));
+    const turns: string[] = [];
+    const boilerplate = b.store.boilerplate.bind(b.store);
+    b.store.boilerplate = min => {
+      setImmediate(() => turns.push("pending callback"));
+      return boilerplate(min);
+    };
+    const bounds = b.led.historyFeedBounds.bind(b.led);
+    b.led.historyFeedBounds = () => {
+      turns.push("feed");
+      return bounds();
+    };
+    await ix.tick(T0 + MIN);
+    expect(turns.slice(0, 2)).toEqual(["pending callback", "feed"]);
+    const event = b.events.find(e => e.kind === "history_pass");
+    const steps = event?.data.stepMs as Record<string, number>;
+    expect(Object.keys(steps)).toEqual(["probe", "boilerplate", "feed", "reconcile", "repos", "paths", "embed", "upload", "retire", "finish"]);
+    for (const ms of Object.values(steps)) expect(ms).toBeGreaterThanOrEqual(0);
+  });
+
   test("the feed cursor survives a reopen of the store", async () => {
     const b = setup();
     await indexer(b).tick(T0);

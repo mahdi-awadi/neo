@@ -923,8 +923,10 @@ export function createIndexer(deps: IndexerDeps): Indexer {
     }
     const rules: FirewallCounts = {};
     let boilerplate: ReadonlySet<string> = new Set();
+    const stepMs: Record<string, number> = {};
     const step = async (name: string, fn: () => Promise<void> | void): Promise<void> => {
       if (r.locked) return;
+      const before = performance.now();
       try {
         await fn();
       } catch (e) {
@@ -934,7 +936,11 @@ export function createIndexer(deps: IndexerDeps): Indexer {
           return;
         }
         events("history_step_error", { step: name });
+      } finally {
+        stepMs[name] = Math.round(performance.now() - before);
       }
+      // A resolved promise alone does not give pending console requests a turn.
+      await yieldNow();
     };
     await step("probe", () => probe(now));
     await step("boilerplate", () => void (boilerplate = store.boilerplate(cfg.sources.boilerplateMinRows)));
@@ -945,12 +951,14 @@ export function createIndexer(deps: IndexerDeps): Indexer {
     await step("embed", () => embed(now, r));
     await step("upload", () => upload(now, r));
     await step("retire", () => retire(now));
+    const beforeFinish = performance.now();
     finish(r, started);
+    stepMs.finish = Math.round(performance.now() - beforeFinish);
     if (Object.keys(rules).length) events("history_firewall_skip", { ...rules });
     const changed = r.repos.items + r.sources.indexed + r.sources.archived + r.sources.removedFirewall + r.chunks.deleted + r.embedded + r.uploaded + r.pointsDeleted;
     if (changed > 0 || r.feed.gap) {
       events("history_pass", {
-        ms: r.ms, feed: r.feed.read, gap: r.feed.gap, ...r.sources, ...r.chunks,
+        ms: r.ms, stepMs, feed: r.feed.read, gap: r.feed.gap, ...r.sources, ...r.chunks,
         embedded: r.embedded, uploaded: r.uploaded, pointsDeleted: r.pointsDeleted, coverage: r.coverage,
       });
     }
