@@ -4,12 +4,13 @@
 // file. Run as a child: `bun src/engine/backup/drill.ts --dir <folder> --names <a,b>` (argv entries, no
 // shell). Exit 0 with one JSON line on stdout; on a failure, exit 1 with one line `backup_failed <code>
 // <detail>` on stderr.
-import { createReadStream, createWriteStream, existsSync, readFileSync, readdirSync, rmSync } from "node:fs";
+import { createReadStream, createWriteStream, existsSync, readFileSync, readdirSync, rmSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { pipeline } from "node:stream/promises";
 import { createGunzip } from "node:zlib";
 import { manifestName, parseSnapshotName } from "./rotate";
-import { countsOf, failLine, flagsOf, integrityOf, sha256Of, type Manifest } from "./run";
+import { countsOf, failLine, flagsOf, integrityOf, sha256Of } from "./run";
+import { snapshotManifest } from "./manifest";
 
 export interface DrillOpts {
   dir: string;
@@ -47,14 +48,19 @@ async function drillOne(dir: string, name: string): Promise<{ name: string; file
   const snap = newestSnapshot(dir, name);
   if (!snap) throw new DrillError("no_snapshot", name);
   const mpath = join(dir, manifestName(name, snap.at));
-  let manifest: Manifest;
+  let manifest: unknown;
   try {
-    manifest = JSON.parse(readFileSync(mpath, "utf8")) as Manifest;
+    manifest = JSON.parse(readFileSync(mpath, "utf8"));
   } catch {
     throw new DrillError("manifest_unreadable", manifestName(name, snap.at));
   }
+  const parsed = snapshotManifest.safeParse(manifest);
+  const mismatch = () => new DrillError("manifest_mismatch", snap.file);
+  if (!parsed.success || parsed.data.name !== name || parsed.data.file !== snap.file) throw mismatch();
+  const m = parsed.data;
   const path = join(dir, snap.file);
-  if ((await sha256Of(path)) !== manifest.sha256) throw new DrillError("checksum_mismatch", snap.file);
+  if ((await sha256Of(path)) !== m.sha256) throw new DrillError("checksum_mismatch", snap.file);
+  if (statSync(path).size !== m.bytes) throw mismatch();
   const tmp = join(dir, `.drill-${name}-${process.pid}.db.tmp`);
   try {
     if (snap.compressed) {
@@ -65,10 +71,12 @@ async function drillOne(dir: string, name: string): Promise<{ name: string; file
       }
     }
     const restored = snap.compressed ? tmp : path;
+    if (statSync(restored).size !== m.rawBytes) throw mismatch();
     const integrity = integrityOf(restored);
     if (integrity !== "ok") throw new DrillError("integrity_failed", integrity.split("\n").slice(0, 3).join(" | "));
-    const { counts } = countsOf(restored);
-    if (!sameCounts(counts, manifest.counts)) throw new DrillError("count_mismatch", snap.file);
+    const { counts, userVersion } = countsOf(restored);
+    if (userVersion !== m.userVersion) throw mismatch();
+    if (!sameCounts(counts, m.counts)) throw new DrillError("count_mismatch", snap.file);
     return { name, file: snap.file, counts };
   } finally {
     rmSync(tmp, { force: true });

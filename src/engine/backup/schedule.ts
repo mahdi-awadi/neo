@@ -16,6 +16,7 @@ import { backupName, type BackupCfg } from "./cfg";
 import { drillArgs } from "./drill";
 import { snapshotArgs } from "./run";
 import { parseSnapshotName } from "./rotate";
+import { checkedFile, snapshotManifest } from "./manifest";
 import { z } from "zod";
 
 export interface BackupJob {
@@ -151,15 +152,9 @@ function lastJsonLine(stdout: string): Record<string, unknown> | undefined {
   }
 }
 
-const checkedFile = z.object({
-  name: z.string(), file: z.string(), counts: z.record(z.string(), z.int().nonnegative()),
-});
 const snapshotReceipt = z.object({
   ok: z.literal(true), file: z.string(), deleted: z.array(z.string()),
-  manifest: checkedFile.extend({
-    bytes: z.int().positive(), rawBytes: z.int().positive(), ms: z.int().nonnegative(),
-    integrity: z.literal("ok"), sha256: z.string().regex(/^[a-f0-9]{64}$/),
-  }),
+  manifest: snapshotManifest,
 });
 const drillReceipt = z.object({ ok: z.literal(true), checked: z.array(checkedFile) });
 
@@ -179,8 +174,7 @@ export function createBackupSchedule(deps: BackupScheduleDeps): BackupSchedule {
       const receipt = snapshotReceipt.safeParse(out);
       if (!receipt.success) return false;
       const { manifest: m, file, deleted } = receipt.data;
-      const parsed = parseSnapshotName(file);
-      if (m.name !== job.name || m.file !== file || !parsed || parsed.name !== m.name || parsed.compressed !== cfg.compress) return false;
+      if (m.name !== job.name || m.file !== file || m.compressed !== cfg.compress) return false;
       const counts = Object.values(m.counts);
       events("backup_done", {
         job: job.id, name: job.name, bytes: m.bytes, rawBytes: m.rawBytes, ms: m.ms,

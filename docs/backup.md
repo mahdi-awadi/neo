@@ -23,8 +23,11 @@ Rotation keeps the newest 8, then the newest of each day for 7 more days, then t
 week for 4 more weeks.
 
 Each Sunday (`drillCron`), the restore drill runs as a child too. It takes the newest snapshot of each
-database, checks its SHA-256, restores it to a temp file, runs `integrity_check`, compares the row counts
-with the manifest and deletes the temp file.
+database and checks the version 1 manifest against the database name, filename, UTC timestamp and
+compression format. It verifies SHA-256 and the stored size, decompresses gzip files to a temporary
+file, checks the restored size, runs `integrity_check` and compares SQLite `user_version` and table
+counts with the manifest. It then removes the temporary file. Keep the backup folder private.
+A checksum stored beside its snapshot cannot authenticate the pair against a writer who can replace both.
 
 The folder is `/var/backups/neo` (mode 0700). Files are mode 0600. The disk-cleanup kit protects the
 folder (`tools/disk/defaults.json`).
@@ -52,6 +55,7 @@ success. The ledger has a `backup_failed` event with the code for each failure.
 | `integrity_failed` | The copy is corrupt. | The source may be corrupt. Run `PRAGMA integrity_check` on a copy of it. Do not delete old snapshots. |
 | `compress_failed` | Gzip failed. | Check the disk. |
 | `timeout` | The child ran longer than `timeoutMs`. | Check the disk speed and the database size. Raise `timeoutMs` if needed. |
+| `manifest_mismatch` | Snapshot metadata is missing, invalid or inconsistent with the file or restored database. | Keep older snapshots. Check the manifest and matching file together before relying on this copy. |
 | `checksum_mismatch`, `count_mismatch`, `restore_failed`, `no_snapshot`, `manifest_unreadable` | The drill failed. | The newest snapshot is not good. Do not delete the older snapshots. Run a snapshot by hand (below) and then the drill. |
 | `spawn_failed`, `child_failed`, `bad_args`, `error` | The child did not start, ended with no known code, got wrong arguments, or failed in another way. | Read the alert text. Run the same command by hand (below) and read its output. |
 

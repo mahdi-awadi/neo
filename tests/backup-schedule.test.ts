@@ -43,7 +43,17 @@ function harness(runs: Array<ChildRun | (() => Promise<ChildRun>)>, c: BackupCfg
   return { s, calls, events, alerts, at: (t: number) => (now = t) };
 }
 
-const ok = (name = "history"): ChildRun => ({ code: 0, stdout: JSON.stringify({ ok: true, file: `${name}-20261030T034100Z.db.gz`, manifest: { name, file: `${name}-20261030T034100Z.db.gz`, integrity: "ok", sha256: "a".repeat(64), bytes: 10, rawBytes: 40, ms: 5, counts: { a: 3, b: 4 } }, deleted: ["x", "y"] }) + "\n", stderr: "", timedOut: false });
+const ok = (name = "history"): ChildRun => {
+  const file = `${name}-20261030T034100Z.db.gz`;
+  const createdAt = "2026-10-30T03:41:00.000Z";
+  const manifest = {
+    name, file, version: 1, userVersion: 4, compressed: true, source: `/data/${name}.db`,
+    at: Date.parse(createdAt), createdAt, integrity: "ok", sha256: "a".repeat(64),
+    bytes: 10, rawBytes: 40, ms: 5, counts: { a: 3, b: 4 },
+  };
+  const stdout = JSON.stringify({ ok: true, file, manifest, deleted: ["x", "y"] }) + "\n";
+  return { code: 0, stdout, stderr: "", timedOut: false };
+};
 const fail = (code = "low_space"): ChildRun => ({ code: 1, stdout: "", stderr: `backup_failed ${code} 3.0 GiB free, need 20 GiB\n`, timedOut: false });
 
 describe("jobs", () => {
@@ -230,6 +240,7 @@ describe("spawnChild", () => {
 test("failed, empty or mismatched child receipts cannot clear an active backup failure", async () => {
   const receipt = JSON.parse(ok().stdout);
   const invalid = [{}, { ...receipt, ok: false }, JSON.parse(ok("admin").stdout),
+    { ...receipt, manifest: { ...receipt.manifest, compressed: false } },
     { ...receipt, manifest: { ...receipt.manifest, integrity: "failed" } }];
   for (const value of invalid) {
     const h = harness([fail(), { ...ok(), stdout: JSON.stringify(value) }]);

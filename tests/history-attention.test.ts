@@ -141,7 +141,8 @@ test("backup_failed: the real schedule's failure streak opens the item with its 
     { code: 1, stdout: "", stderr: "backup_failed low_space 3.0 GiB free, need 20 GiB\n", timedOut: false },
     { code: 0, stdout: JSON.stringify({
       ok: true, file: "history-20261031T034100Z.db.gz", deleted: [],
-      manifest: { name: "history", file: "history-20261031T034100Z.db.gz", integrity: "ok",
+      manifest: { name: "history", file: "history-20261031T034100Z.db.gz", version: 1, userVersion: 4, compressed: true, source: "/data/test.db",
+        at: Date.parse("2026-10-31T03:41:00.000Z"), createdAt: "2026-10-31T03:41:00.000Z", integrity: "ok",
         sha256: "a".repeat(64), bytes: 10, rawBytes: 40, ms: 5, counts: { a: 1 } },
     }) + "\n", stderr: "", timedOut: false },
   ];

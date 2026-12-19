@@ -10,6 +10,8 @@
 //   6. rotate this database's snapshots (rotate.ts; other files are never touched)
 // Exit 0 with one JSON line on stdout; on a failure, exit 1 with one line `backup_failed <code> <detail>`
 // on stderr, and no temp file left behind.
+import type { Manifest } from "./manifest";
+export type { Manifest } from "./manifest";
 import { Database } from "bun:sqlite";
 import { createHash } from "node:crypto";
 import { chmodSync, closeSync, createReadStream, createWriteStream, existsSync, fsyncSync, mkdirSync, openSync, readdirSync, renameSync, rmSync, statSync, statfsSync, writeFileSync } from "node:fs";
@@ -33,26 +35,6 @@ export interface SnapshotDeps {
   freeBytes?: (dir: string) => number;
   /** `PRAGMA integrity_check` of a file, joined (tests inject a corrupt answer). */
   integrity?: (path: string) => string;
-}
-
-export interface Manifest {
-  version: 1;
-  name: string;
-  file: string;
-  source: string;
-  /** When the snapshot started (ms, and ISO). */
-  at: number;
-  createdAt: string;
-  compressed: boolean;
-  sha256: string;
-  /** Size of the snapshot file, and of the database copy before compression. */
-  bytes: number;
-  rawBytes: number;
-  /** Rows of each ordinary table (virtual tables are counted through their shadow tables). */
-  counts: Record<string, number>;
-  userVersion: number;
-  integrity: "ok";
-  ms: number;
 }
 
 /** A consistent copy of a SQLite file while writers write: a read-only connection, then `VACUUM INTO` the

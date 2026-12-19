@@ -180,6 +180,27 @@ describe("drill.ts", () => {
     db.close();
   });
 
+  test("a valid checksum cannot hide inconsistent manifest metadata", async () => {
+    const { path, dir, db } = makeDb(20);
+    const at = T0 + 123;
+    const result = await takeSnapshot(opts(path, dir), { now: () => at });
+    db.close();
+    if (!result.ok) throw new Error(result.code);
+    const m = result.manifest;
+    const drill = () => runDrill({ dir, names: ["t"] });
+    expect((await drill()).ok).toBe(true);
+    for (const patch of [
+      { name: "other" }, { file: "other.db" }, { version: 2 }, { compressed: false },
+      { at: at + 1000, createdAt: new Date(at + 1000).toISOString() }, { createdAt: "invalid" },
+      { bytes: m.bytes + 1 }, { rawBytes: m.rawBytes + 1 }, { userVersion: m.userVersion + 1 },
+      { counts: null }, { integrity: "failed" },
+    ]) {
+      writeFileSync(join(dir, manifestName("t", at)), JSON.stringify({ ...m, ...patch }));
+      expect(await drill()).toMatchObject({ ok: false, code: "manifest_mismatch" });
+    }
+    expect(readdirSync(dir).filter(f => f.startsWith(".drill-"))).toEqual([]);
+  });
+
   test("a count mismatch, a changed file or a missing snapshot fails", async () => {
     const { path, dir, db } = makeDb(20);
     await takeSnapshot(opts(path, dir), { now: () => T0 });
