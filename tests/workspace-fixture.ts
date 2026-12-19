@@ -11,6 +11,7 @@ import { createRegistry } from "../src/engine/registry";
 import { createMeter } from "../src/engine/budget";
 import { openTrustStore } from "../src/engine/trust";
 import { createSessionStore } from "../src/engine/web-session";
+import { fakeStart } from "./helpers/fake-start";
 import type { CatalogEntry } from "../src/engine/catalog";
 
 export const revision = (project: string) => createHash("sha256").update(project).digest("hex").slice(0, 40);
@@ -62,13 +63,16 @@ export function workspaceFixture(lang: "en" | "ar" = "en", enabled = true, compa
   admin.claimAdmin(555);
   const sessions = createSessionStore({ secret: randomBytes(32).toString("hex"), ttlSec: 3600 });
   const token = sessions.issue(555, Math.floor(now / 1000));
+  // Answering the synthetic decision resumes its project through the normal web pipeline.
+  let starts = 0;
+  const start = fakeStart(() => { starts++; });
   const deps: WebAppDeps = {
-    engine: { cfg, ledger, registry: createRegistry(), meter: createMeter({ windowBudgetUsd: 10, reservePct: 0.2 }), trust: openTrustStore(":memory:") },
+    engine: { cfg, ledger, start, registry: createRegistry(), meter: createMeter({ windowBudgetUsd: 10, reservePct: 0.2 }), trust: openTrustStore(":memory:") },
     botToken: "fixture", botUsername: "fixture", sessions, admin, neoFolder: folder(issue),
     workspaceEnabled: enabled, companionEnabled: companion,
   };
   const app = createWebApp(deps);
   const request = (path: string, headers: Record<string, string> = {}, method = "GET") =>
     app.fetch(new Request("https://console.invalid" + path, { headers: { cookie: "neo_session=" + token, ...headers }, method }));
-  return { request, token, deps, app, ledger, id, now, folder, stop: () => rmSync(root, { recursive: true, force: true }) };
+  return { request, token, workerStarts: () => starts, deps, app, ledger, id, now, folder, stop: () => rmSync(root, { recursive: true, force: true }) };
 }

@@ -18,8 +18,7 @@ import { openTrustStore } from "../src/engine/trust";
 import { createTrace } from "../src/engine/trace";
 import type { NeoConfig } from "../src/config";
 import { DEFAULT_FAULTS, DEFAULT_HEALTH, DEFAULT_MODELS, DEFAULT_UPDATES, DEFAULT_WORKER_SHELL } from "../src/config";
-import type { RunHandlers, RunResult, SessionRun } from "../src/engine/session-runner";
-import type { Order } from "../src/types";
+import { fakeStart } from "./helpers/fake-start";
 
 const TOKEN = "123456:TESTTOKEN";
 
@@ -95,15 +94,6 @@ function cfg(): NeoConfig {
   };
 }
 const scratch = () => mkdtempSync(join(tmpdir(), "neo-webapp-"));
-
-function fakeStart(onStart?: (h: RunHandlers) => void) {
-  const done = new Promise<RunResult>(() => {});
-  const start = (_o: Order, h: RunHandlers): SessionRun => {
-    onStart?.(h);
-    return { followUp: () => {}, interrupt: async () => {}, queued: () => 0, active: () => false, close: () => {}, closed: () => false, done };
-  };
-  return start;
-}
 
 /** The card action an old-style decision body ({ id, answer | acknowledge | picks }) means. */
 const decisionBody = (b: { id?: unknown; answer?: unknown; acknowledge?: boolean; picks?: unknown }) => ({

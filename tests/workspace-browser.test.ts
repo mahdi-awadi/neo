@@ -23,6 +23,7 @@ for (const lang of ["en", "ar"] as const) for (const phone of [false, true]) {
   const label = lang + "-" + (phone ? "phone" : "desktop");
   test.skipIf(!available)("workspace ten projects to a failed check and a stale action " + label, async () => {
     const fixture = workspaceFixture(lang, true, true);
+    expect(fixture.deps.engine.start).toBeFunction();
     const server = Bun.serve({ hostname: "127.0.0.1", port: 0, idleTimeout: 0, fetch: r => fixture.app.fetch(r) });
     const url = "http://127.0.0.1:" + server.port;
     const context = await browser.newContext({
@@ -81,6 +82,7 @@ for (const lang of ["en", "ar"] as const) for (const phone of [false, true]) {
       await stale.locator("[data-option='1']").click();
       await stale.locator('[data-notice="stale"]').waitFor();
       expect(posts).toEqual([200, 409]);
+      expect(fixture.workerStarts()).toBe(1);
       expect(fixture.ledger.decisionById(fixture.id)?.status).toBe("answered");
       await capture(stale, "stale");
       await page.locator("#pair").click();
