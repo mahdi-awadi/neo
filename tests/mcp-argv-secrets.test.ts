@@ -4,10 +4,7 @@
 // from the worker's env (checked against the real binary, 2026-10-29), which only the owner can read.
 // These tests spawn the SDK against a fake executable that records its argv and env — the real argv.
 import { afterEach, beforeEach, expect, test } from "bun:test";
-import { chmodSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
-import { tmpdir } from "node:os";
-import { query } from "@anthropic-ai/claude-agent-sdk";
+import { recordWorkerArgs } from "./record-worker-args";
 import { openLedger } from "../src/engine/ledger";
 import { createRegistry } from "../src/engine/registry";
 import { createMeter } from "../src/engine/budget";
@@ -30,16 +27,7 @@ const deps = (): DispatchDeps => ({
   trust: openTrustStore(":memory:"), reply: () => {}, askApproval: async () => "deny",
 });
 
-/** Spawn the SDK with these options against a fake `claude` that writes its argv and its STITCH env value. */
-async function spawned(options: Record<string, unknown>): Promise<{ argv: string; envKey: string }> {
-  const dir = mkdtempSync(join(tmpdir(), "neo-argv-"));
-  const exe = join(dir, "fake-claude.sh");
-  writeFileSync(exe, `#!/bin/sh\nprintf '%s\\n' "$@" > "${dir}/argv.txt"\nprintf '%s' "$${STITCH_KEY_ENV}" > "${dir}/env.txt"\nexit 1\n`);
-  chmodSync(exe, 0o755);
-  const q = query({ prompt: "hi", options: { ...options, pathToClaudeCodeExecutable: exe } as never });
-  try { for await (const _ of q) { /* the fake exits at once */ } } catch { /* expected: the fake is not claude */ }
-  return { argv: readFileSync(join(dir, "argv.txt"), "utf8"), envKey: readFileSync(join(dir, "env.txt"), "utf8") };
-}
+const spawned = (options: Record<string, unknown>) => recordWorkerArgs(options, STITCH_KEY_ENV);
 
 const operatorServers = () => neoMcpServers(deps(), 1, { dispatch: true, folder: "/home/neo/agent", stitch: true, stitchKey: SECRET, codebaseMemoryBin: "/bin/true", playwright: true });
 

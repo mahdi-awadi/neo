@@ -7,6 +7,7 @@ test.skipIf(process.env.NEO_SDK_LIVE === "1" || process.env.NEO_LIVE === "1")("o
   expect(query.name).toBe("blockedClaudeQuery");
   expect(Codex.name).toBe("BlockedCodex");
   expect(() => query({ prompt: "offline fixture" })).toThrow("inject");
+  expect(() => query({ prompt: "offline fixture", options: { pathToClaudeCodeExecutable: "/bin/false" } })).toThrow("inject");
   expect(() => new Codex()).toThrow("inject");
   expect(createSdkMcpServer).toBeFunction();
 });

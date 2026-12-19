@@ -1,4 +1,5 @@
-// Test preload.
+// Load the fixed argv recorder before installing the global SDK guard.
+import "./record-worker-args";
 import { afterAll, mock } from "bun:test";
 import * as claude from "@anthropic-ai/claude-agent-sdk";
 import * as codex from "@openai/codex-sdk";
