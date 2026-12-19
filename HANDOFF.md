@@ -6,6 +6,30 @@ eticket-v3; local edits/tests/commits only in this task. See `docs/release-polic
 Do not push, trigger/retry workflows, publish artifacts, deploy or alter remote CI configuration on the
 strength of an old handoff or automatic main-release workflow. Preserve work and safe migration handling.
 
+## Interactive startup · 2026-12-19
+
+Local commit `276f7f09`, ADR 0145. No restart or publication. The running ledger remains v35.
+Engine startup will migrate to v36 with a backup. Until then use compatible tooling for live
+reads. Leave active work intact. At 21:58 UTC #2146 was running and #2138 was queued.
+The 21:05 Mirshad warning coincided with a helper command that returned successfully at 21:18.
+
+On a private copy of the same ledger, median times over 11 measured reads before and after the
+indexes were 76.9 → 0.21 ms for recent orders, 13.8 → 0.09 ms for a resume lookup and 122.9 →
+51.0 ms for a dashboard snapshot with a spend book and empty registry. The copy migrated with
+backup in 6.1 s. Chromium with a simulated two-second dashboard delay reached a clickable
+composer in 2.56 → 0.57 s median over three loads each. These local samples do not measure
+production throughput, network time, queue capacity or model latency.
+
+After authorized activation, compare queue_timing and the new dispatch_start durations by
+project and SDK. Check cold launches for extra file searches when indexing exceeds 150 ms.
+Measure input readiness and actual first worker activity separately. No production 10× claim.
+
+TypeScript passed. Targeted runs covered 1,840 passing cases across 120 files after reruns.
+One combined browser run lost Chromium and timed out. Stopped the obsolete test runner after
+covering the affected and remaining files separately. No single full-suite run on this revision.
+The commit scan flagged a medium regex warning by the existing Git HEAD read in codebase-memory.ts.
+No high or critical findings.
+
 ## Recurring production failures · 2026-12-19
 
 Local changes from the 48-hour review ending at 21:07 UTC. The running service still uses the
