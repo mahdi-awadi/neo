@@ -318,12 +318,17 @@ Stack: **Bun + TypeScript**, test-driven.
 
 ```bash
 bun install
-bun test              # run the suite (818 tests)
+bun --no-env-file test # run local tests without loading .env
 bunx tsc --noEmit     # typecheck
 bun run src/daemon.ts # run the engine
 ```
 
-`@anthropic-ai/claude-agent-sdk` is pinned to an exact version (`0.3.286`) in `package.json`, so
+The Bun test preload blocks the default Claude `query` and Codex constructor. Inject a fake
+worker, query or Codex factory for ordinary tests. Keep `NEO_SDK_LIVE` and `NEO_LIVE` unset
+in the shell. Those flags enable explicit live probes that can consume subscription usage.
+The preload applies to the test process and does not isolate arbitrary subprocesses.
+
+`@anthropic-ai/claude-agent-sdk` is pinned to an exact version in `package.json`, so
 every install of a given commit gets the same worker binary. Bump the pin deliberately, then restart
 the daemon: a worker reads its SDK at launch, so a new version reaches no running worker.
 
