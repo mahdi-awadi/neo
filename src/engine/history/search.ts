@@ -284,18 +284,21 @@ async function meaningList(
   if (staticOff) return off(staticOff);
   const vs = deps.vectorsState?.();
   if (vs?.state === "off" && vs.reason) return off(vs.reason);
-  if (deps.gate.batchActive()) return off("embedder_busy");
   const leave = deps.gate.enter();
-  let qv: Awaited<ReturnType<Embedder["embedQuery"]>>;
   try {
-    qv = await deps.embedder.embedQuery(query);
-  } catch {
-    qv = { ok: false, reason: "embedder_down" };
-  } finally {
-    leave();
-  }
-  if (!qv.ok) return off(qv.reason);
-  try {
+    let qv: Awaited<ReturnType<Embedder["embedQuery"]>>;
+    try {
+      if (deps.gate.batchActive()) {
+        const vector = deps.embedder.cachedQuery?.(query);
+        if (!vector) return off("embedder_busy");
+        qv = { ok: true, vector };
+      } else {
+        qv = await deps.embedder.embedQuery(query);
+      }
+    } catch {
+      return off("embedder_down");
+    }
+    if (!qv.ok) return off(qv.reason);
     const nearest = async (f: HistoryFilter): Promise<{ ok: true; list: Ranked[] } | { ok: false; reason: MeaningOffReason }> => {
       const res = await deps.vectors.search(qv.vector, {
         tag: deps.embedder.tag, ...(f.project !== undefined ? { project: f.project } : {}), ...(f.kinds ? { kinds: f.kinds } : {}),
@@ -317,5 +320,7 @@ async function meaningList(
     return { mode: coverage >= deps.cfg.search.fullCoverage ? { meaning: "on" } : { meaning: "partial", coverage }, list: main!.list, groups };
   } catch {
     return off("vectors_down");
+  } finally {
+    leave();
   }
 }

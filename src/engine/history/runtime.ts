@@ -27,6 +27,7 @@ export interface HistoryTimers {
 }
 
 export interface HistoryRuntimeDeps {
+  constrained?: () => boolean;
   cfg: HistoryCfg;
   ledger: TaskHistoryDeps["ledger"] & Pick<Ledger, "pruneHistoryFeed">;
   workRoot: string;
@@ -149,7 +150,7 @@ export function startTaskHistory(deps: HistoryRuntimeDeps): HistoryRuntime {
   let available = true;
   try {
     history = (deps.open ?? openTaskHistory)({
-      cfg, ledger, workRoot: deps.workRoot, env: deps.env, events, now,
+      cfg, ledger, workRoot: deps.workRoot, env: deps.env, events, now, constrained: deps.constrained,
       ...(deps.read ? { read: deps.read } : {}), ...(deps.targets ? { targets: deps.targets } : {}), ...(deps.excludeBranchPrefix ? { excludeBranchPrefix: deps.excludeBranchPrefix } : {}), ...(deps.prodTelemetry ? { prodTelemetry: deps.prodTelemetry } : {}),
     });
   } catch (err) {
@@ -181,9 +182,10 @@ export function startTaskHistory(deps: HistoryRuntimeDeps): HistoryRuntime {
       running = false;
     }
     latest = r;
-    if (!closed && backlogDrains(r)) {
+    if (!closed && backlogDrains(r) && history.canBurst?.() !== false) {
       followUp = timers.set(() => {
         followUp = undefined;
+        if (closed || history.canBurst?.() === false) return;
         pass().catch((e: unknown) => deps.report?.("history.followUp", e));
       }, cfg.indexer.busyPauseMs);
     }

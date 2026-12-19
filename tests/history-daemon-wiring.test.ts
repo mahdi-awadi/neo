@@ -292,3 +292,23 @@ describe("the busy follow-up", () => {
     expect(got).toMatchObject({ cfg: d.cfg, ledger: d.ledger, workRoot: d.workRoot, env: d.env });
   });
 });
+
+test("a loss of capacity cancels an already armed follow-up without blocking normal heartbeats", async () => {
+  let allowed = true;
+  const h = scripted([report({ embedded: 1, backlog: { toEmbed: 4 } })]);
+  const timers = manualTimers();
+  const { d } = deps({ open: () => ({ ...h, canBurst: () => allowed }), timers });
+  const rt = start(d);
+  await rt.tick();
+  expect(timers.pending.size).toBe(1);
+  allowed = false;
+  timers.fire();
+  await flush();
+  expect(h.passes).toBe(1);
+  await rt.tick();
+  expect(h.passes).toBe(2);
+  expect(timers.pending.size).toBe(0);
+  allowed = true;
+  await rt.tick();
+  expect(timers.pending.size).toBe(1);
+});

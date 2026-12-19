@@ -15,7 +15,7 @@ import { DEFAULT_LANES_CFG } from "./engine/lanes";
 import { readFileSync } from "node:fs";
 import { ensureDaemonData } from "./engine/daemon-data";
 import { createHash } from "node:crypto";
-import { homedir } from "node:os";
+import { availableParallelism, homedir, loadavg } from "node:os";
 import { basename, isAbsolute, join } from "node:path";
 import { DEFAULT_TOOLS_CFG, ledgerUsageSource, openCatalogue, relayKeyNames } from "./engine/tools-catalogue";
 import { fsSkillSource } from "./engine/tool-skills";
@@ -546,13 +546,23 @@ async function main(): Promise<void> {
   // the history pass (which is off with history); that pass also sets it when it lists the targets.
   const targetList = createTargetList<RepoTarget>({ load: loadTargets, everyMs: (cfg.github ?? DEFAULT_GITHUB_CFG).scanEveryMs, now: Date.now });
   faults.contain("memory.targets", () => targetList.refresh());
-  const historyTargets = async (): Promise<RepoTarget[]> => { const t = await loadTargets(); targetList.set(t); return t; };
+  const health = createHealthMonitor({
+    cfg: () => cfg.health,
+    rssBytes: () => process.memoryUsage.rss(),
+    dbPing: () => ledger.ping(),
+    context: describeHostLoad(),
+    report: (text) => {
+      console.error(`[health] ${text}`);
+      alertOperator(text);
+    },
+  });
   const historyRuntime: HistoryRuntime = startTaskHistory({
     cfg: historyCfg,
+    constrained: () => health.constrained() || loadavg()[0]! > availableParallelism(),
     ledger,
     workRoot: cfg.workRoot,
     read: historyRead,
-    targets: historyTargets,
+    targets: targetList.discover,
     excludeBranchPrefix: (cfg.customerSessions ?? DEFAULT_CUSTOMER_SESSIONS_CFG).branchPrefix,
     prodTelemetry: () => (cfg.observability ?? DEFAULT_OBSERVABILITY_CFG).prodTelemetry,
     env: process.env,
@@ -1325,19 +1335,7 @@ async function main(): Promise<void> {
 
   // The self-health check (ADR-0010): event-loop lag, memory, ledger reachability — reported once on
   // a change, never every minute.
-  startHealthTimer(
-    createHealthMonitor({
-      cfg: () => cfg.health,
-      rssBytes: () => process.memoryUsage.rss(),
-      dbPing: () => ledger.ping(),
-      context: describeHostLoad(),
-      report: (text) => {
-        console.error(`[health] ${text}`);
-        alertOperator(text);
-      },
-    }),
-    cfg.health.everyMs,
-  );
+  startHealthTimer(health, cfg.health.everyMs);
   console.log(`  health    -> ${cfg.health.everyMs > 0 ? `every ${cfg.health.everyMs / 1000}s (lag ${cfg.health.lagWarnMs}ms ×${cfg.health.lagSustainSamples}, 1 alert/${Math.round(cfg.health.lagAlertCooldownMs / 60_000)}m · rss ${cfg.health.rssWarnMb}MB · ledger)` : "OFF"}; faults -> log + engine_fault + alert + company`);
 }
 

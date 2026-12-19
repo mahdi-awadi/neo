@@ -751,3 +751,21 @@ describe("the adaptive embed batch", () => {
     expect(r.embedder).toMatchObject({ state: "down", reason: "embedder_slow" });
   });
 });
+
+test("pressure limits catch-up to one batch per service while preserving progress", async () => {
+  const b = setup();
+  let constrained = true;
+  const gate = createQueryGate({ constrained: () => constrained });
+  const ix = indexer(b, { gate, cfg: { ...b.cfg, embedder: { ...b.cfg.embedder, batch: 1 }, vectors: { ...b.cfg.vectors, uploadBatch: 1 } } });
+  await ix.tick(T0);
+  for (let n = 0; n < 4; n++) b.led.recordOrder(order({ id: "p" + n, task: "Verify passenger refunds for confirmed trip number " + n }));
+  const limited = await ix.tick(T0 + MIN);
+  expect(limited.embedded).toBe(1);
+  expect(limited.uploaded).toBe(1);
+  expect(limited.backlog.toEmbed).toBe(3);
+  constrained = false;
+  const recovered = await ix.tick(T0 + 2 * MIN);
+  expect(recovered.embedded).toBe(3);
+  expect(recovered.uploaded).toBe(3);
+  expect(recovered.coverage).toBe(1);
+});

@@ -76,10 +76,10 @@ export function isTimeout(e: unknown): boolean {
   return e instanceof Error && (e.name === "TimeoutError" || e.name === "AbortError");
 }
 
-/** Queries go first on the embedder (spec "The indexer", step 4): a search enters the gate around its
- *  query embed, and the indexer waits for the gate to be idle before each embed batch. The other way
+/** Queries go first (spec "The indexer", step 4). The gate covers query embedding and vector lookup.
+ *  The indexer waits before embedding and uploading batches. The other way
  *  round, a search never queues behind a batch: the indexer marks each embed request, and a search that
- *  finds one in flight answers without meaning search (`embedder_busy`) instead of waiting for it. */
+ *  finds one in flight and has no cached query vector answers without meaning search (`embedder_busy`) instead of waiting for it. */
 export interface QueryGate {
   /** Mark one query in flight; call the returned function when it is done (twice is harmless). */
   enter(): () => void;
@@ -89,9 +89,13 @@ export interface QueryGate {
   batch(): () => void;
   /** Whether an indexer embed request is in flight now. */
   batchActive(): boolean;
+  /** Additional batches and short-interval catch-up are optional. Heartbeats still make progress. */
+  canBurst(): boolean;
 }
 
-export function createQueryGate(): QueryGate {
+export function createQueryGate(opts: { now?: () => number; quietMs?: number; constrained?: () => boolean } = {}): QueryGate {
+  const now = opts.now ?? Date.now;
+  let quietUntil = -Infinity;
   let inFlight = 0;
   let batches = 0;
   const waiters: Array<() => void> = [];
@@ -106,12 +110,14 @@ export function createQueryGate(): QueryGate {
       };
     },
     batchActive: () => batches > 0,
+    canBurst: () => !inFlight && now() >= quietUntil && !opts.constrained?.(),
     enter() {
       inFlight++;
       let done = false;
       return () => {
         if (done) return;
         done = true;
+        quietUntil = now() + (opts.quietMs ?? 0);
         if (--inFlight === 0) for (const w of waiters.splice(0)) w();
       };
     },

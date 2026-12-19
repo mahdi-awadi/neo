@@ -741,6 +741,7 @@ export function createIndexer(deps: IndexerDeps): Indexer {
     for (const l of lanes) {
       const tag = l.embedder.tag;
       for (let i = 0; l.emb.state === "up" && i < cfg.indexer.embedBatchesPerPass; i++) {
+        if (i > 0 && !deps.gate.canBurst()) break;
         const texts = store.textsWithoutVector(tag, l.batch);
         if (!texts.length) break;
         await deps.gate.idle(); // a query goes first
@@ -795,6 +796,8 @@ export function createIndexer(deps: IndexerDeps): Indexer {
         const tag = l.embedder.tag;
         let after = 0;
         for (let i = 0; l.vec.state === "up" && i < cfg.indexer.uploadBatchesPerPass; i++) {
+          if (i > 0 && !deps.gate.canBurst()) break;
+          await deps.gate.idle();
           tried = true;
           const pts = store.pointsToUpload(tag, Math.max(1, cfg.vectors.uploadBatch), after);
           if (!pts.length) break;

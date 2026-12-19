@@ -23,6 +23,8 @@ export interface Embedder {
   embed(texts: string[]): Promise<EmbedResult>;
   /** A search query's vector (`queryTimeoutMs`), from the query cache when it holds it. */
   embedQuery(text: string): Promise<QueryVector>;
+  /** A cache-only lookup cannot issue an embedding request. */
+  cachedQuery?(text: string): Float32Array | undefined;
 }
 
 /** How many characters of the revision the model tag keeps. */
@@ -151,18 +153,24 @@ export function openEmbedder(
     return post(texts, timeoutMs);
   }
 
+  function cachedQuery(text: string) {
+    const hit = cache.get(text);
+    if (hit) {
+      cache.delete(text);
+      cache.set(text, hit);
+    }
+    return hit;
+  }
+
   return {
     tag: modelTag(cfg.model, cfg.dims, cfg.revision),
     dims: cfg.dims,
     probe,
     embed: (texts) => run(texts, cfg.timeoutMs),
+    cachedQuery,
     async embedQuery(text) {
-      const hit = cache.get(text);
-      if (hit) {
-        cache.delete(text);
-        cache.set(text, hit);
-        return { ok: true, vector: hit };
-      }
+      const hit = cachedQuery(text);
+      if (hit) return { ok: true, vector: hit };
       const r = await run([text], cfg.queryTimeoutMs);
       if (!r.ok) return r;
       const vector = r.vectors[0]!;
