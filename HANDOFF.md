@@ -6,6 +6,33 @@ eticket-v3; local edits/tests/commits only in this task. See `docs/release-polic
 Do not push, trigger/retry workflows, publish artifacts, deploy or alter remote CI configuration on the
 strength of an old handoff or automatic main-release workflow. Preserve work and safe migration handling.
 
+## Recurring production failures · 2026-12-19
+
+Local changes from the 48-hour review ending at 21:07 UTC. The running service still uses the
+earlier build. No restart, queue edits, publication or CI. At 21:37 UTC #2138 remained queued with
+zero attempts and #2146 was running. Preserve active work and manual pauses.
+
+- `8ae96693` (ADR 0141) handles an expired resume target when the legacy session has a verified,
+  complete operator history. Check for one durable handoff and a fresh launch on the next eligible
+  admission. Missing or ambiguous evidence still holds the task.
+- `d2a32015` (ADR 0142) gives interactive history search priority and slows background catch-up
+  during host pressure. Compare search fallbacks, pass duration and backlog together after activation.
+  A slower remote service and heavy builds can still contribute to latency.
+- `97401292` (ADR 0143) shares command evidence between dispatch and the watchdog. A live process
+  shows presence only. Compare fault states separately from long-turn notices in older records.
+- `28cf9b4e` (ADR 0144) recognizes the Git state behind 43 of 52 scan errors. Both readers passed
+  a read-only check on the affected checkout. Other Git failures still need their own evidence.
+- `d76b3451` keeps ordinary SDK calls blocked in tests and isolates the local argv recorder.
+  `cb922239` fixes interleaved writes from concurrent fake Docker calls in routing tests.
+
+TypeScript and 12/12 local MVP groups passed. Across 696 files, 10,311 cases passed after
+targeted reruns. Three initial batches had failures. The Chromium cases passed again in the
+MVP suite and the recorder tests passed after the fixture changes. This was a batched run over
+the work, with no single full run on the final revision. The 18 skips comprise 11 live probes,
+six deployment cases and one networkless MCP case whose pinned local image was absent.
+No context replay comparison ran. The history scanner reported an existing medium regex warning
+in `history/index.ts`. No new high or critical findings.
+
 ## Storage verification, indexing and test isolation · 2026-12-19
 
 The 03:41 UTC scheduled history snapshot succeeded after the earlier low-space event. A private copy passed a restore drill, including the stricter checks in `7dbbfe3f`. The copy was removed. This covers history only. The scheduled weekly drill remains separate. Commit `310e2e98` records a failed cleanup before spawning and limits unexpected diagnostic output.
