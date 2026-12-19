@@ -6,7 +6,7 @@
 import type { AttentionDraft } from "../ledger";
 import { existsSync } from "node:fs";
 import { readEnvironmentsCfg, type RawEnvironment } from "../deploy-cfg";
-import { aheadOf, parseWorktrees, uncommittedFrom, type GitRead } from "../git-read";
+import { aheadOf, parseWorktrees, unbornBranch, uncommittedFrom, type GitRead } from "../git-read";
 import { normalizeCodexNetworkDomains } from "../codex-workspace";
 
 export const GIT_KINDS = ["unpushed", "no_upstream", "dirty", "stale_branch", "drift", "worktree"] as const;
@@ -91,9 +91,16 @@ export async function gitDrafts(read: GitRead, i: GitScanInput): Promise<{ draft
   const remoteDefault = originHead.ok ? originHead.out.trim().replace(/^origin\//, "") : undefined;
   const tracked = i.cfg.trackedBranches?.length ? i.cfg.trackedBranches : remoteDefault ? [remoteDefault] : current && current !== "HEAD" ? [current] : [];
   const base = tracked[0];
-  if (!base) fail("no_upstream", "stale_branch");
+  const initial = !base && !head.ok && refsOut.ok && !refsOut.out.trim()
+    && await unbornBranch(args => read.git(i.folder, args));
+  if (!base && !initial) fail("no_upstream", "stale_branch");
   let refs: Ref[] | undefined;
-  if (!head.ok || !refsOut.ok) fail("unpushed", "no_upstream", "stale_branch");
+  if (initial) {
+    kept.add("unpushed");
+    kept.add("no_upstream");
+    kept.add("stale_branch");
+    refs = [];
+  } else if (!head.ok || !refsOut.ok) fail("unpushed", "no_upstream", "stale_branch");
   else {
     refs = refsOut.out.split("\n").filter(Boolean).map((l) => {
       const [branch, upstream, track, at] = l.split(SEP);

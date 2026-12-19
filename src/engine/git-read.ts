@@ -157,6 +157,15 @@ export interface GitRead {
   gh(folder: string, args: string[]): Promise<GitResult>;
 }
 
+/** Failed HEAD resolution alone cannot distinguish an unborn branch from a broken read.
+ * Require Git's machine-readable confirmation before omitting commit-dependent facts. */
+export async function unbornBranch(g: (args: string[]) => Promise<GitResult>): Promise<string | undefined> {
+  const status = await g(["status", "--porcelain=v2", "--branch", "--untracked-files=no"]);
+  if (!status.ok) return undefined;
+  const name = /^# branch\.oid \(initial\)\n# branch\.head (\S+)(?:\n|$)/.exec(status.out)?.[1];
+  return name === "(detached)" || name === "(unknown)" ? undefined : name;
+}
+
 /** No terminal prompt (a missing credential fails at once), no optional index lock (a background
  *  `git status` must never make a working session's `git commit` fail on index.lock), no pager, no
  *  prompts from gh, no colour codes in the output. */

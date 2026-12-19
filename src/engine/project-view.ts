@@ -12,7 +12,7 @@ import type { Ledger, PlanStatus, ThreadState, AttentionSeverity, AttentionSourc
 import type { Registry } from "./registry";
 import type { SessionInfo } from "../types";
 import type { SessionState } from "./liveness";
-import { aheadOf, parseWorktrees, uncommittedFrom, type GitRead, type GitResult } from "./git-read";
+import { aheadOf, parseWorktrees, unbornBranch, uncommittedFrom, type GitRead, type GitResult } from "./git-read";
 import type { ProjectCfg } from "./producers/git";
 import type { ScanMeta } from "./producers/scan";
 import type { DeployMeta, ProbeMeta } from "./producers/probe";
@@ -611,7 +611,8 @@ export async function gitFacts(read: GitRead, folder: string, cfg: ProjectCfg): 
     firstErr ??= r?.err || undefined;
   };
 
-  const branch = head.ok ? head.out.trim() : undefined;
+  const initial = !head.ok && !last.ok ? await unbornBranch(g) : undefined;
+  const branch = head.ok ? head.out.trim() : initial;
   if (branch) out.branch = branch;
   else fail("branch", head);
 
@@ -619,10 +620,10 @@ export async function gitFacts(read: GitRead, folder: string, cfg: ProjectCfg): 
     const [sha, subject, ct] = last.out.trim().split(SEP);
     out.lastCommit = `${sha} ${subject ?? ""}`.trim();
     if (ct && Number.isFinite(Number(ct))) out.lastCommitAt = Number(ct) * 1000;
-  } else if (!last.ok) fail("lastCommit", last);
+  } else if (!last.ok && !initial) fail("lastCommit", last);
 
   if (branch === "HEAD") out.unpushed = 0; // detached: nothing to push from
-  else if (branch) {
+  else if (branch && !initial) {
     const t = await g(["for-each-ref", `--format=%(upstream:short)${SEP}%(upstream:track,nobracket)`, `refs/heads/${branch}`]);
     const line = t.ok ? t.out.split("\n").find(Boolean) : undefined;
     if (line === undefined) fail("unpushed", t); // no such ref (e.g. an ambiguous name): not read, never 0
@@ -631,7 +632,7 @@ export async function gitFacts(read: GitRead, folder: string, cfg: ProjectCfg): 
       if (!upstream || (track ?? "").includes("gone")) out.noUpstream = true;
       else out.unpushed = aheadOf(track ?? "");
     }
-  } else fail("unpushed", head);
+  } else if (!initial) fail("unpushed", head);
 
   if (status.ok && prefix.ok) out.dirty = uncommittedFrom(status.out, prefix.out.trim()).length;
   else fail("dirty", status.ok ? prefix : status);
