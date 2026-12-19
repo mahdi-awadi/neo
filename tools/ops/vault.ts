@@ -12,6 +12,7 @@ import { pipeline } from "node:stream/promises";
 import { integrityOf, sha256Of, vacuumCopy, countsOf } from "../../src/engine/backup/run";
 import { tmpdir } from "node:os";
 import { LATEST_LEDGER_VERSION, migrate } from "../../src/engine/ledger-migrations";
+import { MANUAL_PAUSE_REASON } from "../../src/engine/todo-queue";
 import { queueReport } from "../../src/engine/queue-health";
 import { openLedger } from "../../src/engine/ledger";
 
@@ -180,6 +181,45 @@ export function queueHealth(path: string, limits: { now:number; maxQueued:number
   return { ...report, freeMiB, alerts };
 }
 
+/** One read-only snapshot of work outside the queue depth metric. A quiet
+ * order is a reason to inspect the worker, never authority to stop it. */
+export function queueActivity(path: string, now: number) {
+  requireFile(Number.isSafeInteger(now) && now >= 0);
+  regular(path);
+  const db = new Database(path, { readonly: true });
+  const age = (time: number | null) => time === null ? null : Math.max(0, now - time);
+  try {
+    return db.transaction(() => {
+      const tasks = db.query<{
+        queued: number; running: number; waiting: number; awaitingAcceptance: number;
+        oldestStart: number | null; oldestSignal: number | null;
+      }, []>(`SELECT
+          count(*) FILTER (WHERE status IN ('queued','retry')) AS queued,
+          count(*) FILTER (WHERE status='running') AS running,
+          count(*) FILTER (WHERE status='waiting') AS waiting,
+          count(*) FILTER (WHERE status='awaiting-acceptance') AS awaitingAcceptance,
+          min(coalesce(started_at,created_at)) FILTER (WHERE status='running') AS oldestStart,
+          min(max(coalesce(started_at,created_at),
+            coalesce((SELECT max(e.at) FROM events e WHERE e.order_id=t.order_id),0)))
+            FILTER (WHERE status='running') AS oldestSignal
+        FROM project_todos t WHERE status IN ('queued','retry','running','waiting','awaiting-acceptance')`).get()!;
+      const pauses = db.query<{paused:number; manualPauses:number; pausedWithBacklog:number}, [string]>(
+        `SELECT count(*) AS paused, count(*) FILTER (WHERE reason=?) AS manualPauses,
+          count(*) FILTER (WHERE EXISTS (SELECT 1 FROM project_todos t
+            WHERE t.folder=p.folder AND t.status IN ('queued','retry'))) AS pausedWithBacklog
+         FROM todo_paused p`).get(MANUAL_PAUSE_REASON)!;
+      const decisions = db.query<{n:number; oldest:number|null}, []>(
+        "SELECT count(*) AS n, min(created_at) AS oldest FROM decisions WHERE status='open'").get()!;
+      return {
+        queued: tasks.queued, running: tasks.running, waiting: tasks.waiting,
+        awaitingAcceptance: tasks.awaitingAcceptance, oldestRunMs: age(tasks.oldestStart),
+        longestEventGapMs: age(tasks.oldestSignal), ...pauses,
+        openDecisions: decisions.n, oldestDecisionMs: age(decisions.oldest),
+      };
+    })();
+  } finally { db.close(); }
+}
+
 const count = z.int().nonnegative();
 const checkpoint = z.object({
   todoId: count, queuedAt: count, at: count, attempt: count, starts: count, elapsedMs: count,
@@ -225,7 +265,9 @@ export function queueTimings(path: string) {
 if (import.meta.main) {
   const args = process.argv.slice(2);
   try {
-    if (args[0] === "timing" && args.length === 2) {
+    if (args[0] === "activity" && args.length === 2) {
+      console.log(JSON.stringify(queueActivity(args[1]!, Date.now())));
+    } else if (args[0] === "timing" && args.length === 2) {
       const report = queueTimings(args[1]!);
       console.log(JSON.stringify(report));
       if (report.invalid) process.exitCode = 1;

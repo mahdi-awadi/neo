@@ -16,6 +16,7 @@ digest="$(bun --no-env-file -e 'console.log((await Bun.file(process.argv[1]).jso
 bun --no-env-file tools/ops/vault.ts verify host01.dev "$k" "$a" "$digest"
 bun --no-env-file tools/ops/vault.ts restore host01.dev "$k" "$a" "$r" "$digest"
 bun --no-env-file tools/ops/vault.ts health "$r" 10 900000
+bun --no-env-file tools/ops/vault.ts activity "$r"
 bun --no-env-file tools/ops/vault.ts timing "$r"
 ```
 
@@ -30,6 +31,10 @@ The seal command copies SQLite with `VACUUM INTO`, encrypts with AES-256-GCM usi
 Health is a read-only, one-shot operation. The limits above are examples. It counts queued and retry rows and checks age since creation, including delays. It returns aggregate data only. Exit 0 is within limits, 1 needs operator attention and 2 means the check could not complete. No model, webhook or background process is started.
 
 To check the ledger filesystem in the same report, append the minimum free space in MiB. For example, `bun --no-env-file tools/ops/vault.ts health "$r" 10 900000 16384` adds a 16 GiB threshold. The report includes `freeMiB` and adds `disk` to the alerts when available space is below the limit. This check covers the ledger mount only. Size backup and temporary storage separately. Omitting the last argument preserves the queue-only report.
+
+Use `activity` to distinguish an empty queue from an idle daemon. It reads a single ledger snapshot. `queued` includes retries. The other counts cover running tasks, dependencies, acceptance, open decisions and paused folders. `manualPauses` counts explicit requests, and `pausedWithBacklog` counts paused folders with queued or retry work. A folder may appear in both counts.
+
+The ages in milliseconds are the longest running duration, longest interval since a running order's last retained event and oldest open decision. They are null when there are no matching rows. If no event is available, the interval starts at task start, falling back to creation. An event gap alone cannot establish that the worker stopped. Check live worker state separately before considering a restart. This command never resumes a queue or answers a decision.
 
 The read-only `timing` command reads one SQLite snapshot of retained tasks. It returns counts and milliseconds, excluding task text, project names, paths and IDs. Add `total` (usable checkpoints), `missing` and `invalid` to get the retained task count. Missing checkpoints can predate instrumentation or reflect disabled timing. Exit 1 flags invalid checkpoints, which are excluded from the calculations. Exit 2 means the command could not read the ledger.
 

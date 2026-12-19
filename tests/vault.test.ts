@@ -210,3 +210,44 @@ test("a current schema number cannot hide a missing ledger table or column", asy
     } finally { f.stop(); }
   }
 }, 30000);
+
+test("activity distinguishes quiet work, manual pauses and decisions without exposing task details", async () => {
+  const f = setup();
+  try {
+    const { queueActivity } = await import("../tools/ops/vault");
+    const l = f.ledger;
+    l.updateTodo(f.task.id, { status: "running", startedAt: 100, orderId: "private-run" });
+    l.recordEvent("worker_context_window", { orderId: "private-run", at: 400 });
+    l.recordEvent("worker_context_window", { orderId: "other", at: 980 });
+    l.setTodoPaused("/paused", "paused by request", 200);
+    l.setTodoPaused("/other", "private-reason", 300);
+    l.openDecision({ kind: "decision", question: "private-choice" }, 350);
+    const report = queueActivity(f.source, 1000);
+    expect(report).toEqual({ queued: 0, running: 1, waiting: 0, awaitingAcceptance: 0,
+      oldestRunMs: 900, longestEventGapMs: 600, paused: 2, manualPauses: 1,
+      pausedWithBacklog: 0, openDecisions: 1, oldestDecisionMs: 650 });
+    expect(JSON.stringify(report)).not.toMatch(/sensitive|private|fixture|P01/);
+    const next = l.addTodo({ project: "P01", folder: "/paused", brief: "secret", createdBy: "operator", workClass: "interactive" }, 500);
+    l.updateTodo(next.id, {status:"retry"});
+    expect(queueActivity(f.source, 1000)).toMatchObject({queued:1, pausedWithBacklog:1});
+    l.updateTodo(f.task.id, {status:"done", endedAt:1010});
+    expect(queueActivity(f.source, 1020)).toMatchObject({running:0, oldestRunMs:null, longestEventGapMs:null});
+    expect(() => queueActivity(f.source, NaN)).toThrow();
+    symlinkSync(f.source, f.path("alias"));
+    expect(() => queueActivity(f.path("alias"), 1000)).toThrow();
+  } finally { f.stop(); }
+});
+
+test("activity CLI reports elapsed time from start when no order event exists", () => {
+  const f = setup();
+  try {
+    f.ledger.updateTodo(f.task.id, {status:"running",startedAt:Date.now()-2000});
+    const result = Bun.spawnSync([process.execPath, "--no-env-file", join(import.meta.dir,"../tools/ops/vault.ts"), "activity", f.source]);
+    expect(result.exitCode).toBe(0);
+    const report = JSON.parse(result.stdout.toString());
+    expect(report.oldestRunMs).toBeGreaterThanOrEqual(2000);
+    expect(report.longestEventGapMs).toBe(report.oldestRunMs);
+    expect(report.oldestDecisionMs).toBeNull();
+    expect(result.stdout.toString()).not.toContain("sensitive marker");
+  } finally { f.stop(); }
+});
