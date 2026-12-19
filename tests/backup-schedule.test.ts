@@ -179,6 +179,37 @@ describe("the schedule", () => {
 });
 
 describe("leftovers of a killed child", () => {
+  test("cleanup failures open an alert and the next successful snapshot clears it", async () => {
+    root = mkdtempSync(join(tmpdir(), "neo-backup-sched-"));
+    const blocked = join(root, ".history-123.db.tmp");
+    mkdirSync(blocked);
+    const h = harness([ok()], cfg({ dir: root }));
+    h.at(T + MIN);
+    await h.s.tick();
+    expect(h.calls).toHaveLength(0);
+    expect(h.s.state().failing[0]).toMatchObject({ code: "cleanup_failed" });
+    expect(h.events[0]?.kind).toBe("backup_failed");
+    expect(h.alerts).toHaveLength(1);
+    expect(existsSync(blocked)).toBe(true);
+    rmSync(blocked, { recursive: true });
+    h.at(T + MIN + 86_400_000);
+    await h.s.tick();
+    expect(h.s.state().failing).toEqual([]);
+    expect(h.calls).toHaveLength(1);
+  });
+
+  test("unexpected child and spawn diagnostics stay out of alerts and failure state", async () => {
+    const diagnostic = crypto.randomUUID();
+    for (const run of [{ ...fail(), stderr: diagnostic }, { ...fail(), stderr: "backup_failed " + diagnostic },
+      async (): Promise<ChildRun> => { throw new Error(diagnostic); }]) {
+      const h = harness([run]);
+      h.at(T + MIN);
+      await h.s.tick();
+      expect(h.alerts).toHaveLength(1);
+      expect(JSON.stringify([h.alerts, h.events, h.s.state()])).not.toContain(diagnostic);
+    }
+  });
+
   test("before each child, its own stale temp files go; snapshots, manifests and other names stay", async () => {
     root = mkdtempSync(join(tmpdir(), "neo-backup-sched-"));
     const dir = join(root, "backups");

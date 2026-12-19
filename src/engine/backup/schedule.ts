@@ -137,9 +137,14 @@ export function staleTemps(files: string[], job: Pick<BackupJob, "kind" | "name"
 /** `backup_failed <code> <detail>` → code and detail; anything else is `child_failed`. */
 function failureOf(run: ChildRun, timeoutMs: number): { code: string; reason: string } {
   if (run.timedOut) return { code: "timeout", reason: `ended after ${timeoutMs} ms` };
-  const line = run.stderr.trim().split("\n").filter(Boolean).at(-1) ?? "";
-  const m = /^backup_failed (\S+) ?(.*)$/.exec(line);
-  return m ? { code: m[1]!, reason: m[2]! } : { code: "child_failed", reason: line.slice(0, 300) || `exit ${run.code}` };
+  // failLine emits a single bounded line. Never forward arbitrary stderr from the runtime.
+  const stderr = run.stderr.trimEnd();
+  const line = stderr.slice(stderr.lastIndexOf("\n") + 1);
+  if (line.length <= 500 && line.startsWith("backup_failed ")) {
+    const [, code, ...detail] = line.split(" ");
+    if (code && /^[a-z][a-z_]{0,47}$/.test(code)) return { code, reason: detail.join(" ") };
+  }
+  return { code: "child_failed", reason: `exit ${run.code}` };
 }
 
 function lastJsonLine(stdout: string): Record<string, unknown> | undefined {
@@ -212,19 +217,24 @@ export function createBackupSchedule(deps: BackupScheduleDeps): BackupSchedule {
     let files: string[];
     try {
       files = readdirSync(cfg.dir);
-    } catch {
-      return; // no folder yet: the child makes it
+    } catch (e) {
+      if ((e as NodeJS.ErrnoException).code === "ENOENT") return; // the child creates it
+      throw e;
     }
     for (const f of staleTemps(files, job)) rmSync(join(cfg.dir, f), { force: true });
   };
 
   const runOne = async (job: BackupJob): Promise<void> => {
-    clearStale(job);
+    try {
+      clearStale(job);
+    } catch {
+      return failed(job, "cleanup_failed", "could not inspect or remove stale temporary files");
+    }
     let run: ChildRun;
     try {
       run = await spawn(job.argv, cfg.timeoutMs);
-    } catch (e) {
-      return failed(job, "spawn_failed", e instanceof Error ? e.message : String(e));
+    } catch {
+      return failed(job, "spawn_failed", "could not start the backup process");
     }
     if (run.code === 0 && !run.timedOut) {
       const out = lastJsonLine(run.stdout);
@@ -241,9 +251,9 @@ export function createBackupSchedule(deps: BackupScheduleDeps): BackupSchedule {
         running = job.id;
         try {
           await runOne(job);
-        } catch (e) {
+        } catch {
           // An event or alert sink that throws must not stop the queue.
-          console.error(`[backup] ${job.id}: ${e instanceof Error ? e.message : String(e)}`);
+          console.error(`[backup] ${job.id}: unexpected job or reporting failure`);
         }
       }
     } finally {

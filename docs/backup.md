@@ -48,6 +48,7 @@ success. The ledger has a `backup_failed` event with the code for each failure.
 
 | Code | Meaning | What to do |
 | --- | --- | --- |
+| `cleanup_failed` | The backup folder could not be inspected or a stale temporary file could not be removed. | Check the service account’s directory access and inspect the matching temporary path before the next slot. Preserve snapshots and manifests. |
 | `low_space` | Less than `minFreeGb` free in the folder. | Free disk space (the disk-cleanup loop), or lower `minFreeGb`. |
 | `dir_not_dedicated` | The backup folder holds files that are not backups. | Set `backup.dir` to an empty folder of its own (or move the other files out). |
 | `source_missing` | The database file does not exist. | Check the path in `backup.databases`. |
