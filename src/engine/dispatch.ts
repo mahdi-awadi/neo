@@ -127,7 +127,7 @@ import {
   trackHandoff,
   handoffHoldMs,
   handoffFailureBlock,
-  engineWrittenHandoff,
+  engineWrittenHandoff, recoverExpiredSession,
   handoffPreamble,
   handoffDeferred,
   continuationBrief,
@@ -1181,7 +1181,10 @@ export async function dispatchToProject(
         const transition = decideWorkerTransition({ previous, target: workerSelection(selectedRunDeps),
           measuredContextTokens: sig.contextTokens, active: wasRunning,
           safe: gitReadable, canResumeOldForHandoff: previous !== undefined });
-        if (transition.kind === "wait" || (transition.kind === "handoff" && !deps.contextPolicy)) {
+        const recovered = transition.kind === "wait" && transition.reason === "legacy-context" &&
+          !customer && !wasRunning && gitReadable && !previous && sig.source === "none" && sig.contextTokens === undefined &&
+          deps.contextPolicy && recoverExpiredSession(folder, SUB_CHAT, transitionResume, existing, deps.contextPolicy, deps);
+        if (!recovered && (transition.kind === "wait" || (transition.kind === "handoff" && !deps.contextPolicy))) {
           if (transition.kind === "wait" && transition.reason === "active" && existing) deps.registry.getControl(existing.id)?.switchProvider?.();
           hooks.onRefused?.("worker_transition");
           return transition.kind === "wait"

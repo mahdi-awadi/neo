@@ -2,7 +2,7 @@
 // note (timeout, error) left the old session untouched and recorded nothing. The queue then started the
 // next attempt at once: another 3-minute handoff on the same fat session, for ever, while every todo read
 // "the project's session is writing its handoff note" with no session shown.
-import { afterAll, expect, test } from "bun:test";
+import { afterAll, afterEach, expect, test } from "bun:test";
 import { mkdtempSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { tmpdir } from "node:os";
@@ -25,7 +25,7 @@ const tick = () => new Promise((resolve) => setTimeout(resolve, 25));
 const previousNotes = dirname(neoNotePath("/x"));
 afterAll(() => setNeoNotesDir(previousNotes));
 
-function rig(ok: { value: boolean }, during?: { hook?: () => void }) {
+function rig(ok: { value: boolean }, during?: { hook?: () => void }, legacy = false) {
   const root = mkdtempSync(join(tmpdir(), "neo-handoff-fail-"));
   const folder = join(root, "project"); mkdirSync(folder);
   setNeoNotesDir(join(root, "notes")); // never the live data/handoffs
@@ -37,12 +37,12 @@ function rig(ok: { value: boolean }, during?: { hook?: () => void }) {
   const prior = { id: "old-big", source: "neo" as const, folder, task: "earlier big order", chatId: SUB_CHAT, createdAt: 1 };
   const s = registry.add(prior, 1); registry.setStatus(s.id, "idle"); registry.setSdkSessionId(s.id, "big-original", "subscription");
   ledger.recordOrder(prior); ledger.recordSession(prior.id, "big-original", "subscription");
-  recordSessionContextLaunch(ledger, { sdkSessionId: "big-original", ...profileDeps(cfg, "dispatch", { orderSize: "big" }) });
+  if (!legacy) recordSessionContextLaunch(ledger, { sdkSessionId: "big-original", ...profileDeps(cfg, "dispatch", { orderSize: "big" }) });
   const todo = ledger.addTodo({ project: "project", folder, brief: "next request", workClass: "interactive", createdBy: "operator", size: "standard" }, 2);
   const state = { started: 0, handoffs: 0, now: Date.now() };
   const queue = createTodoQueue({ ledger, registry, now: () => Date.now(), waitAlertMs: () => 10 * 60_000, onFailure: () => "continue", dispatchOpts: {
     root,
-    signals: (_folder, id) => ({ occupancy: id === "big-original" ? .25 : 0, contextTokens: id === "big-original" ? 250000 : 0, turns: 1, ageMs: 0, idleMs: 0 }),
+    signals: (_folder, id) => legacy ? { occupancy: 0, turns: 0, idleMs: 0, ageMs: 0 } : ({ occupancy: id === "big-original" ? .25 : 0, contextTokens: id === "big-original" ? 250000 : 0, turns: 1, ageMs: 0, idleMs: 0 }),
     start: (_order, _handlers, _selected: RunDeps = {}) => {
       state.started++;
       return { followUp() {}, queued: () => 0, active: () => true, closed: () => false, close() {}, interrupt: async () => {}, done: new Promise(() => {}) } as SessionRun;
@@ -131,3 +131,69 @@ test("a todo cancelled during its launch's handoff keeps no wait record", async 
   expect(ledger.todoById(todo.id)?.status).toBe("cancelled");
   expect(readTodoWait(ledger, todo.id)).toBeUndefined();
 });
+
+const priorConfig = process.env.CLAUDE_CONFIG_DIR;
+afterEach(() => {
+  if (priorConfig === undefined) delete process.env.CLAUDE_CONFIG_DIR;
+  else process.env.CLAUDE_CONFIG_DIR = priorConfig;
+});
+function legacyRig() {
+  const config = mkdtempSync(join(tmpdir(), "legacy-sdk-"));
+  process.env.CLAUDE_CONFIG_DIR = config;
+  mkdirSync(join(config, "projects"));
+  return { ...rig({ value: false }, undefined, true), config };
+}
+
+test("an expired completed session gets a durable engine note before the next queued launch", async () => {
+  const { folder, ledger, registry, queue, state } = legacyRig();
+  ledger.recordOutcome("old-big", "done", "completed earlier work");
+  const other = { id: "other", source: "neo" as const, folder, task: "unrelated", chatId: 99, createdAt: 2 };
+  ledger.recordOrder(other);
+  ledger.recordSession(other.id, "different", "codex");
+  await queue.pump();
+  await tick();
+  expect(state.started).toBe(1);
+  expect(state.handoffs).toBe(0);
+  expect(ledger.lastSessionFor(folder, SUB_CHAT)).toBeUndefined();
+  expect(ledger.lastSessionFor(folder, 99)).toBe("different");
+  expect(registry.get("old-big")?.sdkSessionId).toBeFalsy();
+  expect(ledger.listContextEvents({ folder }).find(e => e.verdict === "handoff")).toMatchObject({
+    reason: "expired-session", sessionId: "big-original", detail: { writtenBy: "engine" },
+  });
+  const body = readFileSync(neoNotePath(folder), "utf8");
+  expect(missingSections(body)).toEqual([]);
+  expect(body).toContain("transcript");
+  expect(body).not.toContain("0 times");
+});
+
+test("no context evidence without a completed order never authorizes a fresh launch", async () => {
+  const { folder, ledger, queue, state } = legacyRig();
+  await queue.pump();
+  await tick();
+  expect(state.started).toBe(0);
+  expect(ledger.lastSessionFor(folder, SUB_CHAT)).toBe("big-original");
+  expect(ledger.pendingHandoff(folder)).toBeUndefined();
+});
+
+for (const obstacle of ["unreadable-store", "existing-transcript", "partial-session", "failed-record"] as const) {
+  test("expired resume preserves the old id on " + obstacle, async () => {
+    const { folder, ledger, queue, state, config } = legacyRig();
+    ledger.recordOutcome("old-big", "done", "completed earlier work");
+    if (obstacle === "unreadable-store") process.env.CLAUDE_CONFIG_DIR = join(config, "absent");
+    if (obstacle === "existing-transcript") {
+      const dir = join(config, "projects", encodeCwd(folder));
+      mkdirSync(dir);
+      writeFileSync(join(dir, "big-original.jsonl"), "incomplete");
+    }
+    if (obstacle === "partial-session") {
+      ledger.recordOrder({ id: "partial", source: "neo", folder, task: "pending", chatId: SUB_CHAT, createdAt: 2 });
+      ledger.recordSession("partial", "big-original", "subscription");
+    }
+    if (obstacle === "failed-record") ledger.recordContextEvent = () => { throw new Error("storage failed"); };
+    await queue.pump();
+    await tick();
+    expect(state.started).toBe(0);
+    expect(ledger.lastSessionFor(folder, SUB_CHAT)).toBe("big-original");
+    expect(ledger.pendingHandoff(folder)).toBeUndefined();
+  });
+}

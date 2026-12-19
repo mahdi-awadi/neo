@@ -6,7 +6,7 @@ import { startLimitTimer, timerMs } from "./limits";
 import { encodeCwd } from "./encode-cwd";
 import { CLAUDE_TIER_MODELS } from "./model-resolver";
 import type { IntegrationGap } from "./producers/restart";
-import { existsSync, readFileSync, writeFileSync, statSync, openSync, readSync, closeSync, mkdirSync, renameSync, rmSync } from "node:fs";
+import { lstatSync, existsSync, readFileSync, writeFileSync, statSync, openSync, readSync, closeSync, mkdirSync, renameSync, rmSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { homedir } from "node:os";
 import type { Order, SessionInfo, Provider } from "../types";
@@ -182,6 +182,7 @@ export type ContextBand = "healthy" | "above" | "heavy" | "emergency";
 export type ContextReason =
   | "absolute-checkpoint"
   | "context-downgrade"
+  | "expired-session"
   | "model-change"
   | "emergency"
   | "above-sweet-spot"
@@ -868,6 +869,7 @@ export function handoffDeferred(
 
 const REASON_TEXT: Record<ContextReason, (cfg: ContextPolicyCfg) => string> = {
   "absolute-checkpoint": (c) => `measured context reached the ${c.checkpointTokens} token checkpoint`,
+  "expired-session": () => "the completed session no longer has a local transcript",
   "context-downgrade": () => "the next worker has a smaller context limit",
   "model-change": () => "the next order requires a different model",
   emergency: (c) => `EMERGENCY — past ${pct(c.emergencyPct)}`,
@@ -1138,7 +1140,9 @@ export function engineHandoffNote(
   sessionId: string | undefined,
   o: { task?: string; failures: number; saved: string | undefined; projectsDir?: string },
 ): string {
-  const mark = `${ENGINE_NOTE_MARK}: the session failed to write one ${o.failures} times._`;
+  const mark = o.failures === 0
+    ? `${ENGINE_NOTE_MARK} because the completed session's transcript is missing._`
+    : `${ENGINE_NOTE_MARK}: the session failed to write one ${o.failures} times._`;
   if (o.saved && missingSections(handoffNoteBody(o.saved)).length === 0) {
     return `${mark} It keeps the last complete note the worker saved; check it against the engine facts below.\n\n${handoffNoteBody(o.saved)}`;
   }
@@ -1162,8 +1166,40 @@ export function engineHandoffNote(
     "Not known; check the project notes and open questions.",
     "",
     "## Gotchas",
+    o.failures === 0 ? "All recorded orders in this session ended successfully. Verify the current tree before continuing." :
     `The old session could not write its own note (${o.failures} tries), so this note is less certain than usual.`,
   ].join("\n");
+}
+
+/** An absent measurement is not proof of expiry. Require a missing file, an accessible
+ *  transcript store, completed orders and an idle operator session. Never guess a launch size. */
+export function recoverExpiredSession(
+  folder: string, chatId: number, sessionId: string, existing: SessionInfo | undefined,
+  cfg: ContextPolicyCfg, deps: Pick<HandoffDeps, "ledger" | "registry" | "notify">,
+): boolean {
+  const { ledger, registry } = deps;
+  if (!/^[a-zA-Z0-9_-]+$/.test(sessionId) || folder.length > 200 ||
+      ledger.getMeta(`worker-context-launch:${sessionId}`) || ledger.pendingHandoff(folder)) return false;
+  if (existing && (existing.status === "running" || existing.blockedOn || existing.customerDriven ||
+      existing.sdkSessionId !== sessionId || existing.order.chatId !== chatId)) return false;
+  if (registry.list().some(s => s.order.folder === folder && s.status === "running")) return false;
+  if (!ledger.completedResume(folder, chatId, sessionId)) return false;
+  const projects = join(process.env.CLAUDE_CONFIG_DIR?.trim() || join(homedir(), ".claude"), "projects");
+  if (!statSync(projects).isDirectory()) return false;
+  try {
+    lstatSync(join(projects, encodeCwd(folder), `${sessionId}.jsonl`));
+    return false; // includes empty, malformed and symlinked transcripts
+  } catch (e) {
+    if ((e as NodeJS.ErrnoException).code !== "ENOENT") return false;
+  }
+  if (gitUnreadable(folder)) return false;
+  const session: SessionInfo = existing ?? {
+    id: "", name: "", sdkSessionId: sessionId, status: "idle", startedAt: 0, lastActivityAt: 0,
+    order: { id: "", source: "neo", folder, task: "", chatId, createdAt: 0 },
+  };
+  return engineWrittenHandoff(session, cfg, {
+    ...deps, boundary: "resume", decision: { verdict: "handoff", band: "healthy", reason: "expired-session" },
+  }, 0);
 }
 
 /** Hand off with the engine's own note (D9). True when the handoff completed, as `completeHandoff` reports it. */
@@ -1310,12 +1346,22 @@ export function completeHandoff(
     if (strict) return false;
     // Ordinary historical handoffs keep their best-effort reset contract.
   }
-  try {
+  const record = () => deps.ledger.recordContextEvent(folder, "handoff", opts.occupancy, now(), { reason, boundary, sessionId, detail });
+  if (reason === "expired-session") {
+    if (!sessionId || !strict || opts.writtenBy !== "engine") return false;
+    deps.ledger.transaction(() => {
+      deps.ledger.retireCompletedResume(folder, session.order.chatId, sessionId);
+      record();
+    });
     deps.registry.setSdkSessionId(session.id, "");
-    deps.ledger.clearSessionsFor(folder);
-    deps.ledger.recordContextEvent(folder, "handoff", opts.occupancy, now(), { reason, boundary, sessionId, detail });
-  } catch {
-    // observer-grade bookkeeping — never throw into a worker path
+  } else {
+    try {
+      deps.registry.setSdkSessionId(session.id, "");
+      deps.ledger.clearSessionsFor(folder);
+      record();
+    } catch {
+      // Ordinary historical handoffs keep their best-effort bookkeeping.
+    }
   }
   // Decided AFTER the reset above, so a continuation it queues starts a fresh session from the note.
   let tail: string | undefined;

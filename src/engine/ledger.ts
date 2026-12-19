@@ -963,6 +963,9 @@ export interface Ledger {
   modelWindows(): Record<string, number>;
   /** Wipe the resume-target session id for every order in this folder (fresh start after a handoff/clear). */
   clearSessionsFor(folder: string): void;
+  /** A missing legacy transcript is recoverable only for completed operator orders in one resume lane. */
+  completedResume(folder: string, chatId: number, sessionId: string): boolean;
+  retireCompletedResume(folder: string, chatId: number, sessionId: string): void;
   /** Persist the map from a sent channel message → the project it belongs to, so a reply to that
    *  message routes back to the right project even after a /reload (source of truth for MessageRoutes). */
   rememberRoute(chatId: number, messageId: number, target: RouteTarget, cause?: Cause): void;
@@ -4168,6 +4171,21 @@ export function openLedger(
         createdAt: r.created_at,
         ...(r.cause_msg_id !== null && r.thread_id !== null ? { cause: { msgId: r.cause_msg_id, threadId: r.thread_id } } : {}),
       }));
+    },
+    completedResume(folder, chatId, sessionId) {
+      // Do not uncover an older resume target or mix providers, chats or unfinished work.
+      const row = db.query(`SELECT count(*) AS total,
+        min(CASE WHEN o.sdk_session_id = ?3 AND o.sdk_provider = 'subscription'
+          AND o.source = 'neo' AND r.status = 'done' THEN 1 ELSE 0 END) AS safe
+        FROM orders o LEFT JOIN outcomes r ON r.order_id = o.id
+        WHERE o.folder = ?1 AND o.chat_id = ?2 AND o.sdk_session_id IS NOT NULL AND o.sdk_session_id != ''
+          AND (o.sdk_provider IS NULL OR o.sdk_provider = 'subscription')`).get(folder, chatId, sessionId) as { total: number; safe: number | null };
+      return row.total > 0 && row.safe === 1;
+    },
+    retireCompletedResume(folder, chatId, sessionId) {
+      if (!this.completedResume(folder, chatId, sessionId)) throw new Error("Resume evidence changed");
+      db.query(`UPDATE orders SET sdk_session_id = NULL, sdk_provider = NULL
+        WHERE folder = ? AND chat_id = ? AND sdk_session_id = ? AND sdk_provider = 'subscription'`).run(folder, chatId, sessionId);
     },
     clearSessionsFor(folder) {
       // Sessions are stored as sdk_session_id on the orders row; wipe the resume target for

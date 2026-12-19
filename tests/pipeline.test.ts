@@ -656,6 +656,28 @@ test("resumes when a prior session id exists for the folder/chat", async () => {
   expect(h.replies.some((r) => r.toLowerCase().includes("resum"))).toBe(true);
 });
 
+test("operator reopen uses the same durable recovery for an expired completed session", async () => {
+  const dir = scratch();
+  const prior = process.env.CLAUDE_CONFIG_DIR;
+  try {
+    process.env.CLAUDE_CONFIG_DIR = scratch();
+    mkdirSync(join(process.env.CLAUDE_CONFIG_DIR, "projects"));
+    expect(Bun.spawnSync(["git", "init", "-q", dir]).success).toBe(true);
+    const f = fakeStart();
+    const h = harness({ start: f.start });
+    h.ledger.recordOrder({ id: "prior", source: "neo", folder: dir, task: "earlier", chatId: 7, createdAt: 1 });
+    h.ledger.recordSession("prior", "missing-id", "subscription");
+    h.ledger.recordOutcome("prior", "done", "complete");
+    const run = await handleMessage(`/open ${dir} continue`, 7, h.base);
+    expect(run).toBeTruthy();
+    expect(f.resumeSeen()).toBeFalsy();
+    expect(h.ledger.listContextEvents({ folder: dir }).some(e => e.reason === "expired-session")).toBe(true);
+  } finally {
+    if (prior === undefined) delete process.env.CLAUDE_CONFIG_DIR;
+    else process.env.CLAUDE_CONFIG_DIR = prior;
+  }
+});
+
 test("worker output touches the session so producing output counts as activity", async () => {
   let handlers: RunHandlers | undefined;
   const fs = fakeStart({ onStart: (h) => (handlers = h) });

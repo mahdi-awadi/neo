@@ -27,7 +27,7 @@ import { soloEnabled, SoloHold } from "./solo-worker";
 import type { CodebaseMemoryIndexer } from "./codebase-memory";
 import {
   sessionContext,
-  workerSelection, sessionWorkerSelection, legacyAwareWorkerSelection, decideWorkerTransition,
+  workerSelection, sessionWorkerSelection, legacyAwareWorkerSelection, decideWorkerTransition, recoverExpiredSession,
   journalFacts,
   contextWindows,
   recordSessionWindow,
@@ -323,6 +323,7 @@ function recorded(deps: PipelineDeps, inbound: Cause | undefined, target: () => 
  *  Never throws. An unavailable selection or required unsafe transition holds delivery. */
 async function applyContextPolicy(
   folder: string,
+  resumeChat: number,
   sessionInfo: SessionInfo | undefined,
   resumeId: string,
   deps: PipelineDeps,
@@ -349,7 +350,13 @@ async function applyContextPolicy(
       safe: true,
       canResumeOldForHandoff: previous !== undefined,
     });
-    if (transition.kind === "wait") return { resumeId, idleMs: sig.idleMs, held: true };
+    if (transition.kind === "wait") {
+      if (transition.reason === "legacy-context" && !previous && sig.source === "none" && sig.contextTokens === undefined &&
+          recoverExpiredSession(folder, resumeChat, resumeId, sessionInfo, policy, { ledger: deps.ledger, registry: deps.registry, notify })) {
+        return { resumeId: "", idleMs: 0 };
+      }
+      return { resumeId, idleMs: sig.idleMs, held: true };
+    }
     const decision: ContextDecision = transition.kind === "handoff"
       ? { verdict: "handoff", band: "healthy", reason: transition.reason }
       : decideContext(sig, policy, ttlMs, { boundary: "resume" });
@@ -562,7 +569,7 @@ export async function handleMessage(
   const targetDeps = profileDeps(deps.cfg, "project");
   const priorResume = ledger.lastSessionFor(parsed.folder, parsed.chatId, deps.cfg.providers?.ownWork);
   const gate = priorResume
-    ? await applyContextPolicy(parsed.folder, undefined, priorResume, deps, (t, pr) => void deps.reply(chatId, t, undefined, pr), () =>
+    ? await applyContextPolicy(parsed.folder, parsed.chatId, undefined, priorResume, deps, (t, pr) => void deps.reply(chatId, t, undefined, pr), () =>
         ledger.lastSessionFor(parsed.folder, parsed.chatId, deps.cfg.providers?.ownWork),
         targetDeps,
       )
@@ -814,7 +821,7 @@ async function resumeSession(
     // vice versa) is not a resume target, it is a dead session that kills the run.
     const resumable = live.sdkSessionId && canResumeWith(live.sdkProvider, deps.cfg.providers?.ownWork);
     const gate = resumable
-      ? await applyContextPolicy(live.order.folder, live, live.sdkSessionId, deps, (t, pr) => void deps.reply(chatId, t, live.name, pr), () => registry.get(live.id)?.sdkSessionId, targetDeps)
+      ? await applyContextPolicy(live.order.folder, live.order.chatId, live, live.sdkSessionId, deps, (t, pr) => void deps.reply(chatId, t, live.name, pr), () => registry.get(live.id)?.sdkSessionId, targetDeps)
       : { resumeId: "", idleMs: 0 };
     if (gate.held) return null;
     if (workClass === "background" && soloDeliveryHold(live, workClass, undefined, targetDeps.provider)) return null;
