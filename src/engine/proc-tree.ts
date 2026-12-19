@@ -2,7 +2,7 @@
 // as trees, and killed with a grace. Never by name — this host is shared (no pkill). The /proc reader
 // and the signal sender are injectable, so the logic is tested without touching real processes.
 import { readdirSync, readFileSync, readlinkSync } from "node:fs";
-import { MARKER_ENV } from "./tool-calls";
+import { MARKER_ENV, type RunningCall } from "./tool-calls";
 
 export interface ProcFs {
   list(): number[];
@@ -57,9 +57,24 @@ export const realProcFs: ProcFs = {
 /** The processes of this call: its marker in their environment, or — for the call's own shell, whose
  *  environment predates the `export` — the exact `export <marker>;` in their command line. */
 export function markedPids(fs: ProcFs, toolUseId: string): number[] {
-  const want = `${MARKER_ENV}=${toolUseId}`;
-  const exported = `export ${want};`;
-  return fs.list().filter((pid) => (fs.environ(pid) ?? "").split("\0").includes(want) || (fs.cmdline(pid) ?? []).some((a) => a.includes(exported)));
+  return fs.list().filter(markerCheck(fs, [toolUseId]));
+}
+
+function markerCheck(fs: ProcFs, ids: string[]): (pid: number) => boolean {
+  const markers = new Set(ids.map(id => `${MARKER_ENV}=${id}`));
+  const exports = [...markers].map(marker => `export ${marker};`);
+  return pid => {
+    if ((fs.environ(pid) ?? "").split("\0").some(entry => markers.has(entry))) return true;
+    return (fs.cmdline(pid) ?? []).some(arg => exports.some(prefix => arg.includes(prefix)));
+  };
+}
+
+/** The dispatch stall limit and operator status use the same evidence. A task ID alone
+ *  proves nothing. Stop at the first matching process and scan the host at most once. */
+export function runningCallAlive(calls: readonly RunningCall[], fs: ProcFs, background: readonly unknown[] = []): boolean {
+  if (background.length) return true;
+  if (!calls.length) return false;
+  return fs.list().some(markerCheck(fs, calls.map(c => c.toolUseId)));
 }
 
 /** `root` and every descendant of it. */

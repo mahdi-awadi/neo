@@ -7,6 +7,7 @@
 // signals a decision needs — is a turn in flight, how deep is the queue — from the control handle,
 // so no call site can forget them and describe a session from half the facts. That omission is
 // exactly what produced "adminli · running · waiting for 10h" for a healthy project.
+import { realProcFs, runningCallAlive, type ProcFs } from "./proc-tree";
 import type { Registry } from "./registry";
 import type { SessionInfo } from "../types";
 import {
@@ -57,14 +58,30 @@ export function clearDecisionBlock(registry: Registry, id: string): void {
   }
 }
 
+/** Only a silent, in-flight turn can need a process check. Fresh activity, ordinary idle
+ *  sessions and operator holds never read the process table. */
+function observedSignals(registry: Registry, s: SessionInfo, now: number, th: LivenessThresholds, fs: ProcFs = realProcFs): LivenessSignals {
+  const signals = liveSignals(registry, s);
+  const state = sessionState(s, signals, th, now);
+  if (state !== "wedged" && state !== "working" && state !== "quiet") return signals;
+  const tools = registry.getControl(s.id)?.tools;
+  if (tools) {
+    try {
+      if (runningCallAlive(state === "wedged" ? tools.running() : [], fs, tools.liveBackground?.())) signals.liveCommand = true;
+    } catch { /* Missing process evidence cannot establish command liveness. */ }
+  }
+  return signals;
+}
+
 /** The facts behind a session's state — for logging an abort/alert before it fires. */
 export function sessionEvidence(
   registry: Registry,
   s: SessionInfo,
   now: number,
   th: LivenessThresholds = DEFAULT_LIVENESS_THRESHOLDS,
+  fs?: ProcFs,
 ): LivenessEvidence {
-  return livenessEvidence(s, liveSignals(registry, s), th, now);
+  return livenessEvidence(s, observedSignals(registry, s, now, th, fs), th, now);
 }
 
 /** The one word for what a session is doing (never its registry `status`). */
@@ -74,7 +91,7 @@ export function stateOf(
   now: number,
   th: LivenessThresholds = DEFAULT_LIVENESS_THRESHOLDS,
 ): SessionState {
-  return sessionState(s, liveSignals(registry, s), th, now);
+  return sessionState(s, observedSignals(registry, s, now, th), th, now);
 }
 
 /**
@@ -90,7 +107,7 @@ export function describeSession(
   th: LivenessThresholds = DEFAULT_LIVENESS_THRESHOLDS,
   extras: StatusExtras = {},
 ): string {
-  const line = describeLiveness(s, liveSignals(registry, s), th, now);
+  const line = describeLiveness(s, observedSignals(registry, s, now, th), th, now);
   if (typeof extras.ctxPct !== "number") return line;
   return `${line} · ctx ${Math.round(extras.ctxPct * 100)}%`;
 }
@@ -118,12 +135,11 @@ export function sessionStatuses(
   return registry
     .list()
     .filter((s) => s.id !== defaultId && (s.status === "running" || s.status === "idle"))
-    .map((s) => ({
-      name: s.name,
-      folder: s.order.folder,
-      state: stateOf(registry, s, now, th),
-      line: describeSession(registry, s, now, th),
-    }));
+    .map((s) => {
+      const signals = observedSignals(registry, s, now, th);
+      return { name: s.name, folder: s.order.folder, state: sessionState(s, signals, th, now),
+        line: describeLiveness(s, signals, th, now) };
+    });
 }
 
 /** The legend the report carries. The `sessions` tool is read by the company session — an AI that

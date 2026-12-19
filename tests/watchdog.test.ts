@@ -1,4 +1,5 @@
 import { test, expect } from "bun:test";
+import { stateOf } from "../src/engine/session-status";
 import { createRegistry } from "../src/engine/registry";
 import { sweepStuck } from "../src/engine/watchdog";
 import type { SessionControl, SessionInfo } from "../src/types";
@@ -157,4 +158,60 @@ test("in turn on the turn-end label past stuckAfterMs is a lost idle, alerted as
   expect(alerts[0]).toContain("finished its turn");
   expect(alerts[0]).not.toContain("FYI");
   expect(sweepStuck(r, { ...OPTS, now: 1_700_000, alert })).toHaveLength(1); // repeats after alertRepeatMs
+});
+
+test("the watchdog distinguishes a marked command from a stale task ID without changing the activity clock", () => {
+  const { r, s } = mk();
+  r.setStatus(s.id, "running");
+  r.noteActivity(s.id, "Bash: build", 0);
+  const tools: NonNullable<SessionControl["tools"]> = {
+    provider: "claude",
+    running: () => [{ toolUseId: "tool_one", tool: "Bash", taskId: "t", summary: "build", since: 0 }],
+    stop: async () => ({ ok: false }), background: async () => ({ ok: false }),
+  };
+  r.attachControl(s.id, control({ tools }));
+  let alive = true;
+  const procFs = { list: () => [11], environ: () => alive ? "NEO_TOOL_USE_ID=tool_one" : undefined,
+    cmdline: () => undefined, cwd: () => undefined, ppid: () => undefined };
+  const events: string[] = [];
+  const alerts: string[] = [];
+  const run = (now: number) => sweepStuck(r, { ...OPTS, procFs, now,
+    alert: (_, text) => alerts.push(text), record: kind => events.push(kind) });
+  run(700_000);
+  expect(events).toEqual(["session_long_turn"]);
+  expect(alerts[0]).not.toContain("/kill");
+  expect(s.lastActivityAt).toBe(0);
+  alive = false;
+  run(701_000); // A new fault is not hidden by the notice cooldown.
+  expect(events.at(-1)).toBe("session_stuck");
+  expect(alerts.at(-1)).toContain("wedged");
+});
+
+test("a background command holding the turn open is visible to status and the watchdog", () => {
+  const { r, s } = mk();
+  r.setStatus(s.id, "running");
+  r.noteActivity(s.id, "waiting", 0);
+  r.attachControl(s.id, control({ tools: {
+    provider: "claude", running: () => [], liveBackground: () => [{ toolUseId: "t", taskId: "a" }],
+    stop: async () => ({ ok: false }), background: async () => ({ ok: false }),
+  } }));
+  const alerts: string[] = [];
+  sweepStuck(r, { ...OPTS, now: 700_000, alert: (_, text) => alerts.push(text) });
+  expect(alerts[0]).toContain("command");
+  expect(alerts[0]).not.toContain("/kill");
+  expect(stateOf(r, s, 700_000, { wedgedAfterMs: 600_000, quietAfterMs: 30_000 })).toBe("quiet");
+});
+
+test("an SDK pulse while waiting for a background tool does not mean a lost idle", () => {
+  const { r, s } = mk();
+  r.setStatus(s.id, "running");
+  r.noteActivity(s.id, "waiting", 0);
+  r.noteHeartbeat(s.id, 699_999);
+  r.attachControl(s.id, control({ tools: {
+    provider: "claude", running: () => [], liveBackground: () => [{ toolUseId: "t", taskId: "a" }],
+    stop: async () => ({ ok: false }), background: async () => ({ ok: false }),
+  } }));
+  const alerts: string[] = [];
+  sweepStuck(r, { ...OPTS, now: 700_000, alert: (_, text) => alerts.push(text) });
+  expect(alerts.join(" ")).not.toContain("never went idle");
 });

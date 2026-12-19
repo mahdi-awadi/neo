@@ -7,7 +7,7 @@
 //
 // Two clocks, and only one of them decides anything:
 //   • lastActivityAt — ANY streamed SDK event (partial delta, tool call, tool result, system,
-//     result). The authoritative liveness signal. Alive-or-wedged reads this and nothing else.
+//     result). A silent turn may still own a live command. That evidence never changes the clock.
 //   • lastOutputAt   — the last operator-VISIBLE line. Reported, never judged: a worker writing one
 //     huge file for ten minutes is silent to the operator and perfectly alive.
 // See docs/adr/0003-one-activity-clock-one-derived-session-state.md and CONTEXT.md.
@@ -52,6 +52,8 @@ export interface LivenessSignals {
    *  not started/attached its worker yet (indexing, context gate, a lost handle after a reload).
    *  Undefined means "don't know, assume yes" so older callers/fakes keep their behaviour. */
   hasWorker?: boolean;
+  /** A verified command is still present. This cannot establish that it is making progress. */
+  liveCommand?: boolean;
   /** Set while the operator owes an answer (mirrors `SessionInfo.blockedOn`; passed for callers
    *  that know it before the registry does). */
   blockedOn?: BlockedOn;
@@ -111,7 +113,7 @@ export function sessionState(
   if (blocked(s, sig)) return "awaiting-operator";
   if (sig.hasWorker === false) return "starting";
   if (!sig.inTurn) return "idle";
-  if (now - s.lastActivityAt >= th.wedgedAfterMs) return "wedged";
+  if (now - s.lastActivityAt >= th.wedgedAfterMs) return sig.liveCommand ? "quiet" : "wedged";
   if (now - outputAt(s) >= th.quietAfterMs) return "quiet";
   return "working";
 }
@@ -132,6 +134,7 @@ export interface LivenessEvidence {
   blockedForMs?: number;
   /** Best-effort: the last activity looks like a command that sits on an interactive prompt. */
   stdinWait: boolean;
+  liveCommand?: boolean;
 }
 
 export function livenessEvidence(
@@ -151,6 +154,7 @@ export function livenessEvidence(
     activityForMs: s.activity ? Math.max(0, now - s.activity.since) : undefined,
     blockedOn: b,
     blockedForMs: b ? Math.max(0, now - b.since) : undefined,
+    ...(sig.liveCommand ? { liveCommand: true } : {}),
     stdinWait: looksLikeStdinWait(s.activity?.label),
   };
 }
@@ -184,6 +188,9 @@ export function describeLiveness(
   } else if (ev.state === "wedged") {
     parts.push(`no activity for ${humanAge(ev.lastActivityMs)}`);
     if (ev.activity) parts.push(`last: ${ev.activity}`);
+    if (ev.stdinWait) parts.push("possible interactive prompt (stdin wait)");
+  } else if (ev.liveCommand && ev.state === "quiet") {
+    parts.push("command still present, progress unknown");
     if (ev.stdinWait) parts.push("possible interactive prompt (stdin wait)");
   } else if (ev.activity) {
     parts.push(ev.activity);

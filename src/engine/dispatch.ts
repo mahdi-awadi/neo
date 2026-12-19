@@ -148,9 +148,9 @@ import type { CodebaseMemoryIndexer, IndexResult } from "./codebase-memory";
 import type { TodoQueue } from "./todo-queue";
 import { pinnedModel, profileDeps, searcherOn } from "./worker-profile";
 import { DEFAULT_INSTRUCTION_FILES_CFG, instructionGuardFor, type InstructionFilesCfg } from "./instruction-files";
-import { markedPids, realProcFs, type ProcFs } from "./proc-tree";
+import { runningCallAlive, realProcFs, type ProcFs } from "./proc-tree";
+export { runningCallAlive } from "./proc-tree";
 import { DRAIN_WINDOW_MS_DEFAULT } from "./reload";
-import type { RunningCall } from "./tool-calls";
 import { patientApproval, noteDenyCorrection } from "./escalation";
 import type { CorrectionsCfg } from "./learn-cfg";
 import { DEFAULT_GOVERNOR_CFG } from "./governor";
@@ -518,13 +518,6 @@ export interface TodoEnd {
 
 /** Verdicts whose result line goes out as an alert (spec §7.1); `dropped` and `handback` are the worker's own words. */
 const BAD_VERDICTS: readonly OrderVerdict[] = ["failed", "blocked", "stale", "unreported"];
-
-/** True when the worker has work going on that is not its own output: a running call whose command process
- *  carries the call's marker, or a backgrounded task that has not ended. Such work is activity, so the stall
- *  limit never aborts it. A task id alone is not proof: every foreground call has one. */
-export function runningCallAlive(calls: readonly RunningCall[], fs: ProcFs, background: readonly unknown[] = []): boolean {
-  return background.length > 0 || calls.some((c) => markedPids(fs, c.toolUseId).length > 0);
-}
 
 /** The liveness tick (ms; 0 = no tick): a quarter of the stall limit and of the digest interval that are ON, and,
  *  when a reload lifecycle is present, of the drain window, so a drain is noticed in time with the stall off. */

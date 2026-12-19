@@ -1,8 +1,8 @@
-// Stuck-watchdog: alert the operator ONCE when a session looks genuinely wrong. Pure +
-// clock-injected (the daemon drives it on the 60s tick). Observer only: it never interrupts a
+// Stuck-watchdog: alert the operator once per repeat window. Process checks and time are
+// injectable (the daemon drives it on the 60s tick). Observer only: it never interrupts a
 // worker; recovery is /kill.
 //
-// It judges on the ONE authoritative signal — no ACTIVITY (any streamed SDK event), never on
+// Check SDK activity and command evidence (ADR 0143). Never judge on
 // "nothing the operator can read". A worker mid-generation writing one huge file is working; a
 // session sitting between turns is healthy at any age; a session waiting on the operator is waiting
 // on the OPERATOR. Only three things earn an alert, and each states its evidence first:
@@ -12,6 +12,7 @@
 //   • long turn — an FYI: still alive, but on the same label past longTurnAlertMs
 // See docs/adr/0003-one-activity-clock-one-derived-session-state.md.
 import type { SessionInfo } from "../types";
+import type { ProcFs } from "./proc-tree";
 import type { Registry } from "./registry";
 import { humanAge } from "./liveness";
 
@@ -20,6 +21,7 @@ const TURN_END_LABEL = "waiting";
 import { sessionEvidence } from "./session-status";
 
 export interface WatchdogOpts {
+  procFs?: ProcFs;
   now: number;
   /** No activity for this long, with a turn in flight → wedged. */
   stuckAfterMs: number;
@@ -32,6 +34,9 @@ export interface WatchdogOpts {
   record?: (kind: string, data: Record<string, unknown>) => void;
 }
 
+// A long-turn notice must not suppress a fault that follows before the next reminder.
+const lastNotice = new WeakMap<SessionInfo, number>();
+
 /** Alert on sessions that look genuinely wrong (deduped via alertedAt). Returns those alerted. */
 export function sweepStuck(registry: Registry, opts: WatchdogOpts): SessionInfo[] {
   const { now, stuckAfterMs, longTurnAlertMs, alertRepeatMs } = opts;
@@ -40,15 +45,19 @@ export function sweepStuck(registry: Registry, opts: WatchdogOpts): SessionInfo[
     if (s.status !== "running") continue;
     if (s.alertedAt !== undefined && now - s.alertedAt < alertRepeatMs) continue; // dedup window
     // The sweep's own window IS stuckAfterMs, so the state it reads is the state it is deciding on.
-    const ev = sessionEvidence(registry, s, now, { wedgedAfterMs: stuckAfterMs, quietAfterMs: Number.MAX_SAFE_INTEGER });
+    const ev = sessionEvidence(registry, s, now, { wedgedAfterMs: stuckAfterMs, quietAfterMs: Number.MAX_SAFE_INTEGER }, opts.procFs);
     const stdin = ev.stdinWait ? ` — that command looks like it is waiting on stdin (interactive prompt)` : "";
 
     let reason: string | undefined;
-    if (ev.state === "wedged") {
+    let notice = false;
+    if (ev.liveCommand && ev.lastActivityMs >= stuckAfterMs) {
+      notice = true;
+      reason = `${s.name} has a live command and no SDK activity for ${humanAge(ev.lastActivityMs)}. Progress is unknown${stdin}.`;
+    } else if (ev.state === "wedged") {
       reason =
         `${s.name} is wedged: a turn is in flight and there has been no activity for ` +
         `${humanAge(ev.lastActivityMs)}${ev.activity ? ` (last: ${ev.activity})` : ""}${stdin}`;
-    } else if (ev.inTurn && ev.state !== "awaiting-operator" && ev.activity === TURN_END_LABEL && (ev.activityForMs ?? 0) >= stuckAfterMs) {
+    } else if (!ev.liveCommand && ev.inTurn && ev.state !== "awaiting-operator" && ev.activity === TURN_END_LABEL && (ev.activityForMs ?? 0) >= stuckAfterMs) {
       // The turn's `result` came (it sets this label) yet the session never went idle: stream pulses keep
       // it looking alive, but no turn is running (eticket-v3 #1850 held 16 h, 3 Dec 2026). A fault, not an FYI.
       reason =
@@ -60,6 +69,7 @@ export function sweepStuck(registry: Registry, opts: WatchdogOpts): SessionInfo[
         `${s.name} has had no worker attached for ${humanAge(ev.lastActivityMs)} — ` +
         `its start-up (indexing / context gate) never finished`;
     } else if (ev.state !== "idle" && ev.state !== "awaiting-operator" && ev.activityForMs !== undefined && ev.activityForMs >= longTurnAlertMs) {
+      notice = true;
       // Not a fault claim: it is alive and pulsing, just long. Say so, or the reader "helpfully"
       // restarts a working project.
       reason =
@@ -68,9 +78,14 @@ export function sweepStuck(registry: Registry, opts: WatchdogOpts): SessionInfo[
     }
     if (!reason) continue;
 
-    registry.noteAlert(s.id, now);
+    if (notice) {
+      const last = lastNotice.get(s);
+      if (last !== undefined && now - last < alertRepeatMs) continue;
+      lastNotice.set(s, now);
+    } else registry.noteAlert(s.id, now);
     try {
-      opts.record?.("session_stuck", {
+      opts.record?.(notice ? "session_long_turn" : "session_stuck", {
+        liveCommand: ev.liveCommand === true,
         project: s.name,
         folder: s.order.folder,
         state: ev.state,
@@ -86,7 +101,7 @@ export function sweepStuck(registry: Registry, opts: WatchdogOpts): SessionInfo[
       // observer only — a recording failure must never break the sweep
     }
     try {
-      opts.alert(s, `⚠️ ${reason} — reply /kill ${s.name} to abort.`);
+      opts.alert(s, notice ? `ℹ️ ${reason}` : `⚠️ ${reason} — reply /kill ${s.name} to abort.`);
     } catch {
       // observer only — an alert-channel failure must never break the sweep
     }
