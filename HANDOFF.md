@@ -6,6 +6,16 @@ eticket-v3; local edits/tests/commits only in this task. See `docs/release-polic
 Do not push, trigger/retry workflows, publish artifacts, deploy or alter remote CI configuration on the
 strength of an old handoff or automatic main-release workflow. Preserve work and safe migration handling.
 
+## Storage verification, indexing and test isolation · 2026-12-19
+
+The 03:41 UTC scheduled history snapshot succeeded after the earlier low-space event. A private copy passed a restore drill, including the stricter checks in `7dbbfe3f`. The copy was removed. This covers history only. The scheduled weekly drill remains separate. Commit `310e2e98` records a failed cleanup before spawning and limits unexpected diagnostic output.
+
+The daemon was running `5e767fb0`. All 13 recorded history passes sampled since startup reported full coverage. The median duration was 12.526 seconds. Eight requests to the local sign-in page overlapped an 11.654-second pass. All returned HTTP 200 and the slowest took 2.81 seconds. This does not isolate a cause or measure authenticated pages. Commit `230e7423` yields between steps and adds `stepMs` to existing pass events. After the next authorized activation, compare request timings with those steps. Preserve running tasks and manual pauses.
+
+**Test isolation incident.** Four synthetic workspace decision answers launched real Claude sessions during testing. The four processes were stopped. Their transcripts recorded 26 distinct request IDs and 9,927 output tokens. Billing impact is unknown. Commit `bd2c9c9f` supplies the fake worker and checks the stale answer cannot launch another. Commit `bfc1bf1e` blocks default Claude and Codex calls in the Bun test process unless live probes are enabled. Keep the live flags unset and use disposable homes. The preload cannot isolate unrelated subprocesses.
+
+The root, web and mobile typechecks passed, as did 12/12 MVP groups. The single-process suite timed out in two console browser cases. Both passed in isolation and again with the SDK guard. The remaining 209 top-level test files passed in six batches. Across runs, 10,294 distinct cases passed, including the opt-in local change-set and networkless MCP checks. The six deployment harness and eleven live probe cases stayed disabled. The final guarded run passed 122/122 focused tests. No single full run on the final revision. No restart, push, deployment or CI run.
+
 ## Operations and verification reports · 2026-12-19
 
 `45ca47b9` adds [read-only activity](docs/solo-operations.md) alongside queue depth. A running task can have a long gap in order events while child processes still exist. Review live state before any maintenance. A manual pause or open plan requires an operator decision. Do not treat either as permission to resume or approve.
