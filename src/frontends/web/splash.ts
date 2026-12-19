@@ -7,18 +7,16 @@ export function splashHideIn(o: { shownAt: number; now: number; animMs: number; 
   return Math.max(0, o.animMs - (o.now - o.shownAt));
 }
 
-/** Fade the splash out and remove it, once the app is ready (`ready` settled). The timing comes from
+/** Fade the splash out and remove it, when input handlers are ready. The timing comes from
  *  the CSS token `--splash-ms`, the one source the animation also uses. */
-export function dismissSplash(ready: Promise<unknown>): void {
+export function dismissSplash(): void {
   const el = document.getElementById("splash");
   if (!el) return;
   const animMs = parseFloat(getComputedStyle(document.documentElement).getPropertyValue("--splash-ms"));
   const reduced = matchMedia("(prefers-reduced-motion: reduce)").matches;
-  void ready.finally(() => {
-    setTimeout(() => {
-      el.classList.add("out");
-      el.addEventListener("transitionend", () => el.remove(), { once: true });
-      setTimeout(() => el.remove(), 600); // no transition (reduced motion): remove anyway
-    }, splashHideIn({ shownAt: 0, now: performance.now(), animMs, reduced }));
-  });
+  setTimeout(() => {
+    el.classList.add("out");
+    el.addEventListener("transitionend", () => el.remove(), { once: true });
+    setTimeout(() => el.remove(), 600); // no transition (reduced motion): remove anyway
+  }, splashHideIn({ shownAt: 0, now: performance.now(), animMs, reduced }));
 }

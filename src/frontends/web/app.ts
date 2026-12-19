@@ -2912,9 +2912,16 @@ es.onmessage = (ev) => {
 
 applyStatic();
 renderSdk();
-$("who").textContent = tx("projects.noneActive");
-// The first state load is "ready": the Core splash fades once it settles and its intro has played.
-dismissSplash(loadState());
+$("who").textContent = tx("pj.loading");
+// The composer and request handlers are ready. Neither remote fonts nor dashboard reads own input.
+dismissSplash();
+const fontSheet = document.getElementById("console-fonts") as HTMLLinkElement | null;
+if (fontSheet) {
+  const fonts = () => { if (fontSheet.dataset.href) fontSheet.href = fontSheet.dataset.href; };
+  if (document.readyState === "complete") fonts();
+  else window.addEventListener("load", fonts, { once: true });
+}
+void loadState();
 void loadInbox();
 openFromHash();
 void reviewShare();

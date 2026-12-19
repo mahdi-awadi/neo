@@ -38,7 +38,7 @@ test("a file db that has tables gets a backup before its first pending migration
   const dir = mkdtempSync(join(tmpdir(), "neo-mig-"));
   const path = join(dir, "ledger.db");
   const seed = new Database(path);
-  seed.run(`CREATE TABLE orders (id TEXT PRIMARY KEY)`);
+  seed.run(`CREATE TABLE backup_sentinel (id TEXT PRIMARY KEY)`);
   seed.close();
   const r = migrate(new Database(path), { path });
   expect(r.backup).toBe(`${path}.bak-v0`);
@@ -467,9 +467,37 @@ test("v34 → v35 adds the todo best_of column (ADR-0120): old rows are not sibl
  const db=new Database(path);migrate(db,{path,migrations:MIGRATIONS.filter(m=>m.version<=34)});
  db.run("INSERT INTO project_todos (project, folder, brief, work_class, created_by, created_at, status, position) VALUES ('p','/f','b','interactive','operator',1,'queued',1)");
  db.close();
- const db2=new Database(path);
- expect(migrate(db2,{path})).toEqual({from:34,to:35,backup:`${path}.bak-v34`});
+ const db2=new Database(path), migrations=MIGRATIONS.filter(m=>m.version<=35);
+ expect(migrate(db2,{path,migrations})).toEqual({from:34,to:35,backup:`${path}.bak-v34`});
  expect(db2.query("SELECT best_of FROM project_todos").get()).toEqual({best_of:null});
- expect(migrate(db2,{path})).toEqual({from:35,to:35,backup:undefined});
+ expect(migrate(db2,{path,migrations})).toEqual({from:35,to:35,backup:undefined});
  db2.close();
+});
+
+test("v36 accelerates recent orders and resume lookups without changing selection on tied timestamps", () => {
+  const path = join(mkdtempSync(join(tmpdir(), "neo-v36-")), "ledger.db");
+  const db = new Database(path);
+  try {
+    migrate(db, { path, migrations: MIGRATIONS.filter(m => m.version <= 35) });
+    for (const id of ["other", "first", "later"]) {
+      db.run("INSERT INTO orders (id,source,folder,task,chat_id,created_at,sdk_session_id) VALUES (?,'neo','/demo','task',?,10,?)",
+        [id, id === "other" ? 9 : 1, id]);
+    }
+    const queries = [
+      "SELECT id, task FROM orders ORDER BY created_at DESC LIMIT 2",
+      "SELECT sdk_session_id FROM orders WHERE folder='/demo' AND chat_id=1 AND sdk_session_id IS NOT NULL AND sdk_session_id!='' ORDER BY created_at DESC LIMIT 1",
+      "SELECT max(created_at) FROM orders WHERE folder='/demo'",
+    ];
+    const read = () => queries.map(sql => db.query(sql).all());
+    const before = read();
+    const migrations = MIGRATIONS.filter(m => m.version <= 36);
+    expect(migrate(db, { path, migrations })).toEqual({from:35,to:36,backup:path+".bak-v35"});
+    expect(read()).toEqual(before);
+    for (const sql of queries) {
+      const plan = JSON.stringify(db.query("EXPLAIN QUERY PLAN " + sql).all());
+      expect(plan).toContain("idx_orders_");
+      expect(plan).not.toContain("TEMP B-TREE");
+    }
+    expect(migrate(db, {path,migrations}).backup).toBeUndefined();
+  } finally { db.close(); }
 });

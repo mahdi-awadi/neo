@@ -121,6 +121,14 @@ export interface SessionStatusView {
   line: string;
 }
 
+/** Render the state and its description from one observation, including any process check. */
+export function sessionStatusView(registry: Registry, s: SessionInfo, now: number,
+  th: LivenessThresholds = DEFAULT_LIVENESS_THRESHOLDS): SessionStatusView {
+  const signals = observedSignals(registry, s, now, th);
+  return { name: s.name, folder: s.order.folder, state: sessionState(s, signals, th, now),
+    line: describeLiveness(s, signals, th, now) };
+}
+
 /**
  * Live status of every OPEN project session, **excluding the company/default project** (the company
  * knows its own state; it wants to see the OTHER projects). Backs the company-only `sessions` tool —
@@ -135,11 +143,7 @@ export function sessionStatuses(
   return registry
     .list()
     .filter((s) => s.id !== defaultId && (s.status === "running" || s.status === "idle"))
-    .map((s) => {
-      const signals = observedSignals(registry, s, now, th);
-      return { name: s.name, folder: s.order.folder, state: sessionState(s, signals, th, now),
-        line: describeLiveness(s, signals, th, now) };
-    });
+    .map(s => sessionStatusView(registry, s, now, th));
 }
 
 /** The legend the report carries. The `sessions` tool is read by the company session — an AI that

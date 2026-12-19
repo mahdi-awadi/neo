@@ -265,3 +265,22 @@ test("the call's own shell is found by its command line (its environ predates th
   const fs = fakeProc({ 40: { ppid: 5, argv: ["/bin/bash", "-c", "export NEO_TOOL_USE_ID=toolu_Q; while true; do sleep 1; done"] }, 41: { ppid: 5, argv: ["/bin/bash", "-c", "export NEO_TOOL_USE_ID=toolu_QQ; x"] } });
   expect(markedPids(fs, "toolu_Q")).toEqual([40]);
 });
+
+test("repeat liveness checks revalidate the marker before rescanning the host, even on PID reuse", async () => {
+  const { runningCallAlive } = await import("../src/engine/proc-tree");
+  const table = { 12: { ppid: 1, env: M("a") }, 15: { ppid: 1, env: M("other") } };
+  const fs = fakeProc(table);
+  const list = fs.list;
+  let scans = 0;
+  fs.list = () => { scans++; return list(); };
+  const calls = [{ toolUseId: "a", tool: "Bash", since: 0, summary: "" }];
+  for (let i = 0; i < 10; i++) expect(runningCallAlive(calls, fs)).toBe(true);
+  expect(scans).toBe(1);
+  table[12].env = M("ab");
+  table[15].env = M("a");
+  expect(runningCallAlive(calls, fs)).toBe(true);
+  expect(scans).toBe(2);
+  table[15].env = M("other");
+  expect(runningCallAlive(calls, fs)).toBe(false);
+  expect(scans).toBe(3);
+});

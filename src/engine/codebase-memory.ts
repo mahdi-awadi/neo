@@ -58,7 +58,7 @@ export async function gitHead(folder: string, timeoutMs: number = engineTimeouts
 export const CM_LIST_TIMEOUT_MS_DEFAULT = 15_000;
 export const CM_INDEX_TIMEOUT_MS_DEFAULT = 0; // 0 = no limit
 /** How long a dispatch waits for the index before it starts without it (22 Nov: eticket-v3 sat "preparing" for 10 h). */
-export const CM_DISPATCH_WAIT_MS_DEFAULT = 120_000;
+export const CM_DISPATCH_WAIT_MS_DEFAULT = 150;
 
 /** `p`, or `{}` once `ms` have passed. `p` itself keeps running and its in-flight entry stays until it ends. */
 function boundedWait(p: Promise<IndexResult>, ms: number, onGiveUp: () => void): Promise<IndexResult> {
@@ -98,8 +98,12 @@ export function makeIndexer(
   const run = async (path: string, onFirstIndex?: () => void | Promise<void>): Promise<IndexResult> => {
     let name: string | undefined;
     try {
-      name = nameOf(await client.listProjects(), path);
-      const head = await fingerprint(path);
+      // Independent reads. Give a warm index a chance within the launch budget.
+      const [projects, head] = await Promise.all([
+        client.listProjects(),
+        Promise.resolve().then(() => fingerprint(path)).catch(() => undefined),
+      ]);
+      name = nameOf(projects, path);
       if (name && (head === undefined || store.get(path) === head)) return { project: name }; // present and fresh
       if (!name && onFirstIndex) await onFirstIndex();
       log(`codebase-memory: ${name ? "refreshing" : "indexing"} ${path}${head ? ` at ${head.slice(0, 12)}` : ""}`);

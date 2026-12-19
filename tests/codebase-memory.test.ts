@@ -187,3 +187,21 @@ test("a pending asynchronous HEAD check shares the dispatch timeout and never st
   expect(calls.index).toEqual([]);
   expect(store.get(path)).toBe("current");
 });
+
+test("the normal launch budget never waits for a slow rebuild, which stays shared", async () => {
+  const d = dir();
+  const gate = Promise.withResolvers<void>();
+  const {client, calls} = mockClient([]);
+  const index = client.indexRepository;
+  client.indexRepository = async path => { await gate.promise; return index(path); };
+  const ix = makeIndexer(client, {store: memStore(), fingerprint: () => "new"});
+  try {
+    const result = await Promise.race([
+      Promise.all([ix.ensureIndexed(d), ix.ensureIndexed(d)]),
+      Bun.sleep(750).then(() => "still waiting"),
+    ]);
+    expect(result).toEqual([{}, {}]);
+  } finally { gate.resolve(); }
+  expect((await ix.ensureIndexed(d)).project).toBeDefined();
+  expect(calls.index).toEqual([d]);
+});

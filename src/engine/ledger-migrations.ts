@@ -1108,6 +1108,12 @@ export const MIGRATIONS: Migration[] = [
   { version: 35, name: "todo best of N attempt", up(db) {
     db.run("ALTER TABLE project_todos ADD COLUMN best_of INTEGER");
   } },
+  // Recent work, session resume and project activity share the command event loop.
+  // DESC keeps equal timestamps in the same insertion order as the former table scan.
+  { version: 36, name: "order history and project activity indexes", up(db) {
+    db.run("CREATE INDEX idx_orders_recent ON orders (created_at DESC)");
+    db.run("CREATE INDEX idx_orders_folder_recent ON orders (folder, created_at DESC)");
+  } },
 ];
 
 /** The newest schema version the code knows: a tool that must not migrate compares a db's `user_version` with it. */

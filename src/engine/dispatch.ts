@@ -825,6 +825,8 @@ export async function dispatchToProject(
     replay?: { batch: string; todoId: number; baseSha: string; policyHash: string; verifyMode: VerifyMode; worktreeRoot: string; runId?: number; sealed?: { path: string; branch: string; fence: string[] } };
   } = {},
 ): Promise<string> {
+  const preparationStart = performance.now();
+  const elapsedMs = (start: number) => Math.round(performance.now() - start);
   const now = opts.now ?? (() => Date.now());
   const hooks = opts.hooks ?? {};
   const queuePhase = (phase: Parameters<NonNullable<DispatchHooks["onQueuePhase"]>>[0]): void => {
@@ -1460,6 +1462,9 @@ export async function dispatchToProject(
     meta?.cause
       ? deps.reply(replyChat, text, name, priority, { cause: meta.cause, folder, ...(meta.kind ? { kind: meta.kind } : {}) })
       : deps.reply(replyChat, text, name, priority);
+  // Enqueue the notice before starting work. Transport delivery owns no launch or admission lock.
+  const acknowledge = (text: string) =>
+    faults.contain("dispatch.ack", () => say(text, undefined, { kind: "ack", cause }), { folder, orderId: order.id });
   // Reuse guard. A folder's session runs ONE turn at a time, so a second concurrent run must never
   // stack onto it. But "reuse" is NOT the same as "busy": a live session's registry status stays
   // "running" for its WHOLE lifetime (it flips back to "idle" only when the whole run ends), so
@@ -1550,7 +1555,7 @@ export async function dispatchToProject(
       clearDecisionBlock(deps.registry, existing.id);
       if (turnActive) {
         event("dispatch_queued", { orderId: order.id, folder, data: { project: name, workClass } });
-        await say(`→ queued for ${name} (busy): ${task}`, undefined, { kind: "ack", cause });
+        acknowledge(`→ queued for ${name} (busy): ${task}`);
         return (
           `${name} is ${state} — I queued this brief behind its current turn (${status}). It runs when the ` +
           `current work yields; ${reportBack} Unless that state is ` +
@@ -1560,7 +1565,7 @@ export async function dispatchToProject(
       }
       // Alive but IDLE between turns: the follow-up is pulled and run immediately.
       event("dispatch_delivered", { orderId: order.id, folder, data: { project: name, workClass, reuse: "idle" } });
-      await say(`→ dispatching to ${name}${startTag}: ${task}`, undefined, { kind: "ack", cause });
+      acknowledge(`→ dispatching to ${name}${startTag}: ${task}`);
       return (
         `dispatched to ${name} — it was idle, so this runs now; ${reportBack}`
       );
@@ -1600,10 +1605,7 @@ export async function dispatchToProject(
   let launchHookFailed=false;
   try { hooks.onLaunched?.(order.id, "run"); } catch(error) { if (!dispatchAttempt) throw error;launchHookFailed=true;launchHookError=error; }
   refreshThread(deps, cause?.threadId);
-  if (!hooks.quietStart) {
-    if (dispatchAttempt) {try {await say(`→ dispatching to ${name}${startTag}: ${task}`,undefined,{kind:'ack',cause});} catch { /* Accepted work still owns its finalization during a channel outage. */ }}
-    else await say(`→ dispatching to ${name}${startTag}: ${task}`,undefined,{kind:'ack',cause});
-  }
+  if (!hooks.quietStart) acknowledge(`→ dispatching to ${name}${startTag}: ${task}`);
 
   // Only ever resume an id this worker SDK minted — a Codex thread id fed to Claude (or vice
   // versa) is rejected outright, and before the ownership check that read as an API failure.
@@ -1653,21 +1655,25 @@ export async function dispatchToProject(
     // end-of-run handoff. Its resume id is read again AFTER the wait: the handoff clears it.
     let gatedResume = resume;
     // Index using the SDK accepted with this order. Later SDK selections apply to later orders.
+    let indexWaitMs = 0, contextGateMs = 0, contextPackMs = 0;
     let indexingPrefix: string | undefined;
     if (deps.codebaseMemory && !prepared && !sideKind && !replay) {
       let index: IndexResult = {};
       // Codex has no codebase-memory MCP server. Do not start or wait for an unusable index.
       if (worker !== "codex") {
+        const indexStart = performance.now();
         try {
           index = await deps.codebaseMemory.ensureIndexed(folder, () =>
-            say(`indexing ${name} into codebase-memory…`, undefined, { cause: liveCause() }),
+            faults.contain("dispatch.indexNotice", () => say(`indexing ${name} into codebase-memory…`, undefined, { cause: liveCause() })),
           );
         } catch {
           // Indexing remains best-effort.
         }
+        indexWaitMs = elapsedMs(indexStart);
       }
       indexingPrefix = codebaseMemoryLine(index);
     }
+    const gateStart = performance.now();
     if (gatedResume && policy) {
       // A handoff that outlived its hold may still own the session: start fresh, touch nothing.
       const waited = await awaitHandoff(folder);
@@ -1710,6 +1716,7 @@ export async function dispatchToProject(
         // Historical ratio observations retain their fail-open contract; absolute preflight already accepted this selection.
       }
     }
+    contextGateMs = elapsedMs(gateStart);
 
     // Fresh start only: the resume id that will actually be used for this run is settled (gatedResume ===
     // undefined), which covers a plain fresh dispatch and a resume the context-policy gate just above cleared or
@@ -1745,10 +1752,12 @@ export async function dispatchToProject(
       // Plan P2 2.9 and v2 M.1 (ADR-0122): the context pack (own work, fresh start, not a replay) and the advisor line.
       const lead: string[] = [];
       if (leadsCfg.contextPack.enabled && !customer && !replay) {
+        const packStart = performance.now();
         const pack = await writeContextPack(order.folder, name, task, leadsCfg.contextPack, {
           ...(deps.history ? { search: (q: HistoryQuery) => deps.history!.search(q) } : {}),
           ...(notesBlock ? { notes: notesBlock } : {}),
         });
+        contextPackMs = elapsedMs(packStart);
         event("context_pack", { orderId: order.id, folder, data: { project: name, ...pack } });
         if ("path" in pack) lead.push(CONTEXT_PACK_LINE);
       }
@@ -2246,7 +2255,9 @@ export async function dispatchToProject(
         return !!p && p.gate === "approval" && (planState(p) === "awaiting" || p.status === "draft");
       });
     const startedAt = now();
-    event("dispatch_start", { orderId: order.id, folder, data: { project: name, workClass, resume: !!gatedResume, stallMs, progressMs, carrier, rulesHash: rulesHash(ruleOpts), ...(replay ? { replay: replay.batch } : {}) } });
+    event("dispatch_start", { orderId: order.id, folder, data: { project: name, workClass, resume: !!gatedResume,
+      preparationMs: elapsedMs(preparationStart), indexWaitMs, contextGateMs, contextPackMs,
+      stallMs, progressMs, carrier, rulesHash: rulesHash(ruleOpts), ...(replay ? { replay: replay.batch } : {}) } });
     // Every registry write below is pure observation: a failure in it must never surface into the
     // worker's own path (the same contract the activity tracker has always had).
     const noteRegistry = (fn: () => void) => {

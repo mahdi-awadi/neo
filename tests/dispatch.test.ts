@@ -1502,6 +1502,10 @@ test("dispatch indexes the folder (and emits the operator line) BEFORE starting 
     { start: fakeStart as never, now: () => 0, root },
   );
   await new Promise((r) => setTimeout(r, 0)); // let the background continuation run
+  expect(d.ledger.listEvents({kind:"dispatch_start"})[0]?.data).toMatchObject({
+    preparationMs: expect.any(Number), indexWaitMs: expect.any(Number),
+    contextGateMs: expect.any(Number), contextPackMs: 0,
+  });
   expect(events).toEqual(["index:" + join(root, "eticket-v3"), "start"]);
   expect(replies.some((t) => t.includes("indexing") && t.includes("codebase-memory"))).toBe(true);
 });
@@ -2699,4 +2703,23 @@ test("a fresh dispatch checkpoint uses its observed SDK session window on the ne
   await tick();
   expect(d.ledger.listEvents({ kind: "context_checkpoint_armed" })[0]?.data?.occupancy).toBe(0.82);
   expect(d.ledger.modelWindows()).toEqual({});
+});
+
+test("delivery of the launch notice cannot hold an admitted worker", async () => {
+  const root = mkdtempSync(join(tmpdir(), "neo-disp-"));
+  mkdirSync(join(root, "eticket-v3"));
+  const { d } = makeDeps();
+  const notice = Promise.withResolvers<void>();
+  const order: string[] = [];
+  const start = () => {
+    order.push("start");
+    return { followUp() {}, queued: () => 0, interrupt: async () => {}, done: new Promise<RunResult>(() => {}) };
+  };
+  const accepted = dispatchToProject("eticket-v3", "task", { ...d,
+    reply: () => { order.push("notice"); return notice.promise; },
+  }, 1, { root, start: start as never });
+  try {
+    await Promise.race([accepted, Bun.sleep(750)]);
+    expect(order).toEqual(["notice", "start"]);
+  } finally { notice.resolve(); await accepted; }
 });

@@ -229,3 +229,21 @@ test.skipIf(!run)("formatted messages keep prose and links without creating cons
   expect(await row.locator("pre.code").getAttribute("data-lang")).toBe("ts");
   await page.close();
 }, 60_000);
+
+test.skipIf(!run)("a pending dashboard and font download never block typing and submitting a command", async () => {
+  const page = await browser.newPage();
+  const release = Promise.withResolvers<void>();
+  const submitted = Promise.withResolvers<string>();
+  try {
+    await page.route(/\/api\/state\?|fonts\.googleapis\.com/, async route => { await release.promise; await route.abort().catch(() => {}); });
+    await page.route("**/msg", async route => {
+      submitted.resolve(route.request().postDataJSON().text);
+      await route.fulfill({ json: {ok: true} });
+    });
+    await page.goto(demo.loginUrl, { waitUntil: "commit" });
+    await page.locator("#msg").click({ timeout: 5000 });
+    await page.locator("#msg").fill("/list");
+    await page.locator("#ff button[type=submit]").click({ timeout: 2000 });
+    expect(await Promise.race([submitted.promise, Bun.sleep(1000)])).toBe("/list");
+  } finally { release.resolve(); await page.close(); }
+});

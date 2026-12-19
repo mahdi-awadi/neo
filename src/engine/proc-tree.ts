@@ -69,12 +69,28 @@ function markerCheck(fs: ProcFs, ids: string[]): (pid: number) => boolean {
   };
 }
 
+// Keep only a bounded set of candidate PIDs per reader. No environment or liveness
+// result survives an observation. Marker checks for process control always scan afresh.
+const candidates = new WeakMap<ProcFs, Map<string, number>>();
+
 /** The dispatch stall limit and operator status use the same evidence. A task ID alone
  *  proves nothing. Stop at the first matching process and scan the host at most once. */
 export function runningCallAlive(calls: readonly RunningCall[], fs: ProcFs, background: readonly unknown[] = []): boolean {
   if (background.length) return true;
   if (!calls.length) return false;
-  return fs.list().some(markerCheck(fs, calls.map(c => c.toolUseId)));
+  const ids = calls.map(c => c.toolUseId);
+  const matches = markerCheck(fs, ids);
+  const key = JSON.stringify(ids);
+  let hints = candidates.get(fs);
+  if (!hints) { hints = new Map(); candidates.set(fs, hints); }
+  const last = hints.get(key);
+  if (last !== undefined && matches(last)) return true;
+  hints.delete(key);
+  const pid = fs.list().find(matches);
+  if (pid === undefined) return false;
+  if (hints.size >= 64) hints.delete(hints.keys().next().value!);
+  hints.set(key, pid);
+  return true;
 }
 
 /** `root` and every descendant of it. */

@@ -22,7 +22,7 @@ import { listLoops, type LoopInfo } from "./loops";
 import { basename } from "node:path";
 import { sessionContext, contextWindows, contextBand, lastContextReset, type BandCfg, type ContextBand, type ContextSignals } from "./context-policy";
 import { workerSdkState, type WorkerSdkState } from "./sdk-choice";
-import { describeSession, stateOf } from "./session-status";
+import { sessionStatusView } from "./session-status";
 import type { SessionState } from "./liveness";
 import { todoLabel } from "./todo-queue";
 import { apiWait } from "./api-retry";
@@ -717,11 +717,8 @@ export function dashboardSnapshot(opts: {
     }
     return {
       id: s.id,
-      name: s.name,
-      folder: s.order.folder,
+      ...sessionStatusView(opts.registry, s, now),
       status: s.status,
-      state: stateOf(opts.registry, s, now),
-      line: describeSession(opts.registry, s, now),
       task: s.order.task,
       active: s.id === activeId,
       ageMs: now - s.startedAt,
