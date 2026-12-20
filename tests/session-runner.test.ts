@@ -2642,3 +2642,69 @@ test("W8 synchronous startup refusal without a hook preserves throw API and rele
   await solo.run;
   expect(changedEvents(solo.events)[0]!.data!.overlap).toBe(0);
 });
+
+for (const outcome of ["stop", "kill", "conflict", "denial", "stream failure"] as const) {
+  test(`Codex protects accepted follow-ups during a ${outcome}`, async () => {
+    const started = Promise.withResolvers<void>();
+    const fail = Promise.withResolvers<void>();
+    const prompts: string[] = [], resumes: string[] = [];
+    const makeThread = (id: string | null) => ({
+      id,
+      async runStreamed(input: string, opts?: { signal?: AbortSignal }) {
+        prompts.push(input);
+        return { events: (async function* () {
+          yield { type: "thread.started", thread_id: "safe-thread" };
+          if (prompts.length === 1) {
+            opts!.signal!.addEventListener("abort", () => fail.resolve(), { once: true });
+            started.resolve();
+            await fail.promise;
+            if (outcome === "conflict") throw new Error(WRITER_CONFLICT);
+            if (outcome === "denial") throw new Error("403 permission denied");
+            if (outcome === "stream failure") throw new Error("connection lost");
+            throw opts!.signal!.reason;
+          }
+          yield { type: "item.completed", item: { id: "ack", type: "agent_message", text: "done" } };
+          yield { type: "turn.completed", usage: null };
+        })() };
+      },
+    });
+    const factory = () => ({
+      startThread: () => makeThread(null),
+      resumeThread: (id: string) => { resumes.push(id); return makeThread(id); },
+    });
+    const run = startOrder(order("first"), { onMessage: () => {}, onEscalation: async () => "deny" },
+      { provider: "codex", codexFactory: factory as never });
+    await started.promise;
+    run.followUp("private second prompt", "steer");
+    expect(run.queued()).toBe(1);
+    if (outcome === "kill") await run.interrupt();
+    else if (outcome === "stream failure") fail.resolve();
+    else expect(await run.tools!.stop("codex-turn")).toMatchObject({ ok: true });
+    if (outcome === "stop") run.close(); // Graceful close still owes the accepted turn.
+    const result = await run.done;
+    expect(run.closed()).toBe(true);
+    if (outcome === "stop") {
+      expect(prompts).toEqual(["first", "private second prompt"]);
+      expect(resumes).toEqual(["safe-thread"]);
+      expect(result).toMatchObject({ ok: true, sessionId: "safe-thread", summary: "done" });
+      expect(run.queued()).toBe(0);
+    } else {
+      expect(prompts).toEqual(["first"]);
+      expect(resumes).toEqual([]);
+      expect(result.ok).toBe(false);
+      if (outcome === "conflict") expect(result.sessionConflict).toBe(true);
+      if (outcome !== "kill") {
+        expect(result.summary).toMatch(/1 queued .*not (?:run|start)/i);
+        expect(result.summary).not.toContain("private second prompt");
+      }
+    }
+  });
+}
+
+test("a failed Claude launch immediately closes its input channel", async () => {
+  const run = startOrder(order(), { onMessage() {}, onEscalation: async () => "deny" }, {
+    query: () => { throw Error("failed open"); },
+  });
+  await expect(run.done).rejects.toThrow("failed open");
+  expect(run.closed()).toBe(true);
+});

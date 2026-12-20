@@ -46,6 +46,10 @@ ways out were `/kill` (which loses the session) or the chief of staff killing PI
 4. **Codex workers** have no background or stop-task API. For them, **Stop** interrupts the current
    turn: the session stays, but the whole turn ends, and the reply says so. **Send to background** is
    refused with a clear reason.
+   When the SDK confirms cancellation and a thread ID is known, accepted follow-ups continue in
+   order on that thread. The stopped turn is never retried. A full interruption cancels queued
+   work as well. A writer conflict, permission error or stream failure stops the run and reports
+   the number of unstarted follow-ups without including their contents.
 5. **Who may do it:** the operator (an admin console session, the Telegram admin, the commands) and the
    company session (`tool_control` tool, only on the dispatcher's MCP server). Workers cannot stop
    another session's calls.

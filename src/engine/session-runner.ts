@@ -1723,6 +1723,7 @@ async function consumeCodexTurn(
   spend: SpendRun,
   signal?: AbortSignal,
   initialTurn = true,
+  onAborted?: () => void,
 ): Promise<RunResult> {
   const startup = initialTurn ? startupObserver(handlers) : undefined;
   let ok = false;
@@ -1787,6 +1788,12 @@ async function consumeCodexTurn(
   } catch (err) {
     const reason = err instanceof Error ? err.message : String(err);
     const conflict = isCodexWriterConflict(reason);
+    // A concurrent permission error or writer conflict is not proof of a
+    // cancelled turn. Continue only on the current controller's own abort.
+    if (signal?.aborted && !turnCompleted && !sessionConflict && !conflict && !apiError &&
+        (err === signal.reason || (err instanceof Error && (err.name === "AbortError" || (err as NodeJS.ErrnoException).code === "ABORT_ERR")))) {
+      onAborted?.();
+    }
     summary = conflict && !sessionConflict ? reason : summary || reason || "interrupted";
     sessionConflict ||= conflict;
     apiError = sessionConflict ? undefined : apiErrorFromCodexMessage(summary);
@@ -2466,7 +2473,7 @@ function startClaudeOrder(
       closeRequested = true;
       channel.close();
     },
-    closed: () => closeRequested,
+    closed: () => closeRequested || ended,
     contextUsage: async () => {
       const q = queryObj;
       if (!q?.getContextUsage || ended) return undefined;
@@ -2536,6 +2543,10 @@ function startCodexOrder(
   // otherwise. Same `active()` contract as the Claude path so dispatch's busy/idle decision is
   // provider-neutral.
   let turnActive = false;
+  const closeQueue = () => {
+    closeRequested = true;
+    queue.close();
+  };
 
   const done = (async () => {
     handlers.onEvent?.("session_start", { folder: order.folder, resume: !!deps.resume, provider: "codex" });
@@ -2546,10 +2557,12 @@ function startCodexOrder(
     let threadId = deps.resume;
     const spend = createSpendRun("codex", deps, handlers); // one run across the session's turns
     let initialTurn = true;
+    let preparingFollowUp = false;
     try {
       for (;;) {
         const next = await queue.next();
-        if (next === undefined) break;
+        if (next === undefined || interruptRequested) break;
+        preparingFollowUp = next.queuedAt !== undefined;
         // The Codex SDK starts a new CLI process for every turn. Each process initializes a new
         // MCP session, so its run-scoped servers need a fresh transport and capability each time.
         const turnDeps = await prepareCodexTurn(order, deps);
@@ -2560,19 +2573,28 @@ function startCodexOrder(
             if (interruptRequested) break;
             const options = codexThreadOptions(order, turnDeps.deps);
             const thread = threadId ? client.resumeThread(threadId, options) : client.startThread(options);
+            const input = codexTurnInput(next.text, turnDeps.deps);
             currentAbort = new AbortController();
             turnSince = Date.now();
             turnActive = true;
             observe(() => handlers.onTurnStart?.(1));
             if (next.queuedAt !== undefined) followupTiming(handlers, "turn", next.queuedAt);
-            const turn = await consumeCodexTurn(thread, codexTurnInput(next.text, turnDeps.deps), handlers, spend, currentAbort.signal, initialTurn);
+            let aborted = false;
+            preparingFollowUp = false;
+            const turn = await consumeCodexTurn(thread, input, handlers, spend, currentAbort.signal, initialTurn, () => { aborted = true; });
             initialTurn = false;
             final = { ...turn, sessionId: turn.sessionId || threadId || "" };
             if (turn.sessionId) threadId = turn.sessionId;
             turnActive = false;
             observe(() => handlers.onTurnEnd?.());
             currentAbort = undefined;
-            if (!final.ok) break;
+            // /stop targets only this turn. Never retry its prompt or start
+            // another thread. A whole-run interrupt also cancels the backlog.
+            const continueStopped = aborted && !!threadId && !turn.sessionConflict && !turn.apiError && queue.queued() > 0;
+            if (interruptRequested || (!final.ok && !continueStopped)) {
+              closeQueue();
+              break;
+            }
           } finally {
             await Promise.all(bridges.map((bridge) => bridge.close()));
           }
@@ -2581,6 +2603,7 @@ function startCodexOrder(
         }
       }
     } catch (err) {
+      closeQueue();
       if (turnActive) observe(() => handlers.onTurnEnd?.());
       turnActive = false;
       const reason = err instanceof Error ? err.message : String(err);
@@ -2590,27 +2613,31 @@ function startCodexOrder(
         ...(sessionConflict ? { sessionConflict: true } : {}),
       };
     }
+    if (!interruptRequested && !final.ok) {
+      const count = queue.queued() + Number(preparingFollowUp);
+      if (count) {
+        const notice = `${count} queued ${count === 1 ? "message" : "messages"} did not run. Check progress before resending.`;
+        final = { ...final, summary: [final.summary, notice].filter(Boolean).join("\n\n") };
+        observe(() => handlers.onEvent?.("worker_followup_undelivered", { provider: "codex", count }));
+      }
+    }
     if (interruptRequested && !final.summary) {
       handlers.onEvent?.("session_interrupted");
       return { ...final, summary: "interrupted" };
     }
     return final;
-  })();
+  })().finally(closeQueue);
 
   return {
     followUp: (text) => { assertSoloWorker(order, deps); queue.push(text); }, // Codex runs one turn per input: the timing does not apply
     interrupt: async () => {
       interruptRequested = true;
-      closeRequested = true;
-      queue.close();
+      closeQueue();
       currentAbort?.abort();
     },
     queued: () => queue.queued(),
     active: () => turnActive,
-    close: () => {
-      closeRequested = true;
-      queue.close();
-    },
+    close: closeQueue,
     closed: () => closeRequested,
     // ADR-0058: Codex has no per-command control. Its one "running call" is the current turn; stop ends
     // that turn (the session stays and takes the next input); background is refused.
