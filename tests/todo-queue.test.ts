@@ -80,6 +80,62 @@ const bad = (summary = "boom"): RunResult => ({ ok: false, sessionId: "", summar
 
 // --- the ledger store -------------------------------------------------------------------------
 
+test("queue folder selection skips unrelated lanes and preserves project order across lanes", () => {
+  const ledger = openLedger(":memory:");
+  const add = (name: string, lane: "main" | "side") => ledger.addTodo({
+    project: name, folder: `/home/${name}`, brief: lane, lane, laneKind: lane === "side" ? "ops" : undefined,
+    workClass: "interactive", createdBy: "operator",
+  }, 1);
+  add("p", "main");
+  add("q", "side");
+  add("r", "main");
+  const side = add("p", "side");
+  expect(ledger.queuedTodoFolders()).toEqual(["/home/p", "/home/q", "/home/r"]);
+  expect(ledger.queuedTodoFolders("main")).toEqual(["/home/p", "/home/r"]);
+  expect(ledger.queuedTodoFolders("side")).toEqual(["/home/p", "/home/q"]);
+  ledger.updateTodo(side.id, { status: "running" });
+  expect(ledger.queuedTodoFolders("side")).toEqual(["/home/q"]);
+});
+
+test("capacity counts only running rows and separates main work, operator and customer side lanes", () => {
+  const ledger = openLedger(":memory:");
+  const running = (project: string, lane: "main" | "side", createdBy: "operator" | "company" | "customer") => {
+    const todo = ledger.addTodo({ project, folder: `/home/${project}`, brief: lane, lane, laneKind: lane === "side" ? "read-only" : undefined,
+      workClass: "interactive", createdBy }, 1);
+    ledger.updateTodo(todo.id, { status: "running" });
+    return todo.id;
+  };
+  running("p", "main", "operator");
+  running("p", "side", "operator");
+  running("p", "side", "company");
+  const customer = running("p", "side", "customer");
+  running("q", "side", "customer");
+  ledger.addTodo({ project: "p", folder: "/home/p", brief: "waiting", workClass: "interactive", createdBy: "operator" }, 1);
+  expect(ledger.runningTodoCounts("/home/p")).toEqual({ host: 5, main: 1, side: 2, customer: 1 });
+  ledger.updateTodo(customer, { status: "waiting" });
+  expect(ledger.runningTodoCounts("/home/p")).toEqual({ host: 4, main: 1, side: 2, customer: 0 });
+  expect(ledger.runningTodoCounts("/home/q")).toEqual({ host: 4, main: 0, side: 0, customer: 1 });
+});
+
+test("a main-only backlog does not load side work on every pump", async () => {
+  const { queue, ledger, root } = setup();
+  for (const project of ["eticket-v3", "waselni"]) {
+    const folder = join(root, project);
+    ledger.setTodoPaused(folder, "held");
+    ledger.addTodo({ project, folder, brief: "main", workClass: "interactive", createdBy: "operator" }, 1);
+  }
+  const list = ledger.listTodos;
+  let sideReads = 0;
+  ledger.listTodos = opts => {
+    if (opts.lane === "side") sideReads++;
+    return list(opts);
+  };
+  await queue.pump();
+  await queue.pump();
+  expect(sideReads).toBe(0);
+  expect(ledger.queuedTodoFolders()).toHaveLength(2);
+});
+
 test("ledger: todos are durable, numbered, and ordered by position within a project", () => {
   const ledger = openLedger(":memory:");
   const a = ledger.addTodo({ project: "p", folder: "/home/p", brief: "one", workClass: "interactive", createdBy: "operator" }, 10);

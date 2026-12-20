@@ -1223,8 +1223,10 @@ export interface Ledger {
   closeSupersededTodos(threadId: number, folder: string, byId: number, at: number): number[];
   /** Move one queued todo or an ordered group within a single lane to a clamped 1-based position. */
   moveTodo(id: number | readonly number[], position: number): void;
-  /** Folders that have at least one queued todo, oldest queue head first. */
-  queuedTodoFolders(): string[];
+  /** Folders with queued work in the requested lane. Preserve the global oldest-project order. */
+  queuedTodoFolders(lane?: "main" | "side"): string[];
+  /** All running todos on the host and the requested project's three occupancy counts. */
+  runningTodoCounts(folder: string): { host: number; main: number; side: number; customer: number };
   /** Main lane length, or the current one-based FIFO rank of a specific queued todo. */
   queuedMainCount(folder: string, throughId?: number): number;
   /** Pause (`reason`) or resume (`null`) a project's queue. */
@@ -4955,10 +4957,10 @@ export function openLedger(
       ).get()!;
     },
     listTodos(opts) {
-      if (opts.folder && opts.statuses?.length === 1 && opts.statuses[0] === "queued" && opts.lane === "main" && opts.limit === 1 && opts.failure === undefined) {
+      if (opts.folder && opts.statuses?.length === 1 && opts.statuses[0] === "queued" && opts.lane && opts.limit === 1 && opts.failure === undefined) {
         // Match idx_project_todos_folder directly. The mixed-state sort below otherwise
         // materializes the entire backlog just to return the first row.
-        const head = db.query(`SELECT * FROM project_todos WHERE folder=? AND status='queued' AND lane='main' ORDER BY position, id LIMIT 1`).get(opts.folder);
+        const head = db.query(`SELECT * FROM project_todos WHERE folder=? AND status='queued' AND lane=? ORDER BY position, id LIMIT 1`).get(opts.folder, opts.lane);
         return head ? [mapTodoRow(head as TodoDbRow)] : [];
       }
       const where: string[] = [];
@@ -5087,12 +5089,22 @@ export function openLedger(
               AND (position,id) <= (SELECT position,id FROM project_todos WHERE id=? AND folder=? AND status='queued' AND lane='main')`).get(folder, throughId, folder);
       return (row as { n: number }).n;
     },
-    queuedTodoFolders() {
+    queuedTodoFolders(lane) {
+      // Filter groups after finding the oldest ID across both lanes. A project
+      // with older work in the other lane must keep its place in line.
       return (
         db
-          .query(`SELECT folder, MIN(id) AS first FROM project_todos WHERE status = 'queued' GROUP BY folder ORDER BY first`)
-          .all() as Array<{ folder: string }>
+          .query(`SELECT folder, MIN(id) AS first FROM project_todos WHERE status = 'queued'
+                  GROUP BY folder HAVING ?1 IS NULL OR MAX(lane = ?1) ORDER BY first`)
+          .all(lane ?? null) as Array<{ folder: string }>
       ).map((r) => r.folder);
+    },
+    runningTodoCounts(folder) {
+      return db.query(`SELECT count(*) AS host,
+        count(*) FILTER (WHERE folder=?1 AND lane='main') AS main,
+        count(*) FILTER (WHERE folder=?1 AND lane='side' AND created_by<>'customer') AS side,
+        count(*) FILTER (WHERE folder=?1 AND lane='side' AND created_by='customer') AS customer
+        FROM project_todos WHERE status='running'`).get(folder) as { host: number; main: number; side: number; customer: number };
     },
     setTodoPaused(folder, reason, at = Date.now()) {
       if (reason === null) db.query(`DELETE FROM todo_paused WHERE folder = ?`).run(folder);

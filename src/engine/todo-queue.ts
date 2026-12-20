@@ -383,7 +383,7 @@ export function createTodoQueue(q: TodoQueueDeps): TodoQueue {
 
   // The main lane (ADR-0008) counts only main-lane todos; side lanes (ADR-0057) never hold it.
   const queued = (folder: string) => ledger.listTodos({ folder, statuses: ["queued"], lane: "main" });
-  const queueHead = (folder: string) => ledger.listTodos({ folder, statuses: ["queued"], lane: "main", limit: 1 })[0];
+  const queueHead = (folder: string, lane: "main" | "side" = "main") => ledger.listTodos({ folder, statuses: ["queued"], lane, limit: 1 })[0];
   const timePausedWork = (folder: string, paused: boolean) => {
     if (q.queueTiming === false) return;
     faults.guard("todo.timingPause", () => ledger.transaction(() => {
@@ -391,7 +391,6 @@ export function createTodoQueue(q: TodoQueueDeps): TodoQueue {
       for (const t of queued(folder)) timing(t.id, paused ? "held" : ["resumed", "queued"], at);
     }), { folder });
   };
-  const runningTodo = (folder: string) => ledger.listTodos({ folder, statuses: ["running"], lane: "main", limit: 1 })[0];
   const queuedSide = (folder: string) => ledger.listTodos({ folder, statuses: ["queued"], lane: "side" });
   const failedConflictTodo = (folder: string): number | undefined =>
     ledger.listTodos({ folder, statuses: ["failed"], failure: SESSION_CONFLICT_FAILURE, limit: 1 })[0]?.id;
@@ -412,19 +411,20 @@ export function createTodoQueue(q: TodoQueueDeps): TodoQueue {
   };
   const lanesCfg = (): LanesCfg => q.lanes?.() ?? DEFAULT_LANES_CFG;
   /** May a side todo of `folder` start now (the caps, the provider, a hold)? */
-  const sideCheck = (folder: string, deps: DispatchDeps, workClass: WorkClass, kind?: LaneKind) =>
-    heldConflictTodo(folder) !== undefined
-      ? { wait: "session writer conflict" }
-      : canStartSide(
+  const sideCheck = (folder: string, deps: DispatchDeps, workClass: WorkClass, kind?: LaneKind) => {
+    if (heldConflictTodo(folder) !== undefined) return { wait: "session writer conflict" };
+    const counts = ledger.runningTodoCounts(folder);
+    return canStartSide(
       {
-        sideRunning: ledger.listTodos({ folder, statuses: ["running"], lane: "side" }).filter((x) => x.createdBy !== "customer").length,
-        hostRunning: ledger.listTodos({ statuses: ["running"] }).length, // the todos that run, never idle or waiting sessions (22 Nov: 5 phantom runs)
+        sideRunning: counts.side,
+        hostRunning: counts.host,
         codex: deps.providers?.ownWork === "codex",
         kind,
         hold: holdReason(deps, workClass, now()),
       },
       lanesCfg(),
     );
+  };
   /** A customer todo that ended before it ran (ADR-0093): cancelled with the reason, recorded, and the operator is told
    *  on the customer launcher's stream. Never silent. */
   const dropCustomer = (t: TodoRow, text: string, deps: DispatchDeps | undefined, event: string, data: Record<string, unknown>): void => {
@@ -451,20 +451,22 @@ export function createTodoQueue(q: TodoQueueDeps): TodoQueue {
     ledger.recordEvent("todo_lane_moved", { folder: t.folder, data: { project: t.project, id: t.id, kind: t.laneKind, reason: why }, cause: t.cause });
   };
   /** Where a customer brief of `folder` runs now (ADR-0093): the one pure seam, fed with the queue's own counts. */
-  const customerPlace = (folder: string, deps: DispatchDeps, workClass: WorkClass, kind: LaneKind): CustomerPlacement =>
-    placeCustomerBrief(
+  const customerPlace = (folder: string, deps: DispatchDeps, workClass: WorkClass, kind: LaneKind): CustomerPlacement => {
+    const counts = ledger.runningTodoCounts(folder);
+    return placeCustomerBrief(
       {
         kind,
         codex: deps.providers?.ownWork === "codex",
         ...customerHostFacts(folder, deps),
         gitRepo: git(folder, ["rev-parse", "--git-dir"]) !== undefined,
-        running: ledger.listTodos({ folder, statuses: ["running"], lane: "side" }).filter((x) => x.createdBy === "customer").length,
-        hostRunning: ledger.listTodos({ statuses: ["running"] }).length, // the todos that run, never idle or waiting sessions (22 Nov: 5 phantom runs)
+        running: counts.customer,
+        hostRunning: counts.host,
         hold: heldConflictTodo(folder) !== undefined ? "session writer conflict" : holdReason(deps, workClass, now()),
       },
       deps.customerSessions ?? DEFAULT_CUSTOMER_SESSIONS_CFG,
       lanesCfg(),
     );
+  };
   /** The launcher a todo may start with: a customer todo only the customer launcher, every other todo only a
    *  launcher that is not the customer path (ADR-0093). Undefined = it waits. */
   const launcherFor = (t: TodoRow, l: TodoLauncher | undefined): TodoLauncher | undefined => {
@@ -472,7 +474,7 @@ export function createTodoQueue(q: TodoQueueDeps): TodoQueue {
     const op = launcher() ?? l;
     return op && op.replyChat !== CUSTOMER_CHAT ? op : undefined;
   };
-  const busy = (folder: string) => ledger.hasPendingTodoFinalization(folder) || !!runningTodo(folder) || projectBusy(registry, folder);
+  const busy = (folder: string) => ledger.hasPendingTodoFinalization(folder) || ledger.runningTodoCounts(folder).main > 0 || projectBusy(registry, folder);
   const tag = (t: TodoRow) => `#${t.id} ${sizeTag(t)} '${todoLabel(t)}'`;
   /** A todo's size moved up during its latest run (ADR-0072). */
   const movedThisRun = (t: TodoRow): SizeUp | undefined =>
@@ -1424,7 +1426,7 @@ export function createTodoQueue(q: TodoQueueDeps): TodoQueue {
     const started: Array<{ t: TodoRow; l: TodoLauncher }> = [];
     const skip = new Set<number>();
     for (;;) {
-      const next = queuedSide(folder).find((x) => !skip.has(x.id));
+      const next = skip.size ? queuedSide(folder).find((x) => !skip.has(x.id)) : queueHead(folder, "side");
       if (!next) return started;
       const lnch = launcherFor(next, l);
       if (!lnch) {
@@ -1484,7 +1486,7 @@ export function createTodoQueue(q: TodoQueueDeps): TodoQueue {
   };
   /** Fill free side slots on every project with queued side todos; one project never stops the rest. */
   const pumpSides = async (l: TodoLauncher | undefined): Promise<void> => {
-    for (const folder of ledger.queuedTodoFolders()) {
+    for (const folder of ledger.queuedTodoFolders("side")) {
       try {
         for (const { t, l: used } of await releaseSide(folder, l)) {
           notice(used, t, `${t.project}: starting side #${t.id} ${sizeTag(t)} (${t.laneKind}) — ${todoLabel(t)}`);
@@ -1571,7 +1573,7 @@ export function createTodoQueue(q: TodoQueueDeps): TodoQueue {
           // one project's release must never stop the others
         }
       };
-      const folders=ledger.queuedTodoFolders();
+      const folders=ledger.queuedTodoFolders("main");
       if(q.mainWorkspace)await Promise.all(folders.map(releaseFolder));
       else for(const folder of folders)await releaseFolder(folder);
     }
@@ -1588,7 +1590,7 @@ export function createTodoQueue(q: TodoQueueDeps): TodoQueue {
     if (!(limit > 0)) return;
     faults.guard("todo.waitAlert", () => {
       const t0 = now();
-      for (const folder of ledger.queuedTodoFolders()) {
+      for (const folder of ledger.queuedTodoFolders("main")) {
         const list = queued(folder);
         for (const t of list) {
           // A head todo with no recorded reason is a silent wait (plan v2 R.3): it alerts too.

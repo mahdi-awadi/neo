@@ -65,6 +65,27 @@ function setup(over: { lanes?: Partial<LanesCfg>; deps?: Partial<DispatchDeps>; 
   return { root, replies, ledger, registry, deps, queue, runs, submit, lanes };
 }
 
+test("a free side lane reads its queue head and measures capacity without loading running briefs", async () => {
+  const s = setup();
+  const folder = join(s.root, "eticket-v3");
+  const first = s.ledger.addTodo({ project: "eticket-v3", folder, lane: "side", laneKind: "ops",
+    brief: "inspect", workClass: "interactive", createdBy: "operator" }, 1);
+  const list = s.ledger.listTodos;
+  const limits: Array<number | undefined> = [];
+  let runningReads = 0;
+  s.ledger.listTodos = opts => {
+    if (opts.lane === "side" && opts.statuses?.includes("queued")) limits.push(opts.limit);
+    if (opts.statuses?.includes("running")) runningReads++;
+    return list(opts);
+  };
+  await s.queue.pump();
+  expect(s.ledger.todoById(first.id)?.status).toBe("running");
+  expect(limits.length).toBeGreaterThan(0);
+  expect(limits.every(n => n === 1)).toBe(true);
+  expect(runningReads).toBe(0);
+  s.runs[0]!.finish(ok());
+});
+
 test("canStartSide: off, provider, per-project cap, host cap and hold each say why", () => {
   const base = { sideRunning: 0, hostRunning: 1, codex: false, hold: undefined };
   expect(canStartSide(base, DEFAULT_LANES_CFG)).toEqual({ ok: true });
