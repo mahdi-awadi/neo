@@ -43,6 +43,8 @@ verification policy).
    against the load limit, the lines that are not loaded, broken links and unlinked notes; one note; a search (the
    history kind `memory`); and removal of one note to an engine-owned trash folder. A deterministic attention item
    says when an index is near the load limit (housekeeping) or past it (needs you).
+   The heartbeat reads only `MEMORY.md` for this check. It uses the same byte and line
+   limits as the full report without reopening every note at each tick.
 4. **A typed correction is a feedback note.** `/correct [project] <text>` writes an auto-memory note of type
    `feedback` in the project's folder, puts its index line in an "Operator corrections" section at the top of
    `MEMORY.md` (so it loads even when the index is long), saves a remembered history entry, and records a

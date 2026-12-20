@@ -1,4 +1,4 @@
-// WCCA W7 T26 (ADR-0100, spec §9.6, M.7): memory health items. The engine producer reads `memoryHealth` for each
+// WCCA W7 T26 (ADR-0100, spec §9.6, M.7): memory health items. The engine producer checks the index for each
 // tracked repository: over the load limit -> one `memory_over_limit` (needs you); near -> one `memory_near_limit`
 // (housekeeping); back to ok -> resolved. The `tidy` tap writes the request and fires the loop.
 import { test, expect } from "bun:test";
@@ -14,6 +14,7 @@ import { applyAttentionAction, attentionActions, attentionLabel } from "../src/e
 import { explainAttention, whyEn } from "../src/engine/attention-explain";
 import { AUTO_MEMORY_DEFAULTS } from "../src/engine/learn-cfg";
 import { MEMORY_TIDY_REQUEST_KEY } from "../src/engine/producers/engine";
+import { nodeNoteFs } from "../src/engine/memory-dir";
 import en from "../src/frontends/web/locales/en/console.json";
 import ar from "../src/frontends/web/locales/ar/console.json";
 
@@ -35,6 +36,23 @@ function rig(indexLines: number, over: Partial<typeof AUTO_MEMORY_DEFAULTS> = {}
   return { ledger, deps, write, done: () => rmSync(root, { recursive: true, force: true }) };
 }
 const memItems = (l: ReturnType<typeof openLedger>) => listOpen(l, { now: T0 }).filter((r) => r.kind.startsWith("memory_"));
+
+test("the heartbeat checks index limits without enumerating or reading individual memory notes", () => {
+  const r = rig(14);
+  const reads: string[] = [];
+  let walks = 0;
+  r.deps.memory!.fs = {
+    ...nodeNoteFs,
+    list: () => { walks++; return []; },
+    read: (path, limit) => { reads.push(path); return nodeNoteFs.read(path, limit); },
+  };
+  try {
+    const item = engineDrafts(r.deps, T0).find(x => x.kind === "memory_over_limit");
+    expect(item?.facts).toMatchObject({ lines: 14, maxLines: 10, notLoaded: 4 });
+    expect(reads).toEqual([join(r.deps.memory!.targets()[0]!.memoryDir!, "MEMORY.md")]);
+    expect(walks).toBe(0);
+  } finally { r.done(); }
+});
 
 test("M.7 over the limit -> one memory_over_limit (needs you) naming the project, sizes and the lines not loaded", () => {
   const r = rig(14);

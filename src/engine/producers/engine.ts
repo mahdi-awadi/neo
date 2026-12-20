@@ -18,7 +18,7 @@ import type { ServiceReport } from "../history/indexer";
 import { operatorStep, type HistoryService } from "../history/services";
 import type { BackupState } from "../backup/schedule";
 import { DEFAULT_INSTRUCTION_FILES_CFG } from "../instruction-files";
-import { memoryHealth, nodeNoteFs, type NoteFs } from "../memory-dir";
+import { readMemoryIndex, nodeNoteFs, type NoteFs } from "../memory-dir";
 import type { AutoMemoryCfg } from "../learn-cfg";
 import type { RepoTarget } from "../history/repo-feed";
 import { METER_KEYS, type MeterFinding } from "../direct-meter";
@@ -331,7 +331,7 @@ function engineScan(deps: EngineProducerDeps, now: number): { drafts: AttentionD
       const fs = mem.fs ?? nodeNoteFs;
       for (const t of targets) {
         if (!t.memoryDir) continue;
-        const h = memoryHealth(t.memoryDir, fs, { maxLines: mem.cfg.indexMaxLines, maxBytes: mem.cfg.indexMaxBytes, nearRatio: mem.cfg.nearRatio });
+        const h = readMemoryIndex(t.memoryDir, fs, { maxLines: mem.cfg.indexMaxLines, maxBytes: mem.cfg.indexMaxBytes, nearRatio: mem.cfg.nearRatio });
         if (h.index.state === "ok") continue;
         const over = h.index.state === "over";
         const sizes = `${h.index.lines}/${h.index.maxLines} lines, ${h.index.bytes}/${h.index.maxBytes} bytes`;
