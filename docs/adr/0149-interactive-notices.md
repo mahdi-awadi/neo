@@ -16,3 +16,9 @@ The runner can report a turn synchronously on startup, so the input must already
 If the SDK throws before returning a run, withdraw only that input, restore earlier attribution,
 record the failed attempt and refresh the affected thread. The startup owner releases its
 reservation. A replacement session or later input is unaffected.
+
+The same rule applies to queue acknowledgements and run notices. Issue the notice
+through the original launcher with the todo's thread reference. A slow or failed
+notification cannot change a saved submission, stall release in another project,
+or stop a side lane from using its slot. Delivery may complete out of order. An
+error reaches the fault reporter. This does not retry transport delivery.

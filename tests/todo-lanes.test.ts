@@ -224,7 +224,15 @@ test("per-project cap: the second side brief waits as a queued side todo and sta
   await settle();
   await s.submit("eticket-v3", "run the CityNet API test", "side", "test");
   await settle();
+  const reply = s.deps.reply;
+  let failed = false;
+  s.deps.reply = (...args) => {
+    if (args[1].includes("queued side")) { failed = true; throw new Error("offline channel"); }
+    return reply(...args);
+  };
   const out = await s.submit("eticket-v3", "check docker", "side", "ops");
+  expect(failed).toBe(true);
+  s.deps.reply = reply;
   await settle();
   expect(out).toContain("side slot");
   expect(s.ledger.listTodos({ lane: "side", statuses: ["queued"] })).toHaveLength(1);

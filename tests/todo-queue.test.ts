@@ -129,6 +129,56 @@ test("a brief to a busy project is queued with its number and position, and noth
   expect(replies.some((r) => r.text.includes("queued #2"))).toBe(true);
 });
 
+test("a stalled queue acknowledgement cannot delay a durable submission or cause a caller to resubmit", async () => {
+  const { queue, deps, ledger } = setup();
+  await queue.submit({ project: "eticket-v3", brief: "first", workClass: "interactive" }, deps, 1);
+  const sent = Promise.withResolvers<void>();
+  const hold = Promise.withResolvers<void>();
+  deps.reply = (_chat, text) => {
+    if (text.includes("queued #2")) { sent.resolve(); return hold.promise; }
+  };
+  let answer = "";
+  const incoming = queue.submit({ project: "eticket-v3", brief: "second", workClass: "interactive" }, deps, 1)
+    .then(text => { answer = text; });
+  try {
+    await Promise.race([incoming, sent.promise]);
+    await new Promise<void>(resolve => setImmediate(resolve));
+    expect(ledger.listTodos({ statuses: ["queued"] })).toHaveLength(1);
+    expect(answer).toContain("queued as #2");
+  } finally {
+    hold.resolve();
+    await incoming;
+  }
+});
+
+test("a stalled start notice cannot hold another project's turn in the same pump", async () => {
+  const { queue, ledger, deps, root, runs } = setup();
+  for (const project of ["eticket-v3", "waselni"]) {
+    ledger.addTodo({ project, folder: join(root, project), brief: project, workClass: "interactive", createdBy: "operator" });
+  }
+  const hold = Promise.withResolvers<void>();
+  const first = Promise.withResolvers<void>();
+  const starts: string[] = [];
+  deps.reply = (_chat, text) => {
+    if (text.includes("(from the queue)")) {
+      starts.push(text);
+      first.resolve();
+      return hold.promise;
+    }
+  };
+  const pump = queue.pump();
+  try {
+    await Promise.race([pump, first.promise]);
+    await new Promise<void>(resolve => setImmediate(resolve));
+    expect(ledger.listTodos({ statuses: ["queued"] })).toHaveLength(0);
+    expect(starts).toHaveLength(2);
+    expect(runs).toHaveLength(2);
+  } finally {
+    hold.resolve();
+    await pump;
+  }
+});
+
 test("two briefs for an idle project in the same instant: the first runs, the second waits", async () => {
   const { queue, runs } = setup();
   const { deps } = queue.launcher()!;

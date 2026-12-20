@@ -524,8 +524,12 @@ export function createTodoQueue(q: TodoQueueDeps): TodoQueue {
     }
     return { round, tokens };
   };
-  /** A line about a todo's run: a result-like line under the todo's own cause (its thread's ref). */
-  const todoLine = (t: TodoRow): ReplyMeta => ({ kind: "result", folder: t.folder, ...(t.cause ? { cause: t.cause } : {}) });
+  /** Queue transitions are durable before the notice. Invoke the correct launcher immediately
+   * with the todo's thread reference, but keep transport latency and failures out of scheduling. */
+  const notice = (out: TodoLauncher, t: TodoRow, text: string, type: "result" | "alert" | "ack" = "result"): void => {
+    const meta: ReplyMeta = { kind: type === "ack" ? "ack" : "result", folder: t.folder, ...(t.cause ? { cause: t.cause } : {}) };
+    faults.contain("todo.notice", () => out.deps.reply(out.replyChat, text, t.project, type === "alert" ? "alert" : undefined, meta), { todo: t.id });
+  };
 
   const findFolder = (project: string, deps?: DispatchDeps): string | undefined => {
     const known = ledger.listTodos({ limit: 200 }).find((t) => t.project === project || t.folder === project);
@@ -1234,7 +1238,7 @@ export function createTodoQueue(q: TodoQueueDeps): TodoQueue {
     if (goal?.kind === "stop") {
       ledger.recordEvent("todo_goal_stopped", { folder: t.folder, orderId: end.orderId, data: { project: t.project, id: t.id, why: goal.why }, cause: t.cause });
       // The one alert that names the cause and the operator's action.
-      await (launcher() ?? l).deps.reply((launcher() ?? l).replyChat, `${t.project}: #${t.id} ${goal.why}`, t.project, "alert", todoLine(t));
+      notice(launcher() ?? l, t, `${t.project}: #${t.id} ${goal.why}`, "alert");
     }
     refresh(launcher()?.deps ?? l.deps, t.cause);
     if (t.lane === "main" && !end.ok && !again && !goalCont && end.failure !== SESSION_CONFLICT_FAILURE && q.onFailure() === "pause" && !ledger.todoPaused(t.folder) && queued(t.folder).length > 0) {
@@ -1272,7 +1276,7 @@ export function createTodoQueue(q: TodoQueueDeps): TodoQueue {
               ? head // nothing queued, but the work left behind, a pending retry or a closed todo must be said
               : undefined;
     // A todo line (spec §4.3): filed under the todo's cause, so it carries its thread's ref.
-    if (line) await (launcher() ?? l).deps.reply((launcher() ?? l).replyChat, line, t.project, undefined, todoLine(t));
+    if (line) notice(launcher() ?? l, t, line);
     // A dispatch run ended, so the host may have room for a waiting side lane (ADR-0057).
     await pumpSides(launcher() ?? l);
   };
@@ -1313,7 +1317,7 @@ export function createTodoQueue(q: TodoQueueDeps): TodoQueue {
     const out = launcher() ?? l;
     if (side) {
       const head = `${t.project}: side #${t.id} (${t.laneKind ?? "side"}) moved up ${from} → big — it joins the main queue as big (position ${describePosition(t)})${kept ? `; ${kept}` : ""}`;
-      await out.deps.reply(out.replyChat, head, t.project, undefined, todoLine(t));
+      notice(out, t, head);
       await pumpAll();
       return;
     }
@@ -1326,7 +1330,7 @@ export function createTodoQueue(q: TodoQueueDeps): TodoQueue {
         : r.waits === "paused"
           ? `${head} — queue paused, ${queued(t.folder).length} waiting (/todo resume ${t.project})`
           : head;
-    await out.deps.reply(out.replyChat, line, t.project, undefined, todoLine(t));
+    notice(out, t, line);
     await pumpSides(out);
   };
 
@@ -1410,7 +1414,7 @@ export function createTodoQueue(q: TodoQueueDeps): TodoQueue {
     // A plain good end says nothing more: its result already went to the operator and the dispatcher.
     // A customer todo's line goes out through the launcher it was started with (ADR-0093), never the operator's.
     const out = t.createdBy === "customer" ? l : (launcher() ?? l);
-    if (!end.ok || awaiting || tail) await out.deps.reply(out.replyChat, tail ? `${head} — ${tail}` : head, t.project, undefined, todoLine(t));
+    if (!end.ok || awaiting || tail) notice(out, t, tail ? `${head} — ${tail}` : head);
     await pumpSides(launcher() ?? l);
   };
 
@@ -1483,7 +1487,7 @@ export function createTodoQueue(q: TodoQueueDeps): TodoQueue {
     for (const folder of ledger.queuedTodoFolders()) {
       try {
         for (const { t, l: used } of await releaseSide(folder, l)) {
-          await used.deps.reply(used.replyChat, `${t.project}: starting side #${t.id} ${sizeTag(t)} (${t.laneKind}) — ${todoLabel(t)}`, t.project, undefined, todoLine(t));
+          notice(used, t, `${t.project}: starting side #${t.id} ${sizeTag(t)} (${t.laneKind}) — ${todoLabel(t)}`);
         }
       } catch {
         // one project's side release must never stop the others
@@ -1562,7 +1566,7 @@ export function createTodoQueue(q: TodoQueueDeps): TodoQueue {
         try {
           const r = await release(folder, l, true);
           const t = r.started ?? r.delivered;
-          if (t) await l.deps.reply(l.replyChat, `${t.project}: starting ${tag(t)} (from the queue)`, t.project, undefined, todoLine(t));
+          if (t) notice(l, t, `${t.project}: starting ${tag(t)} (from the queue)`);
         } catch {
           // one project's release must never stop the others
         }
@@ -1840,11 +1844,7 @@ export function createTodoQueue(q: TodoQueueDeps): TodoQueue {
           }
           const why = "wait" in can ? can.wait : "a hold";
           ledger.recordEvent("todo_queued", { folder, data: { project, id: t.id, lane: "side", kind: p.kind, reason: why }, cause: p.cause });
-          await deps.reply(replyChat, `→ queued side #${t.id} ${sizeTag(t)} for ${project} (${p.kind}): waits for a side slot — ${why}`, project, undefined, {
-            kind: "ack",
-            folder,
-            ...(p.cause ? { cause: p.cause } : {}),
-          });
+          notice({ deps, replyChat }, t, `→ queued side #${t.id} ${sizeTag(t)} for ${project} (${p.kind}): waits for a side slot — ${why}`, "ack");
           return (
             `queued as side #${t.id} for ${project} (${p.kind}) — it waits for a free side slot (${why}) and then starts by itself ` +
             `beside the main task, without waiting for the main queue. Do NOT forward it again; you get its result like any dispatch.` +
@@ -1883,11 +1883,7 @@ export function createTodoQueue(q: TodoQueueDeps): TodoQueue {
         const position = describePosition(t);
         const heldAt = heldPlanOf(registry, folder);
         ledger.recordEvent("todo_queued", { folder, data: { project, id: t.id, position, paused: !!paused }, cause: p.cause });
-        await deps.reply(replyChat, `→ queued #${t.id} ${sizeTag(t)} for ${project} (position ${position}): ${todoLabel(t)}${lifted ? ` — ${liftNote.trim()}` : ""}`, project, undefined, {
-          kind: "ack",
-          folder,
-          ...(p.cause ? { cause: p.cause } : {}),
-        });
+        notice({ deps, replyChat }, t, `→ queued #${t.id} ${sizeTag(t)} for ${project} (position ${position}): ${todoLabel(t)}${lifted ? ` — ${liftNote.trim()}` : ""}`, "ack");
         return (
           `queued as #${t.id} for ${project}, position ${position}` +
           (paused && conflictShown
