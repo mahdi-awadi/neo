@@ -199,6 +199,9 @@ export interface RunHandlers {
    *  and the end of the run. The pipeline answers every cause delivered during the turn here
    *  (spec §4.2). May fire with no turn open (the run's end); callers treat that as a no-op. */
   onTurnEnd?: () => void;
+  /** The Claude SDK pulled the initial prompt. Independent of turn attribution
+   *  because it may pull further messages while the first turn is still active. */
+  onFirstInput?: () => void;
   /** A turn started and consumed `consumed` queued inputs — reported only where the runner knows it:
    *  the Codex loop takes exactly one input per turn. The Claude SDK pulls queued input eagerly, so
    *  a Claude turn consumes everything delivered before its end and this never fires (spec §4.2). */
@@ -2266,7 +2269,12 @@ function startClaudeOrder(
   // A turn the engine closed itself (idle grace, below): a late CLI `idle` for it must not settle twice.
   let inferredIdle = false;
   const followups = new WeakMap<SdkUserMessage, number>();
+  let firstInput = true;
   const onDeliver = (msg: SdkUserMessage) => {
+    if (firstInput) {
+      firstInput = false;
+      observe(() => handlers.onFirstInput?.());
+    }
     inTurn = true;
     inferredIdle = false;
     const queuedAt = followups.get(msg);

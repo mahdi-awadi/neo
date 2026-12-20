@@ -1190,7 +1190,7 @@ test("startSession wires onActivity into registry.noteActivity", async () => {
 
 // --- ADR-0007: dispatch results always reach the company (the dispatcher). ---
 
-function idleCompany(h: ReturnType<typeof harness>) {
+function idleCompany(h: Pick<ReturnType<typeof harness>, "registry" | "ledger"> & { base: { cfg: NeoConfig } }) {
   const def = h.registry.add({ id: "def", source: "neo", folder: "/home/neo/agent", task: "init", chatId: -1, createdAt: 1 }, 1);
   h.registry.setDefault(def.id);
   h.registry.setStatus(def.id, "idle");
@@ -2337,4 +2337,144 @@ test("interactive completion of a rejected old worker leaves a replacement contr
   expect(h.admission.hostRuns()).toBe(1); // The replacement still owns its active slot.
   h.registry.remove(session.id);
   expect(h.admission.hostRuns()).toBe(0); // No leftover reservation from the previous worker.
+});
+
+test("a held opening releases its reservation before a stalled refusal reaches chat", async () => {
+  const h = admissionHarness(), folder = scratch();
+  h.ledger.recordOrder({ id: "legacy", folder, task: "x", source: "neo", chatId: 1, createdAt: 1 });
+  h.ledger.recordSession("legacy", "unknown-sdk");
+  const reply = Promise.withResolvers<void>();
+  let notified = false;
+  const opening = handleMessage(`/open ${folder} first`, 1, {
+    ...h.base,
+    signals: () => ({ contextTokens: 250000, occupancy: 0.25, turns: 5, ageMs: 0, idleMs: 0 }),
+    reply: (_c, t) => { if (t.includes("not delivered")) { notified = true; return reply.promise; } },
+  });
+  try {
+    await tick();
+    expect(notified).toBe(true);
+    expect(h.admission.hostRuns()).toBe(0);
+  } finally { reply.resolve(); }
+  expect(await opening).toBeNull();
+});
+
+for (const why of ["reload", "bind", "recheck"]) {
+  test(`an opening refused at final admission by ${why} has no false acknowledgement or unfinished order`, async () => {
+    const h = admissionHarness(), folder = scratch();
+    let checks = 0;
+    const lifecycle = { draining: () => why === "reload" && ++checks > 2 };
+    const attempted: string[] = [];
+    const record = h.ledger.recordOrder;
+    h.ledger.recordOrder = (...args) => { attempted.push(args[0].id); return record(...args); };
+    if (why === "bind") h.admission.bindCanonical = () => false;
+    if (why === "recheck") h.admission.recheckCanonical = () => ({ wait: "canonical_open_held" });
+    expect(await handleMessage(`/open ${folder} first`, 1, { ...h.base, lifecycle })).toBeNull();
+    expect(h.registry.list()).toHaveLength(0);
+    expect(h.admission.hostRuns()).toBe(0);
+    expect(h.replies.some(t => t.startsWith("opening"))).toBe(false);
+    expect(h.replies.some(t => /not started|refused|send .*again/i.test(t))).toBe(true);
+    if (why === "bind") expect(attempted).toHaveLength(1);
+    for (const id of attempted) expect(h.ledger.getOutcome(id)?.status).toBe("error");
+  });
+}
+
+test("a closing dispatch with no pipeline completion promise never accepts a steer", async () => {
+  const h = admissionHarness(), folder = scratch();
+  const live = h.registry.add({ id: "dispatch", folder, task: "work", source: "neo", chatId: 1, createdAt: 1 });
+  h.registry.setFocus(1, live.id, "pinned");
+  let deliveries = 0;
+  h.registry.attachControl(live.id, { closed: () => true, interrupt: async () => {}, followUp: () => { deliveries++; } });
+  expect(await handleMessage("more", 1, h.base)).toBeNull();
+  expect(deliveries).toBe(0);
+  expect(h.replies.some(t => /still closing|send .*again/i.test(t))).toBe(true);
+  expect(h.registry.getFocus(1)?.session).toBe(live);
+});
+
+test("a failed handoff resume reports joined words and survives a throwing failure notice", async () => {
+  const h = admissionHarness(), folder = scratch();
+  const live = h.registry.add({ id: "idle-joined", folder, task: "old", source: "neo", chatId: 1, createdAt: 1 });
+  h.registry.setStatus(live.id, "idle");
+  h.registry.setSdkSessionId(live.id, "joined-sdk", "subscription");
+  recordSessionContextLaunch(h.ledger, { sdkSessionId: "joined-sdk", ...profileDeps(h.base.cfg, "project") });
+  h.registry.setFocus(1, live.id, "pinned");
+  const gate = Promise.withResolvers<void>();
+  let attempted = "";
+  const deps = {
+    ...h.base,
+    signals: () => ({ occupancy: 0.7, turns: 10, ageMs: 0, idleMs: 0 }),
+    handoff: async () => { await gate.promise; },
+    start: (o: Order): never => { attempted = o.task; throw Error("blocked start"); },
+    reply: (_c: number, t: string) => {
+      h.replies.push(t);
+      if (t.includes("not delivered")) throw Error("chat offline");
+    },
+  };
+  const first = handleMessage("first", 1, deps);
+  await tick();
+  await handleMessage("next request", 1, deps);
+  expect(h.replies.some(t => t.includes("added"))).toBe(true);
+  gate.resolve();
+  await expect(first).rejects.toThrow("blocked start");
+  expect(attempted).toContain("next request");
+  expect(h.replies.some(t => t.includes("not delivered") && t.includes("next request"))).toBe(true);
+  expect(live.status).toBe("idle");
+  expect(h.admission.hostRuns()).toBe(0);
+  expect(await handleMessage("another request", 1, { ...h.base, signals: () => ({ occupancy: 0.1, turns: 1, ageMs: 0, idleMs: 0 }) })).not.toBeNull();
+});
+
+for (const why of ["start", "recheck", "asynchronous startup", "live steer"]) {
+  test(`a company delivery rejected during ${why} restores exactly its own reports`, async () => {
+    const h = admissionHarness();
+    const company = idleCompany(h);
+    const queued = (text: string) => h.ledger.queueDispatcherReport("demo", text, 1);
+    queued("owned");
+    const fail = () => {
+      const other = queued("unrelated");
+      h.ledger.setDispatcherReportsDelivered([other], 7);
+      queued("after");
+    };
+    const done = Promise.withResolvers<RunResult>();
+    const start: typeof h.f.start = (...args) => {
+      if (why === "start") { fail(); throw Error("blocked start"); }
+      return { ...h.f.start(...args), done: done.promise };
+    };
+    if (why === "recheck") h.admission.recheckCanonical = () => { fail(); return { wait: "canonical_open_held" }; };
+    if (why === "live steer") {
+      h.registry.setStatus(company.id, "running");
+      h.registry.attachControl(company.id, { interrupt: async () => {}, followUp: () => { fail(); throw Error("blocked steer"); } });
+    }
+    const attempt = handleMessage("hello", 9, { ...h.base, start });
+    if (why === "recheck") expect(await attempt).toBeNull();
+    else if (why === "asynchronous startup") {
+      const run = await attempt;
+      fail();
+      done.reject(new Error("blocked asynchronously"));
+      await expect(run!.done).rejects.toThrow("blocked asynchronously");
+    } else await expect(attempt).rejects.toThrow("blocked");
+    await tick();
+    const texts = h.ledger.pendingDispatcherReports().map(r => r.text);
+    expect(texts.filter(t => t === "owned" || t === "unrelated" || t === "after")).toEqual(["owned", "after"]);
+    if (why !== "live steer") expect(h.admission.hostRuns()).toBe(0);
+  });
+}
+
+test("the company never replays an inbox block already taken by the SDK even if its stream then fails", async () => {
+  const { startOrder } = await import("../src/engine/session-runner");
+  const h = admissionHarness();
+  idleCompany(h);
+  h.ledger.queueDispatcherReport("demo", "inbox block", 1);
+  let received = false;
+  const query = ({ prompt }: { prompt: AsyncIterable<unknown> }) => (async function* () {
+    const first = await prompt[Symbol.asyncIterator]().next();
+    received = JSON.stringify(first.value).includes("inbox block");
+    throw new Error("stream ended after input");
+  })();
+  const run = await handleMessage("hello", 9, {
+    ...h.base,
+    start: (order, handlers, deps) => startOrder(order, handlers, { ...deps, query: query as never }),
+  });
+  expect((await run!.done).ok).toBe(false);
+  await tick();
+  expect(received).toBe(true);
+  expect(h.ledger.pendingDispatcherReports()).toEqual([]);
 });

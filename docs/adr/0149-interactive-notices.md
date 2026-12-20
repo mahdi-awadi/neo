@@ -23,6 +23,17 @@ state and warn the operator. Check the registry entry and the exact handle befor
 processing a late turn or detaching anything. Once a handoff owns the reservation,
 only its completion releases it. A failure notice cannot keep the slot occupied.
 
+Release a held opening before queuing the operator's next attempt. Announce an
+opening or resume only after its final admission checks. A failed check after an
+order was recorded leaves a terminal error. A dispatch control that is still
+closing refuses input, even when there is no interactive completion to wait for.
+
+An interactive company message claims its pending inbox rows together. Keep the
+exact row IDs and any messages joined during handoff until the SDK takes its
+first input. On a failed start, return those reports and notify the sender of
+each joined message. A failure after the SDK reads the input must not replay
+accepted work. The separate flush path keeps its existing delivery contract.
+
 The same rule applies to queue acknowledgements and run notices. Issue the notice
 through the original launcher with the todo's thread reference. A slow or failed
 notification cannot change a saved submission, stall release in another project,

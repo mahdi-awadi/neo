@@ -174,31 +174,44 @@ export function liveCompanyLink(registry: Registry, lifecycle?: { draining(): bo
  *  BEFORE the attempt — so a concurrent flush can't send them twice — and put back on failure. The
  *  message carries the newest report's cause (one input has one cause, spec §4.2). */
 export async function flushDispatcherInbox(ledger: Ledger, link: DispatcherLink, now: number): Promise<boolean> {
-  const pending = ledger.pendingDispatcherReports();
-  if (pending.length === 0) return true;
-  const ids = pending.map((r) => r.id);
-  ledger.setDispatcherReportsDelivered(ids, now);
+  const claim = claimDispatcherInbox(ledger, now);
+  if (!claim) return true;
   let ok = false;
   try {
-    const cause = pending.findLast((r) => r.cause)?.cause;
-    ok = await link.deliver(pending.map((r) => r.text).join("\n\n"), cause ? { wake: true, cause } : { wake: true });
+    const { cause, text } = claim;
+    ok = await link.deliver(text, cause ? { wake: true, cause } : { wake: true });
   } catch {
     ok = false;
   }
-  if (!ok) ledger.setDispatcherReportsDelivered(ids, null);
+  if (!ok) claim.restore();
   return ok;
+}
+
+/** A delivery owns only the rows it read. A failed launch must not undo an
+ *  unrelated, successful flush or hide reports received during startup. */
+export function claimDispatcherInbox(ledger: Ledger, now: number) {
+  return ledger.transaction(() => {
+    const pending = ledger.pendingDispatcherReports();
+    if (!pending.length) return undefined;
+    const ids = pending.map(r => r.id);
+    ledger.setDispatcherReportsDelivered(ids, now);
+    let restored = false;
+    return {
+      text: pending.map(r => r.text).join("\n\n"),
+      cause: pending.findLast(r => r.cause)?.cause,
+      restore() {
+        if (restored) return;
+        ledger.transaction(() => ledger.setDispatcherReportsDelivered(ids, null));
+        restored = true;
+      },
+    };
+  });
 }
 
 /** Take every pending report as one block (marking them delivered) — for prepending to the
  *  operator's next message to the company. Undefined when the inbox is empty. */
 export function takeDispatcherInbox(ledger: Ledger, now: number): string | undefined {
-  const pending = ledger.pendingDispatcherReports();
-  if (pending.length === 0) return undefined;
-  ledger.setDispatcherReportsDelivered(
-    pending.map((r) => r.id),
-    now,
-  );
-  return pending.map((r) => r.text).join("\n\n");
+  return claimDispatcherInbox(ledger, now)?.text;
 }
 
 /** Boot-time recovery: a `dispatch_start` with no `dispatch_end` (inside `windowMs`) is a run the

@@ -22,7 +22,7 @@ import { startOrder, type RunHandlers, type SessionRun, type RunDeps } from "./s
 import { createAnswerPins, readAnswersCfg } from "./answer-pins";
 import { neoMcpServers, operatorTurnMessage, withLiveNotes, type DispatchDeps, type ReplyMeta } from "./dispatch";
 import type { TodoQueue } from "./todo-queue";
-import { flushDispatcherInbox, liveCompanyLink, soloDeliveryHold, takeDispatcherInbox, type DispatcherLink } from "./dispatch-report";
+import { claimDispatcherInbox, flushDispatcherInbox, liveCompanyLink, soloDeliveryHold, type DispatcherLink } from "./dispatch-report";
 import { soloEnabled, SoloHold } from "./solo-worker";
 import { captureResumeCache, type ResumeCacheProbe } from "./resume-cache";
 import type { CodebaseMemoryIndexer } from "./codebase-memory";
@@ -106,7 +106,11 @@ type StartFn = (order: Order, handlers: RunHandlers, deps?: RunDeps) => SessionR
 const resuming = new Set<string>();
 // Operator words for a session whose resume is waiting out a context handoff, keyed by registry id:
 // the resume adds them to the fresh session's brief (or as follow-ups once it is live).
-const joinable = new Map<string, string[]>();
+interface PreparedInput {
+  text: string;
+  undelivered?: () => void;
+}
+const joinable = new Map<string, PreparedInput[]>();
 
 // Registry id → a promise that settles once that entry's current run has ENDED and its completion
 // bookkeeping ran (including starting any context handoff). A message that finds the run's channel
@@ -481,9 +485,10 @@ export async function handleMessage(
       // (e.g. runs cut short by a reload), so the dispatcher sees them before it acts (ADR-0007).
       // Taken only on the two delivering paths, never when the message is turned away.
       body: (live, control) => {
-        if (live.id !== registry.getDefault()?.id || control?.closed?.() === true) return text.trim();
-        const pending = takeDispatcherInbox(ledger, now());
-        return pending ? `${pending}\n\n${text.trim()}` : text.trim();
+        const words = text.trim();
+        if (live.id !== registry.getDefault()?.id || control?.closed?.() === true) return { text: words };
+        const pending = claimDispatcherInbox(ledger, now());
+        return pending ? { text: `${pending.text}\n\n${words}`, undelivered: pending.restore } : { text: words };
       },
       closingNotice: (name, why) => deps.reply(chatId, `⏳ ${name} ${why} — your message will follow`),
       onResume: live => acknowledge(`↩︎ resuming ${live.name}…`),
@@ -549,7 +554,7 @@ export async function handleMessage(
     await deps.reply(chatId,out.kind==='refused'?out.text:await holdMessage(existing,parsed.task,chatId,deps,cause,now()));
     return null;
   }
-  const admitted=claimInteractive(deps,parsed.folder);
+  let admitted=claimInteractive(deps,parsed.folder);
   if(admitted && 'wait'in admitted){await deps.reply(chatId,`⏸ ${admitted.wait} — this order was not started`);return null;}
   let transferred=false;
   let created:SessionInfo|undefined;
@@ -576,23 +581,39 @@ export async function handleMessage(
       )
     : { resumeId: "", idleMs: 0 };
   if (gate.held) {
+    // The durable submission may be released as soon as it is saved. It
+    // must not contend with the reservation of this abandoned opening.
+    if (admitted) {
+      deps.admission!.releaseCanonical(admitted);
+      admitted = undefined;
+    }
     const text = deps.todo
       ? await deps.todo.submit({ project: basename(parsed.folder), brief: parsed.task, workClass: "interactive", lane: "queue", ...operatorOrderRef(deps.ledger, cause), ...(cause ? { cause } : {}) }, dispatchDepsFrom(deps, chatId), chatId)
       : `⏸ worker is switching sessions — this order was not delivered; please send it again: "${parsed.task.trim().slice(0, 300)}"`;
-    await deps.reply(chatId, text);
+    faults.contain("pipeline.heldOpen", () => deps.reply(chatId, text));
     return null;
   }
   const resume = gate.resumeId;
 
   ledger.recordOrder(parsed, cause ? { cause } : undefined);
   recordRunHeads.start(ledger, parsed.id, parsed.folder);
-  acknowledge(`opening ${parsed.folder} (${decision.provider})${resume ? " — resuming" : ""}…`);
+  const refuseOpening = () => {
+    const text = "⏸ Project admission changed during preparation. This order was not started. Please send it again.";
+    faults.guard("pipeline.openRefused", () => ledger.recordOutcome(parsed.id, "error", text), { orderId: parsed.id });
+    faults.contain("pipeline.openRefusal", () => deps.reply(chatId, text));
+    return null;
+  };
 
   // 6. Register the project and start its live session (control handle for follow-up/kill/idle).
-  if(realpathSync(parsed.folder)!==parsed.folder || deps.lifecycle?.draining() || admitted&&deps.admission!.recheckCanonical(admitted,{...interactiveHolds,hostCap:(deps.cfg.lanes??DEFAULT_LANES_CFG).maxDispatchesHost}))return null;
+  try { if (realpathSync(parsed.folder) !== parsed.folder) return refuseOpening(); }
+  catch { return refuseOpening(); }
+  if (deps.lifecycle?.draining() || admitted && deps.admission!.recheckCanonical(admitted, {
+    ...interactiveHolds, hostCap: (deps.cfg.lanes ?? DEFAULT_LANES_CFG).maxDispatchesHost,
+  })) return refuseOpening();
   const session = registry.add(parsed, now());
   created=session;
-  if(admitted&&!deps.admission!.bindCanonical(admitted,parsed.id,session.id))return null;
+  if (admitted && !deps.admission!.bindCanonical(admitted, parsed.id, session.id)) return refuseOpening();
+  acknowledge(`opening ${parsed.folder} (${decision.provider})${resume ? " — resuming" : ""}…`);
   deliver(session.id);
   const launched = startSession(
     parsed,
@@ -689,7 +710,7 @@ export async function deliverToSession(
     /** The session the message went to, once known (its lines are filed under the turn's cause). */
     deliver?: (id: string) => void;
     /** The text to deliver (default: the trimmed message). */
-    body?: (live: SessionInfo, control: ReturnType<Registry["getControl"]>) => string;
+    body?: (live: SessionInfo, control: ReturnType<Registry["getControl"]>) => PreparedInput;
     /** Said while waiting for a closing session. */
     closingNotice?: (name: string, why: string) => unknown;
     /** Runs once a resume is under way (e.g. the operator's "resuming…" line). */
@@ -702,14 +723,18 @@ export async function deliverToSession(
   // Before any follow-up, resume or wait (ADR-0093): a customer session takes no operator input.
   if (addressed.customerDriven) return { kind: "refused", text: CUSTOMER_SESSION_REFUSAL(addressed.name) };
   if (registry.getControl(addressed.id)?.closed?.() === true) {
+    // Dispatch has its own supervisor and does not install a pipeline completion
+    // promise. Never tell the sender a closed queue will accept another input.
+    if (!runEnded.has(addressed.id)) return { kind: "closing" };
     const why = handoffInFlight(addressed.order.folder) ? "is handing off its context" : "is closing";
     faults.contain("pipeline.closingNotice", () => hooks.closingNotice?.(addressed.name, why));
   }
   const live = registry.getControl(addressed.id)?.closed?.()===true
     ? await pastClose(registry, addressed, handoffHoldMs(deps.cfg.contextPolicy)) : addressed;
-  if (!live) return { kind: "closing" };
+  if (!live || live !== addressed || registry.get(live.id) !== live) return { kind: "closing" };
   const control = registry.getControl(live.id);
-  const body = (): string => hooks.body?.(live, control) ?? text.trim();
+  if (control?.closed?.()) return { kind: "closing" };
+  const body = (): PreparedInput => hooks.body?.(live, control) ?? { text: text.trim() };
   const sized = text.trim().startsWith("/") ? parseSizeOverride(text, deps.cfg.sizes ?? DEFAULT_SIZES_CFG) : undefined;
   if (control && live.status === "running" && sized && live.id !== registry.getDefault()?.id) {
     try {
@@ -730,7 +755,14 @@ export async function deliverToSession(
     // steer (Codex) runs them after the in-flight turn.
     const hold = soloDeliveryHold(live, "interactive", control, deps.cfg.providers?.ownWork);
     if (hold) return { kind: "refused", text: hold };
-    const steer = () => control.followUp(withLiveNotes(deps, live.id, live.order.folder, body(), now()), "steer", cause);
+    const steer = () => {
+      const input = body();
+      try { control.followUp(withLiveNotes(deps, live.id, live.order.folder, input.text, now()), "steer", cause); }
+      catch (error) {
+        if (input.undelivered) faults.guard("pipeline.restoreSteer", input.undelivered);
+        throw error;
+      }
+    };
     try {
       // A last-moment refusal must roll back the inbox and notes taken by body().
       if (soloEnabled()) deps.ledger.transaction(steer);
@@ -748,7 +780,15 @@ export async function deliverToSession(
   }
   // Idle/ended project — resume the SAME registry entry, carrying its sdk session id.
   const joining = joinable.get(live.id);
-  if (joining) { joining.push(text.trim()); return { kind: "joined", live }; }
+  if (joining) {
+    const words = text.trim();
+    joining.push({
+      text: words,
+      undelivered: () => faults.contain("pipeline.joinedNotice", () => deps.reply(chatId,
+        `⚠️ not delivered to ${live.name} — please send again: "${words.slice(0, 300)}"`, live.name, "alert", { cause })),
+    });
+    return { kind: "joined", live };
+  }
   if (resuming.has(live.id)) return { kind: "reopening", live };
   // The run ended but its context handoff is still writing the note: the resume below waits for it.
   if (handoffInFlight(live.order.folder)) faults.contain("pipeline.closingNotice", () => hooks.closingNotice?.(live.name, "is handing off its context"));
@@ -783,7 +823,7 @@ async function pastClose(registry: Registry, s: SessionInfo, maxMs: number): Pro
  *  dispatcher wake (deliverToCompany). The caller has already checked `resuming`. */
 async function resumeSession(
   live: SessionInfo,
-  task: string | (() => string),
+  task: string | (() => PreparedInput),
   chatId: number,
   deps: PipelineDeps,
   now: () => number,
@@ -805,7 +845,13 @@ async function resumeSession(
   // dispatcher wake) must see this entry as reopening, never resume it a second time. Operator
   // words that arrive meanwhile join this resume (`joinable`) instead of being turned away.
   resuming.add(live.id);
-  const joined: string[] = [];
+  const joined: PreparedInput[] = [];
+  let first: PreparedInput | undefined;
+  let recordedAttempt = false;
+  const returnInputs = (count: number) => {
+    if (first?.undelivered) faults.guard("pipeline.restoreResume", first.undelivered, { orderId: resumed.id });
+    for (const input of joined.slice(0, count)) input.undelivered?.();
+  };
   joinable.set(live.id, joined);
   try {
     // A settle handoff keeps the ended run's admission slot until its note is written, so claiming
@@ -825,17 +871,24 @@ async function resumeSession(
       : { resumeId: "", idleMs: 0 };
     if (gate.held) return null;
     if (workClass === "background" && soloDeliveryHold(live, workClass, undefined, targetDeps.provider)) return null;
-    if (typeof task === "function") resumed.task = task();
-    if (joined.length) resumed.task = [resumed.task, ...joined.splice(0)].filter(Boolean).join("\n\n");
+    if (typeof task === "function") {
+      first = task();
+      resumed.task = first.text;
+    }
+    // Keep ownership until the runner takes its first input. A synchronous
+    // start failure or a rejected asynchronous open can still return it.
+    const included = joined.length;
+    if (included) resumed.task = [resumed.task, ...joined.map(item => item.text)].filter(Boolean).join("\n\n");
     ledger.recordOrder(resumed, cause ? { cause } : undefined);
+    recordedAttempt = true;
     recordRunHeads.start(ledger, resumed.id, resumed.folder);
     if(registry.get(live.id)!==live||deps.lifecycle?.draining())return null;
     registry.setStatus(live.id, "running");
     marked=true;
     if(admitted&&!deps.admission!.bindCanonical(admitted,resumed.id,live.id))return null;
     registry.touch(live.id, now());
-    if (announce) faults.contain("pipeline.resumeNotice", announce, { folder: resumed.folder, orderId: resumed.id });
     if(deps.lifecycle?.draining() || admitted&&deps.admission!.recheckCanonical(admitted,{...interactiveHolds,hostCap:(deps.cfg.lanes??DEFAULT_LANES_CFG).maxDispatchesHost}))return null;
+    if (announce) faults.contain("pipeline.resumeNotice", announce, { folder: resumed.folder, orderId: resumed.id });
     const run = startSession(
       resumed,
       live.id,
@@ -848,23 +901,34 @@ async function resumeSession(
       gate.cacheProbe,
       cause,
       admitted,
+      first?.undelivered || included ? () => returnInputs(included) : undefined,
     );
     transferred=true;
     // Words that joined after the brief was built reach the now-live session as follow-ups.
     joinable.delete(live.id);
-    for (const words of joined.splice(0)) registry.getControl(live.id)?.followUp(words, "steer", cause);
+    for (const input of joined.slice(included)) {
+      const current = registry.getControl(live.id);
+      if (!current || current.closed?.()) { input.undelivered?.(); continue; }
+      try { current.followUp(input.text, "steer", cause); }
+      catch (error) {
+        input.undelivered?.();
+        faults.report("pipeline.joinedFollowUp", error, { orderId: resumed.id });
+      }
+    }
     // The company is live again: hand it any dispatch result turned away while it was reopening.
     if (live.id === registry.getDefault()?.id) faults.contain("pipeline.flushDispatcherInbox", () => flushDispatcherInbox(ledger, liveCompanyLink(registry, deps.lifecycle), now()));
     return run;
   } finally {
     if (joinable.get(live.id) === joined) joinable.delete(live.id);
-    // The resume did not happen: words that joined it are never dropped silently.
-    if (!transferred && joined.length) void deps.reply(chatId, `⚠️ not delivered to ${live.name} — please send again: "${joined.splice(0).join(" / ").slice(0, 300)}"`, live.name, "alert");
+    resuming.delete(live.id);
     if(!transferred){
       if(marked&&registry.get(live.id)===live)registry.setStatus(live.id,'idle');
       if(admitted&&!('wait'in admitted))deps.admission!.releaseCanonical(admitted);
+      if (recordedAttempt) faults.guard("pipeline.resumeRefused", () => {
+        if (!ledger.getOutcome(resumed.id)) ledger.recordOutcome(resumed.id, "error", "Resume did not start.");
+      }, { orderId: resumed.id });
+      returnInputs(joined.length);
     }
-    resuming.delete(live.id);
   }
 }
 
@@ -1055,6 +1119,7 @@ function startSession(
   /** The operator message the run's first input carries (ADR-0015); none for engine input. */
   initialCause?: Cause,
   admitted?:CanonicalOpenClaim,
+  initialUndelivered?: () => void,
 ): SessionRun {
   // Every line this run sends belongs to this session: its cause files it (spec §4.2).
   const reply = deps.reply;
@@ -1230,8 +1295,11 @@ function startSession(
         registry.noteOutput(registryId, now());
         void deps.reply(chatId, t, project, undefined, { kind: kind === "tool" ? "progress" : "text" });
       },
+      // The Claude input stream can fail before the SDK has pulled the first message.
+      onFirstInput: () => { initialUndelivered = undefined; },
       // A turn took its inputs (Codex: one each); attribution follows what it consumed.
       onTurnStart: (n) => {
+        if (n > 0) initialUndelivered = undefined;
         if (!replaced()) faults.guard("pipeline.turnStart", () => registry.startTurn(registryId, n), ctx);
       },
       // The turn is over: every cause it consumed is answered (spec §4.2).
@@ -1479,6 +1547,8 @@ function startSession(
   };
   const ended = run.done.then((result) => {
     receivedResult = true;
+    if (!result.ok && initialUndelivered) initialUndelivered();
+    initialUndelivered = undefined;
     // The final line answers the latest cause — read before anything below, and from the run itself
     // when the registry entry is already gone (/kill, idle sweep).
     const finalCause = registry.causeOf(registryId) ?? registry.lastCauseOf(registryId) ?? runLast;
@@ -1601,6 +1671,8 @@ function startSession(
       faults.guard("pipeline.releaseAdmission", releaseAdmission, ctx);
     }
     if (!receivedResult) {
+      initialUndelivered?.();
+      initialUndelivered = undefined;
       faults.guard("pipeline.rejectedRun", () => ledger.recordOutcome(order.id, "error", "Worker ended unexpectedly."), ctx);
     }
     const current = registry.get(registryId);
