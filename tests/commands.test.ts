@@ -9,6 +9,7 @@ import { openTrustStore } from "../src/engine/trust";
 import { openInbox } from "../src/engine/inbox";
 import { DEFAULT_TOOL_CONTROL_CFG } from "../src/engine/tool-control";
 import { REPLAY_CHAT } from "../src/engine/chats";
+import { recordSessionWindow } from "../src/engine/context-policy";
 import type { Order, Provider } from "../src/types";
 
 function order(over: Partial<Order> = {}): Order {
@@ -480,6 +481,28 @@ test("/status shows ctx% via the default sessionContext (no signals injected)", 
   const d = deps({ registry });
   const out = handleCommand("/status", 1, d)!; // no `signals` override — must fall back to sessionContext
   expect(out.text).toContain("ctx 0%");
+});
+
+test("/list reads the worker and journal once, using that session's own window", () => {
+  const registry = createRegistry();
+  const ledger = openLedger(":memory:");
+  const s = registry.add(order({ id: "one", folder: "/p/alpha" }), 0);
+  registry.setSdkSessionId(s.id, "live-session");
+  const model = "claude-opus-5-5";
+  ledger.recordModelWindow(model, 1_000_000);
+  recordSessionWindow(ledger, "live-session", model, 200_000);
+  let samples = 0;
+  registry.attachControl(s.id, { followUp: () => {}, interrupt: async () => {}, queued: () => 0, active: () => ++samples === 1 });
+  let reads = 0;
+  ledger.sessionFacts = id => {
+    expect(id).toBe("live-session");
+    reads++;
+    return { contextTokens: 100_000, model, apiCalls: 1, firstAt: 1, lastAt: 2 };
+  };
+  const out = handleCommand("/list", 1, deps({ registry, ledger, now: () => 100 }))!;
+  expect(out.text).toContain("ctx 50%");
+  expect(samples).toBe(1);
+  expect(reads).toBe(1);
 });
 
 // /list must speak the same vocabulary as `sessions` and dispatch: the DERIVED state, never the

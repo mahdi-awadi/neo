@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { dashboardSnapshot, listRepos } from "../src/engine/dashboard";
 import { createRegistry } from "../src/engine/registry";
+import { recordSessionWindow } from "../src/engine/context-policy";
 import { openLedger } from "../src/engine/ledger";
 import type { Order } from "../src/types";
 
@@ -133,12 +134,13 @@ test("dashboardSnapshot carries the derived state and the one-line status per pr
 
 // ADR-0013: the console's ctx% must use the SDK-reported window the ledger holds, merged under the
 // operator's override — the 235–306% the console showed was a 1M Opus session divided by 200k.
-test("dashboardSnapshot measures with the SDK-reported windows from the ledger, override on top", () => {
+test("dashboardSnapshot measures with this session's SDK windows and operator overrides", () => {
   const registry = createRegistry();
   const s = registry.add(order({ id: "d5", folder: "/p/gold", task: "t" }), 0);
   registry.setSdkSessionId(s.id, "sess-y");
   const ledger = openLedger(":memory:");
-  ledger.recordModelWindow("claude-opus-5-5", 1_000_000);
+  ledger.recordModelWindow("claude-opus-5-5", 200_000);
+  recordSessionWindow(ledger, "sess-y", "claude-opus-5-5", 1_000_000);
   let seen: Record<string, number> | undefined;
   dashboardSnapshot({
     registry,
@@ -152,6 +154,29 @@ test("dashboardSnapshot measures with the SDK-reported windows from the ledger, 
     },
   });
   expect(seen).toEqual({ "claude-opus-5-5": 1_000_000, "big-model": 2_000_000 });
+});
+
+test("dashboard reads journal context before transcripts and never borrows another session's window", () => {
+  const registry = createRegistry();
+  const ledger = openLedger(":memory:");
+  const model = "claude-opus-5-5";
+  ledger.recordModelWindow(model, 1_000_000);
+  const tokens = { input: 1, output: 1, cacheRead: 0, cacheCreation: 0, write1h: 0, write5m: 0, costUsd: 0, byModel: {} };
+  for (const id of ["small", "large", "unknown"]) {
+    registry.add(order({ id, folder: "/p/" + id }), 0);
+    registry.setSdkSessionId(id, id);
+    ledger.bookSpend({
+      at: 1, sdkSessionId: id, runKey: id, seq: 1, provider: "claude", source: "dispatch", workClass: "background",
+      rule: "fresh", booked: tokens, spent: tokens, streamed: false, apiCalls: 1, subagentCalls: 0,
+      model, contextTokens: 100_000,
+    });
+  }
+  recordSessionWindow(ledger, "small", model, 200_000);
+  recordSessionWindow(ledger, "large", model, 1_000_000);
+  const read = (windowTokensByModel?: Record<string, number>) =>
+    Object.fromEntries(dashboardSnapshot({ registry, ledger, chatId: 0, now: 2, windowTokensByModel }).projects.map(p => [p.id, p.ctxPct]));
+  expect(read()).toEqual({ small: 50, large: 10, unknown: undefined });
+  expect(read({ [model]: 400_000 })).toEqual({ small: 25, large: 25, unknown: 25 });
 });
 
 test("dashboardSnapshot shows no ctx% while the window is only a guess (never a fake 274%)", () => {

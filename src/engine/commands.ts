@@ -31,8 +31,9 @@ import { SPEND_DEFAULTS } from "./efficiency-cfg";
 import type { TrustStore } from "./trust";
 import type { Inbox } from "./inbox";
 import { renderInboxList, type InboxListEntry } from "./inbox-actions";
-import { sessionContext, contextWindows, contextLabel, lastContextReset, resetLabel, type BandCfg, type ContextSignals } from "./context-policy";
-import { describeSession, stateOf } from "./session-status";
+import { contextLabel, lastContextReset, resetLabel, type BandCfg } from "./context-policy";
+import { statusContext, type StatusContextDeps } from "./context-meter";
+import { sessionStatusView } from "./session-status";
 import type { SessionState } from "./liveness";
 import { createWorkerSdkSelection, workerSdkLabel, workerSdkState, type WorkerSdkState } from "./sdk-choice";
 import type { TodoQueue } from "./todo-queue";
@@ -96,15 +97,8 @@ export interface CommandDeps {
   trust: TrustStore;
   /** Customer inbox (for /inbox). Optional so tests/glue can omit it. */
   inbox?: Inbox;
-  /** Context signal function for measuring session occupancy. Optional for tests. Kept as the
-   *  same 3-arg shape as sessionContext (opts is optional) so windowTokensByModel below can flow
-   *  through a test-injected signals fn too, not just the real one. */
-  signals?: (folder: string, sdkSessionId: string, opts?: { windowTokensByModel?: Record<string, number> }) => ContextSignals;
-  /** Per-model context-window overrides (cfg.contextPolicy.windowTokensByModel), threaded into the
-   *  SAME sessionContext call the gates use — so /status's ctx% agrees with the keep/handoff/clear
-   *  verdict instead of drifting when an operator has configured an override (see context-policy.ts
-   *  ContextPolicyCfg.windowTokensByModel doc). Optional: undefined ⇒ today's behavior (facts-map
-   *  default only). */
+  signals?: StatusContextDeps["signals"];
+  /** Per-model overrides take precedence over this session's SDK reports, just like the gates. */
   windowTokensByModel?: Record<string, number>;
   /** The sweet-spot lines (cfg.contextPolicy) — /status names a session's band against them
    *  (ADR-0021). Absent ⇒ the bare ctx% only. */
@@ -1125,8 +1119,7 @@ function stateIcon(state: SessionState): string {
 }
 
 function renderList(deps: CommandDeps, now: number, chatId: number): CommandResult {
-  const { registry, trust, signals, ledger } = deps;
-  const windowTokensByModel = contextWindows(ledger, deps.windowTokensByModel);
+  const { registry, trust, ledger } = deps;
   // A replay run's session (W4) is the engine's own test run, not a project the operator opened: `/list` hides it.
   const sessions = registry.list().filter((s) => s.order.chatId !== REPLAY_CHAT);
   // A fix is done only when it runs (ADR-0054): say so first, every time the operator asks.
@@ -1152,12 +1145,11 @@ function renderList(deps: CommandDeps, now: number, chatId: number): CommandResu
       // company's `sessions` tool and dispatch's busy replies render it. The registry `status` is
       // lifecycle bookkeeping and is never shown — "running" for an idle session is the lie this
       // whole surface was built on (ADR 0003).
-      const live = describeSession(registry, s, now);
-      const state = stateOf(registry, s, now);
+      const { line: live, state } = sessionStatusView(registry, s, now);
       let ctx = "";
       if (s.sdkSessionId) {
         try {
-          const sig = (signals ?? sessionContext)(s.order.folder, s.sdkSessionId, { windowTokensByModel });
+          const sig = statusContext(deps, s.order.folder, s.sdkSessionId, now);
           if (sig.windowKnown !== false) ctx = ` · ${contextLabel(sig.occupancy, deps.contextPolicy)}`; // no % on a guessed window (ADR-0013)
         } catch {
           // skip on error

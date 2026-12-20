@@ -2,7 +2,23 @@
 // the live SDK reading (getContextUsage) on top of them at a settle. Deterministic; the live reader
 // is bounded by a timer, so a stuck control call never holds the daemon, and a late answer is never
 // reported as a live reading.
-import { sessionContext, windowTokensFor, knownWindowFor, type ContextSignals } from "./context-policy";
+import { sessionContext, windowTokensFor, knownWindowFor, contextWindows, journalFacts, type ContextSignals } from "./context-policy";
+import type { Ledger } from "./ledger";
+
+/** Status surfaces use the same journal-first measurement and session window as the worker.
+ *  Keep the injected reader for fixtures and for callers that supply a measured signal. */
+export interface StatusContextDeps {
+  ledger: Pick<Ledger, "getMeta" | "modelWindows" | "sessionFacts">;
+  signals?: (folder: string, sdkSessionId: string, opts?: { windowTokensByModel?: Record<string, number> }) => ContextSignals;
+  windowTokensByModel?: Record<string, number>;
+}
+
+export function statusContext(d: StatusContextDeps, folder: string, sid: string, now: number): ContextSignals {
+  const windowTokensByModel = contextWindows(d.ledger, d.windowTokensByModel, sid);
+  return d.signals
+    ? d.signals(folder, sid, { windowTokensByModel })
+    : measureContext(folder, sid, { facts: journalFacts(d.ledger), windowTokensByModel, now: () => now });
+}
 
 export interface ContextFacts {
   contextTokens?: number;

@@ -20,7 +20,8 @@ import { SPEND_DEFAULTS, type WindowGuardMode } from "./efficiency-cfg";
 import type { Provider } from "../types";
 import { listLoops, type LoopInfo } from "./loops";
 import { basename } from "node:path";
-import { sessionContext, contextWindows, contextBand, lastContextReset, type BandCfg, type ContextBand, type ContextSignals } from "./context-policy";
+import { contextBand, lastContextReset, type BandCfg, type ContextBand } from "./context-policy";
+import { statusContext, type StatusContextDeps } from "./context-meter";
 import { workerSdkState, type WorkerSdkState } from "./sdk-choice";
 import { sessionStatusView } from "./session-status";
 import type { SessionState } from "./liveness";
@@ -673,11 +674,8 @@ export function dashboardSnapshot(opts: {
   sdkProvider?: Provider;
   claudeBilling?: "subscription" | "api";
   soloEnabled?: boolean;
-  signals?: (folder: string, sdkSessionId: string, opts?: { windowTokensByModel?: Record<string, number> }) => ContextSignals;
-  /** Per-model context-window overrides (cfg.contextPolicy.windowTokensByModel), threaded into the
-   *  SAME sessionContext call the gates use — so the dashboard's ctxPct agrees with the
-   *  keep/handoff/clear verdict instead of drifting when an operator has configured an override
-   *  (see context-policy.ts ContextPolicyCfg.windowTokensByModel doc). */
+  signals?: StatusContextDeps["signals"];
+  /** Per-model overrides take precedence over this session's SDK reports, just like the gates. */
   windowTokensByModel?: Record<string, number>;
   /** The sweet-spot lines (cfg.contextPolicy), for each row's band. */
   contextPolicy?: BandCfg;
@@ -690,14 +688,13 @@ export function dashboardSnapshot(opts: {
 }): DashState {
   const now = opts.now ?? Date.now();
   const activeId = opts.registry.findByChat(opts.chatId)?.id;
-  const windows = contextWindows(opts.ledger, opts.windowTokensByModel);
   const projects: DashProject[] = opts.registry.list().map((s) => {
     let ctxPct: number | undefined;
     let ctxBand: ContextBand | undefined;
     let ctxSuspect = false;
     if (s.sdkSessionId) {
       try {
-        const sig = (opts.signals ?? sessionContext)(s.order.folder, s.sdkSessionId, { windowTokensByModel: windows });
+        const sig = statusContext(opts, s.order.folder, s.sdkSessionId, now);
         // A guessed window gives a meaningless % (ADR-0013) — show none until the SDK reports one.
         if (sig.occupancy > 1) ctxSuspect = true; // impossible: show "?", never the number (spec §8.5)
         else if (sig.windowKnown !== false) {
