@@ -30,7 +30,7 @@ import type { FireHow, FireMode, GateMark, LoopRunOutcome, LoopRunRow } from "./
 import { decisionText, type SettleFacts } from "./decision-settle";
 import { faults } from "./fault";
 import { reviewedPath } from "./plan-review";
-import { CUSTOMER_CHAT } from "./chats";
+import { CUSTOMER_CHAT, REPLAY_CHAT } from "./chats";
 import type { TrailerValues } from "./trailers";
 import type { ChangesetKind, ChangesetPlan, ChangesetState, GateRecord, LegRole, LegState, LiveFact } from "./changeset-types";
 import type { DeployKind, DeployManifest, DeployState, DeployStep, Environment, HealthSample, MigrationCompat } from "./deploy-types";
@@ -1133,7 +1133,7 @@ export interface Ledger {
   setDispatcherReportsDelivered(ids: number[], at: number | null): void;
   /** Dispatches that recorded `dispatch_start` at or after `since` but never `dispatch_end` — the
    *  daemon died or was reloaded during them. Oldest first. */
-  unfinishedDispatches(since: number): Array<{ orderId: string; folder?: string; project?: string; at: number; cause?: Cause }>;
+  unfinishedDispatches(since: number): Array<{ orderId: string; folder?: string; project?: string; at: number; cause?: Cause; noDispatcher?: true }>;
   /** Todo queue (ADR-0008): add one todo at the END of its project's queue. */
   addTodo(rec: NewTodo, at?: number): TodoRow;
   /** After positive consumer storage cleanup, atomically continue the pinned plan and release last. */
@@ -4775,23 +4775,25 @@ export function openLedger(
       const rows = db
         .query(
           `SELECT s.order_id AS order_id, s.folder AS folder, s.data AS data, s.at AS at,
-                  o.cause_msg_id AS cause_msg_id, o.thread_id AS thread_id
+                  o.cause_msg_id AS cause_msg_id, o.thread_id AS thread_id, o.chat_id AS chat_id
            FROM events s LEFT JOIN orders o ON o.id = s.order_id
            WHERE s.kind = 'dispatch_start' AND s.at >= ? AND s.order_id IS NOT NULL
              AND NOT EXISTS (SELECT 1 FROM events e WHERE e.kind = 'dispatch_end' AND e.order_id = s.order_id)
            ORDER BY s.at, s.rowid`,
         )
-        .all(since) as Array<{ order_id: string; folder: string | null; data: string | null; at: number; cause_msg_id: number | null; thread_id: number | null }>;
+        .all(since) as Array<{ order_id: string; folder: string | null; data: string | null; at: number; cause_msg_id: number | null; thread_id: number | null; chat_id: number | null }>;
       return rows.map((r) => {
         let project: string | undefined;
+        let noDispatcher = r.chat_id === CUSTOMER_CHAT || r.chat_id === REPLAY_CHAT;
         try {
-          const d = r.data ? (JSON.parse(r.data) as { project?: unknown }) : undefined;
+          const d = r.data ? (JSON.parse(r.data) as { project?: unknown; replay?: unknown; customer?: unknown }) : undefined;
           if (typeof d?.project === "string") project = d.project;
+          if (d?.replay !== undefined || d?.customer === true) noDispatcher = true;
         } catch {
           // tolerate a corrupt blob — the folder still identifies the run
         }
         const cause = causeOf(r.cause_msg_id, r.thread_id);
-        return { orderId: r.order_id, folder: r.folder ?? undefined, project, at: r.at, ...(cause ? { cause } : {}) };
+        return { orderId: r.order_id, folder: r.folder ?? undefined, project, at: r.at, ...(cause ? { cause } : {}), ...(noDispatcher ? { noDispatcher: true as const } : {}) };
       });
     },
     setOrderStart(orderId, f) {

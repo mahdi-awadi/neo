@@ -95,6 +95,7 @@ import {
   soloDeliveryHold,
   flushDispatcherInbox,
   progressDigest,
+  recordDispatchEnd,
   digestFingerprint,
   isBoundedWait,
   createSpinWatch,
@@ -2259,7 +2260,7 @@ export async function dispatchToProject(
     const startedAt = now();
     event("dispatch_start", { orderId: order.id, folder, data: { project: name, workClass, resume: !!gatedResume,
       preparationMs: elapsedMs(preparationStart), indexWaitMs, contextGateMs, contextPackMs,
-      stallMs, progressMs, carrier, rulesHash: rulesHash(ruleOpts), ...(replay ? { replay: replay.batch } : {}) } });
+      stallMs, progressMs, carrier, rulesHash: rulesHash(ruleOpts), ...(replay ? { replay: replay.batch } : {}), ...(customer ? { customer: true } : {}) } });
     // Every registry write below is pure observation: a failure in it must never surface into the
     // worker's own path (the same contract the activity tracker has always had).
     const noteRegistry = (fn: () => void) => {
@@ -2909,9 +2910,8 @@ export async function dispatchToProject(
     } else if (guard && baseline && !sharesFolder) {
       event("size_measure_failed", { orderId: order.id, folder, data: { project: name, size: guard.size() } });
     }
-    // The final report is built FIRST and queued in the dispatcher inbox in the same synchronous step
-    // as `dispatch_end` — no await between them — so no crash or reload can leave a run that is
-    // marked ended but never reported (boot recovery only covers runs with no `dispatch_end`).
+    // The dispatcher report and dispatch_end share a transaction. The worker outcome
+    // survives a report failure and lets boot recovery distinguish finished work.
     // An abnormal end (stall abort, error, crash, API give-up, interrupt) — or a run wrapped up early
     // for an engine reload — says where it stopped, so the dispatcher can resume.
     // A reload that starts inside the commit finish does not cut the task: its first end was a finish.
@@ -3020,13 +3020,6 @@ export async function dispatchToProject(
       // observer/bookkeeping errors must not surface into the worker path
     }
     try {
-      event("dispatch_end", {
-        orderId: order.id,
-        sessionId: result.sessionId || undefined,
-        folder,
-        // workClass + costUsd together are what lets the meter report interactive vs background spend.
-        data: { project: name, workClass, ok, timedOut, costUsd: result.costUsd, apiError: result.apiError, ...(result.tokens ? { tokens: result.tokens } : {}), ...(checkpointLost ? { checkpointLost: true } : {}), ...(enforceVerdict ? { verdict: enforceVerdict.verdict } : {}), ...(claimNow ? { claim: claimNow.status } : {}) },
-      });
       let note: string | undefined;
       try {
         note = hooks.resultNote?.(good, failure, sizeEnd);
@@ -3034,9 +3027,13 @@ export async function dispatchToProject(
         note = undefined; // the queue's note is extra — the result itself must still be queued
       }
       const report = dispatchResultText({ project: name, ok, summary, stop, ref: resultRef(deps, cause) }) + verifyTail;
-      if (!customer) deps.ledger.queueDispatcherReport(name, note ? `${report}\n${note}` : report, now(), cause);
-    } catch {
-      // observer only — never surfaces into the worker path
+      recordDispatchEnd(deps.ledger, {
+        orderId: order.id, sessionId: result.sessionId || undefined, folder, cause,
+        // workClass + costUsd together are what lets the meter report interactive vs background spend.
+        data: { project: name, workClass, ok, timedOut, costUsd: result.costUsd, apiError: result.apiError, ...(result.tokens ? { tokens: result.tokens } : {}), ...(checkpointLost ? { checkpointLost: true } : {}), ...(enforceVerdict ? { verdict: enforceVerdict.verdict } : {}), ...(claimNow ? { claim: claimNow.status } : {}) },
+      }, customer ? undefined : { project: name, text: note ? `${report}\n${note}` : report, at: now() });
+    } catch (error) {
+      faults.report("dispatch.report", error, { orderId: order.id });
     }
     try {
       if (timedOut || !result.ok) {
@@ -3203,10 +3200,13 @@ export async function dispatchToProject(
     const failure = runProvider === "codex" && isCodexWriterConflict(summary) ? SESSION_CONFLICT_FAILURE : "launch";
     try {
       recordFinishedOrder(deps.ledger, order, { status: "error", summary, readHead: readPrivateHead });
-      event("dispatch_end", { orderId: order.id, folder, data: { project: name, workClass, ok: false, timedOut: false, costUsd: 0 } });
-      if (!customer) deps.ledger.queueDispatcherReport(name, dispatchResultText({ project: name, ok: false, summary, ref: resultRef(deps, cause) }), now(), cause);
-    } catch {
-      // observer only
+      recordDispatchEnd(deps.ledger, {
+        orderId: order.id, folder, cause, data: { project: name, workClass, ok: false, timedOut: false, costUsd: 0 },
+      }, customer ? undefined : {
+        project: name, text: dispatchResultText({ project: name, ok: false, summary, ref: resultRef(deps, cause) }), at: now(),
+      });
+    } catch (error) {
+      faults.report("dispatch.reportLaunchFailure", error, { orderId: order.id });
     }
     const answered = new Set<number>(cause ? [cause.threadId] : []);
     try {

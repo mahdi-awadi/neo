@@ -21,6 +21,7 @@ import {
   type DispatcherLink,
 } from "../src/engine/dispatch-report";
 import { gitRun } from "../src/engine/git-read";
+import { CUSTOMER_CHAT, REPLAY_CHAT, SUB_CHAT } from "../src/engine/chats";
 
 /** Queue one result, then deliver the inbox — what dispatch does at the end of a run. */
 async function reportToDispatcher(ledger: ReturnType<typeof openLedger>, link: DispatcherLink, project: string, text: string, now: number) {
@@ -204,6 +205,54 @@ test("liveCompanyLink delivers into a live company control, never wakes, and ref
 });
 
 // --- Boot recovery: a dispatch the daemon never finished ---
+
+test("recovery rolls back an interrupted report and a later boot can deliver it once", () => {
+  const ledger = openLedger(":memory:");
+  ledger.recordEvent("dispatch_start", { orderId: "lost", data: { project: "p" }, at: 1 });
+  const queue = ledger.queueDispatcherReport;
+  ledger.queueDispatcherReport = (...args) => { queue(...args); throw Error("disk"); };
+  const recover = () => recoverInterruptedDispatches(ledger, { now: 10, windowMs: 20 });
+  expect(recover).toThrow("disk");
+  expect(ledger.unfinishedDispatches(0)).toHaveLength(1);
+  expect(ledger.pendingDispatcherReports()).toHaveLength(0);
+  ledger.queueDispatcherReport = queue;
+  expect(recover()).toBe(1);
+  expect(recover()).toBe(0);
+  expect(ledger.pendingDispatcherReports()).toHaveLength(1);
+});
+
+test("a completed outcome with a missing report never instructs the dispatcher to redo the work", () => {
+  const ledger = openLedger(":memory:");
+  ledger.recordOrder({ id: "finished", source: "neo", folder: "/p", task: "x", chatId: SUB_CHAT, createdAt: 1 });
+  ledger.recordEvent("dispatch_start", { orderId: "finished", folder: "/p", data: { project: "p" }, at: 2 });
+  ledger.recordOutcome("finished", "done", "original result", 3);
+  let gitReads = 0;
+  const recovered = recoverInterruptedDispatches(ledger, { now: 10, windowMs: 20,
+    lastCommit: () => { gitReads++; return "later work"; } });
+  expect(recovered).toBe(1);
+  const text = ledger.pendingDispatcherReports()[0]!.text;
+  expect(text).toContain("original result");
+  expect(text).not.toContain("resume it");
+  expect(gitReads).toBe(0);
+  expect(ledger.listEvents({ kind: "dispatch_end" })[0]?.data?.ok).toBe(true);
+});
+
+test("recovery keeps customer and replay work out of the live dispatcher inbox", () => {
+  const ledger = openLedger(":memory:");
+  for (const chatId of [CUSTOMER_CHAT, REPLAY_CHAT]) {
+    const id = "run-" + chatId;
+    ledger.recordOrder({ id, source: "neo", folder: "/p", task: "x", chatId, createdAt: 1 });
+    ledger.recordEvent("dispatch_start", { orderId: id, folder: "/p", data: { project: "p" }, at: 2 });
+  }
+  ledger.recordEvent("dispatch_start", { orderId: "replay-only", data: { replay: "batch" }, at: 2 });
+  let reads = 0;
+  const recovered = recoverInterruptedDispatches(ledger, { now: 10, windowMs: 20,
+    lastCommit: () => { reads++; return "private"; }, todoNote: () => { reads++; return "private"; } });
+  expect(recovered).toBe(0);
+  expect(ledger.unfinishedDispatches(0)).toHaveLength(0);
+  expect(ledger.pendingDispatcherReports()).toHaveLength(0);
+  expect(reads).toBe(0);
+});
 
 test("recoverInterruptedDispatches closes a started-but-never-ended dispatch and queues a report with its stop point", () => {
   const ledger = openLedger(":memory:");

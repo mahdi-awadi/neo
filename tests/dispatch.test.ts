@@ -206,6 +206,30 @@ function makeDeps() {
   return { d, replies };
 }
 
+for (const failedStart of [false, true]) {
+  test(`a dispatcher inbox failure keeps the ${failedStart ? "failed launch" : "completed run"} recoverable`, async () => {
+    const root = mkdtempSync(join(tmpdir(), "neo-report-"));
+    mkdirSync(join(root, "proj"));
+    const { d } = makeDeps();
+    const queue = d.ledger.queueDispatcherReport;
+    d.ledger.queueDispatcherReport = (...args) => { queue(...args); throw Error("disk"); };
+    const end = Promise.withResolvers<string>();
+    const start = () => {
+      if (failedStart) throw Error("start refused");
+      return { followUp() {}, queued: () => 0, close() {}, interrupt: async () => {},
+        done: Promise.resolve({ ok: true, sessionId: "s", summary: "done", costUsd: 0 }) };
+    };
+    await dispatchToProject("proj", "work", d, 1, {
+      root, start: start as never, hooks: { onEnd: e => end.resolve(e.orderId) },
+    });
+    const orderId = await end.promise;
+    expect(d.ledger.getOutcome(orderId)?.status).toBe(failedStart ? "error" : "done");
+    expect(d.ledger.listEvents({ kind: "dispatch_end", orderId })).toHaveLength(0);
+    expect(d.ledger.pendingDispatcherReports()).toHaveLength(0);
+    expect(d.ledger.unfinishedDispatches(0).map(e => e.orderId)).toEqual([orderId]);
+  });
+}
+
 for (const thrown of [false, true]) {
   test(`Codex writer conflict ${thrown ? "before launch" : "in a run result"} ends without API retry`, async () => {
     const root = mkdtempSync(join(tmpdir(), "neo-writer-dispatch-"));

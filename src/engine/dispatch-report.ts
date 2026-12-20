@@ -242,9 +242,21 @@ export function takeDispatcherInbox(ledger: Ledger, now: number): string | undef
   return claimDispatcherInbox(ledger, now)?.text;
 }
 
-/** Boot-time recovery: a `dispatch_start` with no `dispatch_end` (inside `windowMs`) is a run the
- *  daemon died or was reloaded during. Record its missing end and queue a result with its stop
- *  point, so the dispatcher learns it was cut short and where. Idempotent. Returns how many. */
+/** A committed end closes the boot recovery window. When a report is due, it must be
+ *  visible in the same commit. Build the text and read any Git facts before taking the lock. */
+export function recordDispatchEnd(
+  ledger: Ledger,
+  input: NonNullable<Parameters<Ledger["recordEvent"]>[1]>,
+  report?: { project: string; text: string; at: number },
+): void {
+  ledger.transaction(() => {
+    ledger.recordEvent("dispatch_end", input);
+    if (report) ledger.queueDispatcherReport(report.project, report.text, report.at, input.cause);
+  });
+}
+
+/** Recover a missing end, returning the number of reports queued for the live dispatcher.
+ *  The worker outcome may already be durable even if the report transaction was interrupted. */
 export function recoverInterruptedDispatches(
   ledger: Ledger,
   opts: {
@@ -258,27 +270,33 @@ export function recoverInterruptedDispatches(
 ): number {
   const readCommit = opts.lastCommit ?? lastCommitIn;
   const runs = ledger.unfinishedDispatches(opts.now - opts.windowMs);
+  let queued = 0;
   for (const run of runs) {
     const project = run.project ?? run.folder ?? "dispatch";
-    ledger.recordEvent("dispatch_end", {
-      orderId: run.orderId,
-      folder: run.folder,
-      data: { project, ok: false, timedOut: false, interrupted: "engine restart" },
-      at: opts.now,
-      cause: run.cause, // the order's cause: the result goes back to its thread
-    });
+    const outcome = ledger.getOutcome(run.orderId);
+    const completed = outcome?.status === "done";
+    const end = {
+      orderId: run.orderId, folder: run.folder, at: opts.now, cause: run.cause,
+      data: { project, ok: completed, timedOut: false, ...(completed ? { recovered: true } : { interrupted: "engine restart" }) },
+    };
+    if (run.noDispatcher) {
+      recordDispatchEnd(ledger, end);
+      continue;
+    }
     // Read at boot, so it is the folder's HEAD NOW — a later run may have moved it past this one.
-    const head = run.folder ? readCommit(run.folder) : undefined;
+    const head = !completed && run.folder ? readCommit(run.folder) : undefined;
     const kept = opts.todoNote?.(run.orderId);
     const text =
       dispatchResultText({
         project,
-        ok: false,
-        summary: kept ? "interrupted by an engine restart before it finished" : "interrupted by an engine restart before it finished — resume it from where it stopped",
+        ok: completed,
+        summary: completed ? outcome.summary
+          : kept ? "interrupted by an engine restart before it finished" : "interrupted by an engine restart before it finished — resume it from where it stopped",
       }) + (head ? `\nstopped at — folder HEAD now: ${head}` : "") + (kept ? `\n${kept}` : "");
-    ledger.queueDispatcherReport(project, text, opts.now, run.cause);
+    recordDispatchEnd(ledger, end, { project, text, at: opts.now });
+    queued++;
   }
-  return runs.length;
+  return queued;
 }
 
 /** Digests in a row with the same fingerprint before a dispatch counts as spinning (spec §8.1). */
