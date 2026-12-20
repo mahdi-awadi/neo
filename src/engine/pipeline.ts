@@ -24,6 +24,7 @@ import { neoMcpServers, operatorTurnMessage, withLiveNotes, type DispatchDeps, t
 import type { TodoQueue } from "./todo-queue";
 import { flushDispatcherInbox, liveCompanyLink, soloDeliveryHold, takeDispatcherInbox, type DispatcherLink } from "./dispatch-report";
 import { soloEnabled, SoloHold } from "./solo-worker";
+import { captureResumeCache, type ResumeCacheProbe } from "./resume-cache";
 import type { CodebaseMemoryIndexer } from "./codebase-memory";
 import {
   sessionContext,
@@ -36,8 +37,6 @@ import {
   runHandoff,
   completeHandoff,
   effectiveCacheTtlMs,
-  transcriptLineCount,
-  firstAssistantCacheReadAfter,
   CACHE_OBS_WINDOW,
   awaitHandoff,
   trackHandoff,
@@ -188,9 +187,8 @@ export interface PipelineDeps {
   /** Test seams for the context policy (default: real transcript measurement + handoff run). */
   signals?: typeof sessionContext;
   handoff?: typeof runHandoff;
-  /** Test seams for the LEARNED-cache-TTL observation helpers (default: real transcript reads). */
-  lineCount?: typeof transcriptLineCount;
-  cacheRead?: typeof firstAssistantCacheReadAfter;
+  /** Capture the pre-resume transcript boundary for the cache observation fallback. */
+  captureCache?: typeof captureResumeCache;
   /** Graceful-reload gate: while draining, no new orders/follow-ups start (see engine/reload.ts). */
   lifecycle?: { draining(): boolean };
   /** Shared API-throttle gate: a session throttled here arms it, and background work reads it
@@ -317,9 +315,8 @@ function recorded(deps: PipelineDeps, inbound: Cause | undefined, target: () => 
 
 /** Apply the context policy to a persisted resume id, at the `resume` boundary (ADR-0021). Returns
  *  the id to actually resume with ("" = start fresh), the idle gap measured at gate time (before the
- *  resume), and — on "keep" — the OLD transcript's line count at that same moment, so the caller can
- *  later scan only the lines a resume appends and find its first (not just its last) post-resume
- *  assistant turn (see firstAssistantCacheReadAfter). Waits for the folder's in-flight handoff first.
+ *  resume) and a reader for the first new assistant usage if the SDK omits it.
+ *  Waits for the folder's in-flight handoff first.
  *  Never throws. An unavailable selection or required unsafe transition holds delivery. */
 async function applyContextPolicy(
   folder: string,
@@ -332,7 +329,7 @@ async function applyContextPolicy(
    *  clears the id, and measuring the stale one would run a second, context-free handoff. */
   current: () => string | undefined,
   targetDeps: RunDeps,
-): Promise<{ resumeId: string; idleMs: number; preLines?: number; held?: boolean }> {
+): Promise<{ resumeId: string; idleMs: number; cacheProbe?: ResumeCacheProbe; held?: boolean }> {
   if (!resumeId) return { resumeId: "", idleMs: 0 };
   try {
     // A handoff that outlived its hold may still own the session: hold delivery, touch nothing.
@@ -364,9 +361,9 @@ async function applyContextPolicy(
     const deferred = decision.verdict !== "keep" && handoffDeferred(folder, decision, { ledger: deps.ledger, boundary: "resume", occupancy: sig.occupancy, sessionId: resumeId });
     if (deferred && (transition.kind === "handoff" || decision.reason === "absolute-checkpoint")) return { resumeId, idleMs: sig.idleMs, held: true };
     if (decision.verdict === "keep" || deferred) {
-      const lineCount = deps.lineCount ?? transcriptLineCount;
-      const preLines = lineCount(folder, resumeId);
-      return { resumeId, idleMs: sig.idleMs, preLines };
+      const capture = deps.captureCache ?? captureResumeCache;
+      const cacheProbe = faults.guard("pipeline.captureCache", () => capture(folder, resumeId));
+      return { resumeId, idleMs: sig.idleMs, cacheProbe };
     }
     if (decision.verdict === "clear") {
       deps.ledger.clearSessionsFor(folder);
@@ -611,7 +608,7 @@ export async function handleMessage(
       mcpServers: neoMcpServers(dispatchDepsFrom(deps), chatId, { dispatch: false, workClass: "interactive", folder: parsed.folder, projectName: session.name, sessionId: session.id, orderId: parsed.id, initialCause: cause, cause: turnCause(registry, session.id), workCause: () => registry.causeOf(session.id), stitch: true, stitchKey: deps.cfg.stitchApiKey, codebaseMemoryBin: deps.cfg.codebaseMemoryBin, playwright: true, answer: true }),
     },
     gate.idleMs,
-    gate.preLines,
+    gate.cacheProbe,
     cause,
     admitted,
   );
@@ -848,7 +845,7 @@ async function resumeSession(
       start,
       { ...targetDeps, resume: gate.resumeId || undefined },
       gate.idleMs,
-      gate.preLines,
+      gate.cacheProbe,
       cause,
       admitted,
     );
@@ -1053,10 +1050,8 @@ function startSession(
    *  Threaded through so the run.done handler below can record a LEARNED-cache-TTL observation
    *  against a real gapMs once the resumed turn actually completes. */
   resumeIdleMs = 0,
-  /** The OLD transcript's line count at that same gate moment (undefined = unmeasured/fresh start).
-   *  Lets the run.done handler scan only the lines THIS resume appended, so it finds the FIRST
-   *  post-resume assistant turn rather than the run's last one (see firstAssistantCacheReadAfter). */
-  resumePreLines?: number,
+  /** Read only records appended to this same transcript since the resume gate. */
+  cacheProbe?: ResumeCacheProbe,
   /** The operator message the run's first input carries (ADR-0015); none for engine input. */
   initialCause?: Cause,
   admitted?:CanonicalOpenClaim,
@@ -1485,16 +1480,15 @@ function startSession(
     // file, not a real idle-gap miss) — recording it (even as a "skip if unreadable" best effort)
     // would poison the learner with data that doesn't reflect the idle gap being measured. Same
     // "skip, don't guess" rule as everywhere else here: a fork records NOTHING. Only the
-    // non-forked path scans the lines appended after the pre-resume line count captured at gate
+    // non-forked path scans the lines appended after the pre-resume boundary captured at gate
     // time — undefined (unmeasured) also means skip. Best-effort: a broken/unreadable transcript
     // must never misrecord a false miss, so it's skipped rather than recorded as 0.
     if (runDeps.resume && result.sessionId && result.sessionId === runDeps.resume && result.firstCall) {
       // The stream's first main-thread call is the resume's first turn (spec §6.3): no transcript lines to count.
       faults.guard("pipeline.cacheObservation", () => ledger.recordCacheObservation(resumeIdleMs, result.firstCall!.cacheRead > 0), ctx);
-    } else if (runDeps.resume && result.sessionId && result.sessionId === runDeps.resume && resumePreLines !== undefined) {
+    } else if (runDeps.resume && result.sessionId && result.sessionId === runDeps.resume && cacheProbe) {
       try {
-        const cacheReadFn = deps.cacheRead ?? firstAssistantCacheReadAfter;
-        const cacheRead = cacheReadFn(order.folder, result.sessionId, resumePreLines);
+        const cacheRead = cacheProbe();
         if (cacheRead !== undefined) ledger.recordCacheObservation(resumeIdleMs, cacheRead > 0);
       } catch {
         // best-effort — never affects the resume itself

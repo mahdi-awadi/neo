@@ -158,8 +158,7 @@ test("C.5 a resumed project session records (gap, hit) from the stream's first c
     const resumed = await handleMessage("continue", 5, {
       ...h.base,
       signals: () => ({ occupancy: 0.1, turns: 1, ageMs: 0, idleMs: 77 }),
-      lineCount: () => 0, // the gate still reads it; the settle must not use it
-      cacheRead: () => { throw new Error("must not scan the transcript"); },
+      captureCache: () => () => { throw new Error("must not scan the transcript"); },
     });
     f.runs[1]!.finish(ok("sdk-1", { firstCall: { input: 10, cacheRead, cacheWrite: 0 } }));
     await resumed!.done;

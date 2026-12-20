@@ -13,7 +13,8 @@ import { createRegistry } from "../src/engine/registry";
 import { createMeter, type Meter } from "../src/engine/budget";
 import { createUsageMeter } from "../src/engine/usage";
 import { openTrustStore } from "../src/engine/trust";
-import { encodeCwd, transcriptLineCount, firstAssistantCacheReadAfter, trackHandoff } from "../src/engine/context-policy";
+import { captureResumeCache } from "../src/engine/resume-cache";
+import { encodeCwd, trackHandoff } from "../src/engine/context-policy";
 import type { NeoConfig } from "../src/config";
 import { DEFAULT_FAULTS, DEFAULT_HEALTH, DEFAULT_MODELS, DEFAULT_UPDATES, DEFAULT_WORKER_SHELL } from "../src/config";
 import type { RunHandlers, RunResult, SessionRun } from "../src/engine/session-runner";
@@ -996,13 +997,12 @@ test("resume records a cache observation from the FIRST post-resume turn, not a 
   const transcriptDir = join(projectsDir, encodeCwd(dir));
   mkdirSync(transcriptDir, { recursive: true });
   const transcriptPath = join(transcriptDir, `${sdkId}.jsonl`);
-  // Pre-resume transcript: one prior turn, newline-terminated like a real transcript — its line
-  // count is the boundary a post-resume scan must start strictly AFTER.
+  // Pre-resume transcript: one prior turn, newline-terminated like a real transcript — its byte length
+  // is the boundary a post-resume scan must start strictly AFTER.
   writeFileSync(transcriptPath, assistantLine(999));
 
   const seams = {
-    lineCount: (folder: string, id: string) => transcriptLineCount(folder, id, { projectsDir }),
-    cacheRead: (folder: string, id: string, afterLine: number) => firstAssistantCacheReadAfter(folder, id, afterLine, { projectsDir }),
+    captureCache: (folder: string, id: string) => captureResumeCache(folder, id, { projectsDir }),
   };
 
   // Open + finish so the session is idle/resumable with its sdk id persisted.
@@ -1052,8 +1052,7 @@ test("resume finds a SINGLE appended post-resume turn (no off-by-one when there'
   writeFileSync(transcriptPath, assistantLine(999)); // pre-resume, newline-terminated
 
   const seams = {
-    lineCount: (folder: string, id: string) => transcriptLineCount(folder, id, { projectsDir }),
-    cacheRead: (folder: string, id: string, afterLine: number) => firstAssistantCacheReadAfter(folder, id, afterLine, { projectsDir }),
+    captureCache: (folder: string, id: string) => captureResumeCache(folder, id, { projectsDir }),
   };
 
   let resolve1!: (r: RunResult) => void;
@@ -1100,10 +1099,9 @@ test("a forked resume (SDK returned a NEW session id, not the one resumed) recor
 
   let cacheReadCalls = 0;
   const seams = {
-    lineCount: (folder: string, id: string) => transcriptLineCount(folder, id, { projectsDir }),
-    cacheRead: (folder: string, id: string, afterLine: number) => {
-      cacheReadCalls++;
-      return firstAssistantCacheReadAfter(folder, id, afterLine, { projectsDir });
+    captureCache: (folder: string, id: string) => {
+      const probe = captureResumeCache(folder, id, { projectsDir });
+      return () => { cacheReadCalls++; return probe?.(); };
     },
   };
 
@@ -1141,14 +1139,12 @@ test("a forked resume (SDK returned a NEW session id, not the one resumed) recor
   expect(h.ledger.listCacheObservations(10)).toHaveLength(0); // and never poisoned with a false miss
 });
 
-test("resume records nothing when the pre-resume line count can't be measured (fail-open, no false miss)", async () => {
+test("resume records nothing when the pre-resume boundary cannot be measured (fail-open, no false miss)", async () => {
   const dir = scratch();
   const sdkId = "sdk-cache-2";
   const missingProjectsDir = join(scratch(), "does-not-exist"); // never created — every read fails open
   const seams = {
-    lineCount: (folder: string, id: string) => transcriptLineCount(folder, id, { projectsDir: missingProjectsDir }),
-    cacheRead: (folder: string, id: string, afterLine: number) =>
-      firstAssistantCacheReadAfter(folder, id, afterLine, { projectsDir: missingProjectsDir }),
+    captureCache: (folder: string, id: string) => captureResumeCache(folder, id, { projectsDir: missingProjectsDir }),
   };
 
   let resolve1!: (r: RunResult) => void;

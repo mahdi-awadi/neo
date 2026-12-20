@@ -4,6 +4,7 @@
 // a measurement problem must never destroy a session.
 import { startLimitTimer, timerMs } from "./limits";
 import { encodeCwd } from "./encode-cwd";
+import { assistantCacheRead } from "./resume-cache";
 import { CLAUDE_TIER_MODELS } from "./model-resolver";
 import type { IntegrationGap } from "./producers/restart";
 import { lstatSync, existsSync, readFileSync, writeFileSync, statSync, openSync, readSync, closeSync, mkdirSync, renameSync, rmSync } from "node:fs";
@@ -552,17 +553,8 @@ export function firstAssistantCacheReadAfter(
     // count indexes into the SAME (phantom-element-free) split here.
     const lines = readFileSync(path, "utf8").replace(/\n$/, "").split("\n");
     for (let i = Math.max(0, afterLine); i < lines.length; i++) {
-      const trimmed = lines[i].trim();
-      if (!trimmed) continue;
-      let obj: { type?: string; message?: { usage?: Record<string, number> } };
-      try {
-        obj = JSON.parse(trimmed);
-      } catch {
-        continue;
-      }
-      const u = obj.type === "assistant" ? obj.message?.usage : undefined;
-      if (!u) continue;
-      return u.cache_read_input_tokens ?? 0;
+      const tokens = assistantCacheRead(lines[i]);
+      if (tokens !== undefined) return tokens;
     }
     return undefined; // no post-resume assistant turn found (yet) — skip, don't misrecord
   } catch {
