@@ -10,7 +10,6 @@
 <meta name="apple-mobile-web-app-capable" content="yes"><meta name="mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
 <link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-<link rel="modulepreload" href="%APP_JS%">
 <link data-href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;700&family=Manrope:wght@400;500;600;700&family=IBM+Plex+Sans+Arabic:wght@400;500;600;700&display=swap" rel="stylesheet" id="console-fonts">
 <style>
 :root{color-scheme:dark light;--ink:#080b10;--logo-accent:#f2552c;--splash-ms:100ms;--panel:#0d121a;--panel2:#10171f;--border:#1a2530;--fg:#d7e2ee;--muted:#67788c;--faint:#3a4655;--accent:#3fe0a2;--accent-dim:#1f7a5c;--glow:rgba(63,224,162,.22);--warn:#f5b14c;--danger:#ff6b6b;--info:#6db3ff;--accent-fill:#3fe0a2;--on-accent:#06241a;--topbar:rgba(13,18,26,.55);--scrim:rgba(4,7,11,.6);--glow-a:rgba(63,224,162,.06);--glow-b:rgba(63,150,224,.05);--grid-op:.42;--drawer-x:-100%;--syn-kw:#7fb8ff;--syn-str:#9bdcb9;--syn-com:#8a9aae;--syn-num:#f5b14c;--syn-fn:#e8c97a;--syn-var:#ff9f87;--syn-add:#3fe0a2;--syn-del:#ff7b7b;--out-fg:#aebdcc;--code:'JetBrains Mono',ui-monospace,monospace;--mono:'JetBrains Mono','IBM Plex Sans Arabic',ui-monospace,monospace;--sans:'Manrope','IBM Plex Sans Arabic',system-ui,sans-serif;--slide:-12px;--compose-h:46px}
@@ -481,7 +480,9 @@ details.hk>summary{cursor:pointer;min-height:44px;display:flex;align-items:cente
 ::-webkit-scrollbar{width:10px;height:10px}::-webkit-scrollbar-thumb{background:var(--border);border-radius:8px;border:3px solid var(--ink)}
 /* Until the full console attaches, only expose controls that work. Preserve the layout. */
 html[data-starting] #side>:not(.brand),html[data-starting] .top,html[data-starting] #scrim{visibility:hidden}
-</style></head>
+</style>
+<link rel="modulepreload" href="%APP_JS%">
+</head>
 <body><div class="splash" id="splash" aria-hidden="true"><svg class="logo" viewBox="2 8 100 42" focusable="false"><g fill="none" stroke="currentColor" stroke-width="7">
         <path class="draw" pathLength="1" d="M10 42V29A11 11 0 0 1 32 29V42"/>
         <path class="draw d2" pathLength="1" d="M41 29H63A11 11 0 1 0 59.8 36.8"/>

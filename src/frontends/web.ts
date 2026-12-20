@@ -487,12 +487,14 @@ export function createWebApp(deps: WebAppDeps): WebApp {
         return workspacePage(req, path, lang, deps.sessions.csrf(token));
       }
     }
+    if (req.method === "GET" && path === "/console.css" && CONSOLE_STYLE) {
+      return staticAsset(req, CONSOLE_STYLE.css, assetPolicy(url, CONSOLE_STYLE.version), "text/css");
+    }
     if (req.method === "GET" && path === "/app.js") {
       // Only the current versioned URL may be kept, and only by the browser (`private`: never a CDN,
       // the bundle is behind the session). A CDN rewrote plain `no-cache` to hours (ADR-0023).
       const js = await consoleAppJs();
-      const current = url.searchParams.get("v") === (await consoleAppJsVersion());
-      return staticScript(req, js, { "cache-control": current ? "private, max-age=31536000, immutable" : "private, no-cache" });
+      return staticAsset(req, js, assetPolicy(url, await consoleAppJsVersion()));
     }
 
     // Inbox list for the dashboard (operator-only).
@@ -989,20 +991,25 @@ const WEB_DIR = join(import.meta.dir, "web");
 const WORKSPACE_DIR = join(import.meta.dir, "../../apps/web");
 
 const WORKSPACE_ENTRY = "../../../apps/web/app.tsx";
-// Only these two immutable bundles are safe to compress. HTML contains a
-// per-session CSRF token and the JSON endpoints contain operator data.
-const compressedScripts = new Map<string, Uint8Array<ArrayBuffer>>();
-function staticScript(req: Request, js: string, policy: Record<string, string>) {
-  const headers = new Headers({ ...policy, "content-type": "text/javascript; charset=utf-8", vary: "Accept-Encoding" });
+function assetPolicy(url: URL, version: string) {
+  const current = url.searchParams.get("v") === version;
+  return { "cache-control": current ? "private, max-age=31536000, immutable" : "private, no-cache" };
+}
+
+// Compress only static sources. HTML contains a per-session CSRF token
+// and the JSON endpoints contain operator data.
+const compressedAssets = new Map<string, Uint8Array<ArrayBuffer>>();
+function staticAsset(req: Request, body: string, policy: Record<string, string>, type: "text/javascript" | "text/css" = "text/javascript") {
+  const headers = new Headers({ ...policy, "content-type": `${type}; charset=utf-8`, vary: "Accept-Encoding" });
   const gzip = req.headers.get("accept-encoding")?.split(",").some(raw => {
     const m = /^gzip(?:\s*;\s*q=(0(?:\.\d{0,3})?|1(?:\.0{0,3})?))?$/i.exec(raw.trim());
     return m && Number(m[1] ?? 1) > 0;
   });
-  if (!gzip) return new Response(js, { headers });
-  let data = compressedScripts.get(js);
+  if (!gzip) return new Response(body, { headers });
+  let data = compressedAssets.get(body);
   if (!data) {
-    data = Bun.gzipSync(Buffer.from(js), { level: 6 });
-    compressedScripts.set(js, data);
+    data = Bun.gzipSync(Buffer.from(body), { level: 6 });
+    compressedAssets.set(body, data);
   }
   headers.set("content-encoding", "gzip");
   return new Response(data, { headers });
@@ -1016,7 +1023,7 @@ async function workspacePage(req: Request, path: string, lang: Lang, csrf: strin
     "content-security-policy": "default-src 'self'; frame-ancestors 'none'; object-src 'none'; base-uri 'none'; form-action 'self'",
   };
   if (path === "/workspace/app.js") {
-    return staticScript(req, await bundle(WORKSPACE_ENTRY), headers);
+    return staticAsset(req, await bundle(WORKSPACE_ENTRY), headers);
   }
   if (path === "/workspace/style.css") {
     return new Response(Bun.file(join(WORKSPACE_DIR, "style.css")), { headers: { ...headers, "content-type": "text/css; charset=utf-8" } });
@@ -1026,7 +1033,19 @@ async function workspacePage(req: Request, path: string, lang: Lang, csrf: strin
   });
   return new Response(html, { headers: { ...headers, "content-type": "text/html; charset=utf-8" } });
 }
-const CONSOLE_HTML = readFileSync(join(WEB_DIR, "index.html"), "utf8");
+/** Keep the source shell self-contained. Split only its static style block, once,
+ * before rendering any language, request or session values. Dynamic CSS stays inline. */
+function splitConsoleStyle(source: string) {
+  const start = source.indexOf("<style>");
+  const end = source.indexOf("</style>", start);
+  if (start < 0 || end < 0) return { html: source };
+  const css = source.slice(start + "<style>".length, end);
+  if (!css || /%[A-Z_]+%/.test(css)) return { html: source };
+  const version = createHash("sha256").update(css).digest("hex").slice(0, 16);
+  const link = `<link rel="stylesheet" href="/console.css?v=${version}">`;
+  return { html: source.slice(0, start) + link + source.slice(end + "</style>".length), style: { css, version } };
+}
+const { html: CONSOLE_HTML, style: CONSOLE_STYLE } = splitConsoleStyle(readFileSync(join(WEB_DIR, "index.html"), "utf8"));
 const LOGIN_HTML = readFileSync(join(WEB_DIR, "login.html"), "utf8");
 const OFFLINE_HTML = readFileSync(join(WEB_DIR, "offline.html"), "utf8");
 /** The theme-color meta slots every page fills (ADR-0022). */

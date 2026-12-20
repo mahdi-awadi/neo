@@ -26,6 +26,18 @@ storing a bundle that sits behind the session.
 - **A hashed file name (`/app.<hash>.js`).** Equivalent; the query string keeps the one `/app.js`
   route and the service worker's `/app.js` exclusion unchanged.
 
+## Version the console stylesheet too (2026-12-20)
+
+The stylesheet accounted for about 51 KB of a 69 KB signed-in document on every
+navigation. Extract its static block once from the source template before filling
+any slots. The link precedes the script preload so the browser can prioritize
+layout. A missing block or one containing dynamic slots stays in the document.
+
+Serve `/console.css` through the same authenticated, content-versioned private
+cache policy as the app bundle. A browser that accepts gzip can fetch the static
+stylesheet compressed. Keep personalized HTML and JSON outside the compression
+cache, and leave the public service-worker shell unchanged.
+
 ## Consequences
 
 - An open tab keeps its bundle until it reloads the page; the next page load always gets the new one.

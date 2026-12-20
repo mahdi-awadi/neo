@@ -90,12 +90,12 @@ test("renderAll skips unchanged sections but always re-renders the clock-depende
 });
 
 test("the console shows each project's ctx% with its band and a Context resets timeline", () => {
-  const html = consolePage();
+  const source = readFileSync(join(import.meta.dir, "../src/frontends/web/index.html"), "utf8");
   expect(APP).toContain("p.ctxBand");
   expect(APP).toContain("p.lastReset");
   expect(APP).toContain("S.contextEvents");
   expect(APP).toContain('t("recent.ctxTitle")');
-  for (const band of ["healthy", "above", "heavy", "emergency"]) expect(html).toContain(`.ctx.${band}`);
+  for (const band of ["healthy", "above", "heavy", "emergency"]) expect(source).toContain(`.ctx.${band}`);
 });
 
 test("the Threads view: rail, filters, list and pane, paged from the history endpoints", () => {

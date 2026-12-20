@@ -244,6 +244,43 @@ test("GET / serves the login page when unauthenticated and the console when auth
   expect(page).toContain(`<script type="module" src="/app.js?v=${await consoleAppJsVersion()}"></script>`);
 });
 
+test("the console stylesheet is versioned, authenticated and compressed separately from the token-bearing shell", async () => {
+  const a = app();
+  const cookie = cookieFrom(await a.instance.fetch(new Request(loginUrl(555))));
+  const get = (path: string, encoding = "gzip") => a.instance.fetch(new Request(`http://neo.test${path}`, {
+    headers: { cookie, "accept-encoding": encoding },
+  }));
+  const shell = await get("/");
+  expect(shell.headers.get("cache-control")).toContain("no-store");
+  expect(shell.headers.get("content-encoding")).toBeNull();
+  const html = await shell.text();
+  const token = html.match(/name="neo-csrf" content="([^"]+)"/)?.[1];
+  const path = html.match(/<link rel="stylesheet" href="(\/console\.css\?v=[0-9a-f]{16})"/)?.[1];
+  expect(token).toBeTruthy();
+  expect(path).toBeTruthy();
+  expect(html.indexOf(path!)).toBeLessThan(html.indexOf('rel="modulepreload"'));
+  expect(html).not.toContain("<style>");
+  expect((await a.instance.fetch(new Request(`http://neo.test${path}`))).status).toBe(401);
+  const response = await get(path!, "br, gzip");
+  expect(response.status).toBe(200);
+  expect(response.headers.get("cache-control")).toBe("private, max-age=31536000, immutable");
+  expect(response.headers.get("content-type")).toContain("text/css");
+  expect(response.headers.get("vary")).toContain("Accept-Encoding");
+  expect(response.headers.get("content-encoding")).toBe("gzip");
+  const bytes = new Uint8Array(await response.arrayBuffer());
+  const css = new TextDecoder().decode(Bun.gunzipSync(bytes));
+  expect(css).toContain("--splash-ms");
+  for (const band of ["healthy", "above", "heavy", "emergency"]) expect(css).toContain(`.ctx.${band}`);
+  expect(css).not.toContain(token!);
+  expect(path).toBe("/console.css?v=" + createHash("sha256").update(css).digest("hex").slice(0, 16));
+  const plain = await get(path!, "br, gzip;q=0");
+  expect(plain.headers.get("content-encoding")).toBeNull();
+  expect(await plain.text()).toBe(css);
+  for (const other of ["/console.css", "/console.css?v=stale"]) {
+    expect((await get(other)).headers.get("cache-control")).toBe("private, no-cache");
+  }
+});
+
 // ADR-0023: a CDN in front of the console (Cloudflare) rewrote `no-cache` on /app.js to max-age=14400,
 // so a phone ran a four-hour-old bundle under a new page shell (raw "pwa.install", a dead menu). The
 // page now loads the bundle by its content version; only that URL is cacheable, and only privately.
