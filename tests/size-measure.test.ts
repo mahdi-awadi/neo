@@ -121,6 +121,20 @@ test("a folder inside a repo measures its own paths, folder-relative", () => {
   expect([...m.files.keys()]).toEqual(["a.ts"]);
 });
 
+test("the size guard gets a fresh HEAD with each canonical baseline and never borrows it for an injected source", () => {
+  const { dir, start } = repo();
+  const sub = join(dir, "src");
+  const before = runBaseline(sub)!;
+  expect(before.startSha).toBe(start);
+  sh(dir, "commit", "--allow-empty", "-qm", "next");
+  const after = runBaseline(sub)!;
+  expect(after.startSha).toBe(sh(dir, "rev-parse", "HEAD"));
+  expect(after.startSha).not.toBe(before.startSha);
+  const custom = runBaseline(sub, { ...realCommitFinishGit, root: () => "/private", status: () => [] })!;
+  expect(custom.root).toBe("/private");
+  expect(custom.startSha).toBeUndefined();
+});
+
 test("the size guard ignores untouched baseline files under a leading-space prefix", () => {
   const { dir, start } = repo();
   const folder = join(dir, " sub");
@@ -136,6 +150,8 @@ test("a repository with no commit at the start diffs against the empty tree", ()
   const dir = mkdtempSync(join(tmpdir(), "neo-sm-empty-"));
   sh(dir, "init", "-q", "-b", "main");
   const baseline = runBaseline(dir);
+  expect(baseline?.root).toBe(dir);
+  expect(baseline?.startSha).toBeUndefined();
   writeFileSync(join(dir, "a.ts"), "1\n2\n");
   sh(dir, "add", "a.ts");
   const m = measure(dir, undefined, { baseline })!;

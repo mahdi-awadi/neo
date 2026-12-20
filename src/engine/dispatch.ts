@@ -1119,7 +1119,7 @@ export async function dispatchToProject(
         size, folder: laneWt?.path ?? folder, project: basename(folder),
         ...(sideKind ? { side: sideKind } : {}), cfg: sizesCfg,
         planPaths: (deps.plans ?? DEFAULT_PLANS_CFG).paths,
-        ...(sharesFolder ? {} : { baseline }), startSha: headSha(laneWt?.path ?? folder),
+        ...(sharesFolder ? {} : { baseline }), startSha: baseline?.startSha ?? headSha(laneWt?.path ?? folder),
         planApproved: () => planWatch?.approvedHeld() ?? false,
         onUp: (up) => onSizeUp(up), now,
       }), { folder });

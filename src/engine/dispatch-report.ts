@@ -68,15 +68,18 @@ export function gitState(folder: string, probe: GitRunWithStatus = gitRun, run: 
   return gitWorktreeState(folder, probe, run).state;
 }
 
-/** Read the root and prefix from the same observation. No result is shared across checks. */
-export function gitWorktreeState(folder: string, probe: GitRunWithStatus = gitRun, run: GitRunner = git): { root?: string; state: GitState } {
-  const inside = probe(folder, ["rev-parse", "--is-inside-work-tree", "--show-toplevel", "--show-prefix"]);
+/** Read the root, prefix and optional HEAD from the same observation. No result is shared across checks. */
+export function gitWorktreeState(folder: string, probe: GitRunWithStatus = gitRun, run: GitRunner = git): { root?: string; head?: string; state: GitState } {
+  // --revs-only leaves off the SHA in a worktree without its first commit.
+  const inside = probe(folder, ["rev-parse", "--is-inside-work-tree", "--show-toplevel", "--show-prefix", "--revs-only", "HEAD"]);
   // Only a folder inside a working repo that the repo ignores is unversioned. Not in any repo (exit 128), a missing
   // folder, a timeout, a signal, a spawn error or any other failure proves nothing: unreadable (fail closed).
   const lines = inside.stdout.split("\n");
-  const [yes, root, prefix, end] = lines;
+  const [yes, root, prefix] = lines;
+  const head = lines.length === 5 ? lines[3] : undefined;
   // rev-parse uses line delimiters. Reject ambiguous paths, preserving significant spaces.
-  if (inside.status !== 0 || yes !== "true" || !root || lines.length !== 4 || end !== "" || (prefix && !prefix.endsWith("/"))) {
+  if (inside.status !== 0 || yes !== "true" || !root || lines.at(-1) !== "" || (prefix && !prefix.endsWith("/")) ||
+      (lines.length !== 4 && (!head || !/^[0-9a-f]{40}(?:[0-9a-f]{24})?$/.test(head)))) {
     return { state: { kind: "unreadable" } };
   }
   // check-ignore exits 0 when the folder is ignored, 1 when it is not; any other outcome is a failure.
@@ -85,7 +88,7 @@ export function gitWorktreeState(folder: string, probe: GitRunWithStatus = gitRu
   if (ignored.status !== 1) return { root, state: { kind: "unreadable" } };
   const out = run(folder, ["status", "--porcelain", "--untracked-files=all", "-z"]);
   if (out === undefined || (out.length > 0 && !out.endsWith("\0"))) return { root, state: { kind: "unreadable" } };
-  return { root, state: { kind: "repo", files: uncommittedFrom(out, prefix) } };
+  return { root, head, state: { kind: "repo", files: uncommittedFrom(out, prefix) } };
 }
 
 /** Branch, HEAD (`<sha> <subject>`) and uncommitted paths, read from git — the facts a handoff note

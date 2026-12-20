@@ -153,6 +153,8 @@ export interface CommitFinish {
 export interface RunBaseline {
   /** The repository's top-level folder. */
   root: string;
+  /** HEAD sampled with this canonical baseline. Only for the immediately constructed size guard. */
+  startSha?: string;
   /** Is this repo-relative path the run's own change: not dirty at the start, or changed since? */
   own(path: string): boolean;
 }
@@ -180,7 +182,7 @@ export function readRunBaseline(folder: string, g: CommitFinishGit = realCommitF
   }
   const print = (p: string) => g.fingerprint(join(root, p));
   const before = new Map<string, string>(dirty.map((p) => [p, print(p)]));
-  return { kind: "ok", baseline: { root, own: (p) => before.get(p) !== print(p) } };
+  return { kind: "ok", baseline: { root, startSha: snapshot?.head, own: (p) => before.get(p) !== print(p) } };
 }
 
 /** Record `folder`'s baseline. Call at the run's start. Undefined when git cannot read the folder (not a

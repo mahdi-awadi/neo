@@ -3,8 +3,9 @@
 Accepted locally on 2026-12-20.
 
 The canonical run baseline used five synchronous Git processes before opening a
-worker. One bounded `rev-parse` now reads the worktree flag, root and prefix
-together. The baseline uses the same root as the status check. Keep a separate
+worker. One bounded `rev-parse` now reads the worktree flag, root, prefix and
+optional HEAD together. The size guard can use this HEAD when created immediately
+from the baseline. The baseline uses the same root as the status check. Keep a separate
 `check-ignore` even at the root, since an empty index and a wildcard rule can
 make Git report that the folder is ignored. A failed check remains unreadable.
 
