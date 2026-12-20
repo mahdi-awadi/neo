@@ -7,7 +7,7 @@
 // pass, and while that pass leaves a backlog that can drain, the next pass starts after
 // `indexer.busyPauseMs` instead of at the next heartbeat (so a first backfill takes hours, not days);
 // `feedPrune` keeps the ledger's change feed at `feedKeep` rows, also while history is off.
-import { renameSync, existsSync } from "node:fs";
+import { existsSync, linkSync, unlinkSync } from "node:fs";
 import { fileStamp } from "../backup/rotate";
 import type { GitRead } from "../git-read";
 import type { Ledger } from "../ledger";
@@ -112,22 +112,24 @@ function unavailableHistory(): TaskHistory {
   };
 }
 
-/** Move a corrupt store and its -wal and -shm files aside; the new name keeps them together. */
+/** Preserve every recovery file before detaching anything. A second failure in the same
+ *  second must not overwrite an earlier recovery or combine files from two attempts. */
 function moveAside(path: string, at: number): string | undefined {
-  const target = `${path}.corrupt-${fileStamp(at)}`;
+  const base = `${path}.corrupt-${fileStamp(at)}`;
+  const family = ["", "-wal", "-shm", "-journal"];
+  let target = base;
+  for (let n = 1; family.some(s => existsSync(target + s)); n++) target = `${base}.${n}`;
+  const files = family.filter(s => !s || existsSync(path + s));
   try {
-    renameSync(path, target);
+    // Same directory, no replacement. Keep the invalid main file in place until the end
+    // so a failed move cannot leave a new empty database beside an unrelated old WAL.
+    for (const suffix of files) linkSync(path + suffix, target + suffix);
+    for (const suffix of files.reverse()) unlinkSync(path + suffix);
+    return target;
   } catch {
+    // Every existing file still has a name, even if some links already succeeded.
     return undefined;
   }
-  for (const suffix of ["-wal", "-shm"]) {
-    try {
-      if (existsSync(`${path}${suffix}`)) renameSync(`${path}${suffix}`, `${target}${suffix}`);
-    } catch {
-      // the main file is aside; a stale side file is recreated or ignored by SQLite
-    }
-  }
-  return target;
 }
 
 export function startTaskHistory(deps: HistoryRuntimeDeps): HistoryRuntime {

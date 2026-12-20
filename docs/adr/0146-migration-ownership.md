@@ -22,3 +22,15 @@ transaction. The engine refuses a newer schema. Failures require operator invest
 This trades extra disk space and startup time for a checked rollback point. A crash can
 leave private staging directories. They are never selected for recovery automatically.
 See the [backup runbook](../backup.md).
+
+## Recovery files
+
+A failed writable SQLite open can unlink the write-ahead log when closed. A read-only
+connection can still reinitialize shared memory. Before a writable open with those files
+present, probe only for an invalid main header using SQLite's immutable URI mode. Discard
+the returned version because newer transactions can still be in the WAL. Version checks
+and recovery run on the ordinary connection.
+
+On history corruption, allocate a fresh recovery name for the entire database family,
+including the rollback journal. Make a link for every file before removing the old names.
+An interrupted move may leave extra links. Keep them until recovery has been verified.

@@ -139,6 +139,22 @@ describe("enabled with no service configured", () => {
 });
 
 describe("a corrupt history.db", () => {
+  test("a repeated recovery keeps earlier files and the entire new database family", () => {
+    const { d } = deps();
+    const base = d.cfg.dbPath + ".corrupt-20261030T091500Z";
+    writeFileSync(base, "earlier");
+    writeFileSync(base + ".1-wal", "earlier WAL");
+    const files = new Map([["", "not a database ".repeat(512)], ["-shm", "shared"], ["-wal", "log"], ["-journal", "journal"]]);
+    for (const [suffix, data] of files) writeFileSync(d.cfg.dbPath + suffix, data);
+    expect(start(d).available).toBe(false);
+    expect(readFileSync(base, "utf8")).toBe("earlier");
+    expect(readFileSync(base + ".1-wal", "utf8")).toBe("earlier WAL");
+    for (const [suffix, data] of files) {
+      expect(readFileSync(base + ".2" + suffix, "utf8")).toBe(data);
+      expect(existsSync(d.cfg.dbPath + suffix)).toBe(false);
+    }
+  });
+
   test("is moved aside with its -wal file, one alert goes out, the seam says history is not available", async () => {
     const { d, alerts, events } = deps();
     const junk = "this is not a sqlite database ".repeat(200);
