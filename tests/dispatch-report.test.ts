@@ -126,6 +126,64 @@ test("takeDispatcherInbox returns pending reports once, for prepending to the di
   expect(takeDispatcherInbox(ledger, 3)).toBeUndefined();
 });
 
+test("an offline company leaves the backlog unread and unclaimed until a live delivery is possible", async () => {
+  const ledger = openLedger(":memory:");
+  const registry = createRegistry();
+  let draining = false;
+  const link = liveCompanyLink(registry, { draining: () => draining });
+  let scans = 0, writes = 0;
+  const observed = {
+    ...ledger,
+    pendingDispatcherReports() { scans++; return ledger.pendingDispatcherReports(); },
+    setDispatcherReportsDelivered(ids: number[], at: number | null) {
+      writes++;
+      ledger.setDispatcherReportsDelivered(ids, at);
+    },
+  };
+  expect(await flushDispatcherInbox(observed, link, 0)).toBe(true);
+  const reports = Array.from({ length: 64 }, (_, i) => `report-${i}`);
+  for (const [i, report] of reports.entries()) {
+    ledger.queueDispatcherReport("p", report, i);
+    expect(await flushDispatcherInbox(observed, link, i)).toBe(false);
+  }
+  const co = registry.add({ id: "co", source: "neo", folder: "/x/agent", task: "hq", chatId: 1, createdAt: 0 }, 0);
+  registry.setDefault(co.id);
+  expect(await flushDispatcherInbox(observed, link, 65)).toBe(false);
+  const sent: string[] = [];
+  let closed = true;
+  registry.attachControl(co.id, { followUp: text => void sent.push(text), interrupt: async () => {}, closed: () => closed });
+  expect(await flushDispatcherInbox(observed, link, 66)).toBe(false);
+  closed = false;
+  draining = true;
+  expect(await flushDispatcherInbox(observed, link, 67)).toBe(false);
+  expect({ scans, writes, sent }).toEqual({ scans: 0, writes: 0, sent: [] });
+  draining = false;
+  expect(await flushDispatcherInbox(observed, link, 68)).toBe(true);
+  expect({ scans, writes, sent }).toEqual({ scans: 1, writes: 1, sent: [reports.join("\n\n")] });
+  expect(ledger.pendingDispatcherReports()).toEqual([]);
+});
+
+test("an inbox delivery rechecks the control after claiming and restores on refusal", async () => {
+  const ledger = openLedger(":memory:");
+  const registry = createRegistry();
+  const co = registry.add({ id: "co", source: "neo", folder: "/x/agent", task: "hq", chatId: 1, createdAt: 0 }, 0);
+  registry.setDefault(co.id);
+  let closed = false;
+  const sent: string[] = [];
+  registry.attachControl(co.id, { followUp: text => void sent.push(text), interrupt: async () => {}, closed: () => closed });
+  ledger.queueDispatcherReport("p", "one", 0);
+  const observed = {
+    ...ledger,
+    setDispatcherReportsDelivered(ids: number[], at: number | null) {
+      closed = true;
+      ledger.setDispatcherReportsDelivered(ids, at);
+    },
+  };
+  expect(await flushDispatcherInbox(observed, liveCompanyLink(registry), 1)).toBe(false);
+  expect(sent).toEqual([]);
+  expect(ledger.pendingDispatcherReports().map(r => r.text)).toEqual(["one"]);
+});
+
 test("liveCompanyLink delivers into a live company control, never wakes, and refuses a closing or draining one", () => {
   const registry = createRegistry();
   const co = registry.add({ id: "co", source: "neo", folder: "/x/agent", task: "hq", chatId: 1, createdAt: 0 }, 0);

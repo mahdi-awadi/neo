@@ -1125,6 +1125,8 @@ export interface Ledger {
   todoOrderSpans(todoId: number): TodoOrderSpan[];
   /** Interventions on these orders: `decision` rows, `approval_timeout` events and approved plans linked to them. */
   interventionsFor(orderIds: string[]): number;
+  /** Check the pending index without loading any report text. */
+  hasPendingDispatcherReports(): boolean;
   /** Pending (undelivered) dispatcher reports, oldest first. */
   pendingDispatcherReports(): DispatcherReport[];
   /** Mark reports delivered (`at`), or back to pending (`null`) when a delivery failed. */
@@ -4735,6 +4737,9 @@ export function openLedger(
            (SELECT id FROM dispatcher_inbox WHERE delivered_at IS NOT NULL ORDER BY id DESC LIMIT ?)`,
       ).run(DISPATCHER_INBOX_KEEP);
       return r.id;
+    },
+    hasPendingDispatcherReports() {
+      return !!db.query(`SELECT 1 FROM dispatcher_inbox WHERE delivered_at IS NULL LIMIT 1`).get();
     },
     pendingDispatcherReports() {
       const rows = db

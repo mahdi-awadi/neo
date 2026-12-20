@@ -33,6 +33,8 @@ export interface StopPoint {
  *  the report. `cause` is the thread the report belongs to: the company's turn that reads it is
  *  filed there (spec §3.3, "the result goes back to its thread"). */
 export interface DispatcherLink {
+  /** Optional negative hint. A positive result never authorizes or guarantees a delivery. */
+  available?(): boolean;
   deliver(text: string, opts: { wake: boolean; cause?: Cause }): boolean | Promise<boolean>;
 }
 
@@ -150,12 +152,19 @@ export function soloDeliveryHold(session: SessionInfo, workClass: WorkClass, con
  *  (that needs the pipeline — see pipeline.ts `deliverToCompany`), and it refuses a closing control
  *  or a draining engine, where a pushed follow-up would be lost. */
 export function liveCompanyLink(registry: Registry, lifecycle?: { draining(): boolean }): DispatcherLink {
+  function target() {
+    if (lifecycle?.draining()) return;
+    const company = registry.getDefault();
+    const control = company ? registry.getControl(company.id) : undefined;
+    if (company && control && control.closed?.() !== true) return { company, control };
+  }
   return {
+    available: () => !!target(),
     deliver(text, opts) {
-      if (lifecycle?.draining()) return false;
-      const company = registry.getDefault();
-      const control = company ? registry.getControl(company.id) : undefined;
-      if (!company || !control || control.closed?.() === true || soloDeliveryHold(company, "background", control)) return false;
+      const current = target();
+      if (!current) return false;
+      const { company, control } = current;
+      if (soloDeliveryHold(company, "background", control)) return false;
       // A dispatch result is an engine brief for the company: it waits for the turn, never steers it. Its
       // cause is marked engine-written: the turn it starts is not the operator's message (ADR-0072).
       try {
@@ -174,6 +183,12 @@ export function liveCompanyLink(registry: Registry, lifecycle?: { draining(): bo
  *  BEFORE the attempt — so a concurrent flush can't send them twice — and put back on failure. The
  *  message carries the newest report's cause (one input has one cause, spec §4.2). */
 export async function flushDispatcherInbox(ledger: Ledger, link: DispatcherLink, now: number): Promise<boolean> {
+  // Live-only links have no way to wake an offline recipient. Avoid reading, claiming and
+  // restoring every report on every completion while retaining the empty-inbox success signal.
+  let unavailable: boolean;
+  try { unavailable = link.available?.() === false; }
+  catch { unavailable = true; }
+  if (unavailable) return !ledger.hasPendingDispatcherReports();
   const claim = claimDispatcherInbox(ledger, now);
   if (!claim) return true;
   let ok = false;

@@ -92,3 +92,14 @@ Task 4". The ledger and the transcript show the real cause:
 - **Count background tasks from `task_started`/`task_notification` pairs.** Rejected. The SDK
   itself says the edge events can be missed. The `session_state_changed` level signal is the
   documented one.
+
+## Delivery when the company is offline (2026-12-20)
+
+The ledger stores each final result first. A live-only link can report that it has no
+recipient. In that case the engine checks the pending index for the empty-inbox result
+and leaves all reports untouched. This avoids rereading and rewriting the entire backlog
+on each completion while the company is offline, closing or draining.
+
+Links that can wake the company still attempt delivery. When a recipient appears, the
+engine claims the pending rows in one transaction, rechecks the control and admission
+policy on delivery, and restores exactly the claimed rows if the attempt fails.
