@@ -1,4 +1,5 @@
 import { test, expect } from "bun:test";
+import { waitForObservation } from "./helpers/observe";
 import { neoNotePath } from "../src/engine/context-policy";
 import { mkdtempSync, mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -665,7 +666,7 @@ test("a silent sub-run is aborted by the STALL limit and the result names the st
     1,
     { start: fakeStart as never, root },
   );
-  await new Promise((r) => setTimeout(r, 80));
+  await waitForObservation("stall interrupt and result", () => interrupted && replies.some(t => t.includes("timed out")));
   expect(interrupted).toBe(true);
   expect(replies.some((t) => t.includes("timed out") && t.includes("stall"))).toBe(true);
 });
@@ -2196,10 +2197,15 @@ test("digest backstop: a wait loop whose output never changes still gets the dig
       n++;
       ctl.h!.onActivity!("Bash: wait");
     }, 4);
-    await settle(200);
-    clearInterval(beat);
-    expect(replies.filter((r) => r.text.includes("no new commit or note"))).toHaveLength(changing ? 0 : 1);
-    ctl.resolve!({ ok: true, sessionId: "s", summary: "done", costUsd: 0 });
+    try {
+      // Observe well past the three-digest boundary for both the positive and negative case.
+      await waitForObservation("five active progress digests", () =>
+        replies.filter(r => r.text.startsWith("[dispatch progress]")).length >= 5);
+      expect(replies.filter((r) => r.text.includes("no new commit or note"))).toHaveLength(changing ? 0 : 1);
+    } finally {
+      clearInterval(beat);
+      ctl.resolve!({ ok: true, sessionId: "s", summary: "done", costUsd: 0 });
+    }
   }
 });
 

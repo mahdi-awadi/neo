@@ -1,6 +1,7 @@
 // W7 T20 (spec §8.1; acceptance T.1-T.3, T.10): run commits are recorded at a dispatch run's end and at each
 // operator-session turn end, under the repository's main folder, and never get in the run's way.
 import { describe, expect, test } from "bun:test";
+import { waitForObservation } from "./helpers/observe";
 import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
@@ -76,8 +77,7 @@ describe("recorder", () => {
     const c1 = commit(dir, "first");
     const c2 = commit(dir, "second");
     sh(dir, "merge", "-q", "--no-ff", "-m", "merge old", "old");
-    rec.mark({ threadId: 40, msgId: 41 });
-    await wait(300);
+    await rec.mark({ threadId: 40, msgId: 41 });
     const rows = led.runCommitsForOrder("o1");
     expect(rows.map((r) => r.sha).sort()).toEqual([c1, c2].sort());
     expect(rows[0]).toMatchObject({ folder: dir, orderId: "o1", todoId: 7, threadId: 40, msgId: 41 });
@@ -88,14 +88,12 @@ describe("recorder", () => {
     const { dir } = project();
     const led = openLedger(":memory:");
     const rec = createRunCommitsRecorder(led, env(), { orderId: "o1", folder: dir });
-    rec.mark();
-    await wait(100);
+    await rec.mark();
     expect(led.runCommitsForOrder("o1")).toEqual([]);
     expect(led.listEvents({ kind: "run_commits_unreadable" })).toEqual([]);
     commit(dir);
     rec.mark();
-    rec.mark();
-    await wait(300);
+    await rec.mark();
     expect(led.runCommitsForOrder("o1")).toHaveLength(1);
   });
 
@@ -104,11 +102,9 @@ describe("recorder", () => {
     const led = openLedger(":memory:");
     const rec = createRunCommitsRecorder(led, env(), { orderId: "o2", folder: dir });
     const a = commit(dir);
-    rec.mark({ threadId: 1, msgId: 2 });
-    await wait(300);
+    await rec.mark({ threadId: 1, msgId: 2 });
     const b = commit(dir);
-    rec.mark({ threadId: 3, msgId: 4 });
-    await wait(300);
+    await rec.mark({ threadId: 3, msgId: 4 });
     const rows = Object.fromEntries(led.runCommitsForOrder("o2").map((r) => [r.sha, r]));
     expect(rows[a]).toMatchObject({ threadId: 1, msgId: 2 });
     expect(rows[b]).toMatchObject({ threadId: 3, msgId: 4 });
@@ -120,8 +116,7 @@ describe("recorder", () => {
     const rec = createRunCommitsRecorder(led, env({ trailerMode: "ask" }), { orderId: "o3", folder: dir, todoId: 9 });
     const bad = commit(dir, "no trailers");
     const good1 = commit(dir, "yes\n\nNeo-Trace: m1\nNeo-Todo: 9\nNeo-Plan: none");
-    rec.mark({ threadId: 1, msgId: 2 });
-    await wait(300);
+    await rec.mark({ threadId: 1, msgId: 2 });
     const rows = Object.fromEntries(led.runCommitsForOrder("o3").map((r) => [r.sha, r]));
     expect(rows[bad]!.trailersOk).toBe(false);
     expect(rows[good1]!.trailersOk).toBe(true);
@@ -134,8 +129,7 @@ describe("recorder", () => {
     const led = openLedger(":memory:");
     const rec = createRunCommitsRecorder(led, env(), { orderId: "o4", folder: wt });
     const c = commit(wt);
-    rec.mark();
-    await wait(300);
+    await rec.mark();
     expect(led.runCommitsForOrder("o4").map((r) => [r.folder, r.sha])).toEqual([[dir, c]]);
   });
 
@@ -145,7 +139,7 @@ describe("recorder", () => {
     const rec = createRunCommitsRecorder(led, env({ read: failing }), { orderId: "o5", folder: dir });
     commit(dir);
     expect(() => rec.mark()).not.toThrow();
-    await wait(100);
+    await rec.drain();
     expect(led.runCommitsForOrder("o5")).toEqual([]);
     expect(led.listEvents({ kind: "run_commits_unreadable" })[0]).toMatchObject({ orderId: "o5" });
   });
@@ -154,15 +148,14 @@ describe("recorder", () => {
     const plain = mkdtempSync(join(tmpdir(), "neo-rc-plain-"));
     const led = openLedger(":memory:");
     const rec = createRunCommitsRecorder(led, env(), { orderId: "o6", folder: plain });
-    rec.mark();
-    await wait(50);
+    await rec.mark();
     expect(led.listEvents({ kind: "run_commits_unreadable" })).toHaveLength(1);
     const { dir } = project();
     const boom = { recordRunCommits: () => { throw new Error("locked"); }, recordEvent: () => { throw new Error("locked"); }, todoById: () => { throw new Error("locked"); } };
     const rec2 = createRunCommitsRecorder(boom as never, env(), { orderId: "o7", folder: dir, todoId: 1 });
     commit(dir);
     expect(() => rec2.mark()).not.toThrow();
-    await wait(200);
+    await rec2.drain();
   });
 
   test("disabled by config: nothing is read or recorded", async () => {
@@ -170,8 +163,7 @@ describe("recorder", () => {
     const led = openLedger(":memory:");
     const rec = createRunCommitsRecorder(led, env({ cfg: { enabled: false, clockSkewMs: 0 } }), { orderId: "o8", folder: dir });
     commit(dir);
-    rec.mark();
-    await wait(100);
+    await rec.mark();
     expect(led.runCommitsForOrder("o8")).toEqual([]);
   });
 
@@ -204,11 +196,11 @@ describe("wiring", () => {
     };
     const cause = { msgId: 11, threadId: 10 };
     await dispatchToProject("proj", "build it", d, 1, { start: start as never, root, todoId: 7, cause });
-    await wait();
+    await waitForObservation("dispatch worker start", () => !!ctl.resolve);
     const c1 = commit(dir);
     const c2 = commit(dir);
     ctl.resolve!(good);
-    await wait(400);
+    await waitForObservation("dispatch commit recording", () => d.ledger.runCommitsForOrder(ctl.order!.id).length > 0);
     const rows = d.ledger.runCommitsForOrder(ctl.order!.id);
     expect(rows.map((r) => r.sha).sort()).toEqual([c1, c2].sort());
     expect(rows[0]).toMatchObject({ folder: dir, todoId: 7, threadId: 10, msgId: 11 });
@@ -233,7 +225,7 @@ describe("wiring", () => {
     const id = ledger.listRecent()[0]!.id;
     const c = commit(dir);
     handlers.onTurnEnd?.();
-    await wait(400);
+    await waitForObservation("turn commit recording", () => ledger.runCommitsForOrder(id).length > 0);
     expect(ledger.runCommitsForOrder(id).map((r) => r.sha)).toEqual([c]);
     finish(good);
     await run!.done;
@@ -260,7 +252,7 @@ describe("wiring", () => {
     const id = ledger.listRecent()[0]!.id;
     const c = commit(dir);
     handlers.onTurnEnd?.();
-    await wait(400);
+    await waitForObservation("turn commit recording", () => ledger.runCommitsForOrder(id).length > 0);
     const rows = ledger.runCommitsForOrder(id);
     expect(rows.map((r) => r.sha)).toEqual([c]);
     expect(rows[0]!.trailersOk).toBeUndefined();
