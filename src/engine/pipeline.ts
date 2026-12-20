@@ -941,7 +941,7 @@ export async function deliverToCompany(
   text: string,
   chatId: number,
   deps: PipelineDeps,
-  opts: { wake: boolean; cause?: Cause },
+  opts: Parameters<DispatcherLink["deliver"]>[1],
 ): Promise<boolean> {
   const { registry } = deps;
   const now = deps.now ?? (() => Date.now());
@@ -973,7 +973,8 @@ export async function deliverToCompany(
   // it right now — a resume in progress, an ingress brief's one-shot run — and a second resume of
   // the same SDK session would race it. The report stays in the inbox for a later flush.
   if (!opts.wake || company.status === "running" || resuming.has(company.id)) return false;
-  return (await resumeSession(company, text, chatId, deps, now, deps.start ?? startOrder, undefined,
+  const task = opts.undelivered ? () => ({ text, undelivered: opts.undelivered }) : text;
+  return (await resumeSession(company, task, chatId, deps, now, deps.start ?? startOrder, undefined,
     opts.cause ? { ...opts.cause, engine: true } : undefined, undefined, undefined, soloEnabled() ? "background" : "interactive")) !== null;
 }
 

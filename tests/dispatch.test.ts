@@ -206,6 +206,42 @@ function makeDeps() {
   return { d, replies };
 }
 
+for (const stage of ["operator reply", "company wake", "launch alert"] as const) {
+  test(`queue completion does not depend on a stalled ${stage}`, async () => {
+    const root = mkdtempSync(join(tmpdir(), "neo-result-delivery-"));
+    mkdirSync(join(root, "proj"));
+    const { d } = makeDeps();
+    const release = Promise.withResolvers<void>();
+    let operatorCalls = 0, deliveries = 0, completions = 0;
+    d.reply = (_chat, _text, _name, priority) => {
+      if (priority !== "result" && priority !== "alert") return;
+      operatorCalls++;
+      if (stage !== "company wake") return release.promise;
+    };
+    d.dispatcher = { async deliver() {
+      deliveries++;
+      if (stage === "company wake") await release.promise;
+      return false;
+    } };
+    const start = () => {
+      if (stage === "launch alert") throw Error("start refused");
+      return { followUp() {}, queued: () => 0, close() {}, interrupt: async () => {},
+        done: Promise.resolve({ ok: true, sessionId: "s", summary: "done", costUsd: 0 }) };
+    };
+    try {
+      await dispatchToProject("proj", "work", d, 1, {
+        root, start: start as never, hooks: { onEnd: () => { completions++; } },
+      });
+      await waitForObservation("end while transport is pending", () => completions > 0);
+      expect(operatorCalls).toBe(1);
+      expect(deliveries).toBe(1);
+      expect(d.ledger.listEvents({ kind: "dispatch_end" })).toHaveLength(1);
+    } finally { release.resolve(); }
+    await waitForObservation("refused wake returns its report", () => d.ledger.pendingDispatcherReports().length === 1);
+    expect(completions).toBe(1);
+  });
+}
+
 for (const failedStart of [false, true]) {
   test(`a dispatcher inbox failure keeps the ${failedStart ? "failed launch" : "completed run"} recoverable`, async () => {
     const root = mkdtempSync(join(tmpdir(), "neo-report-"));

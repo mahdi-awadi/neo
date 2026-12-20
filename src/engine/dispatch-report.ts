@@ -35,7 +35,9 @@ export interface StopPoint {
 export interface DispatcherLink {
   /** Optional negative hint. A positive result never authorizes or guarantees a delivery. */
   available?(): boolean;
-  deliver(text: string, opts: { wake: boolean; cause?: Cause }): boolean | Promise<boolean>;
+  /** An idle wake may fail after admission. The receiver can return the exact claim
+   *  until the SDK accepts its first input. Restoring it twice is harmless. */
+  deliver(text: string, opts: { wake: boolean; cause?: Cause; undelivered?: () => void }): boolean | Promise<boolean>;
 }
 
 /** Max chars of a worker note quoted in a digest / stop point — one line, never a wall of text. */
@@ -207,7 +209,7 @@ export async function flushDispatcherInbox(ledger: Ledger, link: DispatcherLink,
   let ok = false;
   try {
     const { cause, text } = claim;
-    ok = await link.deliver(text, cause ? { wake: true, cause } : { wake: true });
+    ok = await link.deliver(text, { wake: true, ...(cause ? { cause } : {}), undelivered: claim.restore });
   } catch {
     ok = false;
   }

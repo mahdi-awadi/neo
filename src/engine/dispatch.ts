@@ -1633,6 +1633,11 @@ export async function dispatchToProject(
   // The HEAD this run starts from: at its end, plan files changed since then are sent (ADR-0019).
   let planStart = !prepared && deps.postPlan ? headSha(folder) : undefined;
   const dispatcher = customer ? NO_DISPATCHER : (deps.dispatcher ?? liveCompanyLink(deps.registry, deps.lifecycle));
+  // The result is durable before this call. Begin delivery synchronously but do not
+  // keep a task's slot until a different worker has resumed or a chat server replies.
+  const flushReports = () => {
+    if (!customer && !replay) faults.contain("dispatch.flush", () => flushDispatcherInbox(deps.ledger, dispatcher, now()), { orderId: order.id });
+  };
   const graceMs = deps.dispatchGraceMs ?? DISPATCH_GRACE_MS_DEFAULT;
   const retryLadder = deps.apiRetryLadderMs && deps.apiRetryLadderMs.length > 0 ? deps.apiRetryLadderMs : [...API_RETRY_DELAYS_MS];
   const maxRetries = retryLadder.length;
@@ -3125,25 +3130,23 @@ export async function dispatchToProject(
         : await resultEvidence(deps, { orderId: order.id, ...(todoId !== undefined ? { todoId } : {}), project: name, workKind: opts.workKind ?? "feature", mode: verifying ? verifyMode : "off",
             ...(todoVerdict ? { verdict: { verdict: todoVerdict.verdict, reason: todoVerdict.reason } } : {}), ...(claimNow ? { claim: claimNow } : {}),
             ...(vEnd?.last ? { last: vEnd.last } : {}), costUsd: result.costUsd, ...(result.tokens ? { tokens: result.tokens } : {}), ...(commitsMarked ? { commitsMarked } : {}) });
-      await say(operatorLine + verifyTail + (evidenceNow ? `\n📎 ${evidenceNow.line}${evidenceNow.path ? " (file sent)" : ""}` : ""), ok && !badVerdict ? "result" : "alert", { kind: "result", cause });
-      if (evidenceNow) await sendEvidenceFile(deps, replyChat, evidenceNow, folder);
-      // Still uncommitted after the one follow-up: the operator must see it (the queue also raises it).
-      if (finished?.kind === "still") await say(`⚠️ ${name}: ${commitFinishLine(finished)}`, "alert", { cause });
+      faults.contain("dispatch.result", async () => {
+        await say(operatorLine + verifyTail + (evidenceNow ? `\n📎 ${evidenceNow.line}${evidenceNow.path ? " (file sent)" : ""}` : ""), ok && !badVerdict ? "result" : "alert", { kind: "result", cause });
+        if (evidenceNow) await sendEvidenceFile(deps, replyChat, evidenceNow, folder);
+        // Still uncommitted after the one follow-up: the operator must see it (the queue also raises it).
+        if (finished?.kind === "still") await say(`⚠️ ${name}: ${commitFinishLine(finished)}`, "alert", { cause });
+      }, { orderId: order.id });
     } catch {
       // the operator line is best-effort; the dispatcher report below must still go out
     }
     for (const threadId of answered) refreshThread(deps, threadId);
     // The dispatcher ALWAYS gets the final result: deliver the inbox now (waking an idle company);
     // whatever cannot be delivered yet stays queued for the next flush.
-    try {
-      if (!customer && !replay) await flushDispatcherInbox(deps.ledger, dispatcher, now());
-    } catch {
-      // observer only
-    }
+    flushReports();
     // A `code` side lane's worktree goes now (kept when dirty); the queue merges or raises the branch.
     const laneEnd = closeWorktree();
     cleanScratch();
-    // Last: the result is out, so the todo queue may release the project's next brief (ADR-0008).
+    // The result is recorded and delivery has begun. Release the next brief (ADR-0008).
     try {
       await deliverEnd({ orderId: order.id, ok: good, summary, ...(continuation ? { continuation } : {}), ...(failure ? { failure } : {}), ...(laneEnd ? { lane: laneEnd } : {}), ...(sizeEnd ? { size: sizeEnd } : {}), ...(todoVerdict ? { verdict: todoVerdict } : {}), ...(ownDirty ? { ownDirty } : {}) });
     } catch {
@@ -3156,7 +3159,7 @@ export async function dispatchToProject(
       const pending = vEnd.observe;
       const checking = vEnd.claim?.status === "ready" || vEnd.claim?.status === "no_change_needed";
       if (checking) queuePhase("verifying");
-      const observeLine = async (o: Awaited<typeof pending>): Promise<void> => {
+      const observeLine = (o: Awaited<typeof pending>): void => {
         if (o.verdict?.unavailable || o.last?.result==='unavailable') privateConsumerFailed=true;
         if (!o.verdict) {
           if (checking) queuePhase("closed");
@@ -3170,18 +3173,19 @@ export async function dispatchToProject(
         // The result line already said "report: none — unreported" (ADR-0115 1.6): no second line for the same fact.
         if (silentEnd && o.verdict.verdict === "unreported" && !vEnd.claim) return;
         const text = verdictLine({ verdict: o.verdict.verdict, reason: o.verdict.reason, ...(vEnd.claim ? { claim: vEnd.claim.status } : {}), ...(o.last ? { headSha: o.last.headSha } : {}) }, "observe");
-        if (text) await say(`🔎 ${name}${todoId !== undefined ? ` #${todoId}` : ""}: ${text}`, undefined, { cause });
+        if (text) faults.contain("dispatch.observedVerdict",
+          () => say(`🔎 ${name}${todoId !== undefined ? ` #${todoId}` : ""}: ${text}`, undefined, { cause }), { orderId: order.id });
       };
       const observeWork = (async () => {
         const observed = await pending;
         const o = finalObservationUnavailable ? {...observed,verdict:{verdict:'blocked' as OrderVerdict,reason:'final engine observations unavailable',unavailable:true as const}} : observed;
-        await observeLine(o);
+        observeLine(o);
         // Plan v2 Q.1: the evidence goes out after the check, with the observed verdict.
         if (!customer && !replay) {
           const ev = await resultEvidence(deps, { orderId: order.id, ...(todoId !== undefined ? { todoId } : {}), project: name, workKind: opts.workKind ?? "feature", mode: "observe",
             ...(o.verdict ? { verdict: { verdict: o.verdict.verdict, reason: o.verdict.reason } } : {}), ...(vEnd.claim ? { claim: vEnd.claim } : {}),
             ...(o.last ? { last: o.last } : {}), costUsd: result.costUsd, ...(result.tokens ? { tokens: result.tokens } : {}), ...(commitsMarked ? { commitsMarked } : {}) });
-          if (ev) await sendEvidenceFile(deps, replyChat, ev, folder);
+          if (ev) faults.contain("dispatch.observedEvidence", () => sendEvidenceFile(deps, replyChat, ev, folder), { orderId: order.id });
         }
       })();
       if (dispatchAttempt) await settleAttempt(verifyMode==='off'?'not_required':'complete',observeWork);
@@ -3215,12 +3219,8 @@ export async function dispatchToProject(
     } catch {
       // observer only
     }
-    try {
-      await say(`${name}: ${summary}`, "alert", { kind: "result", cause });
-      if (!customer && !replay) await flushDispatcherInbox(deps.ledger, dispatcher, now());
-    } catch {
-      // observer only
-    }
+    faults.contain("dispatch.launchAlert", () => say(`${name}: ${summary}`, "alert", { kind: "result", cause }), { orderId: order.id });
+    flushReports();
     for (const threadId of answered) refreshThread(deps, threadId);
     const laneEnd = closeWorktree();
     cleanScratch();

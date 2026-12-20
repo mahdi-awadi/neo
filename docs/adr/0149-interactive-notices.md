@@ -32,10 +32,17 @@ An interactive company message claims its pending inbox rows together. Keep the
 exact row IDs and any messages joined during handoff until the SDK takes its
 first input. On a failed start, return those reports and notify the sender of
 each joined message. A failure after the SDK reads the input must not replay
-accepted work. The separate flush path keeps its existing delivery contract.
+accepted work. An automatic wake of an idle dispatcher returns its own reports
+on the same first-input boundary. A refused wake returns them immediately.
 
 The same rule applies to queue acknowledgements and run notices. Issue the notice
 through the original launcher with the todo's thread reference. A slow or failed
 notification cannot change a saved submission, stall release in another project,
 or stop a side lane from using its slot. Delivery may complete out of order. An
 error reaches the fault reporter. This does not retry transport delivery.
+
+At dispatch completion, record the result and queue the report before starting
+delivery. A chat acknowledgement or a dispatcher wake cannot hold the next
+brief. The same applies to a failed launch. A private workspace stays held for
+the actual verification, commit observation and evidence generation. Once the
+evidence file exists outside the workspace, its upload has no claim on the slot.

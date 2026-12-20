@@ -4,7 +4,8 @@ import { sessionContext, neoNotePath, recordSessionWindow, contextWindows, recor
 import { mkdtempSync, mkdirSync, writeFileSync, appendFileSync, rmSync } from "node:fs";
 import { basename, dirname, join, relative } from "node:path";
 import { tmpdir, homedir } from "node:os";
-import { handleMessage, deliverToCompany } from "../src/engine/pipeline";
+import { handleMessage, deliverToCompany, dispatchDepsFrom } from "../src/engine/pipeline";
+import { waitForObservation } from "./helpers/observe";
 import { configureSoloWorkers, SoloHold } from "../src/engine/solo-worker";
 import { flushDispatcherInbox, liveCompanyLink } from "../src/engine/dispatch-report";
 import { DEFAULT_CLAUDE_AUTH } from "../src/engine/claude-auth";
@@ -1197,6 +1198,27 @@ function idleCompany(h: Pick<ReturnType<typeof harness>, "registry" | "ledger"> 
   h.registry.setSdkSessionId(def.id, "sdk-def");
   recordSessionContextLaunch(h.ledger, { sdkSessionId: "sdk-def", ...profileDeps(h.base.cfg, "company") });
   return def;
+}
+
+for (const consumed of [false, true]) {
+  test(`an automatic dispatcher wake failing ${consumed ? "after" : "before"} first input settles only its own reports`, async () => {
+    let hooks!: RunHandlers;
+    const f = fakeStart({ onStart: handlers => { hooks = handlers; } });
+    const h = harness({ start: f.start });
+    const company = idleCompany(h);
+    const queued = (text: string) => h.ledger.queueDispatcherReport("p", text, 1);
+    queued("owned");
+    const link = dispatchDepsFrom(h.base, 9).dispatcher!;
+    expect(await flushDispatcherInbox(h.ledger, link, 2)).toBe(true);
+    expect(h.ledger.pendingDispatcherReports()).toHaveLength(0);
+    const other = queued("another delivery");
+    h.ledger.setDispatcherReportsDelivered([other], 3);
+    queued("new");
+    if (consumed) hooks.onFirstInput?.();
+    f.finish({ ok: false, summary: "failed", costUsd: 0, sessionId: "" });
+    await waitForObservation("automatic company wake completion", () => !h.registry.getControl(company.id));
+    expect(h.ledger.pendingDispatcherReports().map(r => r.text)).toEqual(consumed ? ["new"] : ["owned", "new"]);
+  });
 }
 
 test("deliverToCompany with wake resumes an idle company with the report, quietly", async () => {

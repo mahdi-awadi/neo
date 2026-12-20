@@ -1,6 +1,7 @@
 // Plan v2 Q.1: the result of a code order links its evidence (an engine-written file sent with send_file).
 // Knob `resultEvidence.enabled` off = today's output, byte for byte. Harness copied from dispatch-verify.test.ts.
 import { test, expect } from "bun:test";
+import { waitForObservation } from "./helpers/observe";
 import { existsSync, mkdtempSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
@@ -144,6 +145,41 @@ const finishTurn = async (ctl: ReturnType<typeof drivenStart>["ctl"], r: RunResu
 
 
 const ON = { ...DEFAULT_PROOF_CFG.resultEvidence, enabled: true };
+
+test("a slow evidence upload cannot retain the slot after the observation is recorded", async () => {
+  const { root, dir, head } = project();
+  const rig = fakeHub("observe", head, { evidenceDir: mkdtempSync(join(tmpdir(), "neo-ev-")) });
+  const delivery = Promise.withResolvers<void>();
+  const order: string[] = [];
+  let path = "";
+  const { d } = makeDeps({
+    verify: rig.hub, resultEvidence: () => ON,
+    sendFile: async (_chat, file) => { path = file; order.push("sending"); await delivery.promise; },
+  });
+  const todo = d.ledger.addTodo({ project: "proj", folder: dir, brief: "build", workClass: "background", createdBy: "company" });
+  const { ctl, start, started } = drivenStart();
+  try {
+    await dispatchToProject("proj", "build", d, 1, {
+      root, start: start as never, todoId: todo.id, hooks: {
+        onLaunched: orderId => {
+          d.ledger.updateTodo(todo.id, { status: "running", orderId });
+          if (!d.ledger.requireTodoFinalization({ orderId, todoId: todo.id }, Date.now())) throw Error("missing hold");
+        },
+        onEnd: () => { order.push("end"); d.ledger.updateTodo(todo.id, { status: "done" }); },
+        onFinalized: () => { order.push("final"); },
+      },
+    });
+    await started;
+    rig.claims.set(ctl.order!.id, claim("ready"));
+    await finishTurn(ctl);
+    ctl.resolve!(good);
+    await waitForObservation("evidence sent", () => !!path);
+    expect(existsSync(path)).toBe(true);
+    expect(d.ledger.orderFacts(ctl.order!.id).verdict).toBeDefined();
+    await waitForObservation("finalize while upload is pending", () => order.includes("final"));
+    expect(order).toEqual(["end", "sending", "final"]);
+  } finally { delivery.resolve(); }
+});
 
 async function runOnce(mode: VerifyMode, opts: { evidence?: boolean; chat?: number; commit?: boolean } = {}) {
   const { root, dir, head } = project();
