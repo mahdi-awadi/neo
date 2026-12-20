@@ -2214,9 +2214,17 @@ export function openLedger(
     ? { version: LATEST_LEDGER_VERSION, label: "ledger", readonly: opts.readonly } : undefined;
   const db = openSqlite(path, { busyTimeoutMs: opts.busyTimeoutMs, current });
   const routeKeep = opts.routeKeep ?? ROUTE_KEEP;
-  /** Bound the route table: drop the oldest rows past a generous keep-window (source of truth stays intact). */
-  const pruneRoutes = (): void =>
-    void db.query(`DELETE FROM message_routes WHERE rowid NOT IN (SELECT rowid FROM message_routes ORDER BY at DESC, rowid DESC LIMIT ?)`).run(routeKeep);
+  // Select only the excess (normally zero or one), not all 20,000 retained ids.
+  // Keep the write and eviction on one commit, even for cross-chat bindings.
+  const writeRoute = db.transaction((write: () => void) => {
+    write();
+    if (routeKeep >= 0) db.query(
+      `DELETE FROM message_routes WHERE rowid IN (
+         SELECT rowid FROM message_routes ORDER BY at, rowid
+         LIMIT MAX(0, (SELECT count(*) FROM message_routes) - ?)
+       )`,
+    ).run(routeKeep);
+  });
   const eventsKeep = opts.eventsKeep ?? EVENTS_KEEP;
   const decisionsKeep = opts.decisionsKeep ?? DECISIONS_KEEP;
   const toolActionsKeep = opts.toolActionsKeep ?? TOOL_ACTIONS_KEEP;
@@ -2331,8 +2339,8 @@ export function openLedger(
   /** Keep the newest TODOS_KEEP done/cancelled todos; failed ones are never pruned (ADR-0027). */
   const pruneTodos = (): void => {
     const removed = db.query(
-      `DELETE FROM project_todos WHERE status IN ('done','cancelled') AND id NOT IN
-         (SELECT id FROM project_todos WHERE status IN ('done','cancelled') ORDER BY id DESC LIMIT ?)
+      `DELETE FROM project_todos WHERE status IN ('done','cancelled') AND id <=
+         (SELECT id FROM project_todos WHERE status IN ('done','cancelled') ORDER BY id DESC LIMIT 1 OFFSET ?)
          AND id NOT IN (SELECT root_todo_id FROM todo_workspaces UNION SELECT current_todo_id FROM todo_workspaces UNION SELECT next_todo_id FROM todo_workspaces WHERE next_todo_id IS NOT NULL
            UNION SELECT root_todo_id FROM dispatch_batch_members UNION SELECT current_todo_id FROM dispatch_batch_members UNION SELECT synthesis_todo_id FROM dispatch_batches
            UNION SELECT id FROM project_todos WHERE continuation_of IS NOT NULL UNION SELECT continuation_of FROM project_todos WHERE continuation_of IS NOT NULL
@@ -3326,12 +3334,13 @@ export function openLedger(
       if (onRow.changes > 0) return;
       // Posted to another chat: bind through the route table, keyed by that chat. An empty session
       // marks a binding, not a route; an existing route keeps its project and gains the ids.
-      db.query(
-        `INSERT INTO message_routes (chat_id, message_id, session_id, folder, project, at, msg_id, thread_id)
-         SELECT ?, ?, '', '', '', ?, id, thread_id FROM messages WHERE id = ?
-         ON CONFLICT(chat_id, message_id) DO UPDATE SET msg_id = excluded.msg_id, thread_id = excluded.thread_id`,
-      ).run(chatId, channelMsgId, Date.now(), msgId);
-      pruneRoutes();
+      writeRoute(() => {
+        db.query(
+          `INSERT INTO message_routes (chat_id, message_id, session_id, folder, project, at, msg_id, thread_id)
+           SELECT ?, ?, '', '', '', ?, id, thread_id FROM messages WHERE id = ?
+           ON CONFLICT(chat_id, message_id) DO UPDATE SET msg_id = excluded.msg_id, thread_id = excluded.thread_id`,
+        ).run(chatId, channelMsgId, Date.now(), msgId);
+      });
     },
     setMessageThread(msgId, threadId) {
       db.query(`UPDATE messages SET thread_id = ? WHERE id = ?`).run(threadId, msgId);
@@ -4009,9 +4018,12 @@ export function openLedger(
       );
       // Amortised retention: prune only every EVENTS_PRUNE_INTERVAL inserts, so the common path
       // stays a single insert (never a DELETE-per-insert).
-      if (++eventInserts % EVENTS_PRUNE_INTERVAL === 0) {
+      if (++eventInserts % EVENTS_PRUNE_INTERVAL === 0 && eventsKeep >= 0) {
         db.query(
-          `DELETE FROM events WHERE rowid NOT IN (SELECT rowid FROM events ORDER BY at DESC, rowid DESC LIMIT ?)`,
+          `DELETE FROM events WHERE rowid IN (
+             SELECT rowid FROM events ORDER BY at, rowid
+             LIMIT MAX(0, (SELECT count(*) FROM events) - ?)
+           )`,
         ).run(eventsKeep);
       }
     },
@@ -4194,15 +4206,16 @@ export function openLedger(
       db.query(`UPDATE orders SET sdk_session_id = NULL, sdk_provider = NULL WHERE folder = ?`).run(folder);
     },
     rememberRoute(chatId, messageId, target, cause) {
-      db.query(
-        `INSERT INTO message_routes (chat_id, message_id, session_id, folder, project, at, msg_id, thread_id)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-         ON CONFLICT(chat_id, message_id) DO UPDATE SET
-           session_id = excluded.session_id, folder = excluded.folder,
-           project = excluded.project, at = excluded.at,
-           msg_id = COALESCE(excluded.msg_id, msg_id), thread_id = COALESCE(excluded.thread_id, thread_id)`,
-      ).run(chatId, messageId, target.sessionId, target.folder, target.project, Date.now(), cause?.msgId ?? null, cause?.threadId ?? null);
-      pruneRoutes();
+      writeRoute(() => {
+        db.query(
+          `INSERT INTO message_routes (chat_id, message_id, session_id, folder, project, at, msg_id, thread_id)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+           ON CONFLICT(chat_id, message_id) DO UPDATE SET
+             session_id = excluded.session_id, folder = excluded.folder,
+             project = excluded.project, at = excluded.at,
+             msg_id = COALESCE(excluded.msg_id, msg_id), thread_id = COALESCE(excluded.thread_id, thread_id)`,
+        ).run(chatId, messageId, target.sessionId, target.folder, target.project, Date.now(), cause?.msgId ?? null, cause?.threadId ?? null);
+      });
     },
     routeFor(chatId, messageId) {
       const row = db
@@ -4730,15 +4743,17 @@ export function openLedger(
       );
     },
     queueDispatcherReport(project, text, at = Date.now(), cause) {
-      const r = db
-        .query(`INSERT INTO dispatcher_inbox (project, text, at, cause_msg_id, thread_id) VALUES (?, ?, ?, ?, ?) RETURNING id`)
-        .get(project, text, at, cause?.msgId ?? null, cause?.threadId ?? null) as { id: number };
-      // Delivered rows are history only — keep the newest DISPATCHER_INBOX_KEEP of them.
-      db.query(
-        `DELETE FROM dispatcher_inbox WHERE delivered_at IS NOT NULL AND id NOT IN
-           (SELECT id FROM dispatcher_inbox WHERE delivered_at IS NOT NULL ORDER BY id DESC LIMIT ?)`,
-      ).run(DISPATCHER_INBOX_KEEP);
-      return r.id;
+      return db.transaction(() => {
+        const r = db
+          .query(`INSERT INTO dispatcher_inbox (project, text, at, cause_msg_id, thread_id) VALUES (?, ?, ?, ?, ?) RETURNING id`)
+          .get(project, text, at, cause?.msgId ?? null, cause?.threadId ?? null) as { id: number };
+        // The cutoff is NULL until there are more than KEEP delivered reports.
+        db.query(
+          `DELETE FROM dispatcher_inbox WHERE delivered_at IS NOT NULL AND id <=
+             (SELECT id FROM dispatcher_inbox WHERE delivered_at IS NOT NULL ORDER BY id DESC LIMIT 1 OFFSET ?)`,
+        ).run(DISPATCHER_INBOX_KEEP);
+        return r.id;
+      })();
     },
     hasPendingDispatcherReports() {
       return !!db.query(`SELECT 1 FROM dispatcher_inbox WHERE delivered_at IS NULL LIMIT 1`).get();
@@ -4995,9 +5010,14 @@ export function openLedger(
     },
     updateTodo(id, patch) {
         return db.transaction(() => {
-            const ws = ledger.mainWorkspaceForTodo(id), current = todoById(id);
-            if (ws && openConsumer(ws.rootTodoId) && ((patch.orderId !== undefined && patch.orderId !== current?.orderId) || patch.status === 'running' || patch.status === 'retry' || patch.status === 'queued'))
-                throw Error('workspace held by consumer');
+            // Only a new order binding or launch can conflict with a consumer. The partial
+            // index rules out the common empty case before walking the continuation chain.
+            const launch = patch.status === 'running' || patch.status === 'retry' || patch.status === 'queued';
+            if ((launch || patch.orderId !== undefined) && db.query("SELECT 1 FROM workspace_consumers WHERE state!='released' LIMIT 1").get()) {
+                const ws = ledger.mainWorkspaceForTodo(id);
+                if (ws && openConsumer(ws.rootTodoId) && (launch || patch.orderId !== todoById(id)?.orderId))
+                    throw Error('workspace held by consumer');
+            }
             const cols: Record<string, string> = {
                 status: "status", orderId: "order_id", result: "result", startedAt: "started_at", endedAt: "ended_at",
                 attempts: "attempts", retryAt: "retry_at", failure: "failure", brief: "brief", waitingOn: "waiting_on",

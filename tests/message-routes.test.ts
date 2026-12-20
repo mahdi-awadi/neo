@@ -17,6 +17,16 @@ test("lookup of an unknown message id is undefined", () => {
   expect(routes.lookup(1, 999)).toBeUndefined();
 });
 
+test("looking up old durable routes respects the same cache bound as new messages", () => {
+  const reads: number[] = [];
+  const routes = createMessageRoutes({ cacheCap: 1, ledger: {
+    rememberRoute() {},
+    routeFor(_chatId, id) { reads.push(id); return t("s" + id); },
+  } });
+  for (const id of [1, 2, 2, 1]) expect(routes.lookup(9, id)?.sessionId).toBe("s" + id);
+  expect(reads).toEqual([1, 2, 1]);
+});
+
 test("the in-memory cache evicts oldest entries past the cap, but the ledger still resolves them", () => {
   const led = openLedger(":memory:");
   const routes = createMessageRoutes({ ledger: led, cacheCap: 2 });

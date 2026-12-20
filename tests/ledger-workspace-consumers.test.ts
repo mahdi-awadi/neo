@@ -20,6 +20,19 @@ function setup(path = ":memory:") {
     const input: WorkspaceConsumerReservation = { id: crypto.randomUUID(), rootTodoId: t.id, sourceTodoId: t.id, sourceGeneration: w.generation, requestedTodoId: t.id, requestedOrderId: "order", kind: "reverify", expectedSourceState: "retained", storageRoot: "/consumers/one", at: 4, projectCapacity: 3, hostCapacity: 3, activeProjectRuns: 0, activeHostRuns: 0 };
     return { l, t, todo, w, ws, input };
 }
+test("the fast status update path still denies new launches and order changes on a held workspace", () => {
+    const { l, t, input, todo } = setup();
+    expect(l.reserveWorkspaceConsumer(input)).not.toHaveProperty("refused");
+    for (const status of ["running", "queued", "retry"] as const) {
+        expect(() => l.updateTodo(t.id, { status })).toThrow("workspace held by consumer");
+    }
+    expect(() => l.updateTodo(t.id, { orderId: "replacement" })).toThrow("workspace held by consumer");
+    l.updateTodo(t.id, { orderId: "order", summary: "allowed" });
+    expect(l.todoById(t.id)).toMatchObject({ status: "awaiting-acceptance", orderId: "order", summary: "allowed" });
+    const other = l.addTodo(todo, 5);
+    l.updateTodo(other.id, { status: "running" });
+    expect(l.todoById(other.id)?.status).toBe("running");
+});
 test("consumer reservation is durable, idempotent, strict, and holds owner transactions", () => {
     const { l, w, ws, input, t, todo } = setup();
     const c = l.reserveWorkspaceConsumer(input);
