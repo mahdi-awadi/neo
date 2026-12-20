@@ -443,7 +443,11 @@ const COMMANDS: Command[] = [
     name: "usage",
     usage: "/usage",
     summary: "subscription token usage (hourly/daily/weekly)",
-    run: ({ deps, now }) => ({ text: renderUsage(deps.usage, now, deps.ledger, deps.cfg?.verify, deps) }),
+    run: ({ deps, now }) => {
+      const render = (snapshot?: UsageSnapshot) => ({ text: renderUsage(snapshot, now, deps.ledger, deps.cfg?.verify, deps) });
+      if (!deps.usage?.reader) return render(deps.usage?.snapshot(now));
+      return { text: "", later: deps.usage.reader.read(now).then(render).catch(() => ({ text: EN.usage.unavailable })) };
+    },
   },
   {
     name: "sdk",
@@ -1288,8 +1292,7 @@ function renderRateLine(r: RateLimitInfo, now: number, maxAgeMs?: number): strin
 }
 
 /** `/usage` ends with the verified-solved lines (spec §6.9): one per project with verification on, last 7 days. */
-function renderUsage(usage: UsageMeter | undefined, now: number, ledger?: Ledger, verify?: VerifyCfg, deps?: CommandDeps): string {
-  const snapshot = usage?.snapshot(now);
+function renderUsage(snapshot: UsageSnapshot | undefined, now: number, ledger?: Ledger, verify?: VerifyCfg, deps?: CommandDeps): string {
   const limits = snapshot?.rateLimits ?? [];
   const maxAgeMs = deps?.cfg?.usage?.pace.maxSampleAgeMs;
   const spend = deps?.spendBook

@@ -72,7 +72,7 @@ import { runRenderLook } from "./engine/render-check";
 import { realAppDeps, startApp } from "./engine/app-under-test";
 import { gitWrite, sweepVerifyRoots } from "./engine/lane-worktree";
 import type { Meter } from "./engine/budget";
-import { createUsageMeter } from "./engine/usage";
+import { createDaemonUsageMeter } from "./engine/usage-reader";
 import { openTrustStore } from "./engine/trust";
 import { openPlanner } from "./engine/planner";
 import { openInbox } from "./engine/inbox";
@@ -275,7 +275,7 @@ async function main(): Promise<void> {
   /** One engine-producer pass: the same context measure the gates and the console use, over the
    *  session-specific SDK-reported windows (ADR-0013, ADR-0108). */
   /** The pace of each window with a known share (ADR-0113): the alerts and the digest line read it. */
-  const currentPaces = () => paceView({ ledger, limits: usage.snapshot(Date.now()).rateLimits, cfg: cfg.usage ?? USAGE_DEFAULTS, now: Date.now() });
+  const currentPaces = () => paceView({ ledger, limits: usage.rateLimits(), cfg: cfg.usage ?? USAGE_DEFAULTS, now: Date.now() });
   const attentionEngineTick = (): void => {
     const run = runEngineProducer(
       {
@@ -481,7 +481,7 @@ async function main(): Promise<void> {
   });
   const inbox = openInbox("data/inbox.db", { busyTimeoutMs }); // customer messages — plain data, shown in the web
   // Measured subscription usage from Claude Code's own transcripts (for /usage) and the live rate-limit windows.
-  const usage = createUsageMeter({
+  const usage = createDaemonUsageMeter({
     solo: cfg.solo?.enabled,
     projectsDir: join(homedir(), ".claude", "projects"),
     claudeJsonPath: join(homedir(), ".claude.json"),
@@ -669,7 +669,7 @@ async function main(): Promise<void> {
   // handler left that update unconfirmed — Telegram redelivered it on boot and the daemon reloaded
   // again, forever. Stopping the poller up front also means the offset is already committed if
   // systemd SIGKILLs us mid-drain, and messages sent during the drain simply wait for the restart.
-  const stopHooks: Array<() => Promise<unknown>> = [];
+  const stopHooks: Array<() => Promise<unknown>> = [async () => usage.reader.close()];
   // Set once the operator Bot API and the notice store exist (below); a no-op before that.
   let clearCards: () => Promise<void> = async () => {};
   let drainStarted = false;

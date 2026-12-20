@@ -1,5 +1,5 @@
 import { test, expect } from "bun:test";
-import { mkdtempSync, mkdirSync, writeFileSync } from "node:fs";
+import { appendFileSync, mkdtempSync, mkdirSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import {
@@ -110,6 +110,79 @@ test("createUsageMeter aggregates transcripts across the projects dir", () => {
 
 const respLine = (id: string | undefined, ts: string, usage: Record<string, number>) =>
   JSON.stringify({ type: "assistant", timestamp: ts, message: { ...(id ? { id } : {}), usage } });
+
+function transcriptFixture() {
+  const projectsDir = mkdtempSync(join(tmpdir(), "neo-usage-"));
+  const folder = join(projectsDir, "project");
+  mkdirSync(folder);
+  const file = join(folder, "session.jsonl");
+  const now = Date.parse("2026-06-19T12:00:00Z");
+  const line = (id: string | undefined, input: number, output = 0, ago = 0) =>
+    respLine(id, new Date(now - ago).toISOString(), { input_tokens: input, output_tokens: output });
+  const meter = createUsageMeter({ projectsDir });
+  return { file, line, read: () => meter.snapshot(now), clean: () => rmSync(projectsDir, { recursive: true, force: true }) };
+}
+
+test("usage tail reads bytes across Arabic, emoji and incomplete UTF-8 records", () => {
+  const { file, line, read, clean } = transcriptFixture();
+  try {
+    writeFileSync(file, JSON.stringify({ text: "العربية 🟢".repeat(200) }) + "\n" + line("one", 11) + "\n");
+    expect(read().turnCount).toBe(1);
+    appendFileSync(file, line("two", 12) + "\n");
+    expect(read().turnCount).toBe(2);
+    const bytes = Buffer.from(line("🟢", 13));
+    const split = bytes.indexOf("🟢") + 1;
+    appendFileSync(file, bytes.subarray(0, split));
+    expect(read().turnCount).toBe(2);
+    appendFileSync(file, bytes.subarray(split));
+    expect(read().perWindow.hourly.consumedTokens).toBe(36);
+    appendFileSync(file, "\n" + line(undefined, 20) + "\n");
+    expect(read().perWindow.hourly.consumedTokens).toBe(56);
+    expect(read().turnCount).toBe(4);
+  } finally { clean(); }
+});
+
+test("usage tail keeps the first timestamp and field maxima for a response split across refreshes", () => {
+  const { file, line, read, clean } = transcriptFixture();
+  try {
+    writeFileSync(file, line("one", 72, 1, 3600_001) + "\n");
+    expect(read().turnCount).toBe(1);
+    appendFileSync(file, line("one", 63, 8) + "\n" + line(undefined, 5) + "\n");
+    const snap = read();
+    expect(snap.turnCount).toBe(2);
+    expect(snap.perWindow.daily.consumedTokens).toBe(85);
+    expect(snap.perWindow.hourly.consumedTokens).toBe(5);
+  } finally { clean(); }
+});
+
+test("usage tail invalidates a same-size replacement and a truncate followed by regrowth", () => {
+  const { file, line, read, clean } = transcriptFixture();
+  try {
+    writeFileSync(file, line("first", 12) + "\n");
+    expect(read().perWindow.daily.consumedTokens).toBe(12);
+    writeFileSync(file + ".new", line("other", 24) + "\n");
+    renameSync(file + ".new", file);
+    expect(read().perWindow.daily.consumedTokens).toBe(24);
+    writeFileSync(file, line("newer", 36) + "\n" + line("final", 48));
+    expect(read().perWindow.daily.consumedTokens).toBe(84);
+    expect(read().turnCount).toBe(2);
+  } finally { clean(); }
+});
+
+test("usage tail joins multi-chunk records, retries partial lines and ignores linked transcripts", () => {
+  const { file, line, read, clean } = transcriptFixture();
+  try {
+    const bytes = Buffer.from(line("large", 19).replace('{"type"', '{"text":"' + "ح".repeat(300_000) + '","type"'));
+    writeFileSync(file, bytes.subarray(0, bytes.length - 4));
+    expect(read().turnCount).toBe(0);
+    appendFileSync(file, bytes.subarray(-4));
+    expect(read().turnCount).toBe(1);
+    appendFileSync(file, "\n" + line("large", 20, 2) + "\n" + line("next", 17) + "\n");
+    symlinkSync(file, file + ".alias.jsonl");
+    expect(read().perWindow.hourly.consumedTokens).toBe(39);
+    expect(read().turnCount).toBe(2);
+  } finally { clean(); }
+});
 
 test("parseTranscriptUsage counts one response once: the largest value per field, first timestamp", () => {
   const jsonl = [

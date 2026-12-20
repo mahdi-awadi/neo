@@ -7,8 +7,9 @@
 // Source of truth: ~/.claude/projects/<encoded-cwd>/<session-id>.jsonl, where each assistant
 // turn carries message.usage = {input_tokens, cache_creation_input_tokens,
 // cache_read_input_tokens, output_tokens}.
-import { readdirSync, readFileSync, statSync, existsSync } from "node:fs";
+import { closeSync, constants, fstatSync, lstatSync, openSync, readSync, readdirSync, readFileSync, existsSync } from "node:fs";
 import { join } from "node:path";
+import { transcriptBoundary } from "./resume-cache";
 
 export type UsageTurn = {
   ts: number; // epoch ms (from the line's ISO timestamp)
@@ -92,11 +93,17 @@ export const WINDOW_MS = { hourly: 3600_000, daily: 86400_000, weekly: 604800_00
 // --- pure functions (the unit-test surface) -------------------------------
 
 export function parseTranscriptUsage(jsonl: string): UsageTurn[] {
+  const rows: UsageRows = new Map();
+  addUsage(rows, jsonl);
+  return [...rows.values()];
+}
+
+type UsageRows = Map<string | symbol, UsageTurn>;
+
+function addUsage(rows: UsageRows, jsonl: string): void {
   // One API response is written as several lines that share message.id, each repeating the
   // usage. Count the response once: keep the largest value of each field, and the timestamp
   // of its first line. Lines without an id each stand alone. Order follows first occurrence.
-  const turns: UsageTurn[] = [];
-  const byId = new Map<string, UsageTurn>();
   for (const line of jsonl.split("\n")) {
     const trimmed = line.trim();
     if (!trimmed) continue;
@@ -118,19 +125,17 @@ export function parseTranscriptUsage(jsonl: string): UsageTurn[] {
       cacheRead: u.cache_read_input_tokens ?? 0,
       output: u.output_tokens ?? 0,
     };
-    const id = obj.message?.id;
-    const seen = typeof id === "string" && id ? byId.get(id) : undefined;
-    if (seen) {
-      seen.input = Math.max(seen.input, turn.input);
-      seen.cacheCreation = Math.max(seen.cacheCreation, turn.cacheCreation);
-      seen.cacheRead = Math.max(seen.cacheRead, turn.cacheRead);
-      seen.output = Math.max(seen.output, turn.output);
-      continue;
-    }
-    if (typeof id === "string" && id) byId.set(id, turn);
-    turns.push(turn);
+    const id = typeof obj.message?.id === "string" && obj.message.id ? obj.message.id : Symbol();
+    const seen = rows.get(id);
+    // Keep the previous snapshot immutable while reading an append that could still fail.
+    rows.set(id, seen ? {
+      ts: seen.ts,
+      input: Math.max(seen.input, turn.input),
+      cacheCreation: Math.max(seen.cacheCreation, turn.cacheCreation),
+      cacheRead: Math.max(seen.cacheRead, turn.cacheRead),
+      output: Math.max(seen.output, turn.output),
+    } : turn);
   }
-  return turns;
 }
 
 export function turnTotalTokens(t: UsageTurn): number {
@@ -206,6 +211,12 @@ export function computeUsageSnapshot(
 // --- meter: aggregates transcripts across all projects --------------------
 
 export interface UsageMeter {
+  /** Daemon reads use the background reader. Standalone callers can read synchronously. */
+  reader?: {
+    read(now: number): Promise<UsageSnapshot | undefined>;
+    peek(now: number): UsageSnapshot | undefined;
+    close(): void;
+  };
   snapshot(now?: number): UsageSnapshot;
   /** The live rate-limit windows alone, straight from memory — NO transcript walk. `snapshot()`
    *  re-reads every file under ~/.claude/projects, which is fine for `/usage` but far too heavy for
@@ -217,6 +228,55 @@ export interface UsageMeter {
   seed(samples: RateLimitInfo[]): void;
 }
 
+interface TranscriptUsage {
+  dev: number; ino: number; size: number; mtimeMs: number; ctimeMs: number;
+  stamp: ReturnType<typeof Bun.hash>;
+  /** The next read begins immediately after the last complete newline. */
+  offset: number;
+  complete: UsageRows;
+  /** Includes a valid last record without a newline, replaced on the next append. */
+  current: UsageRows;
+}
+
+function readTranscript(file: string, previous?: TranscriptUsage): TranscriptUsage | undefined {
+  const stat = lstatSync(file);
+  if (!stat.isFile()) return undefined;
+  if (previous && stat.dev === previous.dev && stat.ino === previous.ino && stat.size === previous.size &&
+    stat.mtimeMs === previous.mtimeMs && stat.ctimeMs === previous.ctimeMs) return previous;
+  const fd = openSync(file, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+  try {
+    const opened = fstatSync(fd);
+    if (!opened.isFile()) return undefined;
+    const { dev, ino, size, mtimeMs, ctimeMs } = opened;
+    const mark = transcriptBoundary(fd, size);
+    if (!mark) return undefined;
+    const append = previous && previous.dev === dev && previous.ino === ino && size > previous.size &&
+      transcriptBoundary(fd, previous.size)?.stamp === previous.stamp;
+    const complete: UsageRows = new Map(append ? previous.complete : undefined);
+    let offset = append ? previous.offset : 0;
+    let pos = offset;
+    const buffer = Buffer.alloc(Math.min(256 * 1024, size - pos));
+    const pending: Buffer[] = [];
+    while (pos < size) {
+      const n = readSync(fd, buffer, 0, Math.min(buffer.length, size - pos), pos);
+      if (!n) return undefined;
+      const chunk = buffer.subarray(0, n);
+      const boundary = chunk.lastIndexOf(10) + 1;
+      if (boundary) {
+        const lines = chunk.subarray(0, boundary);
+        addUsage(complete, (pending.length ? Buffer.concat([...pending, lines]) : lines).toString("utf8"));
+        pending.length = 0;
+        offset = pos + boundary;
+      }
+      if (boundary < n) pending.push(Buffer.from(chunk.subarray(boundary)));
+      pos += n;
+    }
+    const current = pending.length ? new Map(complete) : complete;
+    if (pending.length) addUsage(current, Buffer.concat(pending).toString("utf8"));
+    return { dev, ino, size, mtimeMs, ctimeMs, stamp: mark.stamp, offset, complete, current };
+  } finally { closeSync(fd); }
+}
+
 /** Walks ~/.claude/projects, tails each transcript incrementally (cached byte offset),
  * prunes turns older than a week, and produces the snapshot /usage renders. */
 export function createUsageMeter(opts: {
@@ -225,7 +285,7 @@ export function createUsageMeter(opts: {
   claudeJsonPath?: string;
   caps?: UsageCaps;
 }): UsageMeter {
-  const files = new Map<string, { offset: number; turns: UsageTurn[] }>();
+  const files = new Map<string, TranscriptUsage>();
   const rateLimits = new Map<string, RateLimitInfo>(); // latest per rateLimitType
   let accountRisk: RateLimitInfo | undefined;
 
@@ -240,7 +300,7 @@ export function createUsageMeter(opts: {
     for (const d of dirs) {
       const sub = join(opts.projectsDir, d);
       try {
-        if (!statSync(sub).isDirectory()) continue;
+        if (!lstatSync(sub).isDirectory()) continue;
         for (const e of readdirSync(sub)) if (e.endsWith(".jsonl")) out.push(join(sub, e));
       } catch {
         continue;
@@ -252,31 +312,23 @@ export function createUsageMeter(opts: {
   function refresh(now: number): UsageTurn[] {
     const cutoff = now - WINDOW_MS.weekly;
     const all: UsageTurn[] = [];
-    for (const file of listTranscripts()) {
-      let size = 0;
+    const paths = new Set(listTranscripts());
+    for (const file of files.keys()) if (!paths.has(file)) files.delete(file);
+    for (const file of paths) {
       try {
-        size = statSync(file).size;
-      } catch {
-        continue;
-      }
-      const state = files.get(file) ?? { offset: 0, turns: [] };
-      if (size < state.offset) {
-        state.offset = 0;
-        state.turns = [];
-      } // truncated/rotated -> reparse
-      if (size > state.offset) {
-        let chunk = "";
-        try {
-          chunk = readFileSync(file, "utf8").slice(state.offset);
-        } catch {
-          chunk = "";
+        const state = readTranscript(file, files.get(file));
+        if (!state) continue;
+        for (const [id, turn] of state.current) {
+          if (turn.ts >= cutoff) all.push(turn);
+          else {
+            state.complete.delete(id);
+            state.current.delete(id);
+          }
         }
-        state.turns.push(...parseTranscriptUsage(chunk));
-        state.offset = size;
+        files.set(file, state);
+      } catch {
+        // A disappearing or incomplete read never advances this file's cursor.
       }
-      state.turns = state.turns.filter((t) => t.ts >= cutoff); // prune aged-out turns
-      files.set(file, state);
-      all.push(...state.turns);
     }
     return all;
   }

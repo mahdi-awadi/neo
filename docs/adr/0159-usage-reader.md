@@ -1,0 +1,28 @@
+# ADR 0159 · Read transcript totals outside the daemon event loop
+
+Accepted locally on 2026-12-20.
+
+The provider's rate limits arrive in SDK events. The pace calculation needs those
+limits and the ledger's samples. It can run without reading transcript files.
+The hourly, daily and weekly transcript totals do require a scan. The first
+scan can span gigabytes and compete with the operator for access to the console.
+
+The daemon starts one local reader thread on the first request for totals.
+Dashboard polls share work with concurrent `/usage` commands. A poll returns live
+limits and the last complete report while a scan runs. On a cold reader the
+totals are null and the console shows that calculation is in progress. A command
+waits asynchronously for its scan. The reader receives only paths and accounting
+options. It returns counts and timestamps. It starts no SDK, has no ledger
+connection and never controls admission, billing, budget or permissions.
+
+Read new bytes in chunks. Keep complete usage records and their response IDs,
+never message text. Across reads, a repeated ID keeps its first timestamp and
+the largest observed value of each counter. An unterminated last record is
+provisional. Reread it from the previous newline on append, including when a
+multi-byte character spans the boundary.
+
+Check file identity, length and the previous end of file before reusing a cursor.
+Replacement and detected truncation require a fresh read. Skip links and
+non-regular files. A read failure cannot advance a cursor. The short end marker
+detects common truncate-and-rewrite cases. It cannot detect every edit to the
+middle of a growing file. The SDK transcript format is append-oriented.

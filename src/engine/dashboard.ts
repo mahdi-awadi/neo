@@ -328,7 +328,11 @@ export function spendView(d: {
 export interface DashState {
   projects: DashProject[];
   sdk: WorkerSdkState;
-  usage: UsageSnapshot | null;
+  usage: UsageSnapshot | {
+    /** Live limits are available while the first transcript read is still pending. */
+    rateLimits: RateLimitInfo[]; computedAt: number;
+    turnCount: null; perWindow: null; weeklyResetAt: null; contextOccupancy: null;
+  } | null;
   /** Neo's own spend by limit window, from the spend journal. Absent when no spend book is wired or it has no data. */
   spend?: SpendView;
   loops: LoopInfo[];
@@ -764,7 +768,12 @@ export function dashboardSnapshot(opts: {
       switching.push({ name: session.name, provider: actual, blocked: !control.closed?.() });
     }
   }
-  const usageSnap = opts.usage ? opts.usage.snapshot(now) : null;
+  const usageSnap = opts.usage?.reader
+    ? opts.usage.reader.peek(now) ?? {
+      rateLimits: opts.usage.rateLimits().filter(l => !!l.rateLimitType), computedAt: now,
+      turnCount: null, perWindow: null, weeklyResetAt: null, contextOccupancy: null,
+    }
+    : opts.usage?.snapshot(now) ?? null;
   const spend = opts.spendBook
     ? spendView({ book: opts.spendBook, days: opts.spendViewDays ?? SPEND_DEFAULTS.viewDays, maxAgeMs: opts.usageCfg?.pace.maxSampleAgeMs, limits: usageSnap?.rateLimits ?? [], now, ledger: opts.ledger, windowGuard: opts.windowGuard, since: opts.spendSince, pace: paceView({ ledger: opts.ledger, limits: usageSnap?.rateLimits ?? [], cfg: opts.usageCfg, now }) })
     : undefined;

@@ -41,6 +41,30 @@ async function duringBoot(lang: "en" | "ar", run: (page: Page, finish: () => Pro
   }
 }
 
+for (const lang of ["en", "ar"] as const) {
+  check(`a cold usage scan leaves input ready and shows live limits without zero totals (${lang})`, async () => {
+    await duringBoot(lang, async (page, finish) => {
+      await page.route("**/api/state?*", async route => {
+        const response = await route.fetch();
+        const body = await response.json();
+        body.usage = {
+          turnCount: null, perWindow: null, weeklyResetAt: null, contextOccupancy: null,
+          computedAt: Date.now(), rateLimits: [{ rateLimitType: "five_hour", utilization: 0.41 }],
+        };
+        await route.fulfill({ response, json: body });
+      });
+      await finish();
+      const labels = (lang === "ar" ? ar : en).usage;
+      await page.waitForFunction(label => document.querySelector("#usage-details")?.textContent?.includes(label), labels.readingTranscripts);
+      const details = await page.locator("#usage-details").textContent();
+      expect(details).toContain(labels.fiveHour);
+      expect(details).not.toContain(labels.transcripts);
+      await page.locator("#msg").fill("/help");
+      await page.locator("#ff button[type=submit]").click({ trial: true });
+    });
+  });
+}
+
 check("Arabic mobile input works with both the stylesheet and main module still downloading", async () => {
   await duringBoot("ar", async (page, finish) => {
     const input = page.locator("#msg");

@@ -20,7 +20,7 @@ export function assistantCacheRead(line: string): number | undefined {
 
 // Keep a short change detector, never the text or an open descriptor. File
 // identity alone cannot detect an in-place truncate followed by regrowth.
-function boundary(fd: number, offset: number) {
+export function transcriptBoundary(fd: number, offset: number) {
   const end = Buffer.alloc(Math.min(128, offset));
   if (end.length && readSync(fd, end, 0, end.length, offset - end.length) !== end.length) return undefined;
   return { stamp: Bun.hash(end), partial: offset > 0 && end.at(-1) !== 10 };
@@ -71,11 +71,11 @@ export function captureResumeCache(
     } catch { return undefined; }
   }
   return inspect((fd, { size, dev, ino }) => {
-    const mark = boundary(fd, size);
+    const mark = transcriptBoundary(fd, size);
     if (!mark) return undefined;
     return () => inspect((next, file) => {
       if (file.dev !== dev || file.ino !== ino || file.size <= size) return undefined;
-      if (boundary(next, size)?.stamp !== mark.stamp) return undefined;
+      if (transcriptBoundary(next, size)?.stamp !== mark.stamp) return undefined;
       return firstAppended(next, size, file.size, mark.partial);
     });
   });

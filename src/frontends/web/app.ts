@@ -658,6 +658,7 @@ function renderUsage(): void {
   }
   h += `<div class="card"><h3>${t("usage.limits")}</h3>`;
   h += limitPillsHtml(u.rateLimits ?? [], u.computedAt, S.spend?.observed?.maxAgeMs, FMT, root.lang);
+  if (u.turnCount === null) h += `<div class="ls">${t("usage.readingTranscripts")}</div>`;
   const w = u.perWindow || {};
   const mx = Math.max(1, (w.weekly && w.weekly.consumedTokens) || 1);
   if (u.turnCount) {

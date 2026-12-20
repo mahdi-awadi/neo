@@ -167,6 +167,7 @@
     "partial": "Partial data",
     "helperCalls": "Includes {{n}} helper calls",
     "transcripts": "Claude transcript totals may overlap with the journal.",
+    "readingTranscripts": "Calculating transcript totals…",
     "modelWeek": "{{model}} week",
     "headerPace": "{{name}} {{pct}}",
     "headerPaceProjected": "{{name}} {{pct}} → {{projected}} at reset",

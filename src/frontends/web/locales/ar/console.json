@@ -167,6 +167,7 @@
     "partial": "بيانات جزئية",
     "helperCalls": "يشمل {{n}} استدعاءً للمساعدين",
     "transcripts": "قد تتداخل إجماليات سجل محادثات Claude مع سجل الاستهلاك.",
+    "readingTranscripts": "جارٍ حساب إجماليات المحادثات…",
     "modelWeek": "أسبوع {{model}}",
     "headerPace": "{{name}} {{pct}}",
     "headerPaceProjected": "{{name}} {{pct}} ← {{projected}} عند التجدد",
