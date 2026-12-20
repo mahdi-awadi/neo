@@ -222,3 +222,21 @@ test("held transition refuses project_message without recording or reporting del
   expect(ledger.listEvents({ kind: "project_message" })).toEqual([]);
   expect(registry.get(s.id)?.sdkSessionId).toBe("legacy-large");
 });
+
+test("a delayed operator notice does not stall the sender or duplicate delivery", async () => {
+  const { deps, live, ledger } = setup();
+  const { told } = live();
+  let finish!: () => void;
+  const slow = new Promise<void>(r => finish = r);
+  let notices = 0;
+  deps.reply = () => { notices++; return slow; };
+  let delivered = false;
+  const ready = send(deps, "waselni", "next").then(result => { delivered = result.ok; });
+  try {
+    await new Promise(resolve => setTimeout(resolve, 0));
+    expect(told).toEqual(["next"]);
+    expect(ledger.listEvents({ kind: "project_message" })).toHaveLength(1);
+    expect(notices).toBe(1);
+    expect(delivered).toBe(true);
+  } finally { finish(); await ready; }
+});

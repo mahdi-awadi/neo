@@ -262,3 +262,35 @@ test("restoreCause seeds only the last cause: no live cause, nothing pending", (
   expect(reg.pendingCauses(o.id)).toEqual([]);
   expect(reg.lastCauseOf(o.id)).toEqual({ msgId: 9, threadId: 9 });
 });
+
+test("rolling back a failed SDK start withdraws only its input and restores previous attribution", () => {
+  const reg = createRegistry();
+  const o = order();
+  reg.add(o);
+  const old = { msgId: 1, threadId: 1 };
+  const failed = { msgId: 2, threadId: 2 };
+  const later = { msgId: 3, threadId: 3 };
+  reg.restoreCause(o.id, old);
+  const undo = reg.deliver(o.id, failed);
+  reg.startTurn(o.id, 1);
+  reg.deliver(o.id, later);
+  undo(); undo();
+  expect(reg.lastCauseOf(o.id)).toEqual(old);
+  expect(reg.pendingCauses(o.id)).toEqual([later]);
+  expect(reg.causeOf(o.id)).toEqual(later);
+});
+
+test("a stale rollback cannot withdraw an input belonging to a replacement session", () => {
+  const reg = createRegistry();
+  const o = order();
+  const cause = { msgId: 9, threadId: 3 };
+  reg.add(o);
+  const undo = reg.deliver(o.id, cause);
+  reg.remove(o.id);
+  reg.add(o);
+  reg.deliver(o.id, cause);
+  reg.startTurn(o.id, 1);
+  undo();
+  expect(reg.lastCauseOf(o.id)).toBe(cause);
+  expect(reg.pendingCauses(o.id)).toEqual([cause]);
+});

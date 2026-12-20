@@ -73,8 +73,9 @@ export interface Registry {
   noteActivity(id: string, label: string, now?: number): void;
   /** One input was delivered to this session (a brief pushed, or a run started), with the cause of
    *  the operator message it carries — none for engine input (a dispatcher report, a wrap-up). Inputs
-   *  keep their order, so a runner that reports what a turn consumed (startTurn) lines up with them. */
-  deliver(id: string, cause?: Cause): void;
+   *  keep their order, so a runner that reports what a turn consumed (startTurn) lines up with them.
+   *  The returned function can withdraw only this input if synchronous startup fails. */
+  deliver(id: string, cause?: Cause): () => void;
   /** `deliver` for an input that has a cause. */
   setCause(id: string, cause: Cause): void;
   /** A turn started and took the next `n` waiting inputs (the Codex loop takes one per turn). A
@@ -105,10 +106,24 @@ export function createRegistry(): Registry {
   const inputs = new Map<string, Array<{ cause?: Cause; consumed: boolean }>>();
   const lastCauses = new Map<string, Cause>(); // session id -> newest cause a turn took or answered
   const newest = (list: Array<{ cause?: Cause }>): Cause | undefined => list.findLast((x) => x.cause)?.cause;
-  const deliver = (id: string, cause?: Cause): void => {
+  const deliver = (id: string, cause?: Cause): (() => void) => {
+    const previous = lastCauses.get(id);
+    const entry = { cause, consumed: false };
     const list = inputs.get(id);
-    if (list) list.push({ cause, consumed: false });
-    else inputs.set(id, [{ cause, consumed: false }]);
+    if (list) list.push(entry);
+    else inputs.set(id, [entry]);
+    return () => {
+      const current = inputs.get(id);
+      if (!current) return;
+      const index = current.indexOf(entry);
+      if (index < 0) return;
+      current.splice(index, 1);
+      if (!current.length) inputs.delete(id);
+      if (entry.consumed && cause && lastCauses.get(id) === cause) {
+        if (previous) lastCauses.set(id, previous);
+        else lastCauses.delete(id);
+      }
+    };
   };
   let defaultId: string | undefined; // the always-on default project (fallback target)
 

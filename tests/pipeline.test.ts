@@ -2036,23 +2036,79 @@ function admissionHarness(){
  facts:t=>({project:t.project,projectFolder:t.folder,configuredSlots:2,hostCap:3,provider:'subscription',gitAvailable:true,sealedProfileAvailable:true,localExecutorAvailable:true,checkImageLocal:true,dockerAvailable:true,frozenChecksAvailable:true})});
  return {...h,f,admission,base:{...h.base,admission,reply:h.base.reply as import('../src/engine/pipeline').PipelineDeps['reply']}};
 }
-test('shared launch admission holds a new open before its opening acknowledgement await',async()=>{
- const h=admissionHarness(),folder=scratch();let release!:()=>void;
- const waiting=new Promise<void>(r=>release=r);let opening=false;
- h.base.reply=(_c,t)=>{if(t.startsWith('opening')){opening=true;return waiting;}h.replies.push(t);};
- const launch=handleMessage(`/open ${folder} first`,1,h.base);
- expect(h.admission.hostRuns()).toBe(1);await tick();expect(opening).toBe(true);
- expect(h.admission.claimCanonical(folder,{...admissionClear,hostCap:3})).toHaveProperty('wait');
- const second=await handleMessage(`/open ${folder} second`,1,h.base);expect(second).toBeNull();expect(h.registry.list()).toHaveLength(0);
- release();const run=await launch;expect(run).not.toBeNull();expect(h.admission.hostRuns()).toBe(1);
- h.f.finish({ok:true,sessionId:'sdk',summary:'done',costUsd:0});await run!.done;await tick();expect(h.admission.hostRuns()).toBe(0);
+test("shared admission starts one worker and accepts a follow-up during a slow opening acknowledgement", async () => {
+  const h = admissionHarness(), folder = scratch();
+  let release!: () => void;
+  const waiting = new Promise<void>(r => release = r);
+  let opening = false;
+  h.base.reply = (_c, t) => {
+    if (t.startsWith("opening")) { opening = true; return waiting; }
+    h.replies.push(t);
+  };
+  const launch = handleMessage(`/open ${folder} first`, 1, h.base);
+  expect(h.admission.hostRuns()).toBe(1);
+  try {
+    await tick();
+    expect(opening).toBe(true);
+    expect(h.admission.claimCanonical(folder, { ...admissionClear, hostCap: 3 })).toHaveProperty("wait");
+    expect(h.registry.list()).toHaveLength(1);
+    expect(await handleMessage(`/open ${folder} second`, 1, h.base)).toBeNull();
+    expect(h.f.followUps()).toEqual(["second"]);
+    expect(h.registry.list()).toHaveLength(1);
+    expect(h.admission.hostRuns()).toBe(1);
+  } finally { release(); }
+  const run = await launch;
+  h.f.finish({ ok: true, sessionId: "sdk", summary: "done", costUsd: 0 });
+  await run!.done; await tick();
+  expect(h.admission.hostRuns()).toBe(0);
 });
-test('held canonical open preserves focus and starts no session; rejected reply releases only its preparation',async()=>{
- const h=admissionHarness(),folder=scratch();const claim=h.admission.claimCanonical(folder,{...admissionClear,hostCap:3});if('wait'in claim)throw Error(claim.wait);
- const run=await handleMessage(`/open ${folder} held`,1,h.base);expect(run).toBeNull();expect(h.registry.list()).toHaveLength(0);expect(h.admission.hostRuns()).toBe(1);
- h.admission.releaseCanonical(claim);h.base.reply=()=>Promise.reject(Error('reply unavailable'));
- await expect(handleMessage(`/open ${folder} reject`,1,h.base)).rejects.toThrow('reply unavailable');expect(h.admission.hostRuns()).toBe(0);expect(h.registry.list()).toHaveLength(0);
+
+test("held canonical open is refused, while a failed acknowledgement leaves an admitted worker running", async () => {
+  const h = admissionHarness(), folder = scratch();
+  const claim = h.admission.claimCanonical(folder, { ...admissionClear, hostCap: 3 });
+  if ("wait" in claim) throw Error(claim.wait);
+  expect(await handleMessage(`/open ${folder} held`, 1, h.base)).toBeNull();
+  expect(h.registry.list()).toHaveLength(0);
+  expect(h.admission.hostRuns()).toBe(1);
+  h.admission.releaseCanonical(claim);
+  h.base.reply = (_c, t) => { if (t.startsWith("opening")) return Promise.reject(Error("reply unavailable")); };
+  const run = await handleMessage(`/open ${folder} accepted`, 1, h.base);
+  expect(h.admission.hostRuns()).toBe(1);
+  expect(h.registry.list()).toHaveLength(1);
+  h.f.finish({ ok: true, sessionId: "sdk", summary: "done", costUsd: 0 });
+  await run!.done; await tick();
+  expect(h.admission.hostRuns()).toBe(0);
 });
+
+test("a resume and a follow-up do not wait on warning or acknowledgement delivery", async () => {
+  const h = admissionHarness(), folder = scratch();
+  const s = h.registry.add({ id: "ack-session", folder, task: "", source: "neo", chatId: 1, createdAt: 1 });
+  h.registry.setStatus(s.id, "idle"); h.registry.setFocus(1, s.id, "pinned");
+  const now = 1_000_000;
+  const usage = { rateLimits: () => [{ status: "rejected", rateLimitType: "five_hour", resetsAt: now / 1000 + 3600 }] } as never;
+  let release!: () => void;
+  const waiting = new Promise<void>(r => release = r);
+  h.base.reply = (_c, t) => { h.replies.push(t); return waiting; };
+  const deps = { ...h.base, now: () => now, usage };
+  let resumed = false, delivered = false;
+  const launch = handleMessage("first", 1, deps).then(r => { resumed = true; return r; });
+  try {
+    await tick();
+    expect(h.replies.some(t => t.includes("rate-limit"))).toBe(true);
+    expect(h.replies.some(t => t.includes("resuming"))).toBe(true);
+    expect(resumed).toBe(true);
+    void handleMessage("second", 1, deps).then(() => { delivered = true; });
+    await tick();
+    expect(h.f.followUps()).toEqual(["second"]);
+    expect(delivered).toBe(true);
+    expect(h.admission.hostRuns()).toBe(1);
+  } finally { release(); }
+  const run = await launch;
+  h.f.finish({ ok: true, sessionId: "sdk", summary: "done", costUsd: 0 });
+  await run!.done; await tick();
+  expect(h.admission.hostRuns()).toBe(0);
+});
+
 test('idle seeded company reserves synchronously before context or announcement and reuses its exact identity',async()=>{
  const h=admissionHarness(),folder=scratch();const s=h.registry.add({id:'stable-company',folder,task:'',source:'neo',chatId:1,createdAt:1});h.registry.setStatus(s.id,'idle');h.registry.setDefault(s.id);
  let release!:()=>void;const wait=new Promise<void>(r=>release=r);h.base.reply=()=>wait;
@@ -2067,7 +2123,7 @@ test('canonical admission precedes the advisory exhaustion reply and a real queu
  const deps={...h.base,usage,reply:(_c:number,t:string)=>{if(t.includes('rate-limit')){warned=true;return wait;}}};
  const launch=handleMessage(`/open ${folder} interactive`,1,deps);expect(warned).toBe(true);expect(h.admission.hostRuns()).toBe(1);
  const todo=h.ledger.addTodo({project:'p',folder,brief:'background',workClass:'background',createdBy:'company'},1);
- expect(h.admission.claim(todo,admissionClear,()=>admissionClear)).toHaveProperty('wait');expect(h.registry.list()).toHaveLength(0);
+ expect(h.admission.claim(todo,admissionClear,()=>admissionClear)).toHaveProperty('wait');expect(h.registry.list()).toHaveLength(1);
  release();const run=await launch;expect(run).not.toBeNull();h.f.finish({ok:true,sessionId:'sdk',summary:'done',costUsd:0});await run!.done;await tick();expect(h.admission.hostRuns()).toBe(0);
 });
 test('context-policy handoff wait retains early canonical ownership before a session exists',async()=>{
@@ -2216,4 +2272,14 @@ test("with no todo queue a held message is quoted back, never dropped silently",
   h.registry.setFocus(77, s.id, "once");
   await handleMessage("keep these words", 77, base, "neo");
   expect(h.replies.join("\n")).toContain("keep these words");
+});
+
+test("a failed SDK start closes the attempted order and frees the project", async () => {
+  const h = admissionHarness(), folder = scratch();
+  let attempted = "";
+  const start = (order: Order): never => { attempted = order.id; throw Error("SDK launch failed"); };
+  await expect(handleMessage(`/open ${folder} resume`, 1, { ...h.base, start })).rejects.toThrow("SDK launch failed");
+  expect(h.admission.hostRuns()).toBe(0);
+  expect(h.registry.list()).toHaveLength(0);
+  expect(h.ledger.getOutcome(attempted)?.status).toBe("error");
 });

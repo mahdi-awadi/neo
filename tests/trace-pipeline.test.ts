@@ -304,7 +304,7 @@ test("a turn answers only the inputs it consumed: Codex A then queued B", async 
   expect(h.ledger.threadById(b.threadId)?.state).toBe("done");
 });
 
-test("a resume that throws before the run starts leaves no cause delivered (thread not stuck open)", async () => {
+test("a failed SDK resume records failure and leaves no cause stuck open", async () => {
   const h = harness();
   const dir = scratch();
   const first = inbound(h, `/open ${dir} go`);
@@ -315,11 +315,12 @@ test("a resume that throws before the run starts leaves no cause delivered (thre
   const id = h.registry.list()[0]!.id;
   h.registry.setFocus(7, id, "pinned");
   // The resumed session needs a measured small context, like a real one; otherwise the transition gate holds the run.
-  const deps = { ...h.deps, signals: () => ({ occupancy: 0.1, contextTokens: 50_000, turns: 1, ageMs: 0, idleMs: 0 }), reply: (_c: number, t: string) => { if (t.startsWith("↩︎ resuming")) throw new Error("channel down"); h.sent.push(t); } };
+  const deps = { ...h.deps, signals: () => ({ occupancy: 0.1, contextTokens: 50_000, turns: 1, ageMs: 0, idleMs: 0 }), start: () => { throw new Error("SDK launch failed"); } };
   const c = inbound(h, "again");
-  await expect(handleMessage("again", 7, deps, "neo", c)).rejects.toThrow("channel down");
+  await expect(handleMessage("again", 7, deps, "neo", c)).rejects.toThrow("SDK launch failed");
   expect(h.registry.causeOf(id)).toBeUndefined();
-  expect(h.ledger.threadById(c.threadId)?.state).toBe("done");
+  expect(h.registry.lastCauseOf(id)).toEqual(first);
+  expect(h.ledger.threadById(c.threadId)?.state).toBe("failed");
 });
 
 test("the approval verdict row uses the injected clock and is the thread's newest line", async () => {

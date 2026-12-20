@@ -1,0 +1,18 @@
+# ADR 0149 · Decouple interactive work from notice delivery
+
+Accepted locally on 2026-12-20.
+
+The dispatch path starts acknowledgements without waiting for the transport (ADR 0145).
+Interactive opens, resumes, follow-ups and project messages could still wait indefinitely
+on the same transport. A failed notice after delivery could even make the sender believe
+the delivery itself failed.
+
+Begin notices in order and contain asynchronous failures through the existing fault reporter.
+An opening acknowledgement is informational. A delivery failure leaves the admitted worker
+and its reservation intact. Inputs, limits, reload checks, handoffs, approval decisions and
+capacity checks keep their existing authority. Real refusals and errors remain visible.
+
+The runner can report a turn synchronously on startup, so the input must already be present.
+If the SDK throws before returning a run, withdraw only that input, restore earlier attribution,
+record the failed attempt and refresh the affected thread. The startup owner releases its
+reservation. A replacement session or later input is unaffected.

@@ -84,7 +84,9 @@ export async function sendProjectMessage(
     deps.ledger.recordEvent("project_message", { folder, orderId: s.order.id, cause: a.cause, data: { project, chars: text.length, outcome: out.kind, ...(held ? { held: held.kind } : {}) } });
   } catch { /* the trail never undoes a delivery */ }
   // The operator sees every one: in the project's stream, and in the thread the agent's turn answers.
-  await deps.reply(a.replyChat, `🤖 chief of staff → ${project}: ${text}`, project, undefined, { kind: "agent_message", ...(a.cause ? { cause: a.cause } : {}) });
+  faults.contain("projectMessage.notice", () =>
+    deps.reply(a.replyChat, `🤖 chief of staff → ${project}: ${text}`, project, undefined, { kind: "agent_message", ...(a.cause ? { cause: a.cause } : {}) }),
+    { folder, orderId: s.order.id });
 
   const said =
     out.kind === "resumed"

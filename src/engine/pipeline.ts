@@ -443,6 +443,10 @@ export async function handleMessage(
   let target: string | undefined;
   deps = recorded(deps, cause, () => target);
   const deliver = (id: string): void => void (target = id);
+  // Start acknowledgements in order, including their durable chat records.
+  // A slow transport must not hold an admitted slot or a later follow-up.
+  const acknowledge = (text: string): void =>
+    faults.contain("pipeline.ack", () => deps.reply(chatId, text, undefined, undefined, { kind: "ack" }));
 
   // Anthropic is actively REJECTING a window: say so, with its real reset, then carry on. This sits
   // ahead of every branch below because most operator messages are plain-text follow-ups that
@@ -451,7 +455,9 @@ export async function handleMessage(
   // (ADR 0001). Default priority keeps it in their own chat — a rejected window lasts hours, and an
   // "alert" would repost this line into the unmuted Decisions channel on every message.
   const exhausted = apiExhaustionWarning(deps.usage?.rateLimits(), now());
-  const warn = async ():Promise<void> => { if(exhausted)await deps.reply(chatId,exhausted); };
+  const warn = (): void => {
+    if (exhausted) faults.contain("pipeline.limitWarning", () => deps.reply(chatId, exhausted));
+  };
 
   // 1. Plain-text follow-up. The DEFAULT target is the always-on company (source:"neo"), which
   //    decides what to do with the order. A project is addressed EXPLICITLY and ONE-SHOT: a chat's
@@ -483,13 +489,11 @@ export async function handleMessage(
         return pending ? `${pending}\n\n${text.trim()}` : text.trim();
       },
       closingNotice: (name, why) => deps.reply(chatId, `⏳ ${name} ${why} — your message will follow`),
-      onResume: async (live) => {
-        await deps.reply(chatId, `↩︎ resuming ${live.name}…`, undefined, undefined, { kind: "ack" });
-      },
+      onResume: live => acknowledge(`↩︎ resuming ${live.name}…`),
     });
-    if (out.kind === "steered") await warn();
+    if (out.kind === "steered") warn();
     if (out.kind === "joined") {
-      await deps.reply(chatId, `↩︎ added — ${out.live.name} is handing off its context; the fresh session gets this too`, undefined, undefined, { kind: "ack" });
+      acknowledge(`↩︎ added — ${out.live.name} is handing off its context; the fresh session gets this too`);
       return null;
     }
     if (out.kind === "refused") {
@@ -515,7 +519,7 @@ export async function handleMessage(
     if (out.kind === "steered") {
       if (oneShot) registry.clearFocus(chatId);
       const when = out.midTurn ? "it'll see this at its next step" : "runs after its current turn";
-      await deps.reply(chatId, `↩︎ queued for ${out.live.name} (${when}) — ${describeSession(registry, out.live, now(), deps.cfg.liveness)}`, undefined, undefined, { kind: "ack" });
+      acknowledge(`↩︎ queued for ${out.live.name} (${when}) — ${describeSession(registry, out.live, now(), deps.cfg.liveness)}`);
       return null;
     }
     if (oneShot) registry.clearFocus(chatId);
@@ -543,8 +547,8 @@ export async function handleMessage(
   if(existing) {
     const out=await deliverToSession(existing,parsed.task,chatId,deps,cause,{now,start,deliver,beforeResume:warn});
     if(out.kind==='resumed')return out.run;
-    if(out.kind==='steered'){await warn();return null;}
-    if(out.kind==='joined'){await deps.reply(chatId,`↩︎ added — ${out.live.name} is handing off its context; the fresh session gets this too`,undefined,undefined,{kind:'ack'});return null;}
+    if(out.kind==='steered'){warn();return null;}
+    if(out.kind==='joined'){acknowledge(`↩︎ added — ${out.live.name} is handing off its context; the fresh session gets this too`);return null;}
     await deps.reply(chatId,out.kind==='refused'?out.text:await holdMessage(existing,parsed.task,chatId,deps,cause,now()));
     return null;
   }
@@ -553,7 +557,7 @@ export async function handleMessage(
   let transferred=false;
   let created:SessionInfo|undefined;
   try {
-    await warn();
+    warn();
 
   // 4. NO budget gate here — this is the operator's own interactive turn. The interactive reserve
   //    is a ceiling on BACKGROUND work (the scheduler and scheduler-fired dispatches read it), held
@@ -585,7 +589,7 @@ export async function handleMessage(
 
   ledger.recordOrder(parsed, cause ? { cause } : undefined);
   recordRunHeads.start(ledger, parsed.id, parsed.folder);
-  await deps.reply(chatId, `opening ${parsed.folder} (${decision.provider})${resume ? " — resuming" : ""}…`, undefined, undefined, { kind: "ack" });
+  acknowledge(`opening ${parsed.folder} (${decision.provider})${resume ? " — resuming" : ""}…`);
 
   // 6. Register the project and start its live session (control handle for follow-up/kill/idle).
   if(realpathSync(parsed.folder)!==parsed.folder || deps.lifecycle?.draining() || admitted&&deps.admission!.recheckCanonical(admitted,{...interactiveHolds,hostCap:(deps.cfg.lanes??DEFAULT_LANES_CFG).maxDispatchesHost}))return null;
@@ -692,8 +696,8 @@ export async function deliverToSession(
     /** Said while waiting for a closing session. */
     closingNotice?: (name: string, why: string) => unknown;
     /** Runs once a resume is under way (e.g. the operator's "resuming…" line). */
-    onResume?: (live: SessionInfo) => Promise<void>;
-    beforeResume?:()=>Promise<void>;
+    onResume?: (live: SessionInfo) => void | Promise<void>;
+    beforeResume?: () => void | Promise<void>;
   },
 ): Promise<DeliverOutcome> {
   const { registry } = deps;
@@ -702,7 +706,7 @@ export async function deliverToSession(
   if (addressed.customerDriven) return { kind: "refused", text: CUSTOMER_SESSION_REFUSAL(addressed.name) };
   if (registry.getControl(addressed.id)?.closed?.() === true) {
     const why = handoffInFlight(addressed.order.folder) ? "is handing off its context" : "is closing";
-    await hooks.closingNotice?.(addressed.name, why);
+    faults.contain("pipeline.closingNotice", () => hooks.closingNotice?.(addressed.name, why));
   }
   const live = registry.getControl(addressed.id)?.closed?.()===true
     ? await pastClose(registry, addressed, handoffHoldMs(deps.cfg.contextPolicy)) : addressed;
@@ -750,8 +754,8 @@ export async function deliverToSession(
   if (joining) { joining.push(text.trim()); return { kind: "joined", live }; }
   if (resuming.has(live.id)) return { kind: "reopening", live };
   // The run ended but its context handoff is still writing the note: the resume below waits for it.
-  if (handoffInFlight(live.order.folder)) await hooks.closingNotice?.(live.name, "is handing off its context");
-  const run = await resumeSession(live, body, chatId, deps, now, hooks.start, () => hooks.onResume?.(live) ?? Promise.resolve(), cause, sized?.size, hooks.beforeResume);
+  if (handoffInFlight(live.order.folder)) faults.contain("pipeline.closingNotice", () => hooks.closingNotice?.(live.name, "is handing off its context"));
+  const run = await resumeSession(live, body, chatId, deps, now, hooks.start, () => hooks.onResume?.(live), cause, sized?.size, hooks.beforeResume);
   if (!run) {
     if (sized && live.id !== registry.getDefault()?.id && deps.todo) {
       const queued = await deps.todo.submit({ project: live.name, brief: text.trim(), workClass: "interactive", lane: "queue", ...operatorOrderRef(deps.ledger, cause), operatorSize: sized.size, ...(cause ? { cause } : {}) }, dispatchDepsFrom(deps, chatId), chatId);
@@ -787,13 +791,12 @@ async function resumeSession(
   deps: PipelineDeps,
   now: () => number,
   start: StartFn,
-  /** Runs once the entry is marked running, before the (possibly slow) context gate — e.g. the
-   *  operator's "resuming…" line. */
-  announce?: () => Promise<void>,
+  /** Begin the operator's "resuming…" line after admission and context checks. */
+  announce?: () => void | Promise<void>,
   /** The operator message this resume answers (the caller already delivered it to the session). */
   cause?: Cause,
   orderSize?: RunDeps["orderSize"],
-  beforeResume?:()=>Promise<void>,
+  beforeResume?: () => void | Promise<void>,
   workClass: WorkClass = "interactive",
 ): Promise<SessionRun | null> {
   const { registry, ledger } = deps;
@@ -834,7 +837,7 @@ async function resumeSession(
     marked=true;
     if(admitted&&!deps.admission!.bindCanonical(admitted,resumed.id,live.id))return null;
     registry.touch(live.id, now());
-    await announce?.();
+    if (announce) faults.contain("pipeline.resumeNotice", announce, { folder: resumed.folder, orderId: resumed.id });
     if(deps.lifecycle?.draining() || admitted&&deps.admission!.recheckCanonical(admitted,{...interactiveHolds,hostCap:(deps.cfg.lanes??DEFAULT_LANES_CFG).maxDispatchesHost}))return null;
     const run = startSession(
       resumed,
@@ -1122,14 +1125,14 @@ function startSession(
   // idle sweep remove the registry entry before the run ends, and its end must still answer them.
   let runLast: Cause | undefined;
   const runThreads = new Set<number>();
-  const deliverInput = (cause?: Cause): void => {
-    registry.deliver(registryId, cause);
-    if (!cause) return;
+  const deliverInput = (cause?: Cause): (() => void) => {
+    const withdraw = registry.deliver(registryId, cause);
+    if (!cause) return withdraw;
     runLast = cause;
     runThreads.add(cause.threadId);
     refreshThread(deps, cause.threadId);
+    return withdraw;
   };
-  deliverInput(initialCause);
   /** The cause this run's work is filed under now: the current turn's, else the last answered one. */
   const runCause = (): Cause | undefined => registry.causeOf(registryId) ?? registry.lastCauseOf(registryId) ?? runLast;
   // Plans (ADR-0019): the HEAD this run started from. Each turn's end (and the run's) sends the plan
@@ -1193,7 +1196,19 @@ function startSession(
     ...(runDeps.spend ? {} : { spend: { labels: spendLabels } }),
     ...(archiveOn && gcAllowed(archiveCfg!, "project") ? { transcriptGc: true } : {}),
   };
-  const run = start(
+  // A runner can report its first turn synchronously. Publish the input just
+  // before invoking it, and withdraw that exact input if no run was created.
+  const launch: StartFn = (...args) => {
+    const withdraw = deliverInput(initialCause);
+    try { return start(...args); }
+    catch (error) {
+      withdraw();
+      faults.guard("pipeline.startFailure", () => ledger.recordOutcome(order.id, "error", "Worker startup failed."), ctx);
+      if (initialCause) refreshThread(deps, initialCause.threadId);
+      throw error;
+    }
+  };
+  const run = launch(
     order,
     {
       // Every compact boundary is recorded (spec C.6), archive on or off; only the PreCompact copy needs the archive.
