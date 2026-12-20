@@ -1,6 +1,6 @@
 // Stuck-watchdog: alert the operator once per repeat window. Process checks and time are
 // injectable (the daemon drives it on the 60s tick). Observer only: it never interrupts a
-// worker; recovery is /kill.
+// worker. A verified input wait points to the individual command.
 //
 // Check SDK activity and command evidence (ADR 0143). Never judge on
 // "nothing the operator can read". A worker mid-generation writing one huge file is working; a
@@ -35,7 +35,7 @@ export interface WatchdogOpts {
 }
 
 // A long-turn notice must not suppress a fault that follows before the next reminder.
-const lastNotice = new WeakMap<SessionInfo, number>();
+const lastNotice = new WeakMap<SessionInfo, { at: number; activityAt: number; kind: "stdin" | "silent" | "long" }>();
 
 /** Alert on sessions that look genuinely wrong (deduped via alertedAt). Returns those alerted. */
 export function sweepStuck(registry: Registry, opts: WatchdogOpts): SessionInfo[] {
@@ -50,7 +50,10 @@ export function sweepStuck(registry: Registry, opts: WatchdogOpts): SessionInfo[
 
     let reason: string | undefined;
     let notice = false;
-    if (ev.liveCommand && ev.lastActivityMs >= stuckAfterMs) {
+    if (ev.stdinBlocked) {
+      notice = true;
+      reason = `${s.name} has a command waiting for input on the worker's stdin. Check the current call in /list. /stop ${s.name} stops just that command.`;
+    } else if (ev.liveCommand && ev.lastActivityMs >= stuckAfterMs) {
       notice = true;
       reason = `${s.name} has a live command and no SDK activity for ${humanAge(ev.lastActivityMs)}. Progress is unknown${stdin}.`;
     } else if (ev.state === "wedged") {
@@ -80,11 +83,14 @@ export function sweepStuck(registry: Registry, opts: WatchdogOpts): SessionInfo[
 
     if (notice) {
       const last = lastNotice.get(s);
-      if (last !== undefined && now - last < alertRepeatMs) continue;
-      lastNotice.set(s, now);
+      const kind = ev.stdinBlocked ? "stdin" : ev.liveCommand && ev.lastActivityMs >= stuckAfterMs ? "silent" : "long";
+      // Silence alone is no new evidence. Report a newly observed input wait
+      // promptly, and leave the fault cooldown independent of every notice.
+      if (last?.kind === kind && (now - last.at < alertRepeatMs || (kind !== "long" && last.activityAt === s.lastActivityAt))) continue;
+      lastNotice.set(s, { at: now, activityAt: s.lastActivityAt, kind });
     } else registry.noteAlert(s.id, now);
     try {
-      opts.record?.(notice ? "session_long_turn" : "session_stuck", {
+      opts.record?.(ev.stdinBlocked ? "session_stdin_wait" : notice ? "session_long_turn" : "session_stuck", {
         liveCommand: ev.liveCommand === true,
         project: s.name,
         folder: s.order.folder,
@@ -101,7 +107,7 @@ export function sweepStuck(registry: Registry, opts: WatchdogOpts): SessionInfo[
       // observer only — a recording failure must never break the sweep
     }
     try {
-      opts.alert(s, notice ? `ℹ️ ${reason}` : `⚠️ ${reason} — reply /kill ${s.name} to abort.`);
+      opts.alert(s, ev.stdinBlocked ? `⚠️ ${reason}` : notice ? `ℹ️ ${reason}` : `⚠️ ${reason} — reply /kill ${s.name} to abort.`);
     } catch {
       // observer only — an alert-channel failure must never break the sweep
     }

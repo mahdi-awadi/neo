@@ -7,7 +7,7 @@
 // signals a decision needs — is a turn in flight, how deep is the queue — from the control handle,
 // so no call site can forget them and describe a session from half the facts. That omission is
 // exactly what produced "adminli · running · waiting for 10h" for a healthy project.
-import { realProcFs, runningCallAlive, type ProcFs } from "./proc-tree";
+import { realProcFs, runningCallEvidence, type ProcFs } from "./proc-tree";
 import type { Registry } from "./registry";
 import type { SessionInfo } from "../types";
 import {
@@ -67,7 +67,7 @@ function observedSignals(registry: Registry, s: SessionInfo, now: number, th: Li
   const tools = registry.getControl(s.id)?.tools;
   if (tools) {
     try {
-      if (runningCallAlive(state === "wedged" ? tools.running() : [], fs, tools.liveBackground?.())) signals.liveCommand = true;
+      Object.assign(signals, runningCallEvidence(state === "wedged" ? tools.running() : [], fs, tools.liveBackground?.()));
     } catch { /* Missing process evidence cannot establish command liveness. */ }
   }
   return signals;

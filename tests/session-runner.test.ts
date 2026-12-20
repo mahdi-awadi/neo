@@ -222,7 +222,7 @@ test("runOrder lets the human approve an escalated tool (allow, with updatedInpu
     { query: q },
   );
   expect(decisions[0].behavior).toBe("allow");
-  expect(decisions[0].updatedInput).toEqual({ command: "git push" });
+  expect(decisions[0].updatedInput).toEqual({ command: "exec </dev/null; git push" });
 });
 
 test("startOrder delivers the initial task and a follow-up as user messages", async () => {
@@ -366,7 +366,7 @@ test("trust auto-approves a risky tool: allows, records via onAutoApprove, skips
     { query: q },
   );
   expect(decisions[0].behavior).toBe("allow");
-  expect(decisions[0].updatedInput).toEqual({ command: "rm -rf build" });
+  expect(decisions[0].updatedInput).toEqual({ command: "exec </dev/null; rm -rf build" });
   expect(auto[0]).toContain("rm -rf build");
   expect(escalated).toBe(false);
 });

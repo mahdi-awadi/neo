@@ -13,6 +13,10 @@ export interface ProcFs {
   cwd(pid: number): string | undefined;
   /** When the process started (clock ticks since boot, /proc/<pid>/stat field 22). Optional. */
   start?(pid: number): number | undefined;
+  /** Optional, read-only evidence about inherited input. Never used for process control. */
+  children?(pid: number): number[];
+  stdinSocket?(pid: number): string | undefined;
+  readingStdin?(pid: number): boolean;
 }
 
 const read = (path: string): string | undefined => {
@@ -34,6 +38,20 @@ export const realProcFs: ProcFs = {
   },
   environ: (pid) => read(`/proc/${pid}/environ`),
   cmdline: (pid) => read(`/proc/${pid}/cmdline`)?.split("\0").filter(Boolean),
+  children: pid => read(`/proc/${pid}/task/${pid}/children`)?.trim().split(/\s+/).map(Number).filter(n => n > 1) ?? [],
+  stdinSocket: pid => {
+    try {
+      const target = readlinkSync(`/proc/${pid}/fd/0`);
+      return /^socket:\[\d+\]$/.test(target) ? target : undefined;
+    } catch { return undefined; }
+  },
+  readingStdin: pid => {
+    // Linux syscall numbers differ by ABI. Unsupported or restricted /proc gives no evidence.
+    const nr = process.arch === "x64" ? "0" : process.arch === "arm64" ? "63" : undefined;
+    if (!nr || read(`/proc/${pid}/wchan`)?.trim() !== "unix_stream_data_wait") return false;
+    const fields = read(`/proc/${pid}/syscall`)?.trim().split(/\s+/, 2);
+    return fields?.[0] === nr && fields[1] === "0x0";
+  },
   // /proc/<pid>/stat: "pid (comm) state ppid …" — comm may hold spaces and parens, so read after the last ")".
   ppid: (pid) => {
     const s = read(`/proc/${pid}/stat`);
@@ -76,21 +94,69 @@ const candidates = new WeakMap<ProcFs, Map<string, number>>();
 /** The dispatch stall limit and operator status use the same evidence. A task ID alone
  *  proves nothing. Stop at the first matching process and scan the host at most once. */
 export function runningCallAlive(calls: readonly RunningCall[], fs: ProcFs, background: readonly unknown[] = []): boolean {
-  if (background.length) return true;
-  if (!calls.length) return false;
-  const ids = calls.map(c => c.toolUseId);
+  return background.length > 0 || runningCallPid(calls, fs) !== undefined;
+}
+
+// Most foreground shells are direct children of an SDK worker. Start with
+// recent children. These are only hints, never a limit on the full search.
+function nearbyShell(fs: ProcFs, matches: (pid: number) => boolean): number | undefined {
+  if (!fs.children) return undefined;
+  try {
+    for (const worker of fs.children(process.pid).slice(-32).reverse()) {
+      const shell = fs.children(worker).slice(-32).reverse().find(matches);
+      if (shell !== undefined) return shell;
+    }
+  } catch { /* Missing or restricted task lists still get the normal lookup. */ }
+  return undefined;
+}
+
+function runningCallPid(calls: readonly RunningCall[], fs: ProcFs): number | undefined {
+  const ids = calls.filter(c => c.tool === "Bash").map(c => c.toolUseId);
+  if (!ids.length) return undefined;
   const matches = markerCheck(fs, ids);
   const key = JSON.stringify(ids);
   let hints = candidates.get(fs);
   if (!hints) { hints = new Map(); candidates.set(fs, hints); }
   const last = hints.get(key);
-  if (last !== undefined && matches(last)) return true;
+  if (last !== undefined && matches(last)) return last;
   hints.delete(key);
-  const pid = fs.list().find(matches);
-  if (pid === undefined) return false;
+  const pid = nearbyShell(fs, matches) ?? fs.list().find(matches);
+  if (pid === undefined) return undefined;
   if (hints.size >= 64) hints.delete(hints.keys().next().value!);
   hints.set(key, pid);
-  return true;
+  return pid;
+}
+
+/** A single marked foreground shell and its child share fd 0 with no input
+ * source. A pipe or file, ambiguous ownership, or a process that disappears
+ * while reading /proc can never establish this. Do not retain any descriptor,
+ * command or environment data. */
+function inheritedInputWait(call: RunningCall, pid: number, fs: ProcFs): boolean {
+  if (call.tool !== "Bash" || !fs.stdinSocket || !fs.readingStdin) return false;
+  const marker = `${MARKER_ENV}=${call.toolUseId}`;
+  const shell = (p: number) => fs.cmdline(p)?.some(arg => arg.includes(`export ${marker};`));
+  const parent = shell(pid) ? pid : fs.ppid(pid);
+  if (!parent || (parent !== pid && !shell(parent))) return false;
+  const socket = fs.stdinSocket(parent);
+  if (!socket) return false;
+  const children = parent === pid ? fs.children?.(pid) ?? [] : [pid];
+  for (const child of children.slice(0, 16)) {
+    if (fs.readingStdin(child) && fs.stdinSocket(child) === socket && fs.ppid(child) === parent
+        && fs.environ(child)?.split("\0").includes(marker)) return true;
+  }
+  return false;
+}
+
+export function runningCallEvidence(calls: readonly RunningCall[], fs: ProcFs, background: readonly unknown[] = []): {
+  liveCommand?: true; stdinBlocked?: true;
+} {
+  if (background.length) return { liveCommand: true };
+  const pid = runningCallPid(calls, fs);
+  if (pid === undefined) return {};
+  try {
+    if (calls.length === 1 && inheritedInputWait(calls[0]!, pid, fs)) return { liveCommand: true, stdinBlocked: true };
+  } catch { /* Missing input evidence must not hide a verified live command. */ }
+  return { liveCommand: true };
 }
 
 /** `root` and every descendant of it. */

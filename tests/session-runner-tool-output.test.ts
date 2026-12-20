@@ -77,7 +77,7 @@ test("governor-approved Bun tests get the native reporter flag before process ma
   const { folder, options } = await capture();
   const output = await pre(options, folder, "bun test tests/unit.test.ts", { description: "unit tests", run_in_background: true });
   expect(output).toMatchObject({ hookSpecificOutput: { hookEventName: "PreToolUse", updatedInput: {
-    command: "export NEO_TOOL_USE_ID=tool-output-id; bun test --only-failures tests/unit.test.ts", description: "unit tests", run_in_background: true,
+    command: "exec </dev/null; export NEO_TOOL_USE_ID=tool-output-id; bun test --only-failures tests/unit.test.ts", description: "unit tests", run_in_background: true,
   } } });
   expect((output as { hookSpecificOutput: { permissionDecision?: string } }).hookSpecificOutput.permissionDecision).toBeUndefined();
   const existing = await pre(options, folder, "bun test --only-failures tests/unit.test.ts");
@@ -88,7 +88,7 @@ test("a Bun test with a Bash timeout reaches canUseTool without a reporter rewri
   const { folder, options } = await capture();
   const command = "bun test tests/unit.test.ts";
   const output = await pre(options, folder, command, { timeout: 1000 });
-  const marked = { command: `export NEO_TOOL_USE_ID=tool-output-id; ${command}`, timeout: 1000 };
+  const marked = { command: `exec </dev/null; export NEO_TOOL_USE_ID=tool-output-id; ${command}`, timeout: 1000 };
   expect(output).toMatchObject({ hookSpecificOutput: {
     permissionDecision: "ask", permissionDecisionReason: BASH_TIMEOUT_DENY, updatedInput: marked,
   } });
@@ -115,7 +115,7 @@ test("disabled output control installs neither caps nor replacement hooks and le
   const { folder, options } = await capture({ workerToolOutput: { ...DEFAULT_WORKER_TOOL_OUTPUT, enabled: false } });
   expect(options.settings.bashOutputMaxChars).toBeUndefined();
   expect(options.hooks.PostToolUse).toBeUndefined();
-  expect(await pre(options, folder, "bun test")).toMatchObject({ hookSpecificOutput: { updatedInput: { command: "export NEO_TOOL_USE_ID=tool-output-id; bun test" } } });
+  expect(await pre(options, folder, "bun test")).toMatchObject({ hookSpecificOutput: { updatedInput: { command: "exec </dev/null; export NEO_TOOL_USE_ID=tool-output-id; bun test" } } });
 });
 
 test("unknown and already file-backed tool output keeps its original SDK response", async () => {
@@ -149,7 +149,7 @@ test("MCP PostToolUse replacement preserves attachments, error state and result 
 test("success-line preference keeps native Bun reporting while retaining general output bounds", async () => {
   const { folder, options } = await capture({ workerToolOutput: { ...DEFAULT_WORKER_TOOL_OUTPUT, testSuccessLines: true } });
   expect(options.settings.bashOutputMaxChars).toBe(8000);
-  expect(await pre(options, folder, "bun test")).toMatchObject({ hookSpecificOutput: { updatedInput: { command: "export NEO_TOOL_USE_ID=tool-output-id; bun test" } } });
+  expect(await pre(options, folder, "bun test")).toMatchObject({ hookSpecificOutput: { updatedInput: { command: "exec </dev/null; export NEO_TOOL_USE_ID=tool-output-id; bun test" } } });
 });
 
 test("big-parent SDK queries cap every non-planner helper at 200k with explicit effort", async () => {

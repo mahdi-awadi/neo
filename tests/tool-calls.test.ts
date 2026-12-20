@@ -39,9 +39,9 @@ test("logPathOf reads the SDK's backgrounded-call text", () => {
 
 test("the marker: one exported env per call, added once", () => {
   expect(MARKER_ENV).toBe("NEO_TOOL_USE_ID");
-  expect(markCommand("toolu_1", "git push")).toBe("export NEO_TOOL_USE_ID=toolu_1; git push");
-  expect(markCommand("toolu_1", markCommand("toolu_1", "git push"))).toBe("export NEO_TOOL_USE_ID=toolu_1; git push");
-  expect(markCommand("bad id;rm -rf /", "x")).toBe("x"); // an id that is not a plain token is never put in a shell
+  expect(markCommand("toolu_1", "git push")).toBe("exec </dev/null; export NEO_TOOL_USE_ID=toolu_1; git push");
+  expect(markCommand("toolu_1", markCommand("toolu_1", "git push"))).toBe("exec </dev/null; export NEO_TOOL_USE_ID=toolu_1; git push");
+  expect(markCommand("bad id;rm -rf /", "x")).toBe("exec </dev/null; x"); // an id that is not a plain token is never put in a shell
 });
 
 test("liveBackground lists backgrounded calls whose task has not ended; a foreground call's task is not one", () => {

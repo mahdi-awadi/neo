@@ -221,7 +221,7 @@ Non-secret tuning, read only from `config.json` (copy `config.example.json`). Al
 | `stuckAfterMs` | `600000` (10m) | Watchdog: alert when a session **with a turn in flight** shows NO activity for this long (any streamed SDK event counts as activity). A session sitting between turns, or waiting on the operator, is never alerted however old it is. |
 | `longTurnAlertMs` | `1200000` (20m) | Watchdog: an FYI when one activity label has run this long **while still pulsing** — explicitly not a "stuck" claim. |
 | `reloadWaitMaxMs` | `1800000` (30m) | ADR-0129: `/reload` waits for running todos and in-turn sessions (the queue starts nothing new meanwhile), then reloads; past this wait it drains anyway. `/reload now` drains at once. |
-| `alertRepeatMs` | `900000` (15m) | Re-alert about the same session only after this long. |
+| `alertRepeatMs` | `900000` (15m) | Minimum interval for repeat fault and long-turn alerts. A silent live command gets one notice until its evidence changes. |
 | `contextPolicy` | `{ sweetSpotPct: 0.4, checkpointPct: 0.6, checkpointTokens: 200000, emergencyPct: 0.9, handoffNoteMaxChars: 20000, handoffOrientationMaxSteps: 70, maxTurns: 100, maxAgeMs: 604800000, handoffTimeoutMs: 180000, handoffFailureLimit: 2, handoffFailureWindowMs: 1800000, staleResumePct: 0.35, cacheTtlFallbackMs: 3600000, cacheTtlMinObservations: 5, cacheObsWindow: 50 }` | Session context lifecycle. `maxTurns` is 100 since ADR-0090: the policy now counts responses, where before it counted transcript lines (about two per response), so the rule fires at about the same point; an explicit value wins. `handoffTimeoutMs` (engine guard, default `180000`) bounds the handoff turn, so a stuck handoff cannot hold the folder: `0` starts no interrupt timer, and the "folder is handing off" hold is then unbounded too (it is 2x a positive value). A bad value is `180000`. `handoffFailureLimit` (default `2`, `0` = off) and `handoffFailureWindowMs` (default `1800000`): a required worker-transition handoff that wrote no note this many times on one session is not started again by itself; the todo waits with a plain message, and `todo retry` or the window allows one more try. See "Context sweet spot" below for the band and the handoff knobs, and "Context policy: learned cache TTL + per-model window" for `staleResumePct`/`cacheTtlFallbackMs`/`cacheTtlMinObservations`/`cacheObsWindow`/`windowTokensByModel`. |
 | `models` | `{ default: "claude-opus-5-5", aliases: { opus: "claude-opus-5-5", sonnet: "claude-sonnet-5-5", haiku: "claude-haiku-4-5", fable: "claude-fable-5-1" } }` | Which model workers run. `default` is the unsized fallback after size/role choices; `aliases` maps a tier word to a pinned id. See "Worker models" below. |
 | `workers` | `{ company: {}, project: {}, dispatch: {}, loop: {}, judge: {}, ingress: {}, handoff: {}, secretary: {}, consult: {}, review: {}, tester: {}, "review-vote": {} }` | Configured per-launch-path overrides start empty. Role/size defaults are resolved separately: company/ingress effort is `low`, sized quick/standard leads use Sonnet, big leads and review use Opus; an unsized model fallback uses `models.default`. See "Worker profiles" below for precedence. |
@@ -899,7 +899,7 @@ console, dispatch's busy replies):
 | State | Means | Action |
 |---|---|---|
 | `working` | A turn is in flight and activity is fresh. | Nothing. |
-| `quiet` | Alive, but nothing operator-visible for `quietAfterMs` (a long build, a big file). | Nothing. |
+| `quiet` | Alive with no recent output, or a command is still present with no recent SDK activity. | Check for an input wait before intervening. |
 | `idle` | Open, between turns. **Healthy and free at any age** — a project idle for two days answers instantly. | Nothing. |
 | `starting` | Registered, worker not attached yet (folder indexing + the context gate). | Retry shortly. |
 | `awaiting-operator` | Blocked on a permission escalation or a raised decision. Never stall-aborted; its clock is yours. | Answer it. |
@@ -912,6 +912,11 @@ Every abort or alert records its evidence to the event log first (`dispatch_stal
 `session_stuck`): both clock ages, the last activity label, the turn state, the queue depth, and a
 cheap "this command looks like it is waiting on stdin" read for interactive-prompt hangs such as
 `cp -i`. Read them with `/events dispatch_stall_evidence` or `/events session_stuck`.
+
+The observer records `session_long_turn` for a long-running command. On Linux,
+`session_stdin_wait` identifies a single marked shell whose child is reading from the
+inherited input socket. Confirm the current command in `/list` before using `/stop <project>`.
+That action ends only the current command. No action runs automatically.
 
 ## Hosts, environments, deploy, policy and `neoEnv` — ADR-0095 (W5)
 

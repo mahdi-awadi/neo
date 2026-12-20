@@ -284,3 +284,40 @@ test("repeat liveness checks revalidate the marker before rescanning the host, e
   expect(runningCallAlive(calls, fs)).toBe(false);
   expect(scans).toBe(3);
 });
+
+test("the first status check looks under the worker before scanning unrelated host processes", async () => {
+  const { runningCallAlive } = await import("../src/engine/proc-tree");
+  const table = {
+    10: { ppid: process.pid },
+    11: { ppid: 10, argv: ["bash", "-c", "export NEO_TOOL_USE_ID=example; build"] },
+    12: { ppid: 10, env: M("example_other") },
+    13: { ppid: 1, env: M("other") },
+  };
+  const fs = fakeProc(table);
+  const list = fs.list;
+  let scans = 0;
+  fs.list = () => { scans++; return list(); };
+  fs.children = pid => pid === process.pid ? [10] : pid === 10 ? [11, 12] : [];
+  const calls = [{ toolUseId: "example", tool: "Bash", since: 0, summary: "" }];
+  expect(runningCallAlive(calls, fs)).toBe(true);
+  expect(scans).toBe(0);
+  table[11].argv = ["ls"];
+  table[13].env = M("example");
+  expect(runningCallAlive(calls, fs)).toBe(true);
+  expect(scans).toBe(1);
+  // A control operation has to find *all* marked processes, including detached ones.
+  table[11].argv = ["bash", "-c", "export NEO_TOOL_USE_ID=example; build"];
+  expect(markedPids(fs, "example")).toEqual([11, 13]);
+  expect(scans).toBe(2);
+});
+
+test("tools that never receive a shell marker do not scan the process table", async () => {
+  const { runningCallAlive } = await import("../src/engine/proc-tree");
+  const fs = fakeProc({});
+  let scans = 0;
+  fs.list = () => { scans++; return []; };
+  for (const tool of ["Read", "Write", "Agent", "Codex"]) {
+    expect(runningCallAlive([{ tool, toolUseId: "other", since: 0, summary: "" }], fs)).toBe(false);
+  }
+  expect(scans).toBe(0);
+});

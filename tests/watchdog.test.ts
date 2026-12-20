@@ -215,3 +215,70 @@ test("an SDK pulse while waiting for a background tool does not mean a lost idle
   sweepStuck(r, { ...OPTS, now: 700_000, alert: (_, text) => alerts.push(text) });
   expect(alerts.join(" ")).not.toContain("never went idle");
 });
+
+function silentShell() {
+  const { r, s } = mk();
+  r.setStatus(s.id, "running");
+  r.noteActivity(s.id, "Bash: first line of a long script", 0);
+  r.attachControl(s.id, control({ tools: {
+    provider: "claude",
+    running: () => [{ toolUseId: "tool_one", tool: "Bash", taskId: "t", summary: "first line", since: 0 }],
+    stop: async () => ({ ok: false }), background: async () => ({ ok: false }),
+  } }));
+  const fs = {
+    list: () => [11, 12], children: (_pid: number) => [12],
+    environ: (pid: number): string | undefined => pid === 12 ? "NEO_TOOL_USE_ID=tool_one" : undefined,
+    cmdline: (pid: number) => pid === 11 ? ["bash", "-c", "export NEO_TOOL_USE_ID=tool_one; example"] : ["reader"],
+    ppid: (pid: number) => pid === 12 ? 11 : 1,
+    cwd: () => undefined,
+    stdinSocket: (_pid: number): string | undefined => "socket:[1234]",
+    readingStdin: (pid: number): boolean => pid === 12,
+  };
+  const events: Array<{ kind: string; data: Record<string, unknown> }> = [];
+  const alerts: string[] = [];
+  const run = (now: number) => sweepStuck(r, { ...OPTS, procFs: fs, now,
+    alert: (_, text) => alerts.push(text), record: (kind, data) => events.push({ kind, data }) });
+  return { r, s, fs, events, alerts, run };
+}
+
+test("a verified inherited stdin wait is actionable once, even late in a multiline script", () => {
+  const { s, run, events, alerts } = silentShell();
+  run(700_000);
+  expect(events[0]).toMatchObject({ kind: "session_stdin_wait", data: { liveCommand: true, stdinWait: true } });
+  expect(alerts[0]).toContain("waiting for input");
+  expect(alerts[0]).toContain("/stop " + s.name);
+  expect(alerts[0]).not.toContain("/kill");
+  expect(s.lastActivityAt).toBe(0);
+  expect(s.alertedAt).toBeUndefined();
+  run(1_700_000);
+  expect(alerts).toHaveLength(1);
+});
+
+test("inherited waits require a marked reader, a verified shell parent, the same socket and a read on fd 0", () => {
+  for (const mist of ["pipe", "another socket", "another tool", "another parent", "idle", "unreadable"]) {
+    const { run, fs, events } = silentShell();
+    if (mist === "pipe") fs.stdinSocket = () => undefined;
+    if (mist === "another socket") fs.stdinSocket = pid => "socket:[" + pid + "]";
+    if (mist === "another tool") fs.environ = () => "NEO_TOOL_USE_ID=tool_one_other";
+    if (mist === "another parent") fs.ppid = () => 1;
+    if (mist === "idle") fs.readingStdin = () => false;
+    if (mist === "unreadable") fs.readingStdin = () => { throw new Error("gone"); };
+    run(700_000);
+    expect(events[0]).toMatchObject({ kind: "session_long_turn", data: { liveCommand: true, stdinWait: false } });
+  }
+});
+
+test("the same silent command gives one notice until new evidence or new activity arrives", () => {
+  const { r, s, run, fs, events } = silentShell();
+  const reading = fs.readingStdin;
+  fs.readingStdin = () => false;
+  run(700_000);
+  run(1_700_000);
+  expect(events).toHaveLength(1);
+  fs.readingStdin = reading;
+  run(1_701_000);
+  expect(events.at(-1)?.kind).toBe("session_stdin_wait");
+  r.noteHeartbeat(s.id, 1_800_000);
+  run(2_900_000);
+  expect(events).toHaveLength(3);
+});

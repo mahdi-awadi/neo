@@ -9,11 +9,14 @@ export const MARKER_ENV = "NEO_TOOL_USE_ID";
 /** A tool-use id safe to put in a shell line (the SDK's ids are `toolu_` + base62). */
 const SAFE_ID = /^[A-Za-z0-9_-]{1,128}$/;
 
-/** `export NEO_TOOL_USE_ID=<id>; <command>` — once; an id that is not a plain token is never added. */
-export function markCommand(toolUseId: string, command: string): string {
-  if (!SAFE_ID.test(toolUseId)) return command;
-  const prefix = `export ${MARKER_ENV}=${toolUseId}; `;
-  return command.startsWith(prefix) ? command : prefix + command;
+/** A headless shell has no keyboard. Supply EOF to the whole script, including
+ * later readers. Explicit redirections, pipes and heredocs still take priority.
+ * The SDK may return this command to the permission callback a second time. */
+export function markCommand(toolUseId: string | undefined, command: string): string {
+  const marker = toolUseId && SAFE_ID.test(toolUseId) ? `export ${MARKER_ENV}=${toolUseId}; ` : "";
+  const eof = "exec </dev/null; ";
+  const body = command.startsWith(eof) ? command.slice(eof.length) : command;
+  return eof + (body.startsWith(marker) ? body : marker + body);
 }
 
 export interface RunningCall {

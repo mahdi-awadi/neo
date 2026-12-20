@@ -61,11 +61,11 @@ test("the governor hook marks a Bash call with its tool-use id (allow and ask al
   const hook = buildGovernorHook("/tmp", "allow");
   const signal = new AbortController().signal;
   const allow = await hook({ hook_event_name: "PreToolUse", tool_name: "Bash", tool_input: { command: "ls" } } as never, "toolu_A", { signal });
-  expect(allow).toEqual({ hookSpecificOutput: { hookEventName: "PreToolUse", updatedInput: { command: "export NEO_TOOL_USE_ID=toolu_A; ls" } } });
+  expect(allow).toEqual({ hookSpecificOutput: { hookEventName: "PreToolUse", updatedInput: { command: "exec </dev/null; export NEO_TOOL_USE_ID=toolu_A; ls" } } });
   const ask = await hook({ hook_event_name: "PreToolUse", tool_name: "Bash", tool_input: { command: "git push" } } as never, "toolu_B", { signal });
-  expect(ask).toMatchObject({ hookSpecificOutput: { permissionDecision: "ask", updatedInput: { command: "export NEO_TOOL_USE_ID=toolu_B; git push" } } });
+  expect(ask).toMatchObject({ hookSpecificOutput: { permissionDecision: "ask", updatedInput: { command: "exec </dev/null; export NEO_TOOL_USE_ID=toolu_B; git push" } } });
   expect(await hook({ hook_event_name: "PreToolUse", tool_name: "Read", tool_input: { file_path: "/tmp/a" } } as never, "toolu_C", { signal })).toEqual({});
-  expect(await hook({ hook_event_name: "PreToolUse", tool_name: "Bash", tool_input: { command: "ls" } } as never, undefined, { signal })).toEqual({});
+  expect(await hook({ hook_event_name: "PreToolUse", tool_name: "Bash", tool_input: { command: "ls" } } as never, undefined, { signal })).toMatchObject({ hookSpecificOutput: { updatedInput: { command: "exec </dev/null; ls" } } });
 });
 
 test("Codex: the current turn is the one stoppable call; background is refused", async () => {

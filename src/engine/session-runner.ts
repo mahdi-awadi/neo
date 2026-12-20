@@ -692,6 +692,8 @@ export function buildCanUseTool(
   // Customer work never gets the operator's standing write approval (ADR-0012).
   const writes: OutOfFolderWrites = source === "customer" ? "ask" : outOfFolderWrites;
   return async (tool: string, input: Record<string, unknown>, sdk?: { signal?: AbortSignal; mcpServer?: { name?: string; source?: string }; toolUseID?: string; agentID?: string }) => {
+    const allowedInput = (approved: Record<string, unknown>) =>
+      markedBash(tool, approved, sdk?.toolUseID)?.hookSpecificOutput.updatedInput ?? approved;
     // An observer: a throwing handler must never change the decision.
     const report = (verdict: "allow" | "auto" | "escalate" | "deny"): void => {
       try {
@@ -726,7 +728,7 @@ export function buildCanUseTool(
       const verdict = decide(tool, input, governorCtxFor({ folder, outOfFolderWrites: writes, projectFence, lane, mcpSource, causeGate, shellFolder: at, instructionFiles: more?.instructionFiles, mainWorkspace: more?.mainWorkspace, denyForks: more?.denyForks, webFetch: more?.webFetch, browserTask: more?.browserTask }));
       if ("allow" in verdict) {
         report("allow");
-        return { behavior: "allow", updatedInput: verdict.updatedInput ?? input };
+        return { behavior: "allow", updatedInput: allowedInput(verdict.updatedInput ?? input) };
       }
       // deny verdict — refuse outright (never escalate, never auto-approve); the message reaches
       // the worker as the tool result, steering it (e.g. AskUserQuestion → ask in plain text).
@@ -739,7 +741,7 @@ export function buildCanUseTool(
       if (!verdict.fenced && source !== "customer" && handlers.autoApprove?.()) {
         report("auto");
         handlers.onAutoApprove?.(verdict.escalate);
-        return { behavior: "allow", updatedInput: input };
+        return { behavior: "allow", updatedInput: allowedInput(input) };
       }
       report("escalate");
       const decision = await handlers.onEscalation(verdict.escalate, sdk?.signal, { tool, input });
@@ -748,7 +750,7 @@ export function buildCanUseTool(
         if (more?.instructionFiles && more.approvedInstructions) {
           for (const p of instructionTargets(tool, input, { folder, start: at ?? folder }, more.instructionFiles.cfg)) more.approvedInstructions.add(p);
         }
-        return { behavior: "allow", updatedInput: input };
+        return { behavior: "allow", updatedInput: allowedInput(input) };
       }
       return { behavior: "deny", message: `denied by Neo: ${verdict.escalate}` };
     } catch (err) {
@@ -776,7 +778,7 @@ function markedBash(tool: string, input: unknown, toolUseId: string | undefined,
   const i = input as Record<string, unknown> | undefined;
   if (tool !== "Bash" || typeof i?.command !== "string") return undefined;
   const prepared = output ? prepareTestCommand(i.command, output) : i.command;
-  const command = toolUseId ? markCommand(toolUseId, prepared) : prepared;
+  const command = markCommand(toolUseId, prepared);
   return command === i.command ? undefined : { hookSpecificOutput: { hookEventName: "PreToolUse", updatedInput: { ...i, command } } };
 }
 
@@ -795,15 +797,16 @@ function markedBash(tool: string, input: unknown, toolUseId: string | undefined,
 export function buildGovernorHook(folder: string, outOfFolderWrites: OutOfFolderWrites = "ask", steer?: RunHandlers["contextSteer"], projectFence?: ProjectFence, lane?: SessionLane, causeGate?: CauseGateCtx, more?: CallGovernance) {
   return async (input: HookInput, toolUseId: string | undefined, _opts: { signal: AbortSignal }): Promise<GovernorHookOutput> => {
     if (input.hook_event_name !== "PreToolUse") return {};
+    toolUseId ??= (input as { tool_use_id?: string }).tool_use_id;
     let at: string | undefined;
     try {
-      at = more?.shells?.note(toolUseId ?? (input as { tool_use_id?: string }).tool_use_id, (input as { cwd?: unknown }).cwd, (input as { agent_id?: string }).agent_id);
+      at = more?.shells?.note(toolUseId, (input as { cwd?: unknown }).cwd, (input as { agent_id?: string }).agent_id);
     } catch {
       at = undefined;
     }
     let steered: string | undefined;
     try {
-      steered = steer?.(input.tool_name, input.tool_input, { id: toolUseId ?? (input as { tool_use_id?: string }).tool_use_id, shellFolder: at ?? folder });
+      steered = steer?.(input.tool_name, input.tool_input, { id: toolUseId, shellFolder: at ?? folder });
     } catch {
       steered = undefined;
     }

@@ -54,6 +54,8 @@ export interface LivenessSignals {
   hasWorker?: boolean;
   /** A verified command is still present. This cannot establish that it is making progress. */
   liveCommand?: boolean;
+  /** A marked shell child is in a read on its inherited stdin socket. */
+  stdinBlocked?: boolean;
   /** Set while the operator owes an answer (mirrors `SessionInfo.blockedOn`; passed for callers
    *  that know it before the registry does). */
   blockedOn?: BlockedOn;
@@ -135,6 +137,7 @@ export interface LivenessEvidence {
   /** Best-effort: the last activity looks like a command that sits on an interactive prompt. */
   stdinWait: boolean;
   liveCommand?: boolean;
+  stdinBlocked?: boolean;
 }
 
 export function livenessEvidence(
@@ -155,7 +158,8 @@ export function livenessEvidence(
     blockedOn: b,
     blockedForMs: b ? Math.max(0, now - b.since) : undefined,
     ...(sig.liveCommand ? { liveCommand: true } : {}),
-    stdinWait: looksLikeStdinWait(s.activity?.label),
+    ...(sig.stdinBlocked ? { stdinBlocked: true } : {}),
+    stdinWait: sig.stdinBlocked === true || looksLikeStdinWait(s.activity?.label),
   };
 }
 
@@ -189,6 +193,8 @@ export function describeLiveness(
     parts.push(`no activity for ${humanAge(ev.lastActivityMs)}`);
     if (ev.activity) parts.push(`last: ${ev.activity}`);
     if (ev.stdinWait) parts.push("possible interactive prompt (stdin wait)");
+  } else if (ev.stdinBlocked && ev.state === "quiet") {
+    parts.push("command waiting for input on the worker's stdin");
   } else if (ev.liveCommand && ev.state === "quiet") {
     parts.push("command still present, progress unknown");
     if (ev.stdinWait) parts.push("possible interactive prompt (stdin wait)");
