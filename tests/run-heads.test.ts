@@ -1,10 +1,11 @@
 // ADR-0097 spec §4.1 (F.7): every order in a git folder records its start and end HEAD.
 import { test, expect, describe } from "bun:test";
+import { waitForObservation } from "./helpers/observe";
 import { mkdtempSync, mkdirSync, writeFileSync, existsSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { spawnSync } from "node:child_process";
-import { recordRunHeads } from "../src/engine/run-heads";
+import { recordFinishedOrder, recordRunHeads, recordStartedOrder } from "../src/engine/run-heads";
 import { dispatchToProject, SUB_CHAT, type DispatchDeps } from "../src/engine/dispatch";
 import { handleMessage } from "../src/engine/pipeline";
 import { openLedger, type Ledger } from "../src/engine/ledger";
@@ -185,6 +186,105 @@ test("F.7 a non-git project dispatch records neither", async () => {
   await wait(60);
   expect(d.ledger.orderFacts(ctl.order!.id)).toEqual({ todoId: 3 });
 });
+
+test("a failed order link or outcome rolls back the associated writes", () => {
+  const { dir } = project();
+  const store = openLedger(":memory:");
+  const order: Order = { id: "rollback", source: "neo", folder: dir, task: "t", chatId: 7, createdAt: 1 };
+  expect(() => recordStartedOrder({
+    ...store,
+    setOrderStart(id, facts) {
+      if (facts.todoId) throw Error("link unavailable");
+      store.setOrderStart(id, facts);
+    },
+  }, order, undefined, 7)).toThrow("link unavailable");
+  expect(store.orderById(order.id)).toBeUndefined();
+  recordStartedOrder(store, order);
+  expect(() => recordFinishedOrder({
+    ...store, recordOutcome() { throw Error("outcome unavailable"); },
+  }, order, { status: "done", summary: "ok", sessionId: "pending" })).toThrow("outcome unavailable");
+  expect(store.lastSessionFor(dir, order.chatId)).toBeUndefined();
+  expect(store.getOutcome(order.id)).toBeUndefined();
+});
+
+test("private completion samples before writing and never substitutes the host HEAD", () => {
+  const { dir } = project();
+  const store = openLedger(":memory:");
+  let writing = false;
+  const reads: boolean[] = [];
+  const ledger: Ledger = {
+    ...store,
+    transaction(fn) {
+      writing = true;
+      try { return store.transaction(fn); } finally { writing = false; }
+    },
+  };
+  for (const sha of [undefined, "private"]) {
+    const order: Order = { id: sha ?? "unavailable", source: "neo", folder: dir, task: "t", chatId: 1, createdAt: 1 };
+    ledger.recordOrder(order);
+    const seen = recordFinishedOrder(ledger, order, {
+      status: "done", summary: "ok", readHead: () => { reads.push(writing); return sha; },
+      facts: sha ? { headSha: "verified" } : undefined,
+    });
+    expect(seen.sha).toBe(sha);
+    expect(ledger.orderFacts(order.id).headSha).toBe(sha ? "verified" : undefined);
+  }
+  expect(reads).toEqual([false, false]);
+});
+
+test("an observation from a different folder cannot supply a run head", () => {
+  const { dir } = project();
+  const ledger = openLedger(":memory:");
+  newOrder(ledger, "mismatch", dir);
+  const other = { folder: join(dir, "other"), sha: "wrong" };
+  expect(recordRunHeads.start(ledger, "mismatch", dir, other)).toBeUndefined();
+  ledger.recordOutcome("mismatch", "done", "ok");
+  expect(recordRunHeads.end(ledger, "mismatch", dir, other)).toBeUndefined();
+  expect(ledger.orderFacts("mismatch")).toEqual({});
+});
+
+for (const path of ["dispatch", "interactive"]) {
+  test(`${path}: a second reader sees the order and completion with all of their Git and session facts`, async () => {
+    const { dir, root, head } = project();
+    const db = join(root, "orders.db");
+    const store = openLedger(db);
+    const reader = openLedger(db, { readonly: true });
+    const partial: string[] = [];
+    let order: Order | undefined;
+    const ledger: Ledger = {
+      ...store,
+      recordOrder(o, opts) {
+        store.recordOrder(o, opts);
+        if (!order && reader.orderById(o.id) && !reader.orderFacts(o.id).baseSha) partial.push("order without baseline");
+        order = o;
+      },
+      recordSession(id, sdkId, provider) {
+        store.recordSession(id, sdkId, provider);
+        if (reader.lastSessionFor(dir, order!.chatId) === sdkId && !reader.getOutcome(id)) partial.push("session without result");
+      },
+      recordOutcome(id, status, summary, at) {
+        store.recordOutcome(id, status, summary, at);
+        if (reader.getOutcome(id) && !reader.orderFacts(id).headSha) partial.push("result without head");
+      },
+    };
+    const { ctl, start } = drivenStart();
+    const d = makeDeps({ ledger });
+    if (path === "dispatch") {
+      await dispatchToProject("proj", "work", d, 1, { start: start as never, root, todoId: 7 });
+    } else {
+      await handleMessage(`/open ${dir} work`, 9, { ...d, cfg: loadConfig(root), start } as never);
+    }
+    await waitForObservation("worker start", () => !!ctl.resolve);
+    const { id, chatId } = ctl.order!;
+    expect(reader.orderFacts(id)).toMatchObject({ baseSha: head, ...(path === "dispatch" ? { todoId: 7 } : {}) });
+    const next = commit(dir);
+    ctl.resolve!(good);
+    await waitForObservation("result", () => !!reader.getOutcome(id));
+    expect(reader.orderFacts(id).headSha).toBe(next);
+    expect(reader.lastSessionFor(dir, chatId)).toBe(good.sessionId);
+    expect(partial).toEqual([]);
+  });
+}
 
 test("F.7 an operator-session turn records the base at start and the head at end", async () => {
   const { dir, head } = project();

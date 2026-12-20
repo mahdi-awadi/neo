@@ -52,7 +52,7 @@ import { basename, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { buildEvidence } from "./evidence-report";
 import type { ResultEvidenceCfg } from "./proof-cfg";
 import { createGitRead, git, hasCommit, headOf, isAncestor } from "./git-read";
-import { recordRunHeads } from "./run-heads";
+import { recordFinishedOrder, recordStartedOrder } from "./run-heads";
 import { createRunCommitsRecorder, ownCommits, runCommitsEnv } from "./run-commits";
 import { CAUSE_ARGS, CAUSE_DESCRIPTION, CAUSE_TOOL, causeReply, fsCauseCheck, normalizeCause } from "./cause-tool";
 import { deployTools, type DeployToolDeps } from "./deploy-tools";
@@ -1393,14 +1393,15 @@ export async function dispatchToProject(
       hooks.onRefused?.('main_workspace_binding');
       return 'Not started: private workspace binding could not be recorded.';
     }
-  } else recordDispatchOrder();
+  }
   const dispatchAttempt: TodoAttempt | undefined = privateAttempt ?? (!wasRunning && !replay && todoId !== undefined && hooks.onFinalized ? {todoId,orderId:order.id} : undefined);
-  const startObservation = prepared ? undefined : recordRunHeads.start(deps.ledger, order.id, order.folder); // the start HEAD of the run's folder (a lane: its worktree), ADR-0097
+  const startObservation = prepared ? undefined : recordStartedOrder(deps.ledger, order, { cause, parentOrderId: opts.parentOrderId }, todoId);
+  // A failed private launch may have no runtime yet. It still cannot use the host checkout.
+  const readPrivateHead = prepared ? () => privateRuntime?.commitFinishGit.head(order.folder) : undefined;
   // Run commits (W7 spec §8.1): contained inside; marked at the run's end below. Customer lanes keep out of the operator's history.
   let runCommits = prepared || customer || replay ? undefined : faults.guard("dispatch.runCommits", () => createRunCommitsRecorder(deps.ledger, runCommitsEnv(deps.historyCfg, basename(folder)), { orderId: order.id, folder: order.folder, observed: startObservation, ...(todoId !== undefined ? { todoId } : {}) }), { folder });
   // Verified done (WCCA W1, spec §2 and §6.1): the mode is read ONCE, here, and recorded on the order, so a config
   // change during the run never changes it. No hub (the customer/ingress path strips it) or a customer chat → off.
-  if (todoId !== undefined) faults.guard("dispatch.orderStart", () => deps.ledger.setOrderStart(order.id, { todoId }), { folder });
   /** Released once the todo queue has heard the end: an observe-mode verification starts only then. */
   let releaseObserve: () => void = () => {};
   const observeGate = new Promise<void>((res) => (releaseObserve = res));
@@ -2997,27 +2998,23 @@ export async function dispatchToProject(
     faults.guard("dispatch.endTurn", () => deps.registry.endTurn(session.id, { all: true }).forEach((c) => answered.add(c.threadId)));
     clearSpin(); // the run is over: nothing is spinning any more
     try {
-      if (result.sessionId) {
-        deps.registry.setSdkSessionId(session.id, result.sessionId, result.provider ?? worker);
-        deps.ledger.recordSession(order.id, result.sessionId, result.provider ?? worker);
-        // A Codex thread given the rules block in its input holds it from now on (spec §5.3): later resumes send the body only.
-        if ((result.provider ?? worker) === "codex" && carrier === "system" && !parts.resumedCodexThread) event("codex_rules_in_thread", { orderId: order.id, folder, data: { sessionId: result.sessionId, rulesHash: rulesHash(ruleOpts) } });
-      }
-      deps.ledger.recordOutcome(order.id, ok ? "done" : "error", ok ? result.summary : summary);
-      if (privateRuntime) deps.ledger.setOrderEnd(order.id,{headSha:privateRuntime.commitFinishGit.head(order.folder)});
-      else {
-        const endObservation = prepared ? undefined : recordRunHeads.end(deps.ledger, order.id, order.folder);
-        commitsMarked = runCommits?.mark(cause, endObservation);
-      } // the commits this run made, under the main folder (read before a lane's worktree goes)
-      // AFTER recordOutcome (it is INSERT OR REPLACE and would wipe these columns), in the same synchronous step as `dispatch_end`.
-      if (verifying) {
-        deps.ledger.setOrderEnd(order.id, {
+      const provider = result.provider ?? worker;
+      if (result.sessionId) deps.registry.setSdkSessionId(session.id, result.sessionId, provider);
+      const endObservation = recordFinishedOrder(deps.ledger, order, {
+        status: ok ? "done" : "error", summary: ok ? result.summary : summary,
+        sessionId: result.sessionId, provider, readHead: readPrivateHead,
+        facts: verifying ? {
           ...(claimNow ? { claim: claimNow } : {}),
           ...(enforceVerdict ? { verdict: enforceVerdict.verdict, verdictReason: enforceVerdict.reason } : {}),
           ...(vEnd?.headSha ? { headSha: vEnd.headSha } : {}),
           ...(vEnd?.last?.id !== undefined ? { verificationId: vEnd.last.id } : {}),
           ...(result.tokens ? { tokens: result.tokens } : {}),
-        });
+        } : undefined,
+      });
+      if (!privateRuntime) commitsMarked = runCommits?.mark(cause, endObservation);
+      // The rules block is durable on this Codex thread from now on (spec §5.3).
+      if (result.sessionId && provider === "codex" && carrier === "system" && !parts.resumedCodexThread) {
+        event("codex_rules_in_thread", { orderId: order.id, folder, data: { sessionId: result.sessionId, rulesHash: rulesHash(ruleOpts) } });
       }
     } catch {
       // observer/bookkeeping errors must not surface into the worker path
@@ -3205,9 +3202,7 @@ export async function dispatchToProject(
     const summary = `failed to start: ${e instanceof Error ? e.message : String(e)}`;
     const failure = runProvider === "codex" && isCodexWriterConflict(summary) ? SESSION_CONFLICT_FAILURE : "launch";
     try {
-      deps.ledger.recordOutcome(order.id, "error", summary);
-      if (privateRuntime) deps.ledger.setOrderEnd(order.id,{headSha:privateRuntime.commitFinishGit.head(order.folder)});
-      else if (!prepared) recordRunHeads.end(deps.ledger, order.id, order.folder);
+      recordFinishedOrder(deps.ledger, order, { status: "error", summary, readHead: readPrivateHead });
       event("dispatch_end", { orderId: order.id, folder, data: { project: name, workClass, ok: false, timedOut: false, costUsd: 0 } });
       if (!customer) deps.ledger.queueDispatcherReport(name, dispatchResultText({ project: name, ok: false, summary, ref: resultRef(deps, cause) }), now(), cause);
     } catch {

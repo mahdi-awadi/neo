@@ -66,7 +66,7 @@ import { faults } from "./fault";
 import { CUSTOMER_CHAT } from "./chats";
 import { profileFor } from "./operator-profile";
 import { CORRECTIONS_DEFAULTS } from "./learn-cfg";
-import { recordRunHeads } from "./run-heads";
+import { recordFinishedOrder, recordStartedOrder } from "./run-heads";
 import { createRunCommitsRecorder, runCommitsEnv } from "./run-commits";
 import { createPlanWatch } from "./plan-watch";
 import { DEFAULT_PLANS_CFG, headSha, onRunEndPlans, planDepsFrom, type EditPlanCard, type PostPlan } from "./plans";
@@ -595,8 +595,7 @@ export async function handleMessage(
   }
   const resume = gate.resumeId;
 
-  ledger.recordOrder(parsed, cause ? { cause } : undefined);
-  recordRunHeads.start(ledger, parsed.id, parsed.folder);
+  recordStartedOrder(ledger, parsed, cause ? { cause } : undefined);
   const refuseOpening = () => {
     const text = "⏸ Project admission changed during preparation. This order was not started. Please send it again.";
     faults.guard("pipeline.openRefused", () => ledger.recordOutcome(parsed.id, "error", text), { orderId: parsed.id });
@@ -879,9 +878,8 @@ async function resumeSession(
     // start failure or a rejected asynchronous open can still return it.
     const included = joined.length;
     if (included) resumed.task = [resumed.task, ...joined.map(item => item.text)].filter(Boolean).join("\n\n");
-    ledger.recordOrder(resumed, cause ? { cause } : undefined);
+    recordStartedOrder(ledger, resumed, cause ? { cause } : undefined);
     recordedAttempt = true;
-    recordRunHeads.start(ledger, resumed.id, resumed.folder);
     if(registry.get(live.id)!==live||deps.lifecycle?.draining())return null;
     registry.setStatus(live.id, "running");
     marked=true;
@@ -1566,10 +1564,11 @@ function startSession(
       // Tag the id with the SDK that minted it — a later resume under a different worker SDK must
       // start fresh instead of feeding it an id it has never heard of.
       registry.setSdkSessionId(registryId, result.sessionId, result.provider ?? runDeps.provider);
-      ledger.recordSession(order.id, result.sessionId, result.provider ?? runDeps.provider);
     }
-    ledger.recordOutcome(order.id, result.ok ? "done" : "error", result.summary);
-    recordRunHeads.end(ledger, order.id, order.folder);
+    recordFinishedOrder(ledger, order, {
+      status: result.ok ? "done" : "error", summary: result.summary,
+      sessionId: result.sessionId, provider: result.provider ?? runDeps.provider,
+    });
     // Keep the project listed as idle; drop the dead handle so the next follow-up resumes.
     detachFinished();
     // LEARNED cache-TTL observation: this was a resume (runDeps.resume set) — was the prompt

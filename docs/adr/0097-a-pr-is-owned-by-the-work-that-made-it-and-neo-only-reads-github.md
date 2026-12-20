@@ -253,3 +253,18 @@ operator turns a loop on (`/loop <name> on`), it starts in observe mode: its fir
   branch does not link by itself, so the operator adopts it. A stop between the notice claim and the send can repeat
   one notice. While Codex is the worker SDK, PR-lane rounds wait.
 - **Built is not live** (ADR-0054). The last task of the plan records the build commit in the status line.
+
+## Atomic recording of run boundaries (2026-12-20)
+
+A second SQLite reader could see a new order before its initial Git facts or a
+resumable SDK session before its outcome. Canonical interactive and dispatched
+orders now commit the start facts with the initial order. At completion the
+session, outcome and available end facts become visible together. A failure to
+store the required order, todo link or result rolls back its transaction.
+
+Read Git before taking the write lock. Git and verification observations remain
+best effort. A verified HEAD wins for the stored result, while commit attribution
+receives the actual observation from that folder. Each private workspace retains
+its own launch transaction and supplies its own reader at completion. The engine
+never substitutes a host observation when the private reader is unavailable.
+SQLite durability settings stay unchanged.
