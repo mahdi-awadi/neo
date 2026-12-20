@@ -7,6 +7,21 @@ backup").
 
 Config: the `backup` section (`docs/CONFIG.md`, "Snapshot backup"). Code: `src/engine/backup/`.
 
+## Before a schema upgrade
+
+Engine startup makes a separate, uncompressed recovery copy for an existing populated database
+([ADR 0146](adr/0146-migration-ownership.md)). The usual name is `<db>.bak-v<version>`.
+If that name or one of its journal files already exists, the fresh copy has a unique suffix.
+Keep earlier attempts and their sidecars together. An existing name alone cannot establish
+integrity. A failed upgrade reports the recovery path if the copy finished. A leftover
+`.migration-*` directory can contain a partial file.
+
+Before recovery, check a private, isolated copy with `PRAGMA integrity_check`, confirm
+`PRAGMA user_version` and check its contents against the intended point in time. Stop if a
+file is unreadable, incomplete or from another store. Preserve the running database and its
+journals. Never replace a live store. A later snapshot cannot recreate a lost earlier state.
+The scheduled backup settings and retention policy are independent of these recovery files.
+
 ## What the job does
 
 The daemon's heartbeat step `backup` starts a child process when a cron slot comes:

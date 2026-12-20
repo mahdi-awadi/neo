@@ -14,6 +14,7 @@
 import { resolve } from "node:path";
 import { git as realGit, type GitRunner } from "../../src/engine/git-read";
 import { LEDGER_PATH, openLedger, type Ledger } from "../../src/engine/ledger";
+import { runMaintenanceCli } from "../../src/engine/maintenance-check";
 
 const NEO_ROOT = resolve(import.meta.dir, "../..");
 const DAY_MS = 86_400_000;
@@ -60,7 +61,7 @@ export function runMisses(args: string[], deps: { git?: GitRunner; now?: () => n
   const cmd = pos[0];
   if (!Number.isInteger(days) || days < 1 || !["check", "list", "mark"].includes(cmd ?? "")) return { code: 2, stdout: `${USAGE}\n` };
   const now = (deps.now ?? Date.now)();
-  const ledger = openLedger(flags.ledger || resolve(NEO_ROOT, LEDGER_PATH));
+  const ledger = openLedger(flags.ledger || resolve(NEO_ROOT, LEDGER_PATH), { noMigrate: true });
   const { since, misses } = unhandled(ledger, days, now);
 
   if (cmd === "check") {
@@ -116,8 +117,4 @@ function branchEvidence(branch: string, git: GitRunner): string {
   return "";
 }
 
-if (import.meta.main) {
-  const r = runMisses(process.argv.slice(2));
-  process.stdout.write(r.stdout);
-  process.exit(r.code);
-}
+if (import.meta.main) runMaintenanceCli(runMisses);

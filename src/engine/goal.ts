@@ -4,6 +4,7 @@
 // and the engine only parses its strict last line (docs/loops.md).
 import { runOrder, type RunDeps, type RunTokens } from "./session-runner";
 import { runCommand } from "./run-command";
+import { UNAVAILABLE_EXIT, UNAVAILABLE_MARKER } from "./maintenance-check";
 import { limitMs, startLimitTimer } from "./limits";
 import type { Order } from "../types";
 import type { SpendLabels } from "./spend-sink";
@@ -12,7 +13,7 @@ import type { SpendLabels } from "./spend-sink";
  *  goal (ADR-0045). `detail` stays the one-line summary. `costUsd`: what the check itself spent (a
  *  judge run), so the loop's budget counts it. `tokens`: the judge run's tokens, only when it reported any
  *  (a command goal never has them). */
-export type GoalCheck = () => Promise<{ met: boolean; detail: string; output?: string; costUsd?: number; tokens?: RunTokens }>;
+export type GoalCheck = () => Promise<{ met: boolean; detail: string; unavailable?: true; output?: string; costUsd?: number; tokens?: RunTokens }>;
 
 /** The most stdout a command goal keeps as `output`. */
 export const GOAL_OUTPUT_MAX = 4000;
@@ -23,12 +24,15 @@ export type Goal =
   | { kind: "judge"; criteria: string; timeoutMs?: number };
 
 /** Met when `command` exits 0 in `cwd`. `detail` is the exit code + the last output line.
- * A non-zero exit (or a timeout) means not-met — which keeps the loop going. */
+ * An explicit unavailable signal stops the loop. Other failures keep it going. */
 export function commandGoal(opts: { command: string[]; cwd: string; timeoutMs?: number }): GoalCheck {
   return async () => {
     const r = await runCommand(opts.command, { cwd: opts.cwd, ...(opts.timeoutMs !== undefined ? { timeoutMs: opts.timeoutMs } : {}) });
     if (r.spawnError !== undefined) return { met: false, detail: `spawn error: ${r.spawnError}` };
     if (r.timedOut) return { met: false, detail: `timed out after ${opts.timeoutMs ?? "the default"}ms` };
+    if (r.exit === UNAVAILABLE_EXIT && r.stderr.trim().startsWith(UNAVAILABLE_MARKER)) {
+      return { met: false, unavailable: true, detail: "check unavailable — " + r.stderr.trim().slice(UNAVAILABLE_MARKER.length, 140) };
+    }
     const tail = `${r.stdout}${r.stderr}`.trim().split("\n").filter(Boolean).at(-1) ?? "";
     return { met: r.exit === 0, detail: `exit ${r.exit}${tail ? `: ${tail.slice(0, 140)}` : ""}`, output: r.stdout.trim().slice(0, GOAL_OUTPUT_MAX) };
   };

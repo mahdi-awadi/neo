@@ -6,6 +6,7 @@
 // never by trusting the worker's word.
 
 import { addTokens, totalTokens, type RunTokens } from "./session-runner";
+import type { GoalCheck } from "./goal";
 
 export type ResumeGateResult = string | undefined | { held: true; reason: string };
 
@@ -19,7 +20,7 @@ export interface LoopSpec {
   ) => Promise<{ sessionId: string; summary: string; costUsd?: number; tokens?: RunTokens; denials?: Record<string, number> }>;
   /** Verifiable goal check — deterministic, engine-side. Returns whether it's met + a one-liner,
    *  and what the check itself cost (a judge run), which counts toward `budgetUsd`. */
-  check: () => Promise<{ met: boolean; detail: string; output?: string; costUsd?: number; tokens?: RunTokens }>;
+  check: GoalCheck;
   /** Hard bound: give up after this many iterations even if the goal isn't met. */
   maxIterations: number;
   /** Optional cost ceiling (USD), summed across iterations and goal checks. */
@@ -66,6 +67,7 @@ export async function runLoop(spec: LoopSpec): Promise<LoopOutcome> {
     tokens = addTokens(tokens, goal.tokens);
     lastDetail = goal.detail;
     const lastOutput = goal.output;
+    if (goal.unavailable) return { met: false, iterations: n, reason: "stopped", lastDetail, spentUsd, ...extra() };
     if (goal.met) return { met: true, iterations: n, reason: "goal-met", lastDetail, ...(lastOutput !== undefined ? { lastOutput } : {}), spentUsd, ...extra() };
     if (n >= spec.maxIterations) return { met: false, iterations: n, reason: "max-iterations", lastDetail, spentUsd, ...extra() };
     if (spec.budgetUsd !== undefined && spentUsd >= spec.budgetUsd)

@@ -382,7 +382,7 @@ const mapPath = (r: PathDbRow): SourcePathRow => ({
 
 /** Open (or create) `history.db` at `path`, migrated to the newest version and set to mode 0600. A file that
  *  is not a database, or cannot be read, throws a `HistoryStoreError`. */
-export function openHistoryStore(path: string, opts: Partial<StoreCfg> & { busyTimeoutMs?: number } = {}): HistoryStore {
+export function openHistoryStore(path: string, opts: Partial<StoreCfg> & { busyTimeoutMs?: number; noMigrate?: boolean } = {}): HistoryStore {
   const lockStaleMs = opts.lockStaleMs ?? STORE_DEFAULTS.lockStaleMs;
   const priorityJson = JSON.stringify(opts.embedPriority ?? STORE_DEFAULTS.embedPriority);
   const keywordOnly = opts.keywordOnlyKinds ?? STORE_DEFAULTS.keywordOnlyKinds;
@@ -396,18 +396,20 @@ export function openHistoryStore(path: string, opts: Partial<StoreCfg> & { busyT
   const onDisk = path !== ":memory:" && path !== "";
   let db: Database;
   try {
-    if (onDisk) {
+    if (onDisk && !opts.noMigrate) {
       mkdirSync(dirname(path), { recursive: true });
       // Made 0600 before SQLite opens it, so the -wal and -shm files it creates take the same mode.
       if (!existsSync(path)) writeFileSync(path, "", { mode: 0o600 });
       chmodSync(path, 0o600);
     }
-    db = openSqlite(path, { busyTimeoutMs: opts.busyTimeoutMs });
+    const current = opts.noMigrate
+      ? { version: Math.max(...HISTORY_MIGRATIONS.map(m => m.version)), label: "history" } : undefined;
+    db = openSqlite(path, { busyTimeoutMs: opts.busyTimeoutMs, current });
   } catch (err) {
     throw storeError(path, err);
   }
   try {
-    migrate(db, { path, migrations: HISTORY_MIGRATIONS, label: "history" });
+    if (!opts.noMigrate) migrate(db, { path, migrations: HISTORY_MIGRATIONS, label: "history" });
   } catch (err) {
     db.close();
     throw storeError(path, err);

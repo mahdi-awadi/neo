@@ -185,7 +185,7 @@ export function applyTo(path: string, opts: CleanupOpts): string {
   const backup = `${path}.bak-settle-${new Date(opts.now).toISOString().replace(/[:.]/g, "-")}`;
   probe.query("VACUUM INTO ?").run(backup);
   probe.close();
-  const ledger = openLedger(path);
+  const ledger = openLedger(path, { noMigrate: true });
   const plan = planCleanup(ledger, opts);
   const out = applyCleanup(ledger, cleanupTrace(ledger, opts.now), plan, opts.now);
   ledger.recordEvent("decisions_cleanup", { data: { closed: out.closed, todosCancelled: out.todosCancelled, backup } });

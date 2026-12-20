@@ -21,7 +21,7 @@
 // keep it reviewable and diffable rather than buried in one JSON string, the input may set
 // `promptFile` (a path relative to the input file) INSTEAD of `prompt` — one source of truth, not
 // two.
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { LEDGER_PATH, openLedger } from "../src/engine/ledger";
 import { createLoop, updateLoop, type LoopDef } from "../src/engine/loops";
@@ -85,7 +85,9 @@ export function applyLoopFile(args: ToolArgs): ApplyResult {
     }
   }
 
-  const ledger = openLedger(args.ledgerPath);
+  // An explicit new scratch ledger is supported. Never migrate an existing one.
+  const noMigrate = resolve(args.ledgerPath) === resolve(LEDGER_PATH) || existsSync(args.ledgerPath);
+  const ledger = openLedger(args.ledgerPath, { noMigrate });
   return args.update ? updateLoop(input.name, input, ledger) : createLoop(input, ledger, undefined, { observeDefault: loadConfig().loops?.observeNewLoops });
 }
 

@@ -16,6 +16,7 @@ import { resolve } from "node:path";
 import { loadConfig } from "../../src/config";
 import { git } from "../../src/engine/git-read";
 import { LEDGER_PATH, openLedger } from "../../src/engine/ledger";
+import { runMaintenanceCli } from "../../src/engine/maintenance-check";
 import { createRegistry } from "../../src/engine/registry";
 import { createTrace } from "../../src/engine/trace";
 import { check, closeWithEvidence, keepJudged, waitingDecisions, needsJudging, DEFAULT_WAITING_SWEEP_CFG, type Judged, type SweepDeps } from "../../src/engine/waiting-sweep";
@@ -41,7 +42,7 @@ function parse(args: string[]): { pos: string[]; flags: Record<string, string> }
 
 function deps(ledgerPath: string): SweepDeps {
   const cfg = loadConfig(NEO_ROOT);
-  const ledger = openLedger(ledgerPath);
+  const ledger = openLedger(ledgerPath, { noMigrate: true });
   const trace = createTrace({ ledger, registry: createRegistry(), companyFolder: cfg.companyFolder, settleDecisions: cfg.decisionSettle?.enabled ?? true });
   return { ledger, refresh: (id) => trace.refreshThread(id), git, now: Date.now, cfg: cfg.waitingSweep ?? DEFAULT_WAITING_SWEEP_CFG, ref: (id) => trace.ref(id) };
 }
@@ -90,8 +91,4 @@ export function runSweep(args: string[]): { code: number; stdout: string } {
   return { code: 2, stdout: `${USAGE}\n` };
 }
 
-if (import.meta.main) {
-  const r = runSweep(process.argv.slice(2));
-  process.stdout.write(r.stdout);
-  process.exit(r.code);
-}
+if (import.meta.main) runMaintenanceCli(runSweep);

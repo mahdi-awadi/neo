@@ -11,7 +11,7 @@ import type { BatchCaller, ChildOutcome, BatchResult } from "./dispatch-batch-ty
 import { prMetrics as prMetricsOf, type PrMetrics } from "./pr-metrics";
 import { isLaneKind, type LaneKind } from "./lanes";
 import { isOrderSize, type OrderSize, type SizeBy, type SizeUp } from "./order-size";
-import { Database } from "bun:sqlite";
+import type { Database } from "bun:sqlite";
 import { openSqlite } from "./sqlite";
 import { LATEST_LEDGER_VERSION, migrate } from "./ledger-migrations";
 import { safeFtsQuery } from "./fts-query";
@@ -2206,7 +2206,9 @@ export function openLedger(
     readonly?: boolean;
   } = {},
 ): Ledger {
-  const db = opts.readonly ? new Database(path, { readonly: true }) : openSqlite(path, { busyTimeoutMs: opts.busyTimeoutMs });
+  const current = opts.readonly || opts.noMigrate
+    ? { version: LATEST_LEDGER_VERSION, label: "ledger", readonly: opts.readonly } : undefined;
+  const db = openSqlite(path, { busyTimeoutMs: opts.busyTimeoutMs, current });
   const routeKeep = opts.routeKeep ?? ROUTE_KEEP;
   /** Bound the route table: drop the oldest rows past a generous keep-window (source of truth stays intact). */
   const pruneRoutes = (): void =>
@@ -2214,14 +2216,9 @@ export function openLedger(
   const eventsKeep = opts.eventsKeep ?? EVENTS_KEEP;
   const decisionsKeep = opts.decisionsKeep ?? DECISIONS_KEEP;
   const toolActionsKeep = opts.toolActionsKeep ?? TOOL_ACTIONS_KEEP;
-  if (opts.readonly || opts.noMigrate) {
-    const have = (db.query("PRAGMA user_version").get() as { user_version: number }).user_version;
-    if (have !== LATEST_LEDGER_VERSION) {
-      db.close();
-      throw new Error(`the ledger at ${path} is at version ${have}, the code expects ${LATEST_LEDGER_VERSION}: only the engine migrates it, so start the engine first`);
-    }
-  } else {
-    migrate(db, { path });
+  if (!current) {
+    try { migrate(db, { path }); }
+    catch (error) { db.close(); throw error; }
   }
   let eventInserts = 0;
   let verificationInserts = 0;

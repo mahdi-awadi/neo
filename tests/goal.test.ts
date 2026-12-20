@@ -182,3 +182,9 @@ test("judgeGoal: a huge timeoutMs is capped, not an instant timer", async () => 
   });
   expect((await check()).met).toBe(true);
 });
+
+test("an ordinary exit 75 is still an unmet command goal", async () => {
+  const result = await commandGoal({ command: ["sh", "-c", "echo failed >&2; exit 75"], cwd: process.cwd() })();
+  expect(result.met).toBe(false);
+  expect(result).not.toHaveProperty("unavailable");
+});
