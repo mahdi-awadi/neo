@@ -21,6 +21,18 @@ test("the main plan runs local Bun suites in phase order and includes both opera
   }
 });
 
+test("the plan covers database recovery, scheduling, silent commands, history and early browser input", () => {
+  const expected = {
+    P1: ["sqlite", "migration-ownership", "history-daemon-wiring"],
+    P2: ["worker-stdin", "watchdog", "queue-timing", "todo-queue", "todo-lanes", "project-message", "command-timing", "resume-cache", "worker-transition"],
+    P3: ["history-work", "history-search", "console-start.e2e", "console-page", "format", "feed-line"],
+  };
+  for (const [phase, names] of Object.entries(expected)) {
+    const files = phases.filter(group => group.ids.includes(phase)).flatMap(group => group.cmd.slice(5));
+    for (const name of names) expect(files).toContain("./tests/" + name + ".test.ts");
+  }
+});
+
 test("phase success requires all its groups, including the browser checks", () => {
   const results = new Map(phases.map(group => [group, true]));
   const browser = phases.find(group => group.cmd.includes("./tests/planner-browser.test.ts"))!;
