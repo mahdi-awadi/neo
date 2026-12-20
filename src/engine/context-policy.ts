@@ -73,7 +73,7 @@ export function workerSelection(deps: RunDeps): WorkerSelection {
 
 export function decideWorkerTransition(input: {
   previous?: WorkerSelection; target: WorkerSelection; measuredContextTokens?: number;
-  active: boolean; safe: boolean; canResumeOldForHandoff: boolean;
+  active: boolean; safe: boolean | (() => boolean); canResumeOldForHandoff: boolean;
 }): WorkerTransition {
   const { previous, target } = input;
   if (target.provider !== "subscription" || (previous && previous.provider !== "subscription")) return { kind: "keep" };
@@ -85,7 +85,7 @@ export function decideWorkerTransition(input: {
   const changed = previous !== undefined && canonical(previous.model) !== canonical(target.model);
   if (!downgrade && !changed) return { kind: "keep" };
   if (input.active) return { kind: "wait", reason: "active" };
-  if (!input.safe) return { kind: "wait", reason: "unsafe" };
+  if (!(typeof input.safe === "function" ? input.safe() : input.safe)) return { kind: "wait", reason: "unsafe" };
   if (!input.canResumeOldForHandoff) return { kind: "wait", reason: "legacy-context" };
   return { kind: "handoff", reason: downgrade ? "context-downgrade" : "model-change" };
 }

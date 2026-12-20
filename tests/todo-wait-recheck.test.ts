@@ -236,3 +236,24 @@ test("a session that finishes its turn after the todo began waiting is retired o
   expect(ledger.listEvents({ kind: "session_retired_for_queue", limit: 5 }).length).toBe(1);
   expect(readTodoWait(ledger, todo.id)?.reason).toBe("exclusive_run"); // unchanged: the old guard would have skipped the retire
 });
+
+test("an unchanged transition keeps one claim and starts on the first successful recheck", async () => {
+  const { ledger, queue, todo, state, block, unblock } = setup(true);
+  block();
+  for (let i = 0; i < 4; i++) {
+    await queue.pump();
+    state.now += 60_000;
+  }
+  const claims = () => ledger.listEvents({ kind: "queue_timing" })
+    .filter(e => e.data?.todoId === todo.id && e.data?.phase === "claimed");
+  expect(state.started).toBe(0);
+  expect(claims()).toHaveLength(1);
+  const wait = readTodoWait(ledger, todo.id)!;
+  expect(wait.reason).toBe("worker_transition");
+  expect(wait.since).toBe(10_000);
+  unblock();
+  await queue.pump(); await tick();
+  expect(state.started).toBe(1);
+  expect(claims()).toHaveLength(1);
+  expect(readTodoWait(ledger, todo.id)).toBeUndefined();
+});

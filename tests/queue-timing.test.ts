@@ -48,3 +48,27 @@ test("missing ends, unstarted jobs and self reports cannot improve verified perc
   expect(queueTimingSummary(rows.slice(0, 5)).p50Ms).toBeUndefined();
   expect(readQueueTimeline(ledger, 100, 1)).toBeUndefined();
 });
+
+test("admission rechecks do not count as new attempts or displace other events", () => {
+  const ledger = openLedger(":memory:");
+  for (const id of [1, 2]) {
+    recordQueuePhase(ledger, id, "queued", 10);
+    for (let at = 20; at < 100; at++) {
+      if (id === 1) recordQueuePhase(ledger, id, ["eligible", "claimed"], at);
+      else {
+        recordQueuePhase(ledger, id, "eligible", at);
+        recordQueuePhase(ledger, id, "claimed", at);
+      }
+    }
+    expect(readQueueTimeline(ledger, id, 100)).toMatchObject({ attempt: 1, starts: 0, engineMs: 90, phase: "claimed" });
+    recordQueuePhase(ledger, id, "started", 110);
+    recordQueuePhase(ledger, id, "retry", 120);
+    recordQueuePhase(ledger, id, ["eligible", "claimed"], 140);
+    recordQueuePhase(ledger, id, "started", 150);
+    recordQueuePhase(ledger, id, "verified", 160);
+    expect(readQueueTimeline(ledger, id, 170)).toMatchObject({
+      attempt: 2, starts: 2, engineMs: 110, providerMs: 20, retryMs: 20, elapsedMs: 150,
+    });
+  }
+  expect(ledger.listEvents({ kind: "queue_timing" })).toHaveLength(18);
+});

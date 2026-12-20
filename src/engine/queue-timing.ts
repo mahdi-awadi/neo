@@ -40,6 +40,10 @@ export function recordQueuePhase(ledger: Ledger, todoId: number, input: QueuePha
   ledger.transaction(() => {
     let t = readQueueTimeline(ledger, todoId, at);
     if (t?.phase === "verified" || (phases.length === 1 && t?.phase === phases[0])) return;
+    // Both admission paths can reclaim a slot on every heartbeat while the
+    // same worker transition is pending. Until a new phase, these are one
+    // uninterrupted engine wait. Keep rechecking readiness on every pump.
+    if (t?.phase === "claimed" && phases.every(phase => phase === "eligible" || phase === "claimed")) return;
     if (!t) {
       const queuedAt = phases[0] === "queued" ? at : ledger.todoById(todoId)?.createdAt;
       if (queuedAt === undefined) return;
