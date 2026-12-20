@@ -2,6 +2,9 @@
 
 Accepted locally on 2026-12-20.
 
+Start the small entry build and compute the main bundle version at listener startup.
+The first request shares any ongoing work. A build failure can retry on demand.
+
 The authenticated console could still block a command on the whole application bundle
 after ADR 0145. Include the small composer entry in the private, uncached page. Only the
 locally built script can occupy that slot. Reject script terminators and leave session data in

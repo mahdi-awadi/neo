@@ -932,8 +932,10 @@ export function startWeb(
 ): { stop(): void } {
   // The app is built once (it registers with the operator bus); only the bind is retried.
   const appHandler = createWebApp(deps);
-  // Build the console bundle at start, so the first page load does not wait for it.
-  faults.contain("web.bundle", () => consoleAppJs());
+  // The signed-in page needs both the inline composer and the content version of app.js.
+  // Start those builds before binding. Failed builds stay retryable on the first request.
+  faults.contain("web.bundle", () => bundle("compose-entry.ts"));
+  faults.contain("web.bundle", () => consoleAppJsVersion());
   faults.contain("web.bundle", () => consoleSwJs());
   if (deps.workspaceEnabled ?? process.env.NEO_WORKSPACE === "1") faults.contain("web.bundle", () => bundle(WORKSPACE_ENTRY));
   // idleTimeout 0 = no per-request idle drop; the SSE /stream is long-lived (kept warm by its

@@ -15,6 +15,13 @@ const fn = (name: string): string => {
   return m[0];
 };
 
+test("the web listener starts the two signed-in bundles before the first page request", () => {
+  const server = readFileSync(join(import.meta.dir, "../src/frontends/web.ts"), "utf8");
+  const boot = server.slice(server.indexOf("export function startWeb("), server.indexOf("return keepBinding("));
+  expect(boot).toContain('bundle("compose-entry.ts")');
+  expect(boot).toContain("consoleAppJsVersion()");
+});
+
 test("the console bundle builds and parses as JavaScript", async () => {
   const js = await consoleAppJs();
   expect(js.length).toBeGreaterThan(0);
