@@ -4,9 +4,9 @@
 // no queued todo starts on top of the files. Deterministic: git status, file stats and globs — no AI.
 import { existsSync, statSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
-import { git, headOf } from "./git-read";
-import { uncommittedIn } from "./dispatch-report";
-import { repoOf } from "./plan-execute";
+import { git, headOf, unversionedFolder } from "./git-read";
+import { gitWorktreeState, uncommittedIn } from "./dispatch-report";
+import { commonDirOf } from "./plan-execute";
 import { trailerLines, type TrailerSet } from "./trailers";
 
 /** Config `commitFinish` (docs/CONFIG.md). */
@@ -103,10 +103,10 @@ function hasDotGit(folder: string): boolean {
 
 export const realCommitFinishGit: CommitFinishGit = {
   status: uncommittedIn,
-  root: (folder) => git(folder, ["rev-parse", "--show-toplevel"])?.trim() || undefined,
+  root: (folder) => git(folder, ["rev-parse", "--show-toplevel"])?.replace(/\n$/, "") || undefined,
   head: (folder) => headOf(folder),
   headLine: (folder) => git(folder, ["log", "-1", "--format=%h %s"])?.trim() || undefined,
-  repoKey: (folder) => repoOf(folder).key,
+  repoKey: (folder) => commonDirOf(folder) ?? folder,
   fingerprint: (path) => {
     try {
       const s = statSync(path);
@@ -166,10 +166,18 @@ export type BaselineRead =
 
 /** Read `folder`'s baseline at the run's start, and say why there is none. */
 export function readRunBaseline(folder: string, g: CommitFinishGit = realCommitFinishGit): BaselineRead {
-  const root = g.root(folder);
+  // Only the canonical source can share Git's root, prefix and status. A private workspace
+  // must use its own authority for every read, including the negative discovery probe.
+  const canonical = g === realCommitFinishGit;
+  if (canonical && unversionedFolder(folder)) return { kind: "none", why: "not-git" };
+  const snapshot = canonical ? gitWorktreeState(folder) : undefined;
+  const root = snapshot ? snapshot.root : g.root(folder);
   if (!root) return g.inRepo?.(folder) ? { kind: "failed", error: "git could not read the repository" } : { kind: "none", why: "not-git" };
-  const dirty = g.status(folder);
-  if (!dirty) return g.ignored?.(folder) ? { kind: "none", why: "ignored" } : { kind: "failed", error: "git status failed" };
+  const dirty = snapshot ? (snapshot.state.kind === "repo" ? snapshot.state.files : undefined) : g.status(folder);
+  if (!dirty) {
+    const ignored = snapshot ? snapshot.state.kind === "unversioned" : g.ignored?.(folder);
+    return ignored ? { kind: "none", why: "ignored" } : { kind: "failed", error: "git status failed" };
+  }
   const print = (p: string) => g.fingerprint(join(root, p));
   const before = new Map<string, string>(dirty.map((p) => [p, print(p)]));
   return { kind: "ok", baseline: { root, own: (p) => before.get(p) !== print(p) } };

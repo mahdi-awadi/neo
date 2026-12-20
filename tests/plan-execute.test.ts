@@ -8,7 +8,7 @@ import { tmpdir } from "node:os";
 import { spawnSync } from "node:child_process";
 import { openLedger, type Ledger } from "../src/engine/ledger";
 import { applyPlanAction, onRunEndPlans, readPlansCfg, DEFAULT_PLANS_CFG, type PlanDeps, type PostPlan } from "../src/engine/plans";
-import { gatedStep, judgeExecute, repoOf } from "../src/engine/plan-execute";
+import { commonDirOf, gatedStep, judgeExecute, mainWorktreeOf, repoOf } from "../src/engine/plan-execute";
 import { createRegistry } from "../src/engine/registry";
 import type { TodoQueue } from "../src/engine/todo-queue";
 import type { DispatchDeps } from "../src/engine/dispatch";
@@ -91,8 +91,25 @@ test("repoOf: a worktree and its main checkout are one repository; the main chec
   const wt = worktree(main, "booking-timeline");
   expect(repoOf(wt).key).toBe(repoOf(main).key);
   expect(repoOf(wt).main).toBe(main);
+  expect(mainWorktreeOf(wt)).toBe(main);
+  expect(commonDirOf(wt)).toBe(repoOf(main).key);
   const lone = realpathSync(mkdtempSync(join(tmpdir(), "neo-not-repo-")));
   expect(repoOf(lone)).toEqual({ key: lone, main: lone });
+  expect(mainWorktreeOf(lone)).toBe(lone);
+  expect(commonDirOf(lone)).toBeUndefined();
+});
+
+test("main worktree and common directory each need only their own Git read", () => {
+  const calls: string[] = [];
+  const read = (_folder: string, args: string[]) => {
+    calls.push(args[0]!);
+    if (args[0] === "worktree") return "worktree /project \nbranch refs/heads/main\n\nworktree /lane\n";
+    return "/project /.git\n";
+  };
+  expect(mainWorktreeOf("/lane", read)).toBe("/project ");
+  expect(calls).toEqual(["worktree"]);
+  expect(commonDirOf("/lane", read)).toBe("/project /.git");
+  expect(calls).toEqual(["worktree", "rev-parse"]);
 });
 
 test("AC1: every box ticked in the FILE (the row is stale) → done, nothing queued, the counts shown, Run anyway offered", async () => {

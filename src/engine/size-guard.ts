@@ -134,8 +134,8 @@ export function measureRunChange(o: {
 }): ChangeMeasure | undefined {
   const run = o.git ?? realGit;
   const files = o.files ?? realGuardFiles;
-  const prefix = run(o.folder, ["rev-parse", "--show-prefix"])?.trim();
-  if (prefix === undefined) return undefined;
+  const prefix = run(o.folder, ["rev-parse", "--show-prefix"])?.replace(/\n$/, "");
+  if (prefix === undefined || prefix.includes("\n")) return undefined;
   // check-ignore exits 0 (git returns "") when the folder is ignored: git does not track its files.
   if (run(o.folder, ["check-ignore", "-q", "."]) !== undefined) return undefined;
   const diff = run(o.folder, ["diff", "--numstat", "--summary", "-z", "--relative", o.startSha ?? EMPTY_TREE]);

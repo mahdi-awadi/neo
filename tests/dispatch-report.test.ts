@@ -305,12 +305,54 @@ test("gitState: a repo lists its uncommitted files; a clean one is []", () => {
   expect(gitState(d)).toEqual({ kind: "repo", files: ["w.ts"] });
 });
 
+test("gitState reads worktree metadata once and keeps the exact subfolder prefix", () => {
+  const d = gitRepo();
+  const sub = join(d, " src");
+  mkdirSync(sub);
+  writeFileSync(join(d, "a.txt"), "outside the project");
+  writeFileSync(join(sub, "changed.ts"), "new");
+  writeFileSync(join(sub, "HANDOFF.md"), "note");
+  const calls: string[] = [];
+  const probe = (folder: string, args: string[]) => {
+    calls.push(args[0]!);
+    return gitRun(folder, args);
+  };
+  const run = (folder: string, args: string[]) => {
+    calls.push(args[0]!);
+    return git(folder, args);
+  };
+  expect(gitState(sub, probe, run)).toEqual({ kind: "repo", files: [" src/changed.ts"] });
+  expect(calls).toEqual(["rev-parse", "check-ignore", "status"]);
+});
+
+test("gitState keeps literal arrows, newlines and non-ASCII names and takes only a rename's destination", () => {
+  const d = gitRepo();
+  expect(gitRun(d, ["mv", "a.txt", "تغيير.txt"]).status).toBe(0);
+  writeFileSync(join(d, "a -> b.ts"), "arrow");
+  writeFileSync(join(d, "one\ntwo.txt"), "newline");
+  expect(uncommittedIn(d)?.sort()).toEqual(["a -> b.ts", "one\ntwo.txt", "تغيير.txt"].sort());
+});
+
+test("gitState refuses ambiguous worktree metadata and checks ignore rules even at the root", () => {
+  const d = gitRepo();
+  const sub = join(d, "line\nbreak");
+  mkdirSync(sub);
+  expect(gitState(sub)).toEqual({ kind: "unreadable" });
+  writeFileSync(join(d, ".gitignore"), "*\n");
+  expect(gitState(d)).toEqual({ kind: "repo", files: [] }); // this index contains a tracked file
+  const unborn = mkdtempSync(join(tmpdir(), "neo-empty-index-"));
+  expect(gitRun(unborn, ["init", "-q"]).status).toBe(0);
+  writeFileSync(join(unborn, ".gitignore"), "*\n");
+  expect(gitState(unborn)).toEqual({ kind: "unversioned" });
+});
+
 test("gitState: git that fails to run or errors is unreadable, never unversioned (fail closed)", () => {
   const d = gitRepo();
   expect(gitState(d, () => ({ status: null, stdout: "", stderr: "" }))).toEqual({ kind: "unreadable" });
   // A repo whose status fails (the rest works) is unreadable too.
   const real = (f: string, a: string[]): string | undefined => git(f, a);
   expect(gitState(d, undefined, (f: string, a: string[]) => (a[0] === "status" ? undefined : real(f, a)))).toEqual({ kind: "unreadable" });
+  expect(gitState(d, undefined, () => "?? partial")).toEqual({ kind: "unreadable" });
   expect(gitState(join(d, "no-such-folder"))).toEqual({ kind: "unreadable" });
 });
 

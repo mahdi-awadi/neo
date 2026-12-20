@@ -13,7 +13,7 @@ import { createGitRead, headOf, type GitRead } from "./git-read";
 import { engineTimeouts } from "./limits";
 import { COMMIT_LOG_FORMAT, parseCommitLog } from "./history/repo-parse";
 import { RUN_COMMITS_DEFAULTS, TRAILERS_DEFAULTS, type HistoryCfg, type RunCommitsCfg } from "./history/defaults";
-import { repoOf } from "./plan-execute";
+import { mainWorktreeOf } from "./plan-execute";
 import type { Ledger, NewRunCommit } from "./ledger";
 import { checkTrailers, trailerModeFor, trailerSetFor, type TrailerMode, type TrailerValues } from "./trailers";
 
@@ -118,7 +118,7 @@ export function createRunCommitsRecorder(
   const noop: RunCommitsRecorder = { mark: async () => {}, drain: async () => {}, dispose: async () => {} };
   if (!env.cfg.enabled) return noop;
   const source: RunCommitsSource = env.source ?? {
-    read: env.read, head: folder => headOf(folder), repoKey: folder => repoOf(folder).main, isCurrent: () => true,
+    read: env.read, head: folder => headOf(folder), repoKey: folder => mainWorktreeOf(folder), isCurrent: () => true,
   };
   if (!source || !source.read || typeof source.read.git !== "function" || typeof source.head !== "function" || typeof source.repoKey !== "function" || typeof source.isCurrent !== "function") {
     unreadable("incomplete source authority"); return noop;

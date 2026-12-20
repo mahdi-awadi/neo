@@ -121,6 +121,17 @@ test("a folder inside a repo measures its own paths, folder-relative", () => {
   expect([...m.files.keys()]).toEqual(["a.ts"]);
 });
 
+test("the size guard ignores untouched baseline files under a leading-space prefix", () => {
+  const { dir, start } = repo();
+  const folder = join(dir, " sub");
+  mkdirSync(folder);
+  writeFileSync(join(folder, "previous.ts"), "before");
+  const baseline = runBaseline(folder);
+  writeFileSync(join(folder, "new.ts"), "new");
+  const measured = measureRunChange({ folder, startSha: start, baseline, rules: RULES() })!;
+  expect([...measured.files.keys()]).toEqual(["new.ts"]);
+});
+
 test("a repository with no commit at the start diffs against the empty tree", () => {
   const dir = mkdtempSync(join(tmpdir(), "neo-sm-empty-"));
   sh(dir, "init", "-q", "-b", "main");
@@ -183,6 +194,18 @@ test("review: past the standard file limit no more untracked contents are read",
   const m = measure(dir, start, { files, baseline })!;
   expect(m.files.size).toBe(40);
   expect(reads).toBe(DEFAULT_SIZES_CFG.standard.maxFiles + 1);
+});
+
+test("a run baseline preserves the exact root when fingerprinting existing dirty files", () => {
+  const dir = join(mkdtempSync(join(tmpdir(), "neo-sm-space-")), "checkout ");
+  mkdirSync(dir);
+  sh(dir, "init", "-q", "-b", "main");
+  writeFileSync(join(dir, "dirty.ts"), "before");
+  const baseline = runBaseline(dir)!;
+  expect(baseline.root).toBe(dir);
+  expect(baseline.own("dirty.ts")).toBe(false);
+  writeFileSync(join(dir, "dirty.ts"), "changed");
+  expect(baseline.own("dirty.ts")).toBe(true);
 });
 
 test("review: readRunBaseline tells a folder outside git and an ignored folder from a git that failed", () => {

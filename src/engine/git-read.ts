@@ -71,9 +71,11 @@ export function unversionedFolder(folder: string, env: NodeJS.ProcessEnv = proce
 /** One bounded, read-only git query in `folder`; undefined on any failure. It must never hold up a report or a
  *  heartbeat: bounded by `engineTimeouts().gitReadMs` (default 5 s; 0 = no bound). */
 export function git(folder: string, args: string[], timeoutMs: number = engineTimeouts().gitReadMs, maxBuffer?: number): string | undefined {
-  if (args[0] === "rev-parse" && ((args.length === 2 && (args[1] === "HEAD" || args[1] === "--show-toplevel"))
-      || (args.length === 3 && args[1] === "--path-format=absolute" && args[2] === "--git-common-dir"))
-      && unversionedFolder(folder)) return undefined;
+  const optionalDiscovery = (args[0] === "rev-parse" && (
+    (args.length === 2 && (args[1] === "HEAD" || args[1] === "--show-toplevel")) ||
+    (args.length === 3 && args[1] === "--path-format=absolute" && args[2] === "--git-common-dir")
+  )) || (args.length === 3 && args[0] === "worktree" && args[1] === "list" && args[2] === "--porcelain");
+  if (optionalDiscovery && unversionedFolder(folder)) return undefined;
   const r = gitRun(folder, args, timeoutMs, maxBuffer);
   return r.status === 0 ? r.stdout : undefined;
 }
@@ -223,6 +225,20 @@ const HANDOFF_NOTE = "HANDOFF.md";
  *  "uncommitted work". */
 export function uncommittedFrom(porcelain: string, prefix: string): string[] {
   const note = prefix + HANDOFF_NOTE;
+  // With -z paths are literal. A rename or copy lists the destination first and then one
+  // extra NUL-delimited source path, even if a path itself contains an arrow or newline.
+  if (porcelain.includes("\0")) {
+    const records = porcelain.split("\0");
+    const paths: string[] = [];
+    for (let i = 0; i < records.length; i++) {
+      const entry = records[i]!;
+      if (entry.length <= 3) continue;
+      const path = entry.slice(3);
+      if (path.startsWith(prefix) && path !== note) paths.push(path);
+      if (/[RC]/.test(entry.slice(0, 2))) i++;
+    }
+    return paths;
+  }
   return porcelain
     .split("\n")
     .filter((l) => l.length > 3)

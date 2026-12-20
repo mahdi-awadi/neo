@@ -44,7 +44,7 @@ import { homedir } from "node:os";
 import { autoMemoryDir } from "./memory-dir";
 import { withProjectSkills } from "./skill-set";
 import { assertMainWorkspaceLaunch, mainWorkspaceOutputOptions, sealMainWorkspaceDeps, workspaceSdkEnv, type MainWorkspaceRunContext } from "./main-workspace-profile";
-import { repoOf } from "./plan-execute";
+import { mainWorktreeOf } from "./plan-execute";
 import { createShellFolderLog, type ShellFolderLog } from "./shell-folder";
 import { instructionChanges, instructionTargets, realSnapshotFs, snapshotInstructions, type InstructionGuard, type SnapshotFs } from "./instruction-files";
 import { query as realQuery, type AgentDefinition, type HookInput, type SdkPluginConfig } from "@anthropic-ai/claude-agent-sdk";
@@ -1934,7 +1934,7 @@ function beginInstructionCheck(order: Order, handlers: RunHandlers, deps: RunDep
   let memoryDir: string | false = false;
   try {
     memoryDir = deps.instructionMemoryDir !== undefined ? deps.instructionMemoryDir
-      : autoMemoryDir(order.folder, { env: runEnv, home: homedir(), gitCommonRoot: (f) => repoOf(f).main }) ?? false;
+      : autoMemoryDir(order.folder, { env: runEnv, home: homedir(), gitCommonRoot: (f) => mainWorktreeOf(f) }) ?? false;
   } catch { /* an observer: the memory folder is then not looked at */ }
   let before: ReturnType<typeof snapshotInstructions> | undefined;
   try {

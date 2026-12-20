@@ -47,6 +47,11 @@ test("uncommittedFrom: porcelain paths, renames to their new name, the folder's 
   expect(uncommittedFrom(out, "")).toEqual(["src/a.ts", "notes/HANDOFF.md", "new.ts"]);
 });
 
+test("uncommittedFrom: NUL-delimited rename and copy sources never become project edits", () => {
+  const out = "R  other/new\0sub/old\0 C sub/dest\0sub/source\0?? sub/HANDOFF.md\0?? sub/next -> name\0";
+  expect(uncommittedFrom(out, "sub/")).toEqual(["sub/dest", "sub/next -> name"]);
+});
+
 test("uncommittedFrom: a sub-folder counts only the changes under it (ADR-0048)", () => {
   const out = " M HANDOFF.md\n M src/a.ts\n?? sub/x.ts\n?? sub/HANDOFF.md\nR  sub/old.ts -> sub/new.ts\n?? subway/y.ts\n";
   expect(uncommittedFrom(out, "sub/")).toEqual(["sub/x.ts", "sub/new.ts"]);
