@@ -210,7 +210,7 @@ if (import.meta.main) {
   const ecfg = embedderFrom(f, ctx.cfg.embedder);
   const base = openEmbedder(ecfg, ctx.env);
   const embedder = f.verify ? withTag(base, verifyTag(base.tag)) : base;
-  const store = openHistoryStore(db, ctx.cfg.store);
+  const store = openHistoryStore(db, { ...ctx.cfg.store, noMigrate: true });
   const deps = {
     store, ledger: openLedger(ledgerPath), embedder, vectors: openVectorIndex(ctx.cfg.vectors, ctx.env, { dims: ecfg.dims }),
     gate: createQueryGate(), events: () => {},

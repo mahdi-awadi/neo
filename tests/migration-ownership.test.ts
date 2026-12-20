@@ -45,6 +45,50 @@ test("a tool cannot create a missing ledger", () => {
   expect(existsSync(path)).toBe(false);
 });
 
+test("the history evaluator never upgrades its input or changes its journal", () => {
+  const dir = privateDir();
+  const path = join(dir, "history.db");
+  const db = new Database(path);
+  db.run("CREATE TABLE harmless(v)");
+  db.close();
+  writeFileSync(join(dir, "config.json"), JSON.stringify({ history: { dbPath: path } }));
+  const before = readFileSync(path);
+  const result = Bun.spawnSync([process.execPath, "--no-env-file", join(import.meta.dir, "../tools/history/eval.ts"), "--modes", "words"], {
+    cwd: dir, env: { NEO_DIR: dir, HOME: dir, PATH: process.env.PATH }, timeout: 15_000,
+  });
+  expect(result.stderr.toString()).toContain("only the engine migrates");
+  expect(result.exitCode).not.toBe(0);
+  expect(readFileSync(path).equals(before)).toBe(true);
+  expect(existsSync(path + ".bak-v0")).toBe(false);
+});
+
+for (const suffix of ["-wal", "-shm", "-journal"]) {
+  for (const main of ["missing", "empty"]) {
+    test(`opening with main file ${main} beside ${suffix} preserves the original files`, async () => {
+      const { openHistoryStore } = await import("../src/engine/history/store");
+      for (const open of [openLedger, openHistoryStore]) {
+        const path = join(privateDir(), "interrupted.db");
+        if (main === "empty") writeFileSync(path, "");
+        writeFileSync(path + suffix, "recovery data");
+        expect(() => open(path)).toThrow(/recovery/i);
+        expect(readFileSync(path + suffix, "utf8")).toBe("recovery data");
+        if (main === "empty") expect(statSync(path).size).toBe(0);
+        else expect(existsSync(path)).toBe(false);
+      }
+    });
+  }
+}
+
+test("reading a damaged ledger cannot rewrite its shared memory", () => {
+  const path = join(privateDir(), "damaged.db");
+  writeFileSync(path, "invalid header".repeat(100));
+  writeFileSync(path + "-wal", "recovery data");
+  writeFileSync(path + "-shm", "original index");
+  expect(() => openLedger(path, { readonly: true })).toThrow();
+  expect(readFileSync(path + "-shm", "utf8")).toBe("original index");
+  expect(readFileSync(path + "-wal", "utf8")).toBe("recovery data");
+});
+
 for (const obstacle of ["incomplete","journal","stale","none"]) {
   test("a migration returns a fresh, complete private snapshot with " + obstacle + " at the original name", () => {
     const {dir,path,target,old} = fixture();

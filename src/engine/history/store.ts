@@ -5,8 +5,6 @@
 // mode 0600; its schema runs through the ledger's `migrate()` with its `.bak-v<N>` copy.
 import type { Database } from "bun:sqlite";
 import { createHash } from "node:crypto";
-import { chmodSync, existsSync, mkdirSync, writeFileSync } from "node:fs";
-import { dirname } from "node:path";
 import { migrate } from "../ledger-migrations";
 import { openSqlite } from "../sqlite";
 import { arabicStems } from "./arabic-stem";
@@ -499,18 +497,11 @@ export function openHistoryStore(path: string, opts: Partial<StoreCfg> & { busyT
   const lockStaleMs = opts.lockStaleMs ?? STORE_DEFAULTS.lockStaleMs;
   const priorityJson = JSON.stringify(opts.embedPriority ?? STORE_DEFAULTS.embedPriority);
   const keywordOnly = opts.keywordOnlyKinds ?? STORE_DEFAULTS.keywordOnlyKinds;
-  const onDisk = path !== ":memory:" && path !== "";
   let db: Database;
   try {
-    if (onDisk && !opts.noMigrate) {
-      mkdirSync(dirname(path), { recursive: true });
-      // Made 0600 before SQLite opens it, so the -wal and -shm files it creates take the same mode.
-      if (!existsSync(path)) writeFileSync(path, "", { mode: 0o600 });
-      chmodSync(path, 0o600);
-    }
     const current = opts.noMigrate
       ? { version: Math.max(...HISTORY_MIGRATIONS.map(m => m.version)), label: "history" } : undefined;
-    db = openSqlite(path, { busyTimeoutMs: opts.busyTimeoutMs, current });
+    db = openSqlite(path, { busyTimeoutMs: opts.busyTimeoutMs, current, privateFile: true });
   } catch (err) {
     throw storeError(path, err);
   }

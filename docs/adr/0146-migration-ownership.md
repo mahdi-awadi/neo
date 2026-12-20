@@ -19,6 +19,12 @@ anything. A previous name or SQLite sidecar requires a new name. The directory i
 before the first write. Each migration checks the expected version under an immediate
 transaction. The engine refuses a newer schema. Failures require operator investigation.
 
+History evaluations use the same schema check as other maintenance reads. Even a read
+can rebuild shared memory. Check a damaged main header without touching the WAL first.
+If the main file is empty or missing beside any SQLite recovery file, stop before file
+creation or a mode change. Preserve the family together for restoration. An existing
+database with a hot rollback journal still goes through SQLite's normal recovery.
+
 This trades extra disk space and startup time for a checked rollback point. A crash can
 leave private staging directories. They are never selected for recovery automatically.
 See the [backup runbook](../backup.md).
