@@ -190,7 +190,7 @@ run_hadolint() { # repo-relative dockerfiles...
 osv_go_lock="${NEO_SEC_OSV_LOCK:-/tmp/neo-sec-osv-go.lock}" # one Go analysis at a time on this host
 
 run_osv() {
-  local mem limit wait tags fd line failed=()
+  local mem limit wait tags fd line lock_start remaining="" failed=()
   mem="$(cfg_int osvMemoryMb 8192)"; limit="${scan_timeout_env:-$(cfg_nn osvTimeoutSec 0)}"; wait="$(cfg_nn osvLockWaitSec 0)"
   # Without a limit the image starts the script through `env` (no timer); with one, through `timeout N`.
   local osv_entry=env osv_pre=(); ((limit > 0)) && { osv_entry=timeout; osv_pre=("$limit"); }
@@ -204,11 +204,19 @@ run_osv() {
     echo "could not list the Go modules" >> "$work/osv-go.err"
   else
     exec {fd}>"$osv_go_lock"
+    lock_start=$SECONDS
     # osvLockWaitSec 0 (default) waits for the lock without a limit; N > 0 waits N seconds, then the plain scan.
     if { ((wait > 0)) && flock -w "$wait" "$fd"; } || { ((wait == 0)) && flock "$fd"; }; then
+      # Docker can outlive this launcher and its host lock. Share the wait budget
+      # with the second lock held by the scanner inside the Go cache volume.
+      if ((wait > 0)); then
+        remaining=$((wait - (SECONDS - lock_start)))
+        if ((remaining < 0)); then remaining=0; fi
+      fi
       # No swap: an analysis too big for the limit fails fast (full severity) instead of thrashing the host.
       # GOMEMLIMIT makes osv's in-process govulncheck collect harder before it reaches the limit.
-      docker run --rm --memory "${mem}m" --memory-swap "${mem}m" -e GOMEMLIMIT="$((mem * 85 / 100))MiB" \
+      docker run --rm --init --memory "${mem}m" --memory-swap "${mem}m" -e GOMEMLIMIT="$((mem * 85 / 100))MiB" \
+        -e OSV_LOCK_WAIT_SEC="$remaining" \
         --mount "type=volume,dst=$repo,volume-driver=local,volume-opt=type=overlay,volume-opt=device=overlay,\"volume-opt=o=lowerdir=$repo,upperdir=$work/osv-up,workdir=$work/osv-wk\"" \
         -v neo-sec-gocache:/neo -v "$work/osv-meta:/meta" -v "$SEC_KIT/osv-go.sh:/kit/osv-go.sh:ro" \
         -e GOMODCACHE=/neo/mod -e GOCACHE=/neo/build -e CGO_ENABLED=0 -e GOWORK=off \

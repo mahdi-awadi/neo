@@ -154,6 +154,8 @@ describe("security scan: osv with Go call analysis (ADR-0066)", () => {
     expect(go).toContain(`OSV_BIN_SHA256=${pin("OSV_BIN_SHA256")}`);
     expect(go).toContain("--memory 2048m --memory-swap 2048m -e GOMEMLIMIT=1740MiB");
     expect(go).toContain("neo-sec-gocache:/neo");
+    expect(go).toContain(" --init ");
+    expect(go).toContain(" -e OSV_LOCK_WAIT_SEC= ");
     expect(go).toContain(`dst=${s.repo},volume-driver=local,volume-opt=type=overlay`);
     expect(go).toMatch(new RegExp(`lowerdir=${s.repo},upperdir=/tmp/neo-sec\\.\\w+/osv-up,workdir=`)); // writes go to the scan's temp dir
     expect(go).not.toContain(`${s.repo}:${s.repo}`);
@@ -177,10 +179,11 @@ describe("security scan: osv with Go call analysis (ADR-0066)", () => {
   });
 
   test("osvGoTags and osvTimeoutSec reach the Go run; tags with other characters are refused", () => {
-    const s = setup(["src/a.ts"], { osvGoTags: "prod,linux", osvTimeoutSec: 99 });
+    const s = setup(["src/a.ts"], { osvGoTags: "prod,linux", osvTimeoutSec: 99, osvLockWaitSec: 12 });
     s.run("push", s.repo);
     expect(goRun(s.log())).toContain("-mod=readonly -tags=prod,linux -e OSV_BIN_URL");
     expect(goRun(s.log())).toContain(" 99 sh /kit/osv-go.sh ");
+    expect(goRun(s.log())).toMatch(/ -e OSV_LOCK_WAIT_SEC=(?:[0-9]|1[0-2]) /);
     const bad = setup(["src/a.ts"], { osvGoTags: "x -toolexec=evil" });
     const r = bad.run("push", bad.repo);
     expect(goRun(bad.log())).not.toContain("toolexec");

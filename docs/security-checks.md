@@ -175,7 +175,10 @@ scan downloads them).
 - **A verdict counts only at the version osv reports.** `osv-go.sh` records the versions Go selected
   for each `go.mod` (`go list -m all`); the standard library never counts.
 - **Limits:** `osvMemoryMb` (no swap; `GOMEMLIMIT` at 85% of it), `osvTimeoutSec`, and one Go
-  analysis at a time on the host (`osvLockWaitSec`). Build tags for the analysis: `osvGoTags`.
+  analysis at a time on the host (`osvLockWaitSec`). The launcher and the scanner share that wait
+  budget. The scanner holds a second lock in the Go cache volume through exit so a disconnected
+  Docker client cannot let another analysis start early. Failure to acquire it takes the existing
+  full-severity fallback. Use `osvGoTags` to configure the build tags.
 - With no usable output the plain `OSV_IMAGE` scans read-only and the layer warns; a module whose
   analysis failed is named in a warning, and its findings keep full severity.
 - An unreachable finding is never written into `baseline.json`'s fingerprints, so it shows as a new
