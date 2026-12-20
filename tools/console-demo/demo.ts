@@ -189,7 +189,11 @@ function startDemo<Ids>(port: number, seed: (ledger: ConsoleDemo["ledger"], work
   const server = Bun.serve({ hostname: "127.0.0.1", port, idleTimeout: 0, async fetch(req) {
     const res = await app.fetch(req);
     if (!res.headers.get("content-type")?.startsWith("text/html")) return res;
-    return new HTMLRewriter().on('link[href^="https:"]', { element(el) { el.remove(); } }).transform(res);
+    // The font stylesheet is activated after load. Strip deferred URLs as well as preconnects.
+    return new HTMLRewriter()
+      .on('link[href^="https:"]', { element(el) { el.remove(); } })
+      .on('link[data-href^="https:"]', { element(el) { el.remove(); } })
+      .transform(res);
   } });
 
   // A Telegram-login URL signed with the throwaway token (the console's real login path).
