@@ -39,6 +39,18 @@ test("incomplete pre-resume records cannot become the first post-resume answer",
   expect(probe()).toBe(25);
 });
 
+test("malformed usage cannot become a false cache miss or mask the first valid hit", () => {
+  const { path, capture } = fixture("");
+  const probe = capture()!;
+  for (const usage of [[], "bad", {}, { cache_read_input_tokens: null }, { cache_read_input_tokens: "0" },
+    { cache_read_input_tokens: -1 }, { cache_read_input_tokens: 0.1 }]) {
+    appendFileSync(path, JSON.stringify({ type: "assistant", message: { usage } }) + "\n");
+    expect(probe()).toBeUndefined();
+  }
+  appendFileSync(path, usage(1024) + "\n");
+  expect(probe()).toBe(1024);
+});
+
 test("rotated, shortened, rewritten or missing transcripts produce no observations", () => {
   for (const action of ["replace", "truncate", "rewrite", "delete"]) {
     const { path, capture } = fixture(usage(4) + "\n");

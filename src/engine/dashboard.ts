@@ -696,8 +696,8 @@ export function dashboardSnapshot(opts: {
       try {
         const sig = statusContext(opts, s.order.folder, s.sdkSessionId, now);
         // A guessed window gives a meaningless % (ADR-0013) — show none until the SDK reports one.
-        if (sig.occupancy > 1) ctxSuspect = true; // impossible: show "?", never the number (spec §8.5)
-        else if (sig.windowKnown !== false) {
+        if (sig && sig.occupancy > 1) ctxSuspect = true; // impossible: show "?", never the number (spec §8.5)
+        else if (sig && sig.windowKnown !== false) {
           ctxPct = Math.round(sig.occupancy * 100);
           if (opts.contextPolicy) ctxBand = contextBand(sig.occupancy, opts.contextPolicy);
         }

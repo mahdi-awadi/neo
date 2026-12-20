@@ -12,9 +12,9 @@ export type ResumeCacheProbe = () => number | undefined;
 export function assistantCacheRead(line: string): number | undefined {
   try {
     const obj = JSON.parse(line);
-    if (obj?.type !== "assistant" || !obj.message?.usage) return undefined;
-    const tokens = obj.message.usage.cache_read_input_tokens ?? 0;
-    return Number.isFinite(tokens) && tokens >= 0 ? tokens : undefined;
+    if (obj?.type !== "assistant") return undefined;
+    const tokens = obj.message?.usage?.cache_read_input_tokens;
+    return Number.isSafeInteger(tokens) && tokens >= 0 ? tokens : undefined;
   } catch { return undefined; }
 }
 

@@ -13,11 +13,12 @@ export interface StatusContextDeps {
   windowTokensByModel?: Record<string, number>;
 }
 
-export function statusContext(d: StatusContextDeps, folder: string, sid: string, now: number): ContextSignals {
+export function statusContext(d: StatusContextDeps, folder: string, sid: string, now: number): ContextSignals | undefined {
   const windowTokensByModel = contextWindows(d.ledger, d.windowTokensByModel, sid);
-  return d.signals
-    ? d.signals(folder, sid, { windowTokensByModel })
-    : measureContext(folder, sid, { facts: journalFacts(d.ledger), windowTokensByModel, now: () => now });
+  if (d.signals) return d.signals(folder, sid, { windowTokensByModel });
+  const measured = measureContext(folder, sid, { facts: journalFacts(d.ledger), windowTokensByModel, now: () => now });
+  // The policy's neutral fallback is not a measurement of free capacity.
+  return measured.source === "none" ? undefined : measured;
 }
 
 export interface ContextFacts {

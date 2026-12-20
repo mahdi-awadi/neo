@@ -474,13 +474,15 @@ test("/status threads cfg's windowTokensByModel into the signals call, same as t
   expect(seenOpts?.windowTokensByModel).toEqual({ "big-model": 1_000_000 });
 });
 
-test("/status shows ctx% via the default sessionContext (no signals injected)", () => {
+test("/status and /list distinguish missing context from a measured zero", () => {
   const registry = createRegistry();
   const s = registry.add(order({ id: "cx2", folder: "/p/gold-no-transcript", task: "t" }), 0);
   registry.setSdkSessionId(s.id, "sess-does-not-exist");
   const d = deps({ registry });
-  const out = handleCommand("/status", 1, d)!; // no `signals` override — must fall back to sessionContext
-  expect(out.text).toContain("ctx 0%");
+  for (const command of ["/status", "/list"]) expect(handleCommand(command, 1, d)!.text).not.toContain("ctx 0%");
+  recordSessionWindow(d.ledger, "sess-does-not-exist", "measured-model", 200_000);
+  d.ledger.sessionFacts = () => ({ contextTokens: 0, model: "measured-model", apiCalls: 1, firstAt: 1, lastAt: 2 });
+  for (const command of ["/status", "/list"]) expect(handleCommand(command, 1, d)!.text).toContain("ctx 0%");
 });
 
 test("/list reads the worker and journal once, using that session's own window", () => {

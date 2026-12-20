@@ -1150,7 +1150,7 @@ function renderList(deps: CommandDeps, now: number, chatId: number): CommandResu
       if (s.sdkSessionId) {
         try {
           const sig = statusContext(deps, s.order.folder, s.sdkSessionId, now);
-          if (sig.windowKnown !== false) ctx = ` · ${contextLabel(sig.occupancy, deps.contextPolicy)}`; // no % on a guessed window (ADR-0013)
+          if (sig && sig.windowKnown !== false) ctx = ` · ${contextLabel(sig.occupancy, deps.contextPolicy)}`; // no % on a guessed window (ADR-0013)
         } catch {
           // skip on error
         }

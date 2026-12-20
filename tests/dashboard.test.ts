@@ -102,15 +102,19 @@ test("dashboardSnapshot threads windowTokensByModel into the signals call, same 
   expect(seenOpts?.windowTokensByModel).toEqual({ "big-model": 1_000_000 });
 });
 
-test("dashboard rows expose ctxPct via the default sessionContext (no signals injected)", () => {
+test("dashboard hides missing context while preserving a measured zero", () => {
   const registry = createRegistry();
   const withId = registry.add(order({ id: "d2", folder: "/p/no-transcript", task: "t" }), 0);
   registry.setSdkSessionId(withId.id, "sess-does-not-exist");
   const noId = registry.add(order({ id: "d3", folder: "/p/other", task: "t" }), 0);
   const ledger = openLedger(":memory:");
   const rows = dashboardSnapshot({ registry, ledger, chatId: 0, now: 10_000 }).projects;
-  expect(rows.find((r) => r.id === "d2")!.ctxPct).toBe(0);
+  expect(rows.find((r) => r.id === "d2")!.ctxPct).toBeUndefined();
   expect(rows.find((r) => r.id === "d3")!.ctxPct).toBeUndefined();
+  recordSessionWindow(ledger, "sess-does-not-exist", "measured-model", 200_000);
+  ledger.sessionFacts = () => ({ contextTokens: 0, model: "measured-model", apiCalls: 1, firstAt: 1, lastAt: 2 });
+  const measured = dashboardSnapshot({ registry, ledger, chatId: 0, now: 10_000 }).projects;
+  expect(measured.find(r => r.id === "d2")!.ctxPct).toBe(0);
 });
 
 // The console has to speak the same vocabulary as /list and `sessions` — a project shown as
