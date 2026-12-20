@@ -459,6 +459,29 @@ test("an interactive query uses cached vectors during indexing and reserves time
   expect(gate.canBurst()).toBe(true);
 });
 
+test("a semantic search prepares cold coverage in bounded slices before reading the result", async () => {
+  const b = setup();
+  seed(b);
+  await index(b);
+  const order: string[] = [];
+  const store: HistoryStore = {
+    ...b.store,
+    prepareWork: async (tag, size) => {
+      expect(tag).toBe(b.embedder.tag);
+      expect(size).toBe(7);
+      order.push("prepare");
+      await b.store.prepareWork(tag, size);
+    },
+    coverage(tag) {
+      order.push("coverage");
+      return b.store.coverage(tag);
+    },
+  };
+  const cfg = { ...b.cfg, indexer: { ...b.cfg.indexer, sliceRows: 7 } };
+  expect((await search(b, "seats released", { store, cfg })).mode.meaning).toBe("on");
+  expect(order).toEqual(["prepare", "coverage"]);
+});
+
 test("the gate protects the entire vector lookup and releases it on failure", async () => {
   const b = setup();
   seed(b);

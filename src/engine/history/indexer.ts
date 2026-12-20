@@ -740,6 +740,8 @@ export function createIndexer(deps: IndexerDeps): Indexer {
     }
     for (const l of lanes) {
       const tag = l.embedder.tag;
+      await store.prepareWork(tag, walk, yieldNow);
+      hold();
       for (let i = 0; l.emb.state === "up" && i < cfg.indexer.embedBatchesPerPass; i++) {
         if (i > 0 && !deps.gate.canBurst()) break;
         const texts = store.textsWithoutVector(tag, l.batch);

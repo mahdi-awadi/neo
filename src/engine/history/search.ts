@@ -13,7 +13,7 @@ import { safeFtsQuery } from "../fts-query";
 import { findSecret } from "../secret-patterns";
 import { todoTitle } from "../todo-title";
 import { arabicStems } from "./arabic-stem";
-import { SOURCE_KINDS, type HistoryCfg } from "./defaults";
+import { INDEXER_DEFAULTS, SOURCE_KINDS, type HistoryCfg } from "./defaults";
 import type { Embedder } from "./embedder";
 import { exactLookup, parseQuery, STOP_WORDS, type ParsedQuery } from "./exact";
 import { anchoredVerdict } from "./firewall";
@@ -84,7 +84,7 @@ export interface SearchDeps {
   ledger: Pick<Ledger, "searchWorkerLines" | "historyLineage" | "historyFolderOrders" | "historyRows" | "threadById" | "runCommitsForOrder" | "todosForIncident">;
   embedder: Embedder;
   vectors: VectorIndex;
-  cfg: Pick<HistoryCfg, "search" | "vectors" | "sources">;
+  cfg: Pick<HistoryCfg, "search" | "vectors" | "sources"> & { indexer?: Pick<HistoryCfg["indexer"], "sliceRows"> };
   gate: QueryGate;
   events: (kind: string, data: Record<string, unknown>) => void;
   /** The shared index as the indexer's newest probe saw it: `off` (the operator must act) means no query embed. */
@@ -316,6 +316,7 @@ async function meaningList(
     if (!main!.ok) return off(main!.reason);
     // A group that fails only loses its meaning matches; its word matches still count.
     const groups = others.map((o) => (o.ok ? o.list : []));
+    await deps.store.prepareWork(deps.embedder.tag, deps.cfg.indexer?.sliceRows ?? INDEXER_DEFAULTS.sliceRows);
     const coverage = deps.store.coverage(deps.embedder.tag).ratio;
     return { mode: coverage >= deps.cfg.search.fullCoverage ? { meaning: "on" } : { meaning: "partial", coverage }, list: main!.list, groups };
   } catch {
