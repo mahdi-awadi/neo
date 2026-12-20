@@ -54,7 +54,8 @@ sec_warm() { # name image → 0 when the container is up
   if [[ "$(docker inspect -f '{{index .Config.Labels "neo.sec"}}|{{.State.Running}}' "$name" 2>/dev/null)" == "$want|true" ]]; then rc=0
   else
     docker rm -f "$name" >/dev/null 2>&1
-    docker run -d --name "$name" --label "neo.sec=$want" --network none --read-only \
+    # sleep alone as PID 1 never reaps orphaned children of docker exec.
+    docker run -d --name "$name" --init --label "neo.sec=$want" --network none --read-only \
       --tmpfs /scan:size=1g --tmpfs /tmp:size=256m -e HOME=/tmp \
       -v "$SEC_KIT/rules:/kit/rules:ro" --entrypoint sleep "$image" infinity >/dev/null 2>&1 && rc=0
   fi

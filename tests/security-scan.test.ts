@@ -636,3 +636,15 @@ for (const p of hit.length ? hit : ["no sensitive change"]) console.log(p);
     expect(text(r)).not.toContain("quick push scan (host.json pushScan)");
   });
 });
+
+test("both reusable scanners start with a child reaper while retaining isolation", () => {
+  const fixture = setup(["src/a.ts"]);
+  fixture.run("file", fixture.repo, join(fixture.repo, "src", "a.ts"));
+  const warm = fixture.log().split("\n").filter(line => line.startsWith("run ") && line.includes("--entrypoint sleep"));
+  expect(warm).toHaveLength(2);
+  for (const command of warm) {
+    expect(command).toContain(" --init ");
+    expect(command).toContain(" --network none ");
+    expect(command).toContain(" --read-only ");
+  }
+});
