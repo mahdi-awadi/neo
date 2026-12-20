@@ -1,8 +1,37 @@
-import { test, expect } from "bun:test";
+import { test, expect, spyOn } from "bun:test";
+import { Tokenizer } from "marked";
 import { mdToHtml } from "../src/engine/format";
 
 test("plain text passes through unchanged", () => {
   expect(mdToHtml("hi from worker")).toBe("hi from worker");
+});
+
+test("the command list skips expensive GFM rules when no heading or bare link can match", () => {
+  const heading = spyOn(Tokenizer.prototype, "lheading");
+  const url = spyOn(Tokenizer.prototype, "url");
+  try {
+    const list = "/list projects\n/status worker\n/check queue\n".repeat(12).trim();
+    expect(mdToHtml(list)).toBe(list);
+    expect(heading).not.toHaveBeenCalled();
+    expect(url).not.toHaveBeenCalled();
+  } finally {
+    heading.mockRestore();
+    url.mockRestore();
+  }
+});
+
+test("GFM candidates still reach the lexer inside lists, quotations and multiline replies", () => {
+  const web = (text: string) => mdToHtml(text, { target: "web" });
+  expect(web("Progress\n   ===")).toBe('<p dir="auto">Progress</p><hr>');
+  expect(web("First\n\n> Second\n> ---")).toContain('<p dir="auto">Second</p><hr>');
+  expect(web("- First\n  ===")).toContain('<p dir="auto">First</p><hr>');
+  const links = web("Reply to a.b+1@example.org or see HTTP://example.org and https://example.org/hello.");
+  for (const href of ["mailto:a.b+1@example.org", "HTTP://example.org", "https://example.org/hello"]) {
+    expect(links).toContain(`href="${href}"`);
+  }
+  expect(web("see www.example.org")).toContain('href="http://www.example.org"');
+  expect(web("mailto:test@example.org")).toContain('href="mailto:test@example.org"');
+  expect(web("see [a](javascript:noop)")).not.toContain("href");
 });
 
 test("escapes HTML-special characters", () => {
