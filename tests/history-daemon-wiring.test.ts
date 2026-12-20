@@ -204,7 +204,7 @@ describe("heartbeat steps", () => {
     };
     const rt = start(d);
     let rearmed = 0;
-    expect(() => runHeartbeatTick([["history", () => rt.tick()], ["history.feedPrune", () => rt.feedPrune()]], () => void rearmed++, reporter)).not.toThrow();
+    await runHeartbeatTick([["history", () => rt.tick()], ["history.feedPrune", () => rt.feedPrune()]], () => void rearmed++, reporter);
     await flush();
     expect(rearmed).toBe(1);
     expect(logs.some((l) => l.includes("heartbeat.history.feedPrune") && l.includes("prune blew up"))).toBe(true);

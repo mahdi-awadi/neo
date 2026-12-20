@@ -109,7 +109,7 @@ import { createIncidentTick } from "./engine/incident-tick";
 import { tickScheduler, folderBusy } from "./engine/scheduler";
 import { effectiveObserve } from "./engine/loop-fire";
 import { createDiskGuardStep } from "./engine/disk-guard-runtime";
-import { CRON_RESOLUTION_MS, heartbeatMs, nextTickDelayMs, runHeartbeatTick, type HeartbeatLoop } from "./engine/heartbeat";
+import { CRON_RESOLUTION_MS, MIN_TICK_FLOOR_MS, heartbeatMs, nextTickDelayMs, runHeartbeatTick, type HeartbeatLoop } from "./engine/heartbeat";
 import { configureFaults, createFaultReporter, faults, installSafetyNet } from "./engine/fault";
 import { createHealthMonitor, startHealthTimer } from "./engine/health";
 import { describeHostLoad } from "./engine/host-load";
@@ -1079,7 +1079,7 @@ async function main(): Promise<void> {
     const hb = faults.guard("heartbeat.derive", () => heartbeatMs(currentHeartbeatLoops())) ?? CRON_RESOLUTION_MS;
     const delay = nextTickDelayMs(Date.now(), hb);
     setTimeout(() => {
-      runHeartbeatTick(
+      faults.contain("heartbeat.tick", () => runHeartbeatTick(
         [
           ["idle", () => sweepIdle(registry, ledger, { idleMs: cfg.idleCloseMs, now: Date.now() })],
           // Retry dispatch results a busy moment turned away (company reopening/closing) — into a LIVE
@@ -1091,7 +1091,8 @@ async function main(): Promise<void> {
           ["todo", () => todo.pump()],
           // A waiting /reload goes once nothing runs, or at its maximum wait (3 Dec 2026).
           ["reloadPending", () => {
-            if (reloadDue({ since: lifecycle.reloadPendingSince(), busy: busyWork().length, now: Date.now(), maxWaitMs: cfg.reloadWaitMaxMs ?? RELOAD_WAIT_MAX_MS_DEFAULT })) requestReload();
+            const since = lifecycle.reloadPendingSince();
+            if (since !== undefined && reloadDue({ since, busy: busyWork().length, now: Date.now(), maxWaitMs: cfg.reloadWaitMaxMs ?? RELOAD_WAIT_MAX_MS_DEFAULT })) requestReload();
           }],
           // The action journal and the posted-card records are kept for their configured days; the prune runs once a day.
           ["cardsPrune", () => void pruneCards(ledger, cfg.cards ?? DEFAULT_CARDS_CFG, Date.now())],
@@ -1181,7 +1182,17 @@ async function main(): Promise<void> {
         ],
         scheduleHeartbeat, // re-derive next tick's interval from the loops enabled right now — always re-armed
         faults,
-      );
+        {
+          draining: lifecycle.draining,
+          measured: steps => {
+            const totalMs = steps.reduce((sum, [, ms]) => sum + ms, 0);
+            if (totalMs >= MIN_TICK_FLOOR_MS) {
+              // Only static step names and time spent on the main thread. Exclude network waits.
+              console.warn(`[heartbeat] synchronous work ${totalMs}ms ${JSON.stringify(Object.fromEntries(steps))}`);
+            }
+          },
+        },
+      ));
     }, delay);
   };
   scheduleHeartbeat();
