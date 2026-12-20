@@ -1008,6 +1008,25 @@ function observe(fn: () => void): void {
   }
 }
 
+/** At most three content-free observations on the initial turn of each SDK launch.
+ * The ledger stamps arrival time. A tool request says nothing about approval or execution. */
+function startupObserver(handlers: RunHandlers) {
+  if (!handlers.onEvent) return;
+  const seen = new Set<string>();
+  return (phase: "ready" | "text" | "tool") => {
+    if (seen.has(phase)) return;
+    seen.add(phase);
+    observe(() => handlers.onEvent?.("worker_startup", { phase }));
+  };
+}
+
+/** Queue to SDK handoff. Claude can drain inputs ahead of a tool boundary, whereas a
+ * Codex input waits for its own turn. Never attach timing data to the SDK payload. */
+function followupTiming(handlers: RunHandlers, priority: "next" | "later" | "turn", queuedAt: number) {
+  const waitMs = Math.round(performance.now() - queuedAt);
+  observe(() => handlers.onEvent?.("worker_followup", { provider: priority === "turn" ? "codex" : "claude", priority, waitMs }));
+}
+
 /** ADR-0113 §4: after a result of a Claude run on subscription auth, at most once per `usage.plan.everyMs` engine-wide,
  *  read the plan windows without awaiting the stream (probe P3: the call must start before the query closes). Each
  *  window is one `rate_limit_sample` (`via: "usage"`) and one `onRateLimit`. API-key auth never reads. */
@@ -1165,6 +1184,7 @@ async function consumeStream(queryObj: QueryObject, handlers: RunHandlers, deps:
   const spend = createSpendRun("claude", deps, handlers);
   let permissionDenials: Array<{ tool: string }> | undefined;
   let launchReported = false;
+  let startup = startupObserver(handlers);
 
   try {
     for await (const msg of queryObj) {
@@ -1184,13 +1204,15 @@ async function consumeStream(queryObj: QueryObject, handlers: RunHandlers, deps:
         catch (e) { try { await queryObj.interrupt?.(); } catch { /* preserve the mode mismatch */ } throw e; }
       }
 
+      if (msg.type === "system" && msg.subtype === "init") startup?.("ready");
       if (msg.type === "assistant") {
         // The API-error fallback: the CLI gives up after its own retries and emits an assistant
         // message carrying the error kind. Remember it — the result that follows only has a status.
         if (typeof msg.error === "string") apiError = msg.error as ApiErrorKind;
         const message = msg.message as { id?: string; content?: unknown; usage?: Record<string, number>; model?: string } | undefined;
+        const mainThread = typeof msg.parent_tool_use_id !== "string"; // the SDK sets it on helper frames
+        const initial = mainThread && typeof msg.error !== "string" ? startup : undefined;
         if (message?.usage) {
-          const mainThread = typeof msg.parent_tool_use_id !== "string"; // the SDK sets it on helper frames
           observe(() => spend.tally.add({ id: message.id, model: message.model, mainThread, usage: message.usage! }));
           observe(() => handlers.onUsage?.(message.model, message.usage!, mainThread));
         }
@@ -1198,6 +1220,7 @@ async function consumeStream(queryObj: QueryObject, handlers: RunHandlers, deps:
         if (Array.isArray(content)) {
           for (const b of content as Array<{ type?: string; text?: string; name?: string; input?: unknown; id?: string }>) {
             if (b?.type === "text" && b.text?.trim()) {
+              initial?.("text");
               handlers.onActivity?.("replying");
               handlers.onMessage(b.text.trim(), "text");
             } else if (b?.type === "server_tool_use" && b.name === "advisor") {
@@ -1206,8 +1229,9 @@ async function consumeStream(queryObj: QueryObject, handlers: RunHandlers, deps:
               const over = typeof deps.advisorMaxCalls === "number" && advisorCalls > deps.advisorMaxCalls;
               observe(() => handlers.onEvent?.("advisor_call", { count: advisorCalls, ...(deps.advisorMaxCalls ? { max: deps.advisorMaxCalls } : {}), ...(over ? { overCap: true } : {}) }));
             } else if (b?.type === "tool_use" && typeof b.name === "string") {
+              initial?.("tool");
               const name = b.name;
-              observe(() => handlers.onToolUse?.(b.id, name, b.input, undefined, typeof msg.parent_tool_use_id !== "string"));
+              observe(() => handlers.onToolUse?.(b.id, name, b.input, undefined, mainThread));
               const short = b.name.startsWith("mcp__") ? b.name.split("__").pop() ?? b.name : b.name;
               if (typeof b.id === "string") toolShortById.set(b.id, short);
               handlers.onActivity?.(activityLabel(name, b.input));
@@ -1267,6 +1291,7 @@ async function consumeStream(queryObj: QueryObject, handlers: RunHandlers, deps:
           }
         }
       } else if (msg.type === "result") {
+        startup = undefined;
         readPlanAfterResult(queryObj, handlers, deps);
         // is_error marks an API failure that the SDK could not recover from — the subtype is still
         // "success", so it MUST be read too or a throttled turn passes as a completed one.
@@ -1363,7 +1388,7 @@ function reportContextWindows(modelUsage: unknown, report?: (model: string, toke
 // next push, and ends once closed and drained (graceful close lets the in-flight turn finish).
 // `onDeliver` fires the instant a message is handed to the SDK (pulled from the queue) — the start
 // of a turn — so the caller can track whether a turn is in flight (delivered vs. completed).
-function createInputChannel(first: SdkUserMessage, onDeliver?: () => void) {
+function createInputChannel(first: SdkUserMessage, onDeliver?: (msg: SdkUserMessage) => void) {
   const queue: SdkUserMessage[] = [first];
   let wake: (() => void) | null = null;
   let closed = false;
@@ -1377,7 +1402,7 @@ function createInputChannel(first: SdkUserMessage, onDeliver?: () => void) {
     while (true) {
       while (queue.length > 0) {
         const msg = queue.shift()!;
-        onDeliver?.();
+        onDeliver?.(msg);
         yield msg;
       }
       if (closed) return;
@@ -1694,7 +1719,9 @@ async function consumeCodexTurn(
   handlers: RunHandlers,
   spend: SpendRun,
   signal?: AbortSignal,
+  initialTurn = true,
 ): Promise<RunResult> {
+  const startup = initialTurn ? startupObserver(handlers) : undefined;
   let ok = false;
   let sessionId = thread.id ?? "";
   let summary = "";
@@ -1708,11 +1735,13 @@ async function consumeCodexTurn(
       handlers.onHeartbeat?.();
       if (event.type === "thread.started") {
         sessionId = event.thread_id;
+        startup?.("ready");
       } else if (event.type === "item.started" || event.type === "item.updated" || event.type === "item.completed") {
         const item = event.item as { type?: string; text?: string; message?: string; [k: string]: unknown };
         if (event.type === "item.completed" && item.type === "agent_message" && typeof item.text === "string" && item.text.trim()) {
           if (!sessionConflict) {
             summary = item.text.trim();
+            startup?.("text");
             handlers.onActivity?.("replying");
             handlers.onMessage(summary, "text");
           }
@@ -1722,6 +1751,7 @@ async function consumeCodexTurn(
           apiError = sessionConflict ? undefined : apiErrorFromCodexMessage(summary);
         } else {
           const label = codexItemActivity(item);
+          if (!sessionConflict && (label || item.type === "web_search")) startup?.("tool");
           if (label) handlers.onActivity?.(label);
           if (event.type === "item.completed") {
             const line = codexItemMilestone(item);
@@ -1767,14 +1797,14 @@ async function consumeCodexTurn(
 }
 
 function createTextTurnQueue(first: string) {
-  const queue: string[] = [first];
+  const queue: { text: string; queuedAt?: number }[] = [{ text: first }];
   let wake: (() => void) | null = null;
   let closed = false;
 
   return {
     push(text: string) {
       if (closed) return;
-      queue.push(text);
+      queue.push({ text, queuedAt: performance.now() });
       wake?.();
       wake = null;
     },
@@ -1786,7 +1816,7 @@ function createTextTurnQueue(first: string) {
     queued() {
       return queue.length;
     },
-    async next(): Promise<string | undefined> {
+    async next() {
       while (queue.length === 0) {
         if (closed) return undefined;
         await new Promise<void>((resolve) => {
@@ -2235,9 +2265,15 @@ function startClaudeOrder(
   let stateEvents = false;
   // A turn the engine closed itself (idle grace, below): a late CLI `idle` for it must not settle twice.
   let inferredIdle = false;
-  const onDeliver = () => {
+  const followups = new WeakMap<SdkUserMessage, number>();
+  const onDeliver = (msg: SdkUserMessage) => {
     inTurn = true;
     inferredIdle = false;
+    const queuedAt = followups.get(msg);
+    if (queuedAt !== undefined && msg.priority) {
+      followups.delete(msg); // a rejected resume may replay this same message
+      followupTiming(handlers, msg.priority, queuedAt);
+    }
   };
   // Wraps (never replaces) the caller's own handlers.
   // The running tool calls and their SDK tasks (ADR-0058): /stop, /bg and the console strip act on them.
@@ -2402,7 +2438,9 @@ function startClaudeOrder(
     // "later". The replay path above re-pushes these same messages, priority included.
     followUp: (text, timing) => {
       assertSoloWorker(order, deps);
-      channel.push(userMessage(text, timing === "steer" ? "next" : "later"));
+      const msg = userMessage(text, timing === "steer" ? "next" : "later");
+      if (handlers.onEvent) followups.set(msg, performance.now());
+      channel.push(msg);
     },
     steersMidTurn: true,
     interrupt: async () => {
@@ -2499,6 +2537,7 @@ function startCodexOrder(
     let final: RunResult = { ok: false, sessionId: deps.resume ?? "", summary: "", costUsd: 0 };
     let threadId = deps.resume;
     const spend = createSpendRun("codex", deps, handlers); // one run across the session's turns
+    let initialTurn = true;
     try {
       for (;;) {
         const next = await queue.next();
@@ -2517,7 +2556,9 @@ function startCodexOrder(
             turnSince = Date.now();
             turnActive = true;
             observe(() => handlers.onTurnStart?.(1));
-            const turn = await consumeCodexTurn(thread, codexTurnInput(next, turnDeps.deps), handlers, spend, currentAbort.signal);
+            if (next.queuedAt !== undefined) followupTiming(handlers, "turn", next.queuedAt);
+            const turn = await consumeCodexTurn(thread, codexTurnInput(next.text, turnDeps.deps), handlers, spend, currentAbort.signal, initialTurn);
+            initialTurn = false;
             final = { ...turn, sessionId: turn.sessionId || threadId || "" };
             if (turn.sessionId) threadId = turn.sessionId;
             turnActive = false;

@@ -60,16 +60,20 @@ test("a working session gets the message at its next step, like the operator's o
   // Marked: the stream line names the chief of staff, the ledger event holds no text.
   expect(replies).toContainEqual({ chat: 7, text: "🤖 chief of staff → waselni: status?", project: "waselni", kind: "agent_message" });
   const ev = ledger.listEvents({ kind: "project_message" })[0]!;
-  expect(ev.data).toMatchObject({ project: "waselni", chars: 7, outcome: "steered" });
+  expect(ev.data).toEqual({ project: "waselni", chars: 7, outcome: "steered", midTurn: true, deliveryMs: expect.any(Number) });
+  expect(ev.data!.deliveryMs).toBeGreaterThanOrEqual(0);
   expect(JSON.stringify(ev.data)).not.toContain("status?");
 });
 
 test("an idle session is resumed with the message", async () => {
-  const { deps, registry, starts } = setup();
+  const { deps, registry, starts, ledger } = setup();
   const s = registry.add(order(), 0);
   registry.setStatus(s.id, "idle");
   const r = await send(deps, "waselni", "continue");
   expect(r).toMatchObject({ ok: true, outcome: "resumed" });
+  expect(ledger.listEvents({ kind: "project_message" })[0]!.data).toEqual({
+    project: "waselni", chars: 8, outcome: "resumed", deliveryMs: expect.any(Number),
+  });
   await new Promise((res) => setTimeout(res, 20));
   expect(starts).toHaveLength(1);
   expect(starts[0]).toContain("continue");

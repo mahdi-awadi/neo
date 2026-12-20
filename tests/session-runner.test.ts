@@ -667,6 +667,48 @@ test("onEvent fires session_start with the resume flag, and sdk_api_retry on the
   expect(events.some((e) => e.kind === "sdk_api_retry" && (e.data as any).attempt === 2 && (e.data as any).max === 5)).toBe(true);
 });
 
+test("Claude startup marks count the first real reply and tool only, without content, retries or helper activity", async () => {
+  const marks: unknown[] = [];
+  const q = () => (async function* () {
+    yield { type: "system", subtype: "init", session_id: "private-id" };
+    yield { type: "system", subtype: "api_retry", attempt: 2, max_retries: 5 };
+    yield { type: "assistant", parent_tool_use_id: "helper", message: { content: [{ type: "text", text: "private" }] } };
+    yield { type: "assistant", error: "rate_limit", message: { content: [{ type: "text", text: "error" }] } };
+    yield { type: "assistant", message: { content: [
+      { type: "tool_use", name: "Bash", input: { command: "secret command" }, id: "tool-a" },
+      { type: "text", text: "private answer" }, { type: "text", text: "and more" },
+      { type: "tool_use", name: "Read", input: { file_path: "/private" }, id: "tool-b" },
+    ] } };
+    yield { type: "result", subtype: "success", result: "done", total_cost_usd: 0, session_id: "private-id" };
+  })();
+  await runOrder(order(), {
+    onMessage: () => {}, onEscalation: async () => "deny",
+    onEvent: (kind, data) => { if (kind === "worker_startup") marks.push(data); },
+  }, { query: q as never });
+  expect(marks).toEqual([{ phase: "ready" }, { phase: "tool" }, { phase: "text" }]);
+});
+
+test("worker startup stops observing at the first result and a telemetry error cannot break the run", async () => {
+  const marks: unknown[] = [];
+  const q = () => (async function* () {
+    yield { type: "assistant", message: { content: [{ type: "text", text: "first" }] } };
+    yield { type: "result", subtype: "success", result: "done", total_cost_usd: 0, session_id: "s" };
+    yield { type: "assistant", message: { content: [{ type: "tool_use", name: "Read", input: {} }] } };
+    yield { type: "result", subtype: "success", result: "again", total_cost_usd: 0, session_id: "s" };
+  })();
+  const result = await runOrder(order(), {
+    onMessage: () => {}, onEscalation: async () => "deny",
+    onEvent: (kind, data) => {
+      if (kind === "worker_startup") {
+        marks.push(data);
+        throw new Error("observer failed");
+      }
+    },
+  }, { query: q as never });
+  expect(marks).toEqual([{ phase: "text" }]);
+  expect(result.ok).toBe(true);
+});
+
 test("onEvent fires session_start with resume:false for a fresh run", async () => {
   const events: Array<{ kind: string; data?: Record<string, unknown> }> = [];
   const q = () =>
@@ -762,6 +804,9 @@ test("runOrder can execute through the Codex SDK adapter", async () => {
   expect(messages.some((m) => m.includes("bun test"))).toBe(true);
   expect(activity).toContain("Bash: bun test");
   expect(events[0]).toEqual({ kind: "session_start", data: { folder: "/tmp", resume: false, provider: "codex" } });
+  expect(events.filter(e => e.kind === "worker_startup").map(e => e.data)).toEqual([
+    { phase: "ready" }, { phase: "text" }, { phase: "tool" },
+  ]);
   expect(result).toMatchObject({ ok: true, sessionId: "codex-thread-1", summary: "working through codex", costUsd: 0 });
 });
 
@@ -1796,18 +1841,29 @@ test("onTurnEnd: with session-state events only idle ends the turn, never a mid-
 test("onTurnEnd: a live Codex session ends a turn after each one", async () => {
   const f = fakeCodexFactory({
     turns: (input) => [
+      ...(input === "y" ? [{ type: "item.started", item: { type: "web_search", id: "s", query: "private" } }] : []),
       { type: "item.completed", item: { id: "i", type: "agent_message", text: `re:${input}` } },
       { type: "turn.completed", usage: { input_tokens: 1, cached_input_tokens: 0, cache_write_input_tokens: 0, output_tokens: 1, reasoning_output_tokens: 0 } },
     ],
   });
   let ends = 0;
-  const run = startOrder(order("x"), { onMessage: () => {}, onEscalation: async () => "deny", onTurnEnd: () => void ends++ }, { provider: "codex", codexFactory: f.factory });
+  const marks: unknown[] = [];
+  const timings: unknown[] = [];
+  const run = startOrder(order("x"), {
+    onMessage: () => {}, onEscalation: async () => "deny", onTurnEnd: () => void ends++,
+    onEvent: (kind, data) => {
+      if (kind === "worker_startup") marks.push(data);
+      if (kind === "worker_followup") timings.push(data);
+    },
+  }, { provider: "codex", codexFactory: f.factory });
   while (ends === 0) await new Promise((r) => setTimeout(r, 1));
   run.followUp("y", "steer");
   while (ends < 2) await new Promise((r) => setTimeout(r, 1));
   run.close();
   await run.done;
   expect(ends).toBe(2);
+  expect(marks).toEqual([{ phase: "text" }]);
+  expect(timings).toEqual([{ provider: "codex", priority: "turn", waitMs: expect.any(Number) }]);
 });
 
 test("onTurnStart: a live Codex session reports one consumed input per turn; Claude never reports", async () => {
@@ -1903,7 +1959,16 @@ function fakeEagerSdk() {
 
 test("a steer follow-up pushed during a running turn reaches the SDK mid-turn with priority 'next'", async () => {
   const sdk = fakeEagerSdk();
-  const run = startOrder(order("build it"), { onMessage: () => {}, onEscalation: async () => "deny" }, { query: sdk.q as any });
+  const timings: unknown[] = [];
+  const run = startOrder(order("build it"), {
+    onMessage: () => {}, onEscalation: async () => "deny",
+    onEvent: (kind, data) => {
+      if (kind === "worker_followup") {
+        timings.push(data);
+        throw new Error("observer failed");
+      }
+    },
+  }, { query: sdk.q as any });
   await new Promise((r) => setTimeout(r, 5));
   run.followUp("also update the README", "steer");
   await new Promise((r) => setTimeout(r, 5));
@@ -1911,6 +1976,7 @@ test("a steer follow-up pushed during a running turn reaches the SDK mid-turn wi
   expect(fu).toBeDefined();
   expect(fu!.duringTurn).toBe(true);
   expect(fu!.priority).toBe("next");
+  expect(timings).toEqual([{ provider: "claude", priority: "next", waitMs: expect.any(Number) }]);
   expect(run.steersMidTurn).toBe(true);
   sdk.finishTurn();
   run.close();

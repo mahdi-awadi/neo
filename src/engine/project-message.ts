@@ -31,6 +31,7 @@ export async function sendProjectMessage(
   deps: PipelineDeps,
   a: { project: string; text: string; replyChat: number; cause?: Cause },
 ): Promise<ProjectMessageResult> {
+  const started = performance.now();
   const cfg = readProjectMessageCfg(deps.cfg.projectMessage);
   const now = deps.now ?? (() => Date.now());
   const refuse = (text: string): ProjectMessageResult => ({ ok: false, text: `project_message refused: ${text}` });
@@ -81,7 +82,10 @@ export async function sendProjectMessage(
   if (out.kind === "resumed") void out.run.catch((e) => faults.report("projectMessage.resume", e, { project }));
 
   try {
-    deps.ledger.recordEvent("project_message", { folder, orderId: s.order.id, cause: a.cause, data: { project, chars: text.length, outcome: out.kind, ...(held ? { held: held.kind } : {}) } });
+    deps.ledger.recordEvent("project_message", { folder, orderId: s.order.id, cause: a.cause, data: {
+      project, chars: text.length, outcome: out.kind, ...(held ? { held: held.kind } : {}),
+      deliveryMs: Math.round(performance.now() - started), ...(out.kind === "steered" ? { midTurn: out.midTurn } : {}),
+    } });
   } catch { /* the trail never undoes a delivery */ }
   // The operator sees every one: in the project's stream, and in the thread the agent's turn answers.
   faults.contain("projectMessage.notice", () =>

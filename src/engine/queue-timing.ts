@@ -65,11 +65,16 @@ export function recordQueuePhase(ledger: Ledger, todoId: number, input: QueuePha
   });
 }
 
+/** Nearest rank. An empty set has no measured times, which is different from zero delay. */
+export function timingDistribution(values: readonly number[]) {
+  const times = [...values].sort((a, b) => a - b);
+  const percentile = (p: number) => times[Math.ceil(p * times.length) - 1];
+  return { count: times.length, p50Ms: percentile(0.5), p95Ms: percentile(0.95), p99Ms: percentile(0.99), maxMs: times.at(-1) };
+}
+
 /** Nearest rank over the entire verified cohort, including retried and delayed completions. */
 export function queueTimingSummary(timelines: readonly QueueTimeline[]) {
   const started = timelines.filter((t) => t.starts > 0).length;
-  const times = timelines.filter((t) => t.phase === "verified" && t.starts > 0).map((t) => t.elapsedMs).sort((a, b) => a - b);
-  const percentile = (p: number) => times[Math.ceil(p * times.length) - 1];
-  return { total: timelines.length, started, unstarted: timelines.length - started, verified: times.length,
-    p50Ms: percentile(0.5), p95Ms: percentile(0.95), p99Ms: percentile(0.99) };
+  const { count, p50Ms, p95Ms, p99Ms } = timingDistribution(timelines.filter(t => t.phase === "verified" && t.starts > 0).map(t => t.elapsedMs));
+  return { total: timelines.length, started, unstarted: timelines.length - started, verified: count, p50Ms, p95Ms, p99Ms };
 }
