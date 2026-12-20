@@ -40,6 +40,7 @@ export interface ProjectLoopOpts {
   shouldStop?: () => boolean;
   /** Structured run events (the instruction check's `instruction_files_changed`, ADR-0094); the caller records them. */
   onEvent?: (kind: string, data?: Record<string, unknown>) => void;
+  withWindowBatch?: RunHandlers["withWindowBatch"];
   /** RunDeps overlay for every iteration (model/effort/skills via profileDeps(cfg, "loop")). */
   runDeps?: RunDeps;
   /** Resolve again at each iteration so provider changes take effect. */
@@ -119,6 +120,7 @@ export async function runProjectLoop(
           onEscalation: opts.onEscalation ?? (async () => "deny"), // autonomous loop never does risky/irreversible ops unasked
           // Persist instruction checks and session capability facts needed by the next resume gate.
           ...(opts.onEvent ? { onEvent: (kind: string, data?: Record<string, unknown>) => { if (kind === "instruction_files_changed" || kind === "worker_context_launch" || kind === "worker_context_window") opts.onEvent!(kind, data); } } : {}),
+          ...(opts.withWindowBatch ? { withWindowBatch: opts.withWindowBatch } : {}),
         },
         { ...current, ...(safeResume ? { resume: safeResume } : {}) },
       );

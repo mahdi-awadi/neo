@@ -118,7 +118,7 @@ import {
   sessionContext,
   contextWindows,
   recordSessionWindow,
-  recordSessionContextLaunch,
+  recordWorkerLaunch,
   runHandoff,
   completeHandoff,
   effectiveCacheTtlMs,
@@ -2510,9 +2510,10 @@ export async function dispatchToProject(
         askOperator: !!deps.postDecision || (replay !== undefined && !!deps.replayHooks),
         onEvent: (kind, data) => {
           if (kind === "resume_missing" || kind === "worker_context_launch") pristineFork = false;
-          if (kind === "worker_context_launch" && data) recordSessionContextLaunch(deps.ledger, data);
+          if (kind === "worker_context_launch" && data) return recordWorkerLaunch(deps.ledger, data, { orderId: order.id, folder, cause });
           event(kind, { orderId: order.id, folder, data });
         },
+        withWindowBatch: record => deps.ledger.transaction(record),
         onContextWindow: (model, tokens, sid) => { if (sid) { lastSessionId = sid; recordSessionWindow(deps.ledger, sid, model, tokens); } },
         autoApprove: () => deps.trust.isTrusted(folder),
         onAutoApprove: (reason) => {

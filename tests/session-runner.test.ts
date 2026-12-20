@@ -1659,6 +1659,21 @@ test("onMessage tags worker prose as text and tool milestones as tool", async ()
   await run.done;
 });
 
+test("one result batches its window writes while preserving each model and activity event", async () => {
+  const query = () => (async function* () {
+    yield { type: "result", subtype: "success", result: "done", total_cost_usd: 0, session_id: "s",
+      modelUsage: { "model-dated[1m]": { contextWindow: 1000000, canonicalModel: "model" }, helper: { contextWindow: 200000 } } };
+  })();
+  const seen: string[] = [];
+  await runOrder(order(), {
+    onMessage: () => {}, onEscalation: async () => "deny",
+    withWindowBatch: record => { seen.push("begin"); record(); seen.push("end"); },
+    onContextWindow: (model, _tokens, session) => { seen.push(session + "." + model); },
+    onEvent: (kind, data) => { if (kind === "worker_context_window") seen.push("event." + data?.model); },
+  }, { query: query as never });
+  expect(seen).toEqual(["begin", "s.model", "event.model", "s.model-dated", "event.model-dated", "s.helper", "event.helper", "end"]);
+});
+
 // ADR-0013: the SDK reports the real context window on every result. The transcript only carries
 // the canonical id (`claude-opus-5-5`), so the window is reported under that id, never the tagged key.
 test("runOrder reports each model's SDK context window at the result, under its canonical id", async () => {

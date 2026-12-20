@@ -143,6 +143,38 @@ test("C.3 with context.live off the live call is never made and the settle stays
   await run!.done;
 });
 
+test("SDK launch and window facts become visible with their matching events", async () => {
+  const file = join(scratch(), "ledger.db");
+  const ledger = openLedger(file);
+  const reader = openLedger(file, { readonly: true });
+  const fake = liveFake();
+  const h = harness(fake.start, baseCfg(), { ledger });
+  const opened = await handleMessage(`/open ${gitScratch()} start`, 5, h.base);
+  const run = fake.runs[0]!;
+  const record = ledger.recordEvent;
+  const before: boolean[] = [];
+  ledger.recordEvent = (kind, input) => {
+    if (kind === "worker_context_launch") before.push(!!reader.getMeta("worker-context-launch:s"));
+    if (kind === "worker_context_window") before.push(!!reader.getMeta("sdk-context-window:s"));
+    record(kind, input);
+  };
+  run.h.onEvent?.("worker_context_launch", { sdkSessionId: "s", provider: run.d.provider, model: "main" });
+  expect(before).toEqual([false]);
+  expect(reader.getMeta("worker-context-launch:s")?.value).toMatchObject({ model: "main" });
+  expect(reader.listEvents({ kind: "worker_context_launch" })).toHaveLength(1);
+  run.h.withWindowBatch!(() => {
+    for (const model of ["main", "alias"]) {
+      run.h.onContextWindow?.(model, 200000, "s");
+      run.h.onEvent?.("worker_context_window", { sdkSessionId: "s", model, tokens: 200000 });
+    }
+  });
+  expect(before).toEqual([false, false, false]);
+  expect(reader.getMeta("sdk-context-window:s")?.value).toEqual({ main: 200000, alias: 200000 });
+  expect(reader.listEvents({ kind: "worker_context_window" })).toHaveLength(2);
+  run.finish(ok("s"));
+  await opened!.done;
+});
+
 test("C.5 a resumed project session records (gap, hit) from the stream's first call, without scanning the transcript", async () => {
   for (const [cacheRead, hit] of [[500, true], [0, false]] as const) {
     const dir = gitScratch();

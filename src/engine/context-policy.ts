@@ -12,7 +12,7 @@ import { dirname, join, resolve } from "node:path";
 import { homedir } from "node:os";
 import type { Order, SessionInfo, Provider } from "../types";
 import type { Registry } from "./registry";
-import type { Ledger, ContextEventRow } from "./ledger";
+import type { Ledger, ContextEventRow, Cause } from "./ledger";
 import type { WorkClass } from "./budget";
 import { measureContext, type ContextFacts } from "./context-meter";
 import { instructionEventSink } from "./instruction-files";
@@ -52,6 +52,9 @@ export function recordSessionWindow(ledger: Pick<Ledger, "getMeta" | "setMeta">,
   if (!sessionId || !model || !Number.isFinite(tokens) || tokens <= 0) return;
   const key = `sdk-context-window:${sessionId}`;
   const prior = ledger.getMeta(key)?.value;
+  // Every result still journals its activity. The session's current value only
+  // needs a write on the first observation or a real change.
+  if (prior && typeof prior === "object" && (prior as Record<string, unknown>)[model] === tokens) return;
   ledger.setMeta(key, { ...(prior && typeof prior === "object" ? prior : {}), [model]: tokens }, Date.now());
 }
 
@@ -98,6 +101,18 @@ export function recordSessionContextLaunch(ledger: Pick<Ledger, "setMeta">, data
     orderSize: big ? "big" : "ordinary", contextTokens: big ? 1000000 : 200000,
     provider: data.provider ?? "subscription", model: data.model, effort: data.effort,
   }, Date.now());
+}
+
+/** A reader that sees a new worker selection must see the launch that supplied it. */
+export function recordWorkerLaunch(
+  ledger: Pick<Ledger, "setMeta" | "transaction" | "recordEvent">,
+  data: Record<string, unknown>,
+  source: { folder: string; orderId?: string; cause?: Cause },
+): void {
+  ledger.transaction(() => {
+    recordSessionContextLaunch(ledger, data);
+    ledger.recordEvent("worker_context_launch", { ...source, data });
+  });
 }
 
 export function sessionWorkerSelection(ledger: Pick<Ledger, "getMeta">, sessionId: string): WorkerSelection | undefined {

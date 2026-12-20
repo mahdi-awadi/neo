@@ -179,6 +179,9 @@ export interface RunHandlers {
   /** Reports the context window the SDK gives for each model at a result (ADR-0013), keyed by the
    *  canonical model id — the id the transcript names. The engine wires it to the ledger. */
   onContextWindow?: (model: string, tokens: number, sessionId?: string) => void;
+  /** Group the synchronous window facts and activity events for one result.
+   *  No other callbacks, SDK work or spend booking run inside this boundary. */
+  withWindowBatch?: (record: () => void) => void;
   /** Fires at each SDK "result" message (turn boundary) with that turn's result. A single-brief
    *  caller (dispatch) uses this to detect completion — the stream itself stays open. */
   onTurnComplete?: (result: RunResult) => void;
@@ -1323,10 +1326,12 @@ async function consumeStream(queryObj: QueryObject, handlers: RunHandlers, deps:
             : undefined;
         costUsd = typeof msg.total_cost_usd === "number" ? msg.total_cost_usd : 0;
         handlers.onCost?.(costUsd);
-        reportContextWindows(msg.modelUsage, (model, tokens) => {
+        const windows = () => reportContextWindows(msg.modelUsage, (model, tokens) => {
           handlers.onContextWindow?.(model, tokens, sessionId);
           handlers.onEvent?.("worker_context_window", { sdkSessionId: sessionId, model, tokens });
         });
+        if (handlers.withWindowBatch && msg.modelUsage) handlers.withWindowBatch(windows);
+        else windows();
         spend.result(sessionId, modelUsageReading(msg.modelUsage, msg.total_cost_usd));
         permissionDenials = deniedTools(msg.permission_denials) ?? permissionDenials;
         // Turn boundary: the worker is waiting for the next input, not mid-turn — the

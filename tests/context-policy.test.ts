@@ -376,6 +376,21 @@ test("runHandoff puts the facts line before the handoff prompt (ADR-0100)", asyn
   expect(sawTask).toBe(`${FACTS_LINE}\n\n${handoffPrompt("/p/gold")}`);
 });
 
+test("repeated SDK context windows retain the last change without rewriting every result", () => {
+  const ledger = openLedger(":memory:");
+  const put = ledger.setMeta;
+  let writes = 0;
+  ledger.setMeta = (...args) => { writes++; return put(...args); };
+  for (let i = 0; i < 50; i++) recordSessionWindow(ledger, "first", "model", 200000);
+  recordSessionWindow(ledger, "first", "other", 400000);
+  recordSessionWindow(ledger, "second", "model", 200000);
+  recordSessionWindow(ledger, "first", "model", 1000000);
+  recordSessionWindow(ledger, "first", "model", 1000000);
+  expect(writes).toBe(4);
+  expect(contextWindows(ledger, {}, "first")).toMatchObject({ model: 1000000, other: 400000 });
+  expect(contextWindows(ledger, {}, "second")).toMatchObject({ model: 200000 });
+});
+
 // ADR-0013 — the live bug: transcripts report `claude-opus-5-5` (the SDK strips `[1m]`), the code
 // table only knew `default: 200_000`, so a 547k-token Opus turn read as 274% and tripped `clear`.
 test("contextWindows: operator override beats the SDK-reported window, which beats the default", () => {

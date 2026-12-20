@@ -32,7 +32,7 @@ import {
   journalFacts,
   contextWindows,
   recordSessionWindow,
-  recordSessionContextLaunch,
+  recordWorkerLaunch,
   decideContext,
   runHandoff,
   completeHandoff,
@@ -1363,7 +1363,11 @@ function startSession(
       // ask_operator is attached exactly when postDecision is wired; the native ask is redirected to it (ADR-0049).
       askOperator: !!deps.postDecision,
       onRateLimit: (info) => deps.usage?.noteRateLimit(info),
-      onEvent: (kind, data) => { if (kind === "worker_context_launch" && data) recordSessionContextLaunch(ledger, data); ledger.recordEvent(kind, { orderId: order.id, folder: order.folder, data }); },
+      onEvent: (kind, data) => {
+        if (kind === "worker_context_launch" && data) return recordWorkerLaunch(ledger, data, { orderId: order.id, folder: order.folder });
+        ledger.recordEvent(kind, { orderId: order.id, folder: order.folder, data });
+      },
+      withWindowBatch: record => ledger.transaction(record),
       onContextWindow: (model, tokens, sid) => { if (sid) recordSessionWindow(ledger, sid, model, tokens); },
       autoApprove: () => deps.trust.isTrusted(order.folder),
       onAutoApprove: (reason) => {

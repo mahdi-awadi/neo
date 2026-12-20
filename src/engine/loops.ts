@@ -29,7 +29,7 @@ import { LOOP_PUSH_RULE, PUSH_RULE, loopBrief, loopRulesBlock, standingRulesBloc
 import { validateLoopInput, type LoopInput } from "./loop-validate";
 import { profileDeps, searcherOn } from "./worker-profile";
 import { autonomousSandbox, inAutonomousScope } from "./autonomous-sandbox";
-import { sessionContext, contextWindows, recordSessionWindow, recordSessionContextLaunch, workerSelection, sessionWorkerSelection, legacyAwareWorkerSelection, decideWorkerTransition, handoffDeferred, gitUnreadable, decideContext, effectiveCacheTtlMs, CACHE_OBS_WINDOW, windowTokensFor } from "./context-policy";
+import { sessionContext, contextWindows, recordSessionWindow, recordWorkerLaunch, workerSelection, sessionWorkerSelection, legacyAwareWorkerSelection, decideWorkerTransition, handoffDeferred, gitUnreadable, decideContext, effectiveCacheTtlMs, CACHE_OBS_WINDOW, windowTokensFor } from "./context-policy";
 import { DEFAULT_TRACE, type NeoConfig } from "../config";
 import type { Ledger, DecisionRow } from "./ledger";
 import { nativeLeases, overlapsCheckout } from "./native-lock";
@@ -882,6 +882,7 @@ function loopRunExtras(
   gateResume?: (id: string, target?: RunDeps) => Promise<ResumeGateResult>;
   /** Records the run's structured events (ADR-0094: the instruction check) in the ledger. */
   onEvent?: (kind: string, data?: Record<string, unknown>) => void;
+  withWindowBatch?: RunHandlers["withWindowBatch"];
   check: GoalCheck;
   /** The engine-rendered operator answers for this fire's brief ("" = none). */
   answers: string;
@@ -955,15 +956,18 @@ function loopRunExtras(
     ...(arch && archiveOn && gcAllowed(arch.cfg(), "loop") ? { transcriptGc: true } : {}),
     ...(cfg?.briefs?.carrier === "system" ? { systemRules: { append: loopRulesAppend(loop, silentToken, loopRuleOpts(loop, cfg)), excludeDynamicSections: cfg.briefs.excludeDynamicSections } } : {}),
     resolveRunDeps,
-    ...(ledger ? { onEvent: (kind: string, data?: Record<string, unknown>) => {
-      if (kind === "worker_context_launch" && data) recordSessionContextLaunch(ledger, data);
-      if (kind === "worker_context_window" && typeof data?.sdkSessionId === "string" && typeof data.model === "string" && typeof data.tokens === "number") {
-        recordSessionWindow(ledger, data.sdkSessionId, data.model, data.tokens);
-      }
-      if (kind === "instruction_files_changed" || kind === "worker_context_window" || kind === "worker_context_launch") {
-        ledger.recordEvent(kind, { folder: loop.folder, ...(data ? { data } : {}) });
-      }
-    } } : {}),
+    ...(ledger ? {
+      withWindowBatch: (record: () => void) => ledger.transaction(record),
+      onEvent: (kind: string, data?: Record<string, unknown>) => {
+        if (kind === "worker_context_launch" && data) return recordWorkerLaunch(ledger, data, { folder: loop.folder });
+        if (kind === "worker_context_window" && typeof data?.sdkSessionId === "string" && typeof data.model === "string" && typeof data.tokens === "number") {
+          recordSessionWindow(ledger, data.sdkSessionId, data.model, data.tokens);
+        }
+        if (kind === "instruction_files_changed" || kind === "worker_context_window" || kind === "worker_context_launch") {
+          ledger.recordEvent(kind, { folder: loop.folder, ...(data ? { data } : {}) });
+        }
+      },
+    } : {}),
     freshSession: loop.freshSession,
     gateResume: cfg
       ? async (id: string, target?: RunDeps) => {
