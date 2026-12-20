@@ -17,6 +17,12 @@ If the SDK throws before returning a run, withdraw only that input, restore earl
 record the failed attempt and refresh the affected thread. The startup owner releases its
 reservation. A replacement session or later input is unaffected.
 
+An SDK can also reject after returning its handle. A failed completion write can leave
+the same dead handle attached. Release the failed run's reservation, clear its input
+state and warn the operator. Check the registry entry and the exact handle before
+processing a late turn or detaching anything. Once a handoff owns the reservation,
+only its completion releases it. A failure notice cannot keep the slot occupied.
+
 The same rule applies to queue acknowledgements and run notices. Issue the notice
 through the original launcher with the todo's thread reference. A slow or failed
 notification cannot change a saved submission, stall release in another project,

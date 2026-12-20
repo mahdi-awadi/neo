@@ -2279,3 +2279,62 @@ test("a failed SDK start closes the attempted order and frees the project", asyn
   expect(h.registry.list()).toHaveLength(0);
   expect(h.ledger.getOutcome(attempted)?.status).toBe("error");
 });
+
+for (const failure of ["rejected worker", "failed bookkeeping"]) {
+  test(`interactive completion releases the project after a ${failure}`, async () => {
+    const h = admissionHarness(), folder = scratch();
+    const done = Promise.withResolvers<RunResult>();
+    const start: typeof h.f.start = (...args) => ({ ...h.f.start(...args), done: done.promise });
+    const cause = { msgId: 31, threadId: 12 };
+    const run = await handleMessage(`/open ${folder} first`, 1, { ...h.base, start }, "neo", cause);
+    const session = h.registry.list()[0]!;
+    expect(h.admission.hostRuns()).toBe(1);
+    expect(h.registry.pendingCauses(session.id)).toEqual([cause]);
+    if (failure === "rejected worker") {
+      done.reject(new Error("provider failed before first event"));
+      await expect(run!.done).rejects.toThrow("provider failed");
+    } else {
+      h.ledger.recordOutcome = () => { throw Error("ledger write failed"); };
+      done.resolve({ ok: true, sessionId: "", summary: "finished", costUsd: 0 });
+      await run!.done;
+    }
+    await tick();
+    expect(h.admission.hostRuns()).toBe(0);
+    expect(h.registry.getControl(session.id)).toBeUndefined();
+    expect(session.status).toBe("idle");
+    expect(h.registry.pendingCauses(session.id)).toEqual([]);
+    expect(h.replies.some(t => /unexpect|could not save/i.test(t))).toBe(true);
+    if (failure === "rejected worker") {
+      expect(h.ledger.getOutcome(session.id)?.status).toBe("error");
+      h.registry.setFocus(1, session.id, "pinned");
+      expect(await handleMessage("retry", 1, h.base)).not.toBeNull();
+      expect(h.f.followUps()).toEqual([]);
+    }
+  });
+}
+
+test("interactive completion of a rejected old worker leaves a replacement control and its turn intact", async () => {
+  const h = admissionHarness(), folder = scratch();
+  const done = Promise.withResolvers<RunResult>();
+  let obsolete!: RunHandlers;
+  const start: typeof h.f.start = (...args) => {
+    obsolete = args[1];
+    return { ...h.f.start(...args), done: done.promise };
+  };
+  const run = await handleMessage(`/open ${folder} first`, 1, { ...h.base, start });
+  const session = h.registry.list()[0]!;
+  const replacement = { followUp() {}, interrupt: async () => {} };
+  h.registry.attachControl(session.id, replacement);
+  const cause = { msgId: 32, threadId: 17 };
+  h.registry.deliver(session.id, cause);
+  obsolete.onTurnEnd?.(); // Claude settles its turn in finally before run.done rejects.
+  done.reject(new Error("obsolete"));
+  await expect(run!.done).rejects.toThrow("obsolete");
+  await tick();
+  expect(h.registry.getControl(session.id)).toBe(replacement);
+  expect(h.registry.pendingCauses(session.id)).toEqual([cause]);
+  expect(session.status).toBe("running");
+  expect(h.admission.hostRuns()).toBe(1); // The replacement still owns its active slot.
+  h.registry.remove(session.id);
+  expect(h.admission.hostRuns()).toBe(0); // No leftover reservation from the previous worker.
+});

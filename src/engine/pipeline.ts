@@ -1060,10 +1060,21 @@ function startSession(
   const reply = deps.reply;
   deps = { ...deps, reply: (c, t, p, pr, meta) => reply(c, t, p, pr, { session: registryId, ...meta }) };
   const { registry, ledger } = deps;
-  const captured=registry.get(registryId);
-  const releaseAdmission=():void=>{if(admitted)deps.admission!.releaseCanonical(admitted);};
+  const captured = registry.get(registryId);
+  const releaseAdmission = (): void => {
+    if (!admitted) return;
+    const claim = admitted;
+    admitted = undefined;
+    deps.admission!.releaseCanonical(claim);
+  };
   const project = registry.get(registryId)?.name; // tag worker output with the project name
   let runRef: SessionRun | undefined; // set below — the retry pushes the brief back into this run
+  // A runner can signal a turn synchronously, before it returns its control.
+  // Once attached, even a late final callback must still own that exact handle.
+  const replaced = () => {
+    const current = registry.get(registryId);
+    return !!current && (current !== captured || (!!runRef && registry.getControl(registryId) !== control));
+  };
   let apiRetries = 0;
   let order = initialOrder;
   // A project's first sight: trusted by default when `trustNewProjects` is on (never re-trusts a
@@ -1220,9 +1231,12 @@ function startSession(
         void deps.reply(chatId, t, project, undefined, { kind: kind === "tool" ? "progress" : "text" });
       },
       // A turn took its inputs (Codex: one each); attribution follows what it consumed.
-      onTurnStart: (n) => faults.guard("pipeline.turnStart", () => registry.startTurn(registryId, n), ctx),
+      onTurnStart: (n) => {
+        if (!replaced()) faults.guard("pipeline.turnStart", () => registry.startTurn(registryId, n), ctx);
+      },
       // The turn is over: every cause it consumed is answered (spec §4.2).
       onTurnEnd: () => {
+        if (replaced()) return;
         const turnCause = runCause(); // read before answerTurn clears the turn
         faults.guard("pipeline.turnEnd", () => answerTurn(deps, registryId), ctx);
         sendPlans(turnCause);
@@ -1448,7 +1462,23 @@ function startSession(
   // The hold a settle close put on the folder (if any). Taken FIRST, so a throw anywhere in the
   // completion below still releases it (see `ended` rejection) — never only via the hold's bound.
   let closing: PendingClose | undefined;
+  let receivedResult = false;
+  let detached = false;
+  let handoffOwnsClaim = false;
+  const detachFinished = () => {
+    registry.setStatus(registryId, "idle");
+    registry.touch(registryId, now());
+    registry.noteBlocked(registryId, undefined);
+    registry.detachControl(registryId);
+    detached = true;
+  };
+  const finishInputs = () => {
+    refShown.delete(registryId);
+    registry.endTurn(registryId, { all: true });
+    for (const threadId of runThreads) refreshThread(deps, threadId);
+  };
   const ended = run.done.then((result) => {
+    receivedResult = true;
     // The final line answers the latest cause — read before anything below, and from the run itself
     // when the registry entry is already gone (/kill, idle sweep).
     const finalCause = registry.causeOf(registryId) ?? registry.lastCauseOf(registryId) ?? runLast;
@@ -1457,8 +1487,11 @@ function startSession(
     closing = pc;
     // A REMOVED entry (/kill, idle sweep) still owes its causes an answer and its final line; only a run whose
     // entry or control now belongs to a replacement must not touch it.
-    const current = registry.get(registryId);
-    if(current && (current!==captured || registry.getControl(registryId)!==control)){releaseAdmission();return;}
+    if (replaced()) {
+      pc?.release();
+      releaseAdmission();
+      return;
+    }
     if (result.sessionId) {
       // Tag the id with the SDK that minted it — a later resume under a different worker SDK must
       // start fresh instead of feeding it an id it has never heard of.
@@ -1468,10 +1501,7 @@ function startSession(
     ledger.recordOutcome(order.id, result.ok ? "done" : "error", result.summary);
     recordRunHeads.end(ledger, order.id, order.folder);
     // Keep the project listed as idle; drop the dead handle so the next follow-up resumes.
-    registry.setStatus(registryId, "idle");
-    registry.touch(registryId, now());
-    registry.noteBlocked(registryId, undefined); // the run is over — nothing is blocked
-    registry.detachControl(registryId);
+    detachFinished();
     // LEARNED cache-TTL observation: this was a resume (runDeps.resume set) — was the prompt
     // cache still warm on the FIRST post-resume turn (not just some later turn in this run, which
     // would already hit the cache that first turn rewarmed)? If the SDK forked a new transcript
@@ -1536,6 +1566,7 @@ function startSession(
     }
     // The handoff is its own detached unit (ADR-0010): a rejection is reported, never thrown. A
     // checkpoint's task is not done: once the handoff is complete, a continuation picks it up fresh.
+    handoffOwnsClaim = true;
     faults.contain(
       "pipeline.handoff",
       () =>
@@ -1555,19 +1586,33 @@ function startSession(
     // already in this conversation; it is not a walked-away job, so it is NOT a `result` and must not
     // spam the group). A failed one is an ALERT the operator must see (Decisions). The frontend
     // prepends the single priority accent (🟢/🔴) — no per-call-site glyph here (Feature 2).
-    void deps.reply(chatId, result.ok ? result.summary || "done" : result.summary || "failed", project, result.ok ? "done" : "alert", { cause: finalCause });
+    faults.contain("pipeline.result", () => deps.reply(chatId, result.ok ? result.summary || "done" : result.summary || "failed", project, result.ok ? "done" : "alert", { cause: finalCause }), ctx);
     sendPlans(finalCause);
     // The run is over: whatever it was given and never answered is answered now (spec §5).
-    refShown.delete(registryId);
-    registry.endTurn(registryId, { all: true });
-    for (const threadId of runThreads) refreshThread(deps, threadId);
+    finishInputs();
   });
   faults.contain("pipeline.runDone", ended, ctx);
-  void ended.catch(() => (closing ?? pendingClose)?.release()); // release() is idempotent
-  const endedQuietly = ended.then(
-    () => undefined,
-    () => undefined,
-  );
+  // SDK startup can reject after returning a handle. A failed completion write
+  // is equally terminal for that handle. Neither may leave a dead input queue
+  // attached, or release a claim while a successful handoff still owns it.
+  const endedQuietly = ended.catch(() => {
+    if (!handoffOwnsClaim) {
+      (closing ?? pendingClose)?.release();
+      faults.guard("pipeline.releaseAdmission", releaseAdmission, ctx);
+    }
+    if (!receivedResult) {
+      faults.guard("pipeline.rejectedRun", () => ledger.recordOutcome(order.id, "error", "Worker ended unexpectedly."), ctx);
+    }
+    const current = registry.get(registryId);
+    if (current && (current !== captured || registry.getControl(registryId) !== (detached ? undefined : control))) return;
+    const cause = runCause();
+    if (current && !detached) detachFinished();
+    finishInputs();
+    const text = receivedResult
+      ? "The worker finished, but Neo could not save its result. Check the project before retrying."
+      : "The worker ended unexpectedly. Some messages may not have run. Check the project before resending.";
+    faults.contain("pipeline.failureNotice", () => deps.reply(chatId, text, project, "alert", { cause }), ctx);
+  });
   runEnded.set(registryId, endedQuietly);
   void endedQuietly.then(() => {
     if (runEnded.get(registryId) === endedQuietly) runEnded.delete(registryId);
