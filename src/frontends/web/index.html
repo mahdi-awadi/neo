@@ -12,6 +12,7 @@
 <link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link data-href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;700&family=Manrope:wght@400;500;600;700&family=IBM+Plex+Sans+Arabic:wght@400;500;600;700&display=swap" rel="stylesheet" id="console-fonts">
 <style>
+/* input:start */
 :root{color-scheme:dark light;--ink:#080b10;--logo-accent:#f2552c;--splash-ms:100ms;--panel:#0d121a;--panel2:#10171f;--border:#1a2530;--fg:#d7e2ee;--muted:#67788c;--faint:#3a4655;--accent:#3fe0a2;--accent-dim:#1f7a5c;--glow:rgba(63,224,162,.22);--warn:#f5b14c;--danger:#ff6b6b;--info:#6db3ff;--accent-fill:#3fe0a2;--on-accent:#06241a;--topbar:rgba(13,18,26,.55);--scrim:rgba(4,7,11,.6);--glow-a:rgba(63,224,162,.06);--glow-b:rgba(63,150,224,.05);--grid-op:.42;--drawer-x:-100%;--syn-kw:#7fb8ff;--syn-str:#9bdcb9;--syn-com:#8a9aae;--syn-num:#f5b14c;--syn-fn:#e8c97a;--syn-var:#ff9f87;--syn-add:#3fe0a2;--syn-del:#ff7b7b;--out-fg:#aebdcc;--code:'JetBrains Mono',ui-monospace,monospace;--mono:'JetBrains Mono','IBM Plex Sans Arabic',ui-monospace,monospace;--sans:'Manrope','IBM Plex Sans Arabic',system-ui,sans-serif;--slide:-12px;--compose-h:46px}
 :root[dir=rtl]{--slide:12px;--drawer-x:100%;--sans:'IBM Plex Sans Arabic','Manrope',system-ui,sans-serif;--mono:'IBM Plex Sans Arabic','JetBrains Mono',ui-monospace,monospace}
 /* Light theme (AC8): the same look on a light ink; the system setting decides. Ink = BRAND.inkLight. */
@@ -28,6 +29,7 @@ aside{width:300px;min-width:300px;background:linear-gradient(180deg,var(--panel)
 .vh{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0);clip-path:inset(50%);white-space:nowrap}
 /* The build label (ADR-0056): the running build, small and muted, always left-to-right. */
 .ver{font-family:var(--code);font-size:10px;line-height:1.3;color:var(--muted);margin-top:6px;unicode-bidi:isolate;width:fit-content;opacity:.85}
+/* input:end */
 .pulse{width:8px;height:8px;border-radius:50%;background:var(--accent);box-shadow:0 0 12px var(--glow);animation:pulse 2.4s infinite}
 .sub{font-family:var(--mono);font-size:9.5px;letter-spacing:.24em;text-transform:uppercase;color:var(--muted);margin-top:7px}
 .sec{font-family:var(--mono);font-size:9.5px;letter-spacing:.2em;text-transform:uppercase;color:var(--faint);padding:15px 18px 7px;display:flex;justify-content:space-between}
@@ -60,7 +62,8 @@ aside{width:300px;min-width:300px;background:linear-gradient(180deg,var(--panel)
 .kbtn.arm{opacity:1;color:var(--danger);border:1px solid color-mix(in srgb,var(--danger) 50%,var(--border));font-family:var(--mono);font-size:11px;padding-inline:9px}
 .empty{padding:14px 18px;color:var(--muted);font-size:12px;line-height:1.6}
 .foot{padding:10px 18px;border-top:1px solid var(--border);font-family:var(--mono);font-size:10px;color:var(--muted);display:flex;justify-content:space-between}
-main{flex:1;display:flex;flex-direction:column;min-width:0;animation:fade .5s .08s both}
+/* input:start */
+main{flex:1;display:flex;flex-direction:column;min-width:0}
 .top{height:calc(56px + env(safe-area-inset-top));padding-block-start:env(safe-area-inset-top);display:flex;align-items:center;gap:2px;padding-inline:max(14px,env(safe-area-inset-left),env(safe-area-inset-right));border-block-end:1px solid var(--border);background:var(--topbar);backdrop-filter:blur(7px);min-width:0}
 .tabs{display:flex;align-items:center;gap:2px;min-width:0}
 .tab{flex-shrink:0;scroll-snap-align:start}
@@ -72,6 +75,7 @@ main{flex:1;display:flex;flex-direction:column;min-width:0;animation:fade .5s .0
 #vactivity{padding:0}
 #feed{flex:1;overflow-y:auto;padding:20px 22px;display:flex;flex-direction:column}
 .scrollbox{position:relative;flex:1;min-height:0;display:flex;flex-direction:column}
+/* input:end */
 .jump{position:absolute;inset-block-end:14px;inset-inline-end:18px;width:38px;height:38px;border-radius:50%;border:1px solid var(--border);background:var(--panel2);color:var(--fg);display:flex;align-items:center;justify-content:center;cursor:pointer;box-shadow:0 2px 10px rgba(0,0,0,.3)}
 .jump[hidden]{display:none}
 .jump:hover{border-color:var(--accent);color:var(--accent)}
@@ -139,6 +143,7 @@ pre.code.out{background:var(--panel2);color:var(--out-fg)}
 .hljs-emphasis{font-style:italic}.hljs-strong{font-weight:700}
 table.md th{background:color-mix(in srgb,var(--accent) 9%,var(--panel));color:var(--fg);font-family:var(--mono);font-size:11px;letter-spacing:.04em;text-transform:uppercase;font-weight:500}
 table.md tbody tr:nth-child(even){background:var(--panel2)}
+/* input:start */
 .fe{margin:auto;color:var(--faint);font-family:var(--mono);font-size:12px;text-align:center;line-height:1.7}
 .compose{display:flex;flex-wrap:wrap;gap:10px;padding-block:13px calc(13px + env(safe-area-inset-bottom));padding-inline:max(18px,env(safe-area-inset-left),env(safe-area-inset-right));border-top:1px solid var(--border);background:var(--panel)}
 .compose{align-items:flex-end}
@@ -165,6 +170,7 @@ textarea[data-compose]{resize:none;overflow-y:hidden;max-height:min(40vh,240px)}
 .att.ok .abar{display:none}
 .att.err{border-color:color-mix(in srgb,var(--danger) 55%,var(--border))}.att.err .ast{color:var(--danger)}.att.err .abar{display:none}
 .compose .att button.aretry{color:var(--accent);font-family:var(--mono);font-size:10.5px}
+/* input:end */
 .card{background:var(--panel);border:1px solid var(--border);border-radius:14px;padding:16px 18px;margin-bottom:14px}
 .card h3{margin:0 0 13px;font-family:var(--mono);font-size:10.5px;letter-spacing:.16em;text-transform:uppercase;color:var(--muted);font-weight:500}
 .lrow{display:flex;flex-wrap:wrap;align-items:center;gap:12px;padding:10px 0;border-top:1px solid var(--border)}.lrow:first-of-type{border-top:0}
@@ -276,6 +282,7 @@ textarea[data-compose]{resize:none;overflow-y:hidden;max-height:min(40vh,240px)}
 bdi.ref{font-family:var(--code);font-size:.92em}
 /* A Markdown file link (ADR-0046): the path stays an isolated LTR run; the icon follows it. */
 a.mdl{color:var(--accent);text-decoration:underline;text-underline-offset:2px;unicode-bidi:isolate;word-break:break-all}a.mdl svg{display:inline-block;vertical-align:-1px;margin-inline-start:3px}
+/* input:start */
 /* Arabic script joins its letters: no tracking or forced capitals on Arabic labels. */
 :lang(ar) .sec,:lang(ar) .sub,:lang(ar) .tab,:lang(ar) .card h3,:lang(ar) .btn,:lang(ar) .compose button,:lang(ar) .ist,:lang(ar) .tchip,:lang(ar) .tsect h4,:lang(ar) table.md th{letter-spacing:normal;text-transform:none}
 /* Phone and tablet (spec 2026-10-07, AC1–AC9). Logical properties only, so Arabic mirrors itself. */
@@ -331,12 +338,14 @@ aside{position:fixed;inset-block:0;inset-inline-start:0;z-index:30;width:min(86v
 .tart,.iact,.acts{gap:8px}
 }
 /* Reduced motion (AC9): no entry slide/fade, no pulse, no drawer slide, instant scrolling. */
+/* input:end */
 /* "Running now" (ADR-0058): each running tool call with Stop / Background — only that command. */
 .runstrip{padding:6px 14px 8px;border-block-end:1px solid var(--border);background:var(--panel);flex-shrink:0}
 .runstrip .pinh .n{color:var(--muted)}
 .runrow{display:flex;align-items:center;gap:8px;min-width:0}
 .runrow .rc{flex:1;min-width:0;font-family:var(--code);font-size:12px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;direction:ltr;unicode-bidi:isolate;text-align:start}
 .runrow .rp{font-size:11px;color:var(--muted);white-space:nowrap}
+/* input:start */
 /* The Core splash (ADR-0056 amendment): the wordmark draws in, the engine core pops, then it fades once
    the app is ready. One timing token, --splash-ms, read by splash.ts too. */
 .splash{position:fixed;inset:0;z-index:1000;display:grid;place-items:center;background:var(--ink);transition:opacity .08s ease}
@@ -349,6 +358,7 @@ aside{position:fixed;inset-block:0;inset-inline-start:0;z-index:30;width:min(86v
 @keyframes splash-core{0%{transform:scale(0)}70%{transform:scale(1.3)}100%{transform:scale(1)}}
 @media (prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important;scroll-behavior:auto!important}}
 @media (prefers-reduced-motion:reduce){.splash .draw{stroke-dashoffset:0}.splash .core{transform:none}}
+/* input:end */
 @keyframes pulse{0%{box-shadow:0 0 0 0 var(--glow)}70%{box-shadow:0 0 0 8px transparent}100%{box-shadow:0 0 0 0 transparent}}
 @keyframes slide{from{opacity:0;transform:translateX(var(--slide))}to{opacity:1;transform:none}}
 @keyframes fade{from{opacity:0;transform:translateY(6px)}to{opacity:1;transform:none}}
@@ -478,8 +488,10 @@ details.hk>summary{cursor:pointer;min-height:44px;display:flex;align-items:cente
 .hsearch input,.hfil input,.hrem textarea,.hrem input,#hfreason{font-size:16px}
 }
 ::-webkit-scrollbar{width:10px;height:10px}::-webkit-scrollbar-thumb{background:var(--border);border-radius:8px;border:3px solid var(--ink)}
+/* input:start */
 /* Until the full console attaches, only expose controls that work. Preserve the layout. */
 html[data-starting] #side>:not(.brand),html[data-starting] .top,html[data-starting] #scrim{visibility:hidden}
+/* input:end */
 </style>
 <link rel="modulepreload" href="%APP_JS%">
 </head>
@@ -489,7 +501,14 @@ html[data-starting] #side>:not(.brand),html[data-starting] .top,html[data-starti
         <circle class="draw d3" pathLength="1" cx="83" cy="29" r="11"/>
       </g>
       <circle class="core" cx="83" cy="29" r="3.6" style="fill:var(--accent)"/></svg></div>
-<script>var neoSplash=document.getElementById("splash");setTimeout(function(){if(neoSplash)neoSplash.remove()},7200)</script>
+<script>
+var neoStyle=document.getElementById("console-style");
+if(neoStyle){
+  if(neoStyle.sheet)neoStyle.media="all";
+  else neoStyle.onload=function(){neoStyle.media="all"};
+}
+var neoSplash=document.getElementById("splash");setTimeout(function(){if(neoSplash)neoSplash.remove()},7200)
+</script>
 <div class="app">
  <aside id="side">
   <div class="brand"><div class="wm"><svg class="logo" viewBox="2 8 100 42" aria-hidden="true" focusable="false"><g fill="none" stroke="currentColor" stroke-width="7">

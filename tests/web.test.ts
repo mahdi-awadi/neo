@@ -260,6 +260,9 @@ test("the console stylesheet is versioned, authenticated and compressed separate
   expect(path).toBeTruthy();
   expect(html.indexOf(path!)).toBeLessThan(html.indexOf('rel="modulepreload"'));
   expect(html).not.toContain("<style>");
+  expect(html).toContain("<style data-input>");
+  expect(html).toContain(".compose textarea");
+  expect(html).not.toContain(".ctx.healthy");
   expect((await a.instance.fetch(new Request(`http://neo.test${path}`))).status).toBe(401);
   const response = await get(path!, "br, gzip");
   expect(response.status).toBe(200);

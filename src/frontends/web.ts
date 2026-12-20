@@ -1041,9 +1041,17 @@ function splitConsoleStyle(source: string) {
   if (start < 0 || end < 0) return { html: source };
   const css = source.slice(start + "<style>".length, end);
   if (!css || /%[A-Z_]+%/.test(css)) return { html: source };
+  // Keep the frame, composer, splash and their responsive rules in the first
+  // document. A slow stylesheet must not prevent the early module from running.
+  const sections = css.split("/* input:start */").slice(1);
+  if (!sections.length || sections.some(s => !s.includes("/* input:end */"))) return { html: source };
+  const initial = sections.map(s => s.slice(0, s.indexOf("/* input:end */"))).join("");
   const version = createHash("sha256").update(css).digest("hex").slice(0, 16);
-  const link = `<link rel="stylesheet" href="/console.css?v=${version}">`;
-  return { html: source.slice(0, start) + link + source.slice(end + "</style>".length), style: { css, version } };
+  const href = `/console.css?v=${version}`;
+  const styles = `<link rel="preload" as="style" href="${href}">
+<style data-input>${initial}</style>
+<link rel="stylesheet" href="${href}" id="console-style" media="print">`;
+  return { html: source.slice(0, start) + styles + source.slice(end + "</style>".length), style: { css, version } };
 }
 const { html: CONSOLE_HTML, style: CONSOLE_STYLE } = splitConsoleStyle(readFileSync(join(WEB_DIR, "index.html"), "utf8"));
 const LOGIN_HTML = readFileSync(join(WEB_DIR, "login.html"), "utf8");

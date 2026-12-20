@@ -38,6 +38,11 @@ cache policy as the app bundle. A browser that accepts gzip can fetch the static
 stylesheet compressed. Keep personalized HTML and JSON outside the compression
 cache, and leave the public service-worker shell unchanged.
 
+A blocking stylesheet delayed the early composer on cold connections. Keep
+the marked input, frame and responsive rules inline, preload the full sheet and
+apply it when ready. Both sets come from the same template. The rest of the
+page can take longer to load without delaying a command or replacing its draft.
+
 ## Consequences
 
 - An open tab keeps its bundle until it reloads the page; the next page load always gets the new one.

@@ -12,7 +12,7 @@ let browser: Browser;
 beforeAll(async () => { if (existsSync(exe)) browser = await chromium.launch({ executablePath: exe }); });
 afterAll(async () => { await browser?.close(); });
 
-async function duringBoot(lang: "en" | "ar", run: (page: Page, finish: () => Promise<void>) => Promise<void>) {
+async function duringBoot(lang: "en" | "ar", run: (page: Page, finish: () => Promise<void>) => Promise<void>, delayStyle = false) {
   const demo = startSoloDemo(0, lang);
   const page = await browser.newPage({ serviceWorkers: "block", reducedMotion: "reduce" });
   const release = Promise.withResolvers<void>();
@@ -20,7 +20,8 @@ async function duringBoot(lang: "en" | "ar", run: (page: Page, finish: () => Pro
   page.on("pageerror", e => errors.push(e.message));
   page.setDefaultTimeout(6000);
   try {
-    await page.route(/\/app\.js\?v=/, async route => {
+    if (delayStyle) await page.setViewportSize({ width: 390, height: 844 });
+    await page.route(delayStyle ? /\/(?:app\.js|console\.css)\?v=/ : /\/app\.js\?v=/, async route => {
       await release.promise;
       await route.continue().catch(() => {});
     });
@@ -39,6 +40,58 @@ async function duringBoot(lang: "en" | "ar", run: (page: Page, finish: () => Pro
     await demo.stop();
   }
 }
+
+check("Arabic mobile input works with both the stylesheet and main module still downloading", async () => {
+  await duringBoot("ar", async (page, finish) => {
+    const input = page.locator("#msg");
+    const submit = page.locator("#ff button[type=submit]");
+    const box = await submit.boundingBox();
+    expect(box).toBeTruthy();
+    expect(box!.height).toBeGreaterThanOrEqual(44);
+    expect(box!.x).toBeGreaterThanOrEqual(0);
+    expect(box!.x + box!.width).toBeLessThanOrEqual(390);
+    expect(box!.y + box!.height).toBeLessThanOrEqual(844);
+    expect(await input.getAttribute("placeholder")).toBe(ar.feed.compose);
+    await input.fill("/help");
+    const sent = page.waitForResponse("**/msg");
+    await submit.click();
+    expect((await sent).status()).toBe(200);
+    await input.fill("مسودة");
+    await finish();
+    await page.waitForFunction(() => {
+      const style = document.querySelector<HTMLLinkElement>("#console-style");
+      return style?.media === "all" && !!style.sheet;
+    });
+    expect(await input.inputValue()).toBe("مسودة");
+    expect(await page.locator("#msg").evaluate(el => getComputedStyle(el).fontSize)).toBe("16px");
+  }, true);
+});
+
+check("the full stylesheet activates on both first visit and a cached return", async () => {
+  const demo = startSoloDemo(0, "en");
+  const page = await browser.newPage({ serviceWorkers: "block" });
+  page.setDefaultTimeout(6000);
+  try {
+    for (const url of [demo.loginUrl, new URL("/", demo.loginUrl).href]) {
+      await page.goto(url, { waitUntil: "domcontentloaded" });
+      await page.waitForFunction(() => {
+        const link = document.querySelector<HTMLLinkElement>("#console-style");
+        return link?.media === "all" && !!link.sheet?.cssRules.length;
+      });
+      const downloads = await page.evaluate(() => {
+        const css = document.querySelector<HTMLLinkElement>("#console-style")!.href;
+        return performance.getEntriesByName(css, "resource")
+          .filter(e => (e as PerformanceResourceTiming).transferSize > 0).length;
+      });
+      expect(downloads).toBe(url === demo.loginUrl ? 1 : 0);
+      await page.locator("#ff button[type=submit]").click({ trial: true });
+    }
+    expect(demo.workerStarts()).toBe(0);
+  } finally {
+    await page.close();
+    await demo.stop();
+  }
+}, 40_000);
 
 check("one CSRF-protected command across an in-flight transition and a double submit", async () => {
   const answer = Promise.withResolvers<void>();
