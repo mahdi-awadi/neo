@@ -1272,10 +1272,21 @@ async function handoffTurn(session: SessionInfo, cfg: ContextPolicyCfg, deps: Ha
   const start = deps.start ?? (deps.run ? wrapRunAsStart(deps.run) : startOrder);
   const sink = instructionEventSink(deps.ledger, { orderId: order.id, folder: order.folder });
   let reply: string | undefined; // the turn's final text: the note, when the worker could not write the file
+  // startOrder keeps its input open for follow-ups. A handoff has just one brief.
+  // Wait for settlement (including background work), then close input and still
+  // await done for the final reply and instruction checks. A result alone is too early.
+  let run: ReturnType<typeof startOrder> | undefined;
+  let settled = false;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const onSettled = () => {
+    if (settled) return;
+    settled = true;
+    run?.close();
+  };
   try {
-    const run = start(
+    run = start(
       order,
-      { onMessage: () => {}, onEscalation: async () => "deny", ...(sink ? { onEvent: sink } : {}) },
+      { onMessage: () => {}, onEscalation: async () => "deny", onSettled, ...(sink ? { onEvent: sink } : {}) },
       {
         resume: session.sdkSessionId || undefined,
         // The handoff's own spend, under the session's class (spec §4.5). A caller that labelled the run keeps its label.
@@ -1285,19 +1296,22 @@ async function handoffTurn(session: SessionInfo, cfg: ContextPolicyCfg, deps: Ha
         restrictedWorkerNetwork: deps.runDeps?.restrictedWorkerNetwork === true || session.customerDriven === true || session.lane?.customer === true || session.order.source === "customer",
       },
     );
-    let timer: ReturnType<typeof setTimeout> | undefined;
+    if (settled) run.close(); // settlement may be synchronous during start()
     const timeout = new Promise<"timeout">((res) => {
       timer = startLimitTimer(cfg.handoffTimeoutMs, () => res("timeout")); // 0 = no limit, no timer
     });
-    const settled = await Promise.race([run.done, timeout]);
-    if (settled === "timeout") {
+    const result = await Promise.race([run.done, timeout]);
+    if (result === "timeout") {
+      settled = true;
       await run.interrupt();
     } else {
-      clearTimeout(timer);
-      reply = settled.summary;
+      reply = result.summary;
     }
   } catch {
     // completing the handoff below is the point; a failed handoff turn must not prevent it
+  } finally {
+    settled = true;
+    clearTimeout(timer);
   }
   if (deps.requireContinuity) {
     const written = noteStamp(session.order.folder) !== undefined && noteStamp(session.order.folder) !== before;
@@ -1392,6 +1406,7 @@ function wrapRunAsStart(run: typeof runOrder): typeof startOrder {
     const done: Promise<RunResult> = run(order, handlers, runDeps);
     return {
       followUp: () => {},
+      close: () => {}, // a single-shot run has no input queue
       interrupt: async () => {
         // best-effort — the legacy single-shot seam has no real interrupt handle
       },

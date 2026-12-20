@@ -36,7 +36,7 @@ import { createRegistry } from "../src/engine/registry";
 import { openLedger } from "../src/engine/ledger";
 import type { Order, SessionInfo } from "../src/types";
 import type { ContextSignals } from "../src/engine/context-policy";
-import { runOrder, runConfig } from "../src/engine/session-runner";
+import { runOrder, runConfig, startOrder } from "../src/engine/session-runner";
 import type { RunHandlers } from "../src/engine/session-runner";
 
 const CFG = {
@@ -341,6 +341,99 @@ test("runHandoff runs the handoff turn against the persisted session, then clear
   expect(registry.get(s.id)?.sdkSessionId).toBe(""); // cleared
   expect(ledger.lastSessionFor("/p/gold", 1)).toBeUndefined(); // cleared
   expect(ledger.listContextEvents()[0]?.verdict).toBe("handoff");
+});
+
+test("a handoff closes its live input only after the SDK settles, without a timeout interrupt", async () => {
+  const registry = createRegistry();
+  const ledger = openLedger(":memory:");
+  const folder = mkdtempSync(join(tmpdir(), "neo-handoff-stream-"));
+  const s = registry.add({ id: "stream", source: "neo", folder, task: "t", chatId: 1, createdAt: 0 }, 0);
+  registry.setSdkSessionId(s.id, "handoff-stream");
+  const seen: string[] = [];
+  const query = ({ prompt }: { prompt: AsyncIterable<unknown> }) => (async function* () {
+    for await (const _ of prompt) {
+      seen.push("input");
+      yield { type: "system", subtype: "session_state_changed", state: "running" };
+      yield { type: "result", subtype: "success", result: "background work in progress", total_cost_usd: 0 };
+      seen.push("background complete");
+      yield { type: "result", subtype: "success", result: "written", total_cost_usd: 0 };
+      seen.push("idle");
+      yield { type: "system", subtype: "session_state_changed", state: "idle" };
+    }
+    seen.push("end");
+  })();
+  try {
+    await runHandoff(s, { ...CFG, handoffTimeoutMs: 2000 }, {
+      registry, ledger,
+      start: (order, handlers, deps) => {
+        const run = startOrder(order, handlers, { ...deps, query: query as never });
+        return { ...run, close: () => { seen.push("close"); run.close(); },
+          interrupt: async () => { seen.push("interrupt"); await run.interrupt(); } };
+      },
+    });
+    expect(seen).toEqual(["input", "background complete", "idle", "close", "end"]);
+    expect(ledger.listContextEvents()[0]?.verdict).toBe("handoff");
+  } finally { rmSync(folder, { recursive: true, force: true }); }
+});
+
+test("a handoff handles synchronous settlement once and waits for cleanup before retiring the session", async () => {
+  const registry = createRegistry();
+  const ledger = openLedger(":memory:");
+  const folder = mkdtempSync(join(tmpdir(), "neo-handoff-sync-"));
+  const s = registry.add({ id: "fast", source: "neo", folder, task: "t", chatId: 1, createdAt: 0 }, 0);
+  registry.setSdkSessionId(s.id, "fast-session");
+  const seen: string[] = [];
+  try {
+    await runHandoff(s, { ...CFG, handoffTimeoutMs: 100 }, {
+      registry, ledger,
+      start: (_order, h) => {
+        h.onSettled?.();
+        h.onSettled?.();
+        return {
+          followUp: () => {}, queued: () => 0, active: () => false, closed: () => false,
+          close: () => { seen.push("close"); },
+          interrupt: async () => { seen.push("interrupt"); },
+          done: Promise.resolve().then(() => {
+            seen.push(registry.get(s.id)?.sdkSessionId ?? "missing");
+            return { ok: true, sessionId: "fast-session", summary: "written", costUsd: 0 };
+          }),
+        };
+      },
+    });
+    expect(seen).toEqual(["close", "fast-session"]);
+    expect(registry.get(s.id)?.sdkSessionId).toBe("");
+  } finally { rmSync(folder, { recursive: true, force: true }); }
+});
+
+test("a Codex handoff saves the settled reply when the worker cannot write the note", async () => {
+  const registry = createRegistry();
+  const ledger = openLedger(":memory:");
+  const folder = mkdtempSync(join(tmpdir(), "neo-handoff-codex-"));
+  const s = registry.add({ id: "codex", source: "neo", folder, task: "t", chatId: 1, createdAt: 0 }, 0);
+  registry.setSdkSessionId(s.id, "old-thread");
+  const resumed: string[] = [];
+  const thread = {
+    id: "old-thread",
+    async runStreamed() {
+      return { events: (async function* () {
+        yield { type: "item.completed", item: { id: "note", type: "agent_message", text: NOTE } };
+        yield { type: "turn.completed" };
+      })() };
+    },
+  };
+  try {
+    await runHandoff(s, { ...CFG, handoffTimeoutMs: 2000 }, {
+      registry, ledger, requireContinuity: true,
+      runDeps: { provider: "codex", codexFactory: async () => ({
+        startThread: () => { throw new Error("unexpected cold start"); },
+        resumeThread: (id: string) => { resumed.push(id); return thread; },
+      } as never) },
+    });
+    expect(resumed).toEqual(["old-thread"]);
+    expect(ledger.listContextEvents()[0]?.verdict).toBe("handoff");
+    expect(readFileSync(neoNotePath(folder), "utf8")).toContain(NOTE);
+    expect(registry.get(s.id)?.sdkSessionId).toBe("");
+  } finally { rmSync(folder, { recursive: true, force: true }); }
 });
 
 test("runHandoff clears even when the handoff turn times out, AND interrupts the abandoned run", async () => {
