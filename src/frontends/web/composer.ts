@@ -44,7 +44,11 @@ export function attachComposer(o: { form: string; box: string; note: string; inp
   let view: ComposerView | undefined;
   const noteEl = $(o.note);
   let note = "";
-  let busy = false; // a /msg is in flight
+  // The main composer has a single undefined target. A thread composer can
+  // change targets while the previous POST still owns its attachment tokens.
+  const busy = new Set<number | undefined>();
+  const failures = new Map<number | undefined, string>();
+  const posting = new Set<number>();
   const files = new Map<number, File>();
   const uploads = new Map<number, XMLHttpRequest>();
   const box = $(o.box);
@@ -54,9 +58,11 @@ export function attachComposer(o: { form: string; box: string; note: string; inp
     const all = s.list();
     box.hidden = !view || all.length === 0;
     if (view) box.replaceChildren(view.chips(all));
-    sendBtn.disabled = busy || all.some((a) => a.state !== "ready"); // Send waits for every upload
-    const message = view ? (note && view.tx(note))
-      : note ? noteEl.dataset.failed : all.length ? noteEl.dataset.loading : "";
+    const target = o.threadId();
+    sendBtn.disabled = busy.has(target) || all.some((a) => a.state !== "ready"); // Send waits for every upload
+    const key = note || failures.get(target);
+    const message = view ? (key && view.tx(key))
+      : key ? noteEl.dataset.failed : all.length ? noteEl.dataset.loading : "";
     noteEl.hidden = !message;
     noteEl.textContent = message ?? "";
   };
@@ -111,7 +117,7 @@ export function attachComposer(o: { form: string; box: string; note: string; inp
     uploads.get(id)?.abort();
     uploads.delete(id);
     const a = s.remove(id);
-    if (a?.token) discard(a.token);
+    if (a?.token && !posting.has(id)) discard(a.token);
     files.delete(id);
   };
   box.addEventListener("click", (ev) => {
@@ -119,6 +125,7 @@ export function attachComposer(o: { form: string; box: string; note: string; inp
     const id = Number(btn?.closest<HTMLElement>(".att")?.dataset.id);
     if (!btn || !id) return;
     note = "";
+    failures.delete(o.threadId());
     if (btn.dataset.act === "retry") {
       s.retry(id);
       render();
@@ -131,6 +138,7 @@ export function attachComposer(o: { form: string; box: string; note: string; inp
   });
   const add = (list: Iterable<File>) => {
     note = "";
+    failures.delete(o.threadId());
     for (const f of list) {
       const id = s.add(f.name, f.size);
       files.set(id, f);
@@ -159,10 +167,13 @@ export function attachComposer(o: { form: string; box: string; note: string; inp
     },
     add,
     async send(text) {
-      if (busy || !s.canSend(text)) return null;
+      const target = o.threadId();
+      if (busy.has(target) || !s.canSend(text)) return null;
       const sent = s.list();
-      const out = { body: s.body(text, o.threadId()), names: sent.map((a) => a.name) };
-      busy = true;
+      const out = { body: s.body(text, target), names: sent.map((a) => a.name) };
+      busy.add(target);
+      failures.delete(target);
+      for (const a of sent) posting.add(a.id);
       note = "";
       render();
       let error: string | undefined;
@@ -172,10 +183,14 @@ export function attachComposer(o: { form: string; box: string; note: string; inp
       } catch {
         error = "failed";
       }
-      busy = false;
+      busy.delete(target);
+      for (const a of sent) posting.delete(a.id);
       if (error) {
-        if (error === "expired") for (const a of sent) s.fail(a.id); // Retry uploads the kept file again
-        note = COMPOSE_NOTE[error] ?? "feed.attNotSent";
+        for (const a of sent) {
+          if (!s.get(a.id) && a.token) discard(a.token); // removed while the POST was pending
+          else if (error === "expired") s.fail(a.id);
+        }
+        failures.set(target, COMPOSE_NOTE[error] ?? "feed.attNotSent");
         render();
         return null;
       }
@@ -204,13 +219,16 @@ export function mainInput(): Main {
   const composer = attachComposer({ form: "ff", box: "ffatts", note: "ffnote", input: "msg", file: "file", attach: "attach", threadId: () => undefined });
   const input = $("msg") as HTMLTextAreaElement;
   const pending: SentMessage[] = [];
+  let version = 0;
+  input.addEventListener("input", () => { version++; });
   let echo: ((sent: SentMessage) => void) | undefined;
   form.onsubmit = (ev) => {
     ev.preventDefault();
     const typed = input.value;
+    const submitted = version;
     void composer.send(typed).then((sent) => {
       if (!sent) return;
-      if (input.value === typed) clearBox(input);
+      if (submitted === version && input.value === typed) clearBox(input);
       if (echo) echo(sent);
       else {
         pending.push(sent);

@@ -17,6 +17,13 @@ bounded stream replay provides command replies. Early file selection or paste di
 until the upload controls are visible and the files are ready. Share and deep-link launches wait
 for their routing code.
 
+The thread view reuses one form across projects. Keep drafts and pending requests
+in memory by thread. A response can update only its own thread, and may clear
+only the draft that was sent. Editing the same words again creates a new draft.
+Changing threads drops staged files, except that a sent token stays reserved
+until its POST finishes. A failed send releases any token already removed from
+the form. No draft is written to browser storage.
+
 The extra HTML on each navigation buys independence from bundle latency. Keep the main script
 private, compressed and versioned. Benchmark shell-to-command time separately from the time
 spent handling a command or waiting for the provider.

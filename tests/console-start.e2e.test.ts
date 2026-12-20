@@ -132,3 +132,91 @@ check("a file chosen before the full console loads cannot be silently dropped", 
     expect(requests).toEqual([{ text: "with file", attachments: ["staged"] }]);
   });
 }, 40_000);
+
+for (const outcome of ["success", "failure"] as const) {
+  check(`a delayed thread send ${outcome} leaves the next thread and its equal draft alone`, async () => {
+    const answer = Promise.withResolvers<void>();
+    try {
+      await duringBoot("en", async (page, finish) => {
+        await finish();
+        const rows = [1, 2].map(id => ({ id, title: "Test thread " + id, state: "open", updatedAt: Date.now() }));
+        await page.route("**/api/threads**", route => {
+          const id = Number(new URL(route.request().url()).pathname.split("/").pop());
+          return route.fulfill({ json: id
+            ? { thread: rows[id - 1], messages: [], decisions: [], todos: [], plans: [], toolActions: 0 }
+            : { rows } });
+        });
+        await page.route("**/msg", async route => {
+          await answer.promise;
+          await route.fulfill(outcome === "success" ? { json: { ok: true } }
+            : { status: 409, json: { error: "failed" } }).catch(() => {});
+        });
+        await page.locator("button.tab[data-v=threads]").click();
+        const select = async (id: number) => {
+          await page.locator(`#trows [data-id="${id}"]`).click();
+          await page.getByText("Test thread " + id, { exact: true }).and(page.locator("#tbody .ttitle")).waitFor();
+        };
+        await select(1);
+        const box = page.locator("#tmsg");
+        const send = page.locator("#tform button[type=submit]");
+        const discarded: string[] = [];
+        await page.route("**/upload/discard", route => {
+          discarded.push(route.request().postDataJSON().token);
+          return route.fulfill({ json: { ok: true } });
+        });
+        if (outcome === "success") {
+          await page.route("**/upload", route => route.fulfill({ json: { token: "held-first" } }));
+          await page.locator("#tfile").setInputFiles({ name: "test.txt", mimeType: "text/plain", buffer: Buffer.from("ok") });
+          await page.locator("#tformatts .att").first().waitFor();
+        }
+        await box.fill("same draft");
+        const request = page.waitForRequest("**/msg");
+        await send.click();
+        expect((await request).postDataJSON()).toEqual({ text: "same draft", threadId: 1,
+          ...(outcome === "success" ? { attachments: ["held-first"] } : {}) });
+        await select(2);
+        const freshDraft = await box.inputValue();
+        const available = await send.isEnabled();
+        await box.fill("same draft");
+        const response = page.waitForResponse("**/msg");
+        answer.resolve();
+        await (await response).finished();
+        await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+        expect(await page.locator("#tmsgs .tmsg").count()).toBe(0);
+        expect(await box.inputValue()).toBe("same draft");
+        expect(await page.locator("#tformnote").isVisible()).toBe(false);
+        expect(discarded).toEqual([]);
+        expect(freshDraft).toBe("");
+        expect(available).toBe(true);
+        await select(1);
+        expect(await box.inputValue()).toBe(outcome === "success" ? "" : "same draft");
+        expect(await page.locator("#tformnote").isVisible()).toBe(outcome === "failure");
+        await select(2);
+        expect(await box.inputValue()).toBe("same draft");
+      });
+    } finally { answer.resolve(); }
+  });
+}
+
+check("editing the main draft back to the same words during a send keeps the new draft", async () => {
+  const answer = Promise.withResolvers<void>();
+  try {
+    await duringBoot("en", async (page, finish) => {
+      await finish();
+      await page.route("**/msg", async route => {
+        await answer.promise;
+        await route.fulfill({ json: { ok: true } }).catch(() => {});
+      });
+      const box = page.locator("#msg");
+      await box.fill("again");
+      const request = page.waitForRequest("**/msg");
+      await page.locator("#ff button[type=submit]").click();
+      await request;
+      await box.fill("");
+      await box.fill("again");
+      answer.resolve();
+      await page.locator("#ff button[type=submit]:enabled").waitFor();
+      expect(await box.inputValue()).toBe("again");
+    });
+  } finally { answer.resolve(); }
+});

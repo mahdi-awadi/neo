@@ -19,7 +19,7 @@ import { createCodeEnhancer } from "./code-blocks";
 import { linkMdPaths, mdFileHref } from "./md-links";
 import { keyboardInset } from "./viewport";
 import { type Attachment, formatSize } from "./attachments";
-import { clearBox } from "./compose-box";
+import { clearBox, fitBox } from "./compose-box";
 import { linesHtml } from "./text-lines";
 import { buildLabel } from "./build-label";
 import { bindJumpButton, createStickyScroll } from "./sticky-scroll";
@@ -1148,7 +1148,6 @@ async function reviewShare(): Promise<void> {
 
 const main = mainInput();
 const mainComposer = main.composer;
-const threadComposer = attachComposer({ form: "tform", box: "tformatts", note: "tformnote", input: "tmsg", file: "tfile", attach: "tattach", threadId: () => TH.open });
 
 // ── Threads (ADR-0017): project rail · thread list · thread pane, paged from the ledger ─────────
 const SINCE_MS: Record<string, number> = { day: 86_400_000, week: 7 * 86_400_000, month: 30 * 86_400_000 };
@@ -1157,9 +1156,19 @@ const TH = {
   next: undefined as string | undefined,
   open: undefined as number | undefined,
   msgNext: undefined as number | undefined,
+  paneSeq: 0,
   started: false,
   seq: 0,
 };
+const threadComposer = attachComposer({ form: "tform", box: "tformatts", note: "tformnote", input: "tmsg", file: "tfile", attach: "tattach", threadId: () => TH.open });
+const threadInput = $("tmsg") as HTMLTextAreaElement;
+// Memory only. The identity of a draft matters even if a later edit has identical text.
+const drafts = new Map<number, { text: string }>();
+threadInput.addEventListener("input", () => {
+  if (TH.open === undefined) return;
+  if (threadInput.value) drafts.set(TH.open, { text: threadInput.value });
+  else drafts.delete(TH.open);
+});
 const threadScroll = stickyList($("tbody"));
 function fillSelect(id: string, values: string[], keyOf: (v: string) => string): void {
   const sel = $(id) as HTMLSelectElement;
@@ -1308,18 +1317,28 @@ function loadHits(q: string, seq: number): void {
     .catch(() => { if (seq === TH.seq) box.replaceChildren(); });
 }
 function openThread(id: number): void {
-  // Files staged for another thread went to that thread's project: they never follow to this one.
-  if (TH.open !== id) threadComposer.reset();
-  TH.open = id;
+  const seq = ++TH.paneSeq;
+  if (TH.open !== id) {
+    TH.open = id;
+    TH.msgNext = undefined;
+    // Hide the old conversation before the target of an upload or send changes.
+    $("tform").hidden = true;
+    $("tbody").replaceChildren();
+    threadComposer.reset();
+    threadInput.value = drafts.get(id)?.text ?? "";
+  }
   document.querySelectorAll(".trow").forEach((el) => el.classList.toggle("on", (el as HTMLElement).dataset.id === String(id)));
   void fetch(`/api/threads/${id}?limit=50`, { cache: "no-store" })
     .then((r) => r.json())
     .then((v) => {
-      if (TH.open !== id) return;
+      if (TH.open !== id || seq !== TH.paneSeq) return;
       TH.msgNext = v.next;
       renderThreadPane(v);
+      fitBox(threadInput);
     })
-    .catch(() => ($("tbody").replaceChildren(element("div", "empty", tx("threads.loadFailed")))));
+    .catch(() => {
+      if (seq === TH.paneSeq) $("tbody").replaceChildren(element("div", "empty", tx("threads.loadFailed")));
+    });
 }
 function messageHtml(m: Any, html?: string): string {
   // ADR-0061: the chief of staff spoke to a project's session — labelled so, never as the project or "neo".
@@ -2647,14 +2666,18 @@ $("ioshint-x").onclick = () => {
 renderInstall();
 ($("tform") as HTMLFormElement).onsubmit = (ev) => {
   ev.preventDefault();
-  const m = $("tmsg") as HTMLTextAreaElement;
-  if (TH.open === undefined) return;
+  const id = TH.open;
+  if (id === undefined || $("tform").hidden) return;
   // The composer inside a thread names it, so the message joins that thread (spec §4.1 rule 2).
-  const typed = m.value;
+  const draft = drafts.get(id);
+  const typed = threadInput.value;
   void threadComposer.send(typed).then((sent) => {
     if (!sent) return; // refused: the text and the chips stay
+    const unchanged = drafts.get(id) === draft;
+    if (unchanged) drafts.delete(id);
+    if (TH.open !== id) return;
     appendThreadLine({ role: "user", content: sent.body.text, at: Date.now() }, ownLine(sent.body.text, sent.names));
-    if (m.value === typed) clearBox(m);
+    if (unchanged && threadInput.value === typed) clearBox(threadInput);
   });
 };
 
