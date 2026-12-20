@@ -1,12 +1,13 @@
 // Graceful daemon reload — deploy engine code without losing open project sessions.
 // Shutdown: flip the lifecycle gate (pipeline + dispatch refuse new work), push a wrap-up
-// follow-up into every RUNNING session (the dispatch grace-window pattern: commit green work +
-// leave a WIP note), wait a bounded drain window for turns to finish, hard-interrupt stragglers,
+// follow-up into busy sessions, quietly close parked inputs, wait a bounded drain window
+// for turns to finish, hard-interrupt stragglers,
 // then persist every open session's folder + SDK resume id in the ledger. Boot: restore that
 // snapshot as idle+resumable registry entries so a follow-up or dispatch resumes them. The snapshot
 // carries each session's last cause, so its first output after the restore keeps its thread.
 // Deterministic and clock/sleep-injected (no AI, no real timers in tests).
-import type { SessionInfo } from "../types";
+import type { SessionControl, SessionInfo } from "../types";
+import { faults } from "./fault";
 import type { Ledger, OpenSessionRow } from "./ledger";
 import { engineTimeouts, MAX_TIMER_MS, startLimitTimer } from "./limits";
 import type { Registry } from "./registry";
@@ -37,6 +38,19 @@ export function createLifecycle(): Required<Lifecycle> {
 
 /** Default bound on how long a waiting /reload waits for running work before it drains anyway (30 min). */
 export const RELOAD_WAIT_MAX_MS_DEFAULT = 30 * 60_000;
+
+/** A registry session remains running between turns. During launch or a failed observation,
+ * do not assume the session is parked. The existing reload deadline still bounds the wait. */
+export function hasReloadWork(control: SessionControl | undefined): boolean {
+  try {
+    return control?.active?.() !== false || (control.queued?.() ?? 0) > 0 ||
+      (control.tools?.running().length ?? 0) > 0 ||
+      (control.tools?.liveBackground?.().length ?? 0) > 0 ||
+      (control.tools?.liveTasks?.() ?? 0) > 0;
+  } catch {
+    return true;
+  }
+}
 
 /** A waiting reload goes now when no work runs, or once it has waited `maxWaitMs` (3 Dec 2026: ~15 reloads
  *  in a day each cut 2–4 running tasks). `busy` = running todos plus sessions in a turn. */
@@ -91,21 +105,41 @@ export async function drainAndPersist(opts: {
   const pollMs = opts.pollMs ?? 1_000;
   opts.lifecycle?.beginDrain();
 
-  // Ask every mid-turn worker to wrap up (commit green work + WIP note), like the dispatch grace window.
+  // close() ends input, while the run's completion handler still has to save its last
+  // turn and change registry status. A parked stream must not get an extra model turn.
+  const closing = new Set<SessionControl>();
+  const drainInput = (s: SessionInfo, first: boolean) => {
+    const control = registry.getControl(s.id);
+    if (!control || closing.has(control)) return;
+    try {
+      if (control.closed?.()) {
+        closing.add(control);
+      } else if (control.close && !hasReloadWork(control)) {
+        closing.add(control);
+        control.close();
+      } else if (first) {
+        control.followUp(wrapUpFollowUp(opts.drainMs), "after-turn");
+      }
+    } catch {
+      faults.report("reload.input", new Error("Could not drain a session input"));
+    }
+  };
   const running = registry.list().filter((s) => s.status === "running");
-  for (const s of running) {
-    registry.getControl(s.id)?.followUp(wrapUpFollowUp(opts.drainMs), "after-turn");
-  }
+  for (const s of running) drainInput(s, true);
 
   // Bounded drain: wait for turns to finish (their done-handlers mark the sessions idle).
   const deadline = now() + opts.drainMs;
   while (registry.list().some((s) => s.status === "running") && now() < deadline) {
     await sleep(Math.min(pollMs, Math.max(1, deadline - now())));
+    for (const s of registry.list()) if (s.status === "running") drainInput(s, false);
   }
 
   // Hard-interrupt stragglers; their runs settle and the resume id was persisted on each turn.
   const stuck = registry.list().filter((s) => s.status === "running");
-  for (const s of stuck) await registry.getControl(s.id)?.interrupt();
+  for (const s of stuck) {
+    try { await registry.getControl(s.id)?.interrupt(); }
+    catch { faults.report("reload.interrupt", new Error("Could not interrupt a session at the drain deadline")); }
+  }
 
   // Snapshot every open session — folder + resume id — so boot can re-register them.
   // A side lane (ADR-0057) is never restored: it is single-brief, and its todo re-runs from the queue.

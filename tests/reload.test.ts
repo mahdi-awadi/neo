@@ -7,6 +7,7 @@ import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { createLifecycle, drainAndPersist, restoreSessions, shutdownFailsafeMs, stopFrontends, wrapUpFollowUp, STOP_FRONTENDS_TIMEOUT_MS } from "../src/engine/reload";
 import { createRegistry } from "../src/engine/registry";
+import { startOrder } from "../src/engine/session-runner";
 import { openLedger, type OpenSessionRow } from "../src/engine/ledger";
 import { createMeter } from "../src/engine/budget";
 import { openTrustStore } from "../src/engine/trust";
@@ -105,6 +106,129 @@ test("dispatch refuses new sub-runs while draining", async () => {
 });
 
 // --- drain --------------------------------------------------------------------------------------
+
+test("the Claude input stream ends after a parked turn without a second prompt", async () => {
+  const registry = createRegistry();
+  const ledger = openLedger(":memory:");
+  const s = registry.add(order(mkdtempSync(join(tmpdir(), "neo-parked-"))));
+  const parked = Promise.withResolvers<void>();
+  const seen: string[] = [];
+  const query = ({ prompt }: { prompt: AsyncIterable<unknown> }) => (async function* () {
+    for await (const _ of prompt) {
+      seen.push("input");
+      yield { type: "system", subtype: "session_state_changed", state: "running" };
+      yield { type: "result", subtype: "success", result: "done", total_cost_usd: 0 };
+      yield { type: "system", subtype: "session_state_changed", state: "idle" };
+    }
+    seen.push("end");
+  })();
+  const run = startOrder(s.order, {
+    onMessage: () => {}, onEscalation: async () => "deny", onSettled: () => parked.resolve(),
+  }, { query: query as never });
+  registry.attachControl(s.id, run);
+  const done = run.done.then(() => registry.setStatus(s.id, "idle"));
+  await parked.promise;
+  expect(run.active?.()).toBe(false);
+  const result = await drainAndPersist({ registry, ledger, drainMs: 2000, pollMs: 5 });
+  expect(seen).toEqual(["input", "end"]);
+  expect(result.interrupted).toEqual([]);
+  await done;
+});
+
+test("a broken control cannot prevent other sessions from draining or saving their targets", async () => {
+  const registry = createRegistry();
+  const ledger = openLedger(":memory:");
+  for (const kind of ["close", "wrap", "healthy"]) {
+    const s = registry.add(order("/home/" + kind));
+    registry.setSdkSessionId(s.id, kind);
+    registry.attachControl(s.id, {
+      active: () => kind === "wrap",
+      followUp: () => { throw new Error("wrap failed"); },
+      close: () => {
+        if (kind === "close") throw new Error("close failed");
+        registry.setStatus(s.id, "idle");
+      },
+      interrupt: async () => { throw new Error("interrupt failed"); },
+    });
+  }
+  const result = await drainAndPersist({ registry, ledger, drainMs: 0 });
+  expect(result.drained.length).toBe(1);
+  expect(result.interrupted.length).toBe(2);
+  expect(ledger.takeOpenSessions().map(row => row.sdkSessionId).sort()).toEqual(["close", "healthy", "wrap"]);
+});
+
+test("reload closes a parked SDK input without waking the model or waiting out the drain", async () => {
+  const registry = createRegistry();
+  const ledger = openLedger(":memory:");
+  const s = registry.add(order("/home/parked"));
+  registry.setSdkSessionId(s.id, "parked-id");
+  const calls: string[] = [];
+  registry.attachControl(s.id, {
+    active: () => false, queued: () => 0,
+    followUp: () => { calls.push("woke"); },
+    close: () => { calls.push("closed"); registry.setStatus(s.id, "idle"); },
+    interrupt: async () => { calls.push("interrupted"); },
+  });
+  let t = 0;
+  const result = await drainAndPersist({ registry, ledger, drainMs: 90_000, now: () => t, sleep: async ms => { t += ms; } });
+  expect(calls).toEqual(["closed"]);
+  expect(t).toBe(0);
+  expect(result.interrupted).toEqual([]);
+  expect(ledger.takeOpenSessions()[0]?.sdkSessionId).toBe("parked-id");
+});
+
+for (const state of ["turn", "queued", "tool", "background", "task"] as const) {
+  test(`reload waits for ${state} then closes the idle channel once and saves its new resume target`, async () => {
+    const registry = createRegistry();
+    const ledger = openLedger(":memory:");
+    const s = registry.add(order("/home/active"));
+    let t = 0;
+    const calls: string[] = [];
+    registry.attachControl(s.id, {
+      active: () => t === 0 && state === "turn",
+      queued: () => t === 0 && state === "queued" ? 1 : 0,
+      tools: {
+        provider: "claude",
+        running: () => t === 0 && state === "tool" ? [{ toolUseId: "a", tool: "Bash", summary: "working", since: 0 }] : [],
+        liveBackground: () => t === 0 && state === "background" ? [{ toolUseId: "a", taskId: "b" }] : [],
+        liveTasks: () => t === 0 && state === "task" ? 1 : 0,
+        stop: async () => ({ ok: false }), background: async () => ({ ok: false }),
+      },
+      followUp: () => { calls.push("wrap:" + t); },
+      close: () => { calls.push("close:" + t); },
+      interrupt: async () => { calls.push("interrupt"); },
+    });
+    const result = await drainAndPersist({
+      registry, ledger, drainMs: 100, pollMs: 10, now: () => t,
+      sleep: async ms => {
+        t += ms;
+        if (t === 30) {
+          registry.setSdkSessionId(s.id, "new-target");
+          registry.setStatus(s.id, "idle");
+        }
+      },
+    });
+    expect(calls).toEqual(["wrap:0", "close:10"]);
+    expect(t).toBe(30);
+    expect(result.interrupted).toEqual([]);
+    expect(ledger.takeOpenSessions()[0]?.sdkSessionId).toBe("new-target");
+  });
+}
+
+test("reload avoids writing into an already closed input while its completion settles", async () => {
+  const registry = createRegistry();
+  const ledger = openLedger(":memory:");
+  const s = registry.add(order("/home/settling"));
+  const calls: string[] = [];
+  registry.attachControl(s.id, {
+    closed: () => true, active: () => false, queued: () => 0,
+    followUp: () => { calls.push("woke"); },
+    close: () => { calls.push("closed"); },
+    interrupt: async () => { calls.push("interrupted"); },
+  });
+  await drainAndPersist({ registry, ledger, drainMs: 1000, pollMs: 5, sleep: async () => { registry.setStatus(s.id, "idle"); } });
+  expect(calls).toEqual([]);
+});
 
 test("drainAndPersist pushes a wrap-up follow-up and waits for running turns to finish", async () => {
   const registry = createRegistry();

@@ -78,7 +78,7 @@ import { openPlanner } from "./engine/planner";
 import { openInbox } from "./engine/inbox";
 import { createSessionStore } from "./engine/web-session";
 import { sweepIdle } from "./engine/idle";
-import { createLifecycle, drainAndPersist, reloadDue, RELOAD_WAIT_MAX_MS_DEFAULT, shutdownFailsafeMs, stopFrontends } from "./engine/reload";
+import { createLifecycle, drainAndPersist, hasReloadWork, reloadDue, RELOAD_WAIT_MAX_MS_DEFAULT, shutdownFailsafeMs, stopFrontends } from "./engine/reload";
 import { flushDispatcherInbox, liveCompanyLink, recoverInterruptedDispatches } from "./engine/dispatch-report";
 import { nextRetry } from "./engine/todo-retry";
 import { setDeployFacts, setNeoNotesDir } from "./engine/context-policy";
@@ -697,13 +697,13 @@ async function main(): Promise<void> {
   process.on("SIGTERM", () => shutdown("SIGTERM"));
   process.on("SIGINT", () => shutdown("SIGINT"));
   const requestReload = (): void => shutdown("/reload");
-  /** The work a waiting /reload waits for: running todos, and sessions in a turn that no todo covers. */
+  /** Count uncovered turns, queued inputs and background tasks alongside running todos. */
   const busyWork = (): string[] => {
     const todos = ledger.listTodos({ statuses: ["running"] });
     const covered = new Set(todos.map((t) => t.folder));
     const inTurn = registry
       .list()
-      .filter((s) => s.status === "running" && !covered.has(s.order.folder) && registry.getControl(s.id)?.active?.() === true)
+      .filter((s) => s.status === "running" && !covered.has(s.order.folder) && hasReloadWork(registry.getControl(s.id)))
       .map((s) => s.name);
     return [...todos.map((t) => `${t.project} #${t.id}`), ...inTurn];
   };
