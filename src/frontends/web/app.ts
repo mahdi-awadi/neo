@@ -11,19 +11,18 @@ import { formatStamp, stampHtml, stampParts } from "./time-format";
 import { createConsoleI18n, isLang } from "./i18n";
 import { scorecardHtml } from "./scorecard-render";
 import { takeShare } from "./share";
-import { pastedImages } from "./paste";
+import { CSRF, post, mainInput, attachComposer, type ComposerView } from "./composer";
 import { INSTALL_DISMISSED_KEY, installMode, isIos } from "./pwa";
 import { CONFIRM_WINDOW_MS, armedFor, confirmTap } from "./confirm";
 import { type DetailView, backAction, enterAction, popDetail, staleOnLoad } from "./nav";
 import { createCodeEnhancer } from "./code-blocks";
 import { linkMdPaths, mdFileHref } from "./md-links";
 import { keyboardInset } from "./viewport";
-import { type Attachment, type SendBody, createAttachments, formatSize } from "./attachments";
-import { bindComposeBoxes, clearBox } from "./compose-box";
+import { type Attachment, formatSize } from "./attachments";
+import { clearBox } from "./compose-box";
 import { linesHtml } from "./text-lines";
 import { buildLabel } from "./build-label";
 import { bindJumpButton, createStickyScroll } from "./sticky-scroll";
-import { dismissSplash } from "./splash";
 import { runAct, type ActResult } from "./act";
 import { resultLine, type ResultText } from "../../engine/card-text";
 import { answerFactOf, cardEffects, escalationState, requestFailure, whoLineHtml, type Failure } from "./card-ui";
@@ -84,11 +83,6 @@ const FMT: Fmt = { esc, ltr, iso, t, tx, date: numericDate };
 const catalogue = (): Record<string, unknown> => i18n.getResourceBundle(i18n.language, "console") as Record<string, unknown>;
 /** A decision's question: an engine card's title in the operator's language, else the stored text. */
 const questionHtml = (d: Any): string => engineTitleHtml(d.spec, catalogue(), FMT) ?? iso(d.question);
-/** The CSRF token of this console session (ADR-0102): the server writes it into the page; read once, sent on every state change. */
-const CSRF = document.querySelector('meta[name="neo-csrf"]')?.getAttribute("content") ?? "";
-function post(p: string, b: unknown): Promise<Response> {
-  return fetch(p, { method: "POST", headers: { "content-type": "application/json", "x-neo-csrf": CSRF }, body: JSON.stringify(b) });
-}
 /** A session problem (a console tab left open across an upgrade or a new login): the toast fades, so the way out stays
  *  on the page as an alert with its one button (ADR-0102, Review focus 1). One bar at a time. */
 function sessionBar(f: Failure): void {
@@ -1087,31 +1081,8 @@ function feedMsg(html: string, kind: string, project: string | null | undefined,
   pushFeed(d, kind, project);
   return d;
 }
-// ── Composer attachments (ADR-0026) ─────────────────────────────────────────────────────────────
-// Attaching uploads at once and stages a chip; nothing is sent. Send posts the text and the chips'
-// tokens as ONE message, so the worker gets the files in the same turn as the words. The 📎 picker and
-// a pasted image share this one path, in the main composer and inside a thread.
-interface Composer {
-  /** Stage files (picked or pasted): a chip each, uploading now. */
-  add(files: Iterable<File>): void;
-  /** Post the text and the staged files as ONE /msg. Resolves with what was sent (the chips clear), or
-   *  null when Send is not allowed or the server refused it (the chips stay and a note says why). */
-  send(text: string): Promise<{ body: SendBody; names: string[] } | null>;
-  /** Drop every chip and discard its staged file (the thread composer moved to another thread). */
-  reset(): void;
-}
-/** Why /msg or /upload refused, as the composer's note says it. */
-const COMPOSE_NOTE: Record<string, string> = { expired: "feed.attExpired", command: "feed.attCommand", "no active project": "feed.attNoProject" };
-function attachComposer(o: { form: string; box: string; note: string; input: string; file: string; attach: string; threadId: () => number | undefined }): Composer {
-  const s = createAttachments();
-  const noteEl = $(o.note);
-  let note = "";
-  let busy = false; // a /msg is in flight
-  const files = new Map<number, File>();
-  const uploads = new Map<number, XMLHttpRequest>();
-  const box = $(o.box);
-  const sendBtn = ($(o.form) as HTMLFormElement).querySelector<HTMLButtonElement>("button[type=submit]")!;
-  const discard = (token: string) => void post("/upload/discard", { token }).catch(() => {});
+// Uploads begin when the operator can see and manage the attached files.
+function composerView(): ComposerView {
   const status = (a: Attachment) =>
     a.state === "uploading" ? tx("feed.attUploading", { pct: a.progress }) : a.state === "failed" ? tx("feed.attFailed") : "";
   const chip = (a: Attachment) =>
@@ -1120,135 +1091,7 @@ function attachComposer(o: { form: string; box: string; note: string; input: str
     `<span class="ast" role="status">${esc(status(a))}</span>` +
     (a.state === "failed" ? `<button type="button" class="aretry" data-act="retry">${t("feed.attRetry")}</button>` : "") +
     `<button type="button" class="ax" data-act="remove" aria-label="${t("feed.attRemove", { name: a.name })}">${KILL_ICON}</button><i class="abar"></i></div>`;
-  const render = () => {
-    const all = s.list();
-    box.hidden = all.length === 0;
-    box.replaceChildren(consoleFragment(all.map(chip).join("")));
-    sendBtn.disabled = busy || all.some((a) => a.state !== "ready"); // Send waits for every upload
-    noteEl.hidden = note === "";
-    noteEl.textContent = note;
-  };
-  // Progress repaints only the bar and the status line, so a chip's buttons keep their focus.
-  const paint = (id: number) => {
-    const a = s.get(id);
-    const el = box.querySelector<HTMLElement>(`.att[data-id="${id}"]`);
-    if (!a || !el) return;
-    el.style.setProperty("--p", `${a.progress}%`);
-    el.querySelector(".ast")!.textContent = status(a);
-  };
-  const upload = (id: number) => {
-    const f = files.get(id);
-    if (!f) return;
-    const fd = new FormData();
-    fd.append("file", f);
-    const th = o.threadId();
-    if (th !== undefined) fd.append("threadId", String(th));
-    const x = new XMLHttpRequest();
-    uploads.set(id, x);
-    x.open("POST", "/upload");
-    x.setRequestHeader("x-neo-csrf", CSRF);
-    x.responseType = "json";
-    x.upload.onprogress = (e) => {
-      if (!e.lengthComputable) return;
-      s.progress(id, e.loaded, e.total);
-      paint(id);
-    };
-    x.onload = () => {
-      uploads.delete(id);
-      const token = x.status === 200 && typeof x.response?.token === "string" ? (x.response.token as string) : undefined;
-      if (!s.get(id)) {
-        if (token) discard(token); // the chip was removed while its upload finished
-        return;
-      }
-      if (token) s.ready(id, token);
-      else {
-        s.fail(id);
-        const why = COMPOSE_NOTE[String(x.response?.error)];
-        if (why) note = tx(why);
-      }
-      render();
-    };
-    x.onerror = () => {
-      uploads.delete(id);
-      s.fail(id);
-      render();
-    };
-    x.send(fd);
-  };
-  const drop = (id: number) => {
-    uploads.get(id)?.abort();
-    uploads.delete(id);
-    const a = s.remove(id);
-    if (a?.token) discard(a.token);
-    files.delete(id);
-  };
-  box.addEventListener("click", (ev) => {
-    const btn = (ev.target as Element).closest<HTMLButtonElement>("button[data-act]");
-    const id = Number(btn?.closest<HTMLElement>(".att")?.dataset.id);
-    if (!btn || !id) return;
-    note = "";
-    if (btn.dataset.act === "retry") {
-      s.retry(id);
-      render();
-      upload(id);
-      return;
-    }
-    drop(id);
-    render();
-    ($(o.input) as HTMLTextAreaElement).focus();
-  });
-  const add = (list: Iterable<File>) => {
-    note = "";
-    for (const f of list) {
-      const id = s.add(f.name, f.size);
-      files.set(id, f);
-      upload(id);
-    }
-    render();
-  };
-  const picker = $(o.file) as HTMLInputElement;
-  $(o.attach).onclick = () => picker.click();
-  picker.onchange = () => {
-    if (picker.files) add(picker.files);
-    picker.value = "";
-  };
-  $(o.input).addEventListener("paste", (e) => {
-    // Pasted images stage like picked files; the default paste is NOT cancelled, so text still lands.
-    add(pastedImages((e as ClipboardEvent).clipboardData?.items, Date.now()));
-  });
-  return {
-    add,
-    async send(text) {
-      if (busy || !s.canSend(text)) return null;
-      const out = { body: s.body(text, o.threadId()), names: s.list().map((a) => a.name) };
-      busy = true;
-      note = "";
-      render();
-      let error: string | undefined;
-      try {
-        const r = await post("/msg", out.body);
-        if (!r.ok) error = ((await r.json().catch(() => ({}))) as { error?: string }).error ?? "failed";
-      } catch {
-        error = "failed";
-      }
-      busy = false;
-      if (error) {
-        if (error === "expired") for (const a of s.list()) s.fail(a.id); // Retry uploads the kept file again
-        note = tx(COMPOSE_NOTE[error] ?? "feed.attNotSent");
-        render();
-        return null;
-      }
-      s.clear();
-      files.clear();
-      render();
-      return out;
-    },
-    reset() {
-      for (const a of s.list()) drop(a.id);
-      note = "";
-      render();
-    },
-  };
+  return { status, tx, chips: all => consoleFragment(all.map(chip).join("")) };
 }
 /** The operator's own line in the feed or a thread: the text line by line, each line in its own
  *  direction (ADR-0033), then the names of the files it carried. */
@@ -1303,7 +1146,8 @@ async function reviewShare(): Promise<void> {
   }
 }
 
-const mainComposer = attachComposer({ form: "ff", box: "ffatts", note: "ffnote", input: "msg", file: "file", attach: "attach", threadId: () => undefined });
+const main = mainInput();
+const mainComposer = main.composer;
 const threadComposer = attachComposer({ form: "tform", box: "tformatts", note: "tformnote", input: "tmsg", file: "tfile", attach: "tattach", threadId: () => TH.open });
 
 // ── Threads (ADR-0017): project rail · thread list · thread pane, paged from the ledger ─────────
@@ -2727,8 +2571,6 @@ document.addEventListener("click", (ev) => {
   }
 });
 $("open-project").onclick = openProject;
-// Every message/brief field is a compose box (ADR-0033): one delegated binding for the whole page.
-bindComposeBoxes(document);
 $("menu").onclick = () => setDrawer(!document.querySelector(".app")!.classList.contains("drawer-open"), true);
 $("scrim").onclick = () => closeDrawer();
 document.addEventListener("keydown", (ev) => {
@@ -2803,16 +2645,6 @@ $("ioshint-x").onclick = () => {
   renderInstall();
 };
 renderInstall();
-($("ff") as HTMLFormElement).onsubmit = (ev) => {
-  ev.preventDefault();
-  const m = $("msg") as HTMLTextAreaElement;
-  const typed = m.value;
-  void mainComposer.send(typed).then((sent) => {
-    if (!sent) return; // refused: the text and the chips stay
-    feedMsg(ownRow(ownLine(sent.body.text, sent.names)), "me", filterProject);
-    if (m.value === typed) clearBox(m);
-  });
-};
 ($("tform") as HTMLFormElement).onsubmit = (ev) => {
   ev.preventDefault();
   const m = $("tmsg") as HTMLTextAreaElement;
@@ -2913,8 +2745,9 @@ es.onmessage = (ev) => {
 applyStatic();
 renderSdk();
 $("who").textContent = tx("pj.loading");
-// The composer and request handlers are ready. Neither remote fonts nor dashboard reads own input.
-dismissSplash();
+const composeView = composerView();
+threadComposer.connect(composeView);
+main.connect(composeView, sent => feedMsg(ownRow(ownLine(sent.body.text, sent.names)), "me", filterProject));
 const fontSheet = document.getElementById("console-fonts") as HTMLLinkElement | null;
 if (fontSheet) {
   const fonts = () => { if (fontSheet.dataset.href) fontSheet.href = fontSheet.dataset.href; };

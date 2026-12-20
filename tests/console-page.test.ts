@@ -3,10 +3,11 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { consolePage, consoleAppJs } from "../src/frontends/web";
 
-// The console is a page shell (src/frontends/web/index.html) plus one browser module (app.ts),
+// The console is a page shell (src/frontends/web/index.html) plus the composer and app bundles,
 // bundled by Bun.build. These tests read the module's source for the behaviours that matter and
 // build the real bundle, so a module that does not compile or parse fails here, not in the browser.
 const APP = readFileSync(join(import.meta.dir, "../src/frontends/web/app.ts"), "utf8");
+const COMPOSER = readFileSync(join(import.meta.dir, "../src/frontends/web/composer.ts"), "utf8");
 /** One top-level function's source, from its header to the next top-level declaration. */
 const fn = (name: string): string => {
   const m = APP.match(new RegExp(`function ${name}\\([^)]*\\)[^{]*\\{[\\s\\S]*?\\n\\}\\n`));
@@ -105,6 +106,6 @@ test("the Threads view: rail, filters, list and pane, paged from the history end
 test("a refused send keeps the composer: /msg 409 → a translated note, the text and chips stay (ADR-0026)", () => {
   const html = readFileSync(new URL("../src/frontends/web/index.html", import.meta.url), "utf8");
   for (const id of ["ffnote", "tformnote"]) expect(html).toMatch(new RegExp(`id="${id}" role="alert"`));
-  expect(APP).toContain('{ expired: "feed.attExpired", command: "feed.attCommand", "no active project": "feed.attNoProject" }');
+  expect(COMPOSER).toContain('{ expired: "feed.attExpired", command: "feed.attCommand", "no active project": "feed.attNoProject" }');
   expect(APP).toContain("if (!sent) return; // refused: the text and the chips stay");
 });

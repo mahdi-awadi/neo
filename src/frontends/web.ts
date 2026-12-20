@@ -353,7 +353,7 @@ export function createWebApp(deps: WebAppDeps): WebApp {
       // The console loads its bundle by content version (ADR-0023); a failed build still serves the page.
       const html = uid === undefined
         ? loginPage(deps.botUsername, lang, url.searchParams.get("share"))
-        : consolePage({ workspace, feedWindow: deps.engine.cfg.webFeedWindow, lang, csrf: deps.sessions.csrf(sessionToken(req)!), appJs: await consoleAppJsVersion().then((v) => `/app.js?v=${v}`, () => "/app.js") });
+        : await signedInPage({ workspace, feedWindow: deps.engine.cfg.webFeedWindow, lang, csrf: deps.sessions.csrf(sessionToken(req)!) });
       // never cache: the login page embeds the bot username, and a stale copy (e.g. an old
       // bot handle behind Cloudflare/browser cache) silently breaks Telegram login.
       return new Response(html, {
@@ -1050,12 +1050,35 @@ export function loginPage(botUsername: string, lang: Lang = "en", share: string 
   return fill(LOGIN_HTML, { ...THEME_SLOTS, LANG: lang, DIR: i18n.dir(lang), TITLE: escHtml(i18n.t("meta.loginTitle")), SUB: escHtml(i18n.t("login.sub")), SHARE_NOTE: share === "failed" || share === "unsupported" ? escHtml(i18n.t("pwa.shareFailed")) : "", BOT: escHtml(botUsername) });
 }
 
-export function consolePage(opts: { workspace?: boolean; feedWindow?: number; lang?: Lang; appJs?: string; csrf?: string } = {}): string {
+interface ConsolePageOptions { workspace?: boolean; feedWindow?: number; lang?: Lang; appJs?: string; csrf?: string }
+
+/** Only the static, locally built entry is eligible for inline execution. The ordinary app mounts
+ *  the same form if the entry fails to build or a browser blocks inline scripts. */
+async function signedInPage(opts: ConsolePageOptions): Promise<string> {
+  const [appJs, entry] = await Promise.all([
+    consoleAppJsVersion().then(v => `/app.js?v=${v}`, () => "/app.js"),
+    bundle("compose-entry.ts").catch(() => ""),
+  ]);
+  return renderConsolePage({ ...opts, appJs }, /<\/script|<!--/i.test(entry) ? "" : entry);
+}
+
+export function consolePage(opts: ConsolePageOptions = {}): string {
+  return renderConsolePage(opts, "");
+}
+
+function renderConsolePage(opts: ConsolePageOptions, entry: string): string {
   const lang = opts.lang ?? "en";
+  const i18n = createConsoleI18n(lang);
+  const label = (key: string) => escHtml(i18n.t(key));
   const link = opts.workspace
     ? `<a class="workspace-link" href="/workspace">${escHtml(JSON.parse(readFileSync(join(WORKSPACE_DIR, `${lang}.json`), "utf8")).workspace)}</a>`
     : "";
-  return fill(CONSOLE_HTML, { ...THEME_SLOTS, WORKSPACE_LINK: link, LANG: lang, DIR: createConsoleI18n(lang).dir(lang), FEED_WINDOW: String(opts.feedWindow ?? DEFAULT_WEB_FEED_WINDOW), APP_JS: escHtml(opts.appJs ?? "/app.js"), CSRF: escHtml(opts.csrf ?? "") });
+  return fill(CONSOLE_HTML, {
+    ...THEME_SLOTS, WORKSPACE_LINK: link, LANG: lang, DIR: i18n.dir(lang),
+    FEED_WINDOW: String(opts.feedWindow ?? DEFAULT_WEB_FEED_WINDOW), APP_JS: escHtml(opts.appJs ?? "/app.js"), CSRF: escHtml(opts.csrf ?? ""),
+    COMPOSE_ENTRY: entry, COMPOSE: label("feed.compose"), SEND: label("feed.send"), ATTACH: label("feed.attach"),
+    NOT_SENT: label("feed.attNotSent"), LOADING: label("pj.loading"),
+  });
 }
 
 /** The offline page the service worker shows when a navigation fails (localized, public). */
@@ -1118,8 +1141,9 @@ export function consoleAppJs(): Promise<string> {
 
 /** The bundle's content version (ADR-0023): the page asks for `/app.js?v=<version>`, so a changed
  *  bundle is a new URL that no browser or CDN copy of the old one can answer. */
+let appVersion: string | undefined;
 export async function consoleAppJsVersion(): Promise<string> {
-  return createHash("sha256").update(await consoleAppJs()).digest("hex").slice(0, 16);
+  return appVersion ??= createHash("sha256").update(await consoleAppJs()).digest("hex").slice(0, 16);
 }
 
 /** The service worker (/sw.js, public — ADR-0022). */

@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="%LANG%" dir="%DIR%" data-feed-window="%FEED_WINDOW%"><head><meta charset="utf-8"><meta name="neo-csrf" content="%CSRF%"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover,interactive-widget=resizes-content">
+<html lang="%LANG%" dir="%DIR%" data-feed-window="%FEED_WINDOW%" data-starting><head><meta charset="utf-8"><meta name="neo-csrf" content="%CSRF%"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover,interactive-widget=resizes-content">
 <title data-i18n="meta.title"></title>
 <link rel="manifest" href="/manifest.webmanifest" crossorigin="use-credentials">
 <link rel="icon" type="image/svg+xml" href="/icons/favicon.svg">
@@ -479,6 +479,8 @@ details.hk>summary{cursor:pointer;min-height:44px;display:flex;align-items:cente
 .hsearch input,.hfil input,.hrem textarea,.hrem input,#hfreason{font-size:16px}
 }
 ::-webkit-scrollbar{width:10px;height:10px}::-webkit-scrollbar-thumb{background:var(--border);border-radius:8px;border:3px solid var(--ink)}
+/* Until the full console attaches, only expose controls that work. Preserve the layout. */
+html[data-starting] #side>:not(.brand),html[data-starting] .top,html[data-starting] #scrim{visibility:hidden}
 </style></head>
 <body><div class="splash" id="splash" aria-hidden="true"><svg class="logo" viewBox="2 8 100 42" focusable="false"><g fill="none" stroke="currentColor" stroke-width="7">
         <path class="draw" pathLength="1" d="M10 42V29A11 11 0 0 1 32 29V42"/>
@@ -532,8 +534,8 @@ details.hk>summary{cursor:pointer;min-height:44px;display:flex;align-items:cente
   <div class="view on" id="vactivity">
    <section id="runstrip" class="runstrip" hidden aria-labelledby="runh"></section>
    <div id="fbar"></div>
-   <div class="scrollbox"><div id="feed"><div class="fe" id="ph" data-i18n="feed.placeholder"></div></div><button class="jump" type="button" hidden><svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><path d="M8 3v10M3.5 8.5L8 13l4.5-4.5" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></svg><span class="jbadge" dir="ltr" hidden></span></button></div>
-   <form class="compose" id="ff"><p class="anote" id="ffnote" role="alert" hidden></p><div class="atts" id="ffatts" data-i18n-aria="feed.attList" role="list" hidden></div><textarea id="msg" rows="1" dir="auto" data-compose="send" autocomplete="off" data-i18n-placeholder="feed.compose" data-i18n-title="feed.composeHint"></textarea><input type="file" id="file" hidden multiple><button class="chip" type="button" id="attach" data-i18n-title="feed.attach">📎</button><button type="submit" data-i18n="feed.send"></button></form>
+   <div class="scrollbox"><div id="feed"><div class="fe" id="ph" data-i18n="feed.placeholder">%LOADING%</div></div><button class="jump" type="button" hidden><svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><path d="M8 3v10M3.5 8.5L8 13l4.5-4.5" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></svg><span class="jbadge" dir="ltr" hidden></span></button></div>
+   <form class="compose" id="ff"><p class="anote" id="ffnote" role="alert" data-loading="%LOADING%" data-failed="%NOT_SENT%" hidden></p><div class="atts" id="ffatts" data-i18n-aria="feed.attList" role="list" hidden></div><textarea id="msg" placeholder="%COMPOSE%" rows="1" dir="auto" data-compose="send" autocomplete="off" data-i18n-placeholder="feed.compose" data-i18n-title="feed.composeHint"></textarea><input type="file" id="file" hidden multiple><button class="chip" type="button" id="attach" title="%ATTACH%" data-i18n-title="feed.attach">📎</button><button type="submit" data-i18n="feed.send" disabled>%SEND%</button></form>
   </div>
   <div class="view" id="vthreads">
    <div class="trail" id="trail"><div class="sec" data-i18n="threads.projects"></div><div id="tprojects"></div></div>
@@ -609,5 +611,6 @@ details.hk>summary{cursor:pointer;min-height:44px;display:flex;align-items:cente
  <div class="acts"><button class="chip" type="button" id="hfcancel" data-i18n="history.cancel"></button><button class="chip no" type="button" id="hfgo" data-i18n="history.forgetConfirm"></button></div>
 </div></dialog>
 <div class="toasts" id="toasts" role="status" aria-live="polite" popover="manual"></div>
+<script type="module">%COMPOSE_ENTRY%</script>
 <script type="module" src="%APP_JS%"></script>
 </body></html>

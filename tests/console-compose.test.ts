@@ -9,6 +9,7 @@ import { mdToHtml } from "../src/engine/format";
 // keeps its own direction per line.
 const WEB = join(import.meta.dir, "../src/frontends/web");
 const APP = readFileSync(join(WEB, "app.ts"), "utf8");
+const COMPOSER = readFileSync(join(WEB, "composer.ts"), "utf8");
 const HTML = readFileSync(join(WEB, "index.html"), "utf8");
 
 const key = (k: Partial<Parameters<typeof enterKey>[0]> = {}) => ({ key: "Enter", shiftKey: false, ctrlKey: false, metaKey: false, altKey: false, isComposing: false, ...k });
@@ -87,9 +88,9 @@ test("inbox instructions and notes are compose boxes that send; the customer dra
 });
 
 test("ONE compose-box binding for the whole page (delegated), and every send clears through it", () => {
-  expect(APP.match(/bindComposeBoxes\(/g)).toHaveLength(1);
+  expect((COMPOSER + APP).match(/bindComposeBoxes\(/g)).toHaveLength(1);
   // The forms and the new-project box clear with clearBox, so the height shrinks back too.
-  expect(APP.match(/clearBox\(/g)!.length).toBeGreaterThanOrEqual(3);
+  expect((COMPOSER + APP).match(/clearBox\(/g)!.length).toBeGreaterThanOrEqual(3);
   expect(APP).not.toMatch(/as HTMLInputElement\)\.value = ""/);
 });
 

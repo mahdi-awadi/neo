@@ -8,7 +8,7 @@ import en from "../src/frontends/web/locales/en/console.json";
 import ar from "../src/frontends/web/locales/ar/console.json";
 
 const WEB = join(import.meta.dir, "../src/frontends/web");
-const APP = readFileSync(join(WEB, "app.ts"), "utf8");
+const APP = readFileSync(join(WEB, "composer.ts"), "utf8");
 const HTML = readFileSync(join(WEB, "index.html"), "utf8");
 const CSS = HTML.match(/<style>([\s\S]*?)<\/style>/)![1]!;
 
