@@ -15,7 +15,7 @@ export const phases = [
   suite("P2", "worker capacity and handoffs", "queue-main-workspace todo-sizes handoff-next"),
   suite("P2", "worker activity and input", "worker-stdin tool-control tool-calls tool-calls-runner session-runner-tool-output session-status liveness liveness-wiring watchdog consult"),
   suite("P3", "operator authentication and console", "admin telegram-auth web-session web-channel web dashboard-journal console-history console-rich-feed"),
-  suite("P3", "history and input", "history-work history-search history-indexer history-provenance code-refs console-page console-compose console-attachments console-paste format feed-line telegram-format"),
+  suite("P3", "history and input", "history-work history-search history-indexer history-provenance code-refs console-page console-timing console-compose console-attachments console-paste format feed-line telegram-format"),
   suite("P3", "early command entry", "console-start.e2e"),
   suite("P3", "console browser", "console-hardening.e2e console-panels.e2e console-pins-mobile.e2e"),
   suite("Loops", "triggers, goals and scheduling", "goal trigger loop-runner project-loop scheduler loops loop-context-gate heartbeat disk-guard disk-guard-runtime fault-injection memory-health-items memory-dir attention history-attention instruction-snapshot-safety producer-engine background-reader producer-restart backup-schedule backup-run backup-rotate"),
