@@ -278,19 +278,27 @@ test("a wait longer than the configured time raises ONE attention item; starting
 });
 
 test("todo retry on a queued waiting todo re-checks it now, never starts it while blocked, and starts it once clear", async () => {
-  const { folder, ledger, queue, todo, state, block, unblock } = setup(ADMITTED);
+  const { ledger, queue, todo, state, block, unblock } = setup(ADMITTED);
   block();
-  await queue.pump(); await tick();
+  await queue.pump();
+  // retry returns its receipt before the Git check. Keep the fixture blocked through the actual check.
+  const pump = queue.pump.bind(queue);
+  let recheck: Promise<void> | undefined;
+  queue.pump = () => recheck = pump();
   const first = queue.retry(todo.id);
   expect(first).not.toContain("only a failed");
   expect(first).toContain("git could not be read");
-  await tick();
+  expect(recheck).toBeDefined();
+  await recheck;
   expect(state.started).toBe(0);
   expect(ledger.todoById(todo.id)?.status).toBe("queued");
   unblock();
+  recheck = undefined;
   const second = queue.retry(todo.id);
   expect(second).toContain("re-check");
-  await tick(); await tick();
+  expect(recheck).toBeDefined();
+  await recheck;
+  await waitForObservation("worker started after explicit retry", () => state.started > 0);
   expect(state.started).toBe(1);
 });
 
