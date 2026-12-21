@@ -5,7 +5,7 @@
 import { startLimitTimer, timerMs } from "./limits";
 import { encodeCwd } from "./encode-cwd";
 import { assistantCacheRead } from "./resume-cache";
-import { readTranscript, type TranscriptState } from "./transcript-reader";
+import { decodeUsageLines, mayContainUsage, readTranscript, type TranscriptState } from "./transcript-reader";
 import { CLAUDE_TIER_MODELS } from "./model-resolver";
 import type { IntegrationGap } from "./producers/restart";
 import { lstatSync, existsSync, readFileSync, writeFileSync, statSync, mkdirSync, renameSync, rmSync } from "node:fs";
@@ -438,6 +438,8 @@ function copyTally(prior?: TranscriptTally): TranscriptTally {
 
 function foldLines(t: TranscriptTally, text: string): void {
   for (const line of text.split("\n")) {
+    // Any record can supply the first timestamp, including the operator's prompt.
+    if (t.firstTs && !mayContainUsage(line)) continue;
     const trimmed = line.trim();
     if (!trimmed) continue;
     let obj: { type?: string; timestamp?: string; message?: { usage?: Record<string, number>; model?: string } };
@@ -446,6 +448,7 @@ function foldLines(t: TranscriptTally, text: string): void {
     } catch {
       continue;
     }
+    if (!obj) continue;
     const ts = obj.timestamp ? Date.parse(obj.timestamp) : NaN;
     if (!t.firstTs && Number.isFinite(ts)) t.firstTs = ts;
     const u = obj.type === "assistant" ? obj.message?.usage : undefined;
@@ -482,7 +485,10 @@ export function sessionContext(
   const now = opts.now ?? (() => Date.now());
   const path = join(projectsDir, encodeCwd(folder), `${sdkSessionId}.jsonl`);
   try {
-    const state = readTranscript(path, tallies.get(path), { copy: copyTally, add: foldLines });
+    const state = readTranscript(path, tallies.get(path), {
+      copy: copyTally, add: foldLines,
+      decode: (block, tally) => tally.firstTs ? decodeUsageLines(block) : block.toString("utf8"),
+    });
     if (!state) {
       tallies.delete(path);
       return none;

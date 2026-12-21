@@ -1,4 +1,4 @@
-import { test, expect } from "bun:test";
+import { test, expect, spyOn } from "bun:test";
 import { appendFileSync, mkdtempSync, mkdirSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
@@ -31,6 +31,23 @@ test("parseTranscriptUsage reads assistant turns and tolerates junk lines", () =
     output: 30,
   });
   expect(turns[1].input).toBe(10);
+});
+
+test("skip unrelated transcript payloads without losing Unicode-escaped usage keys", () => {
+  const at = "2026-06-19T00:00:00.000Z";
+  const first = respLine("first", at, { input_tokens: 17 });
+  const escaped = respLine("second", at, { input_tokens: 5 }).replace('"usage"', '"us\\u0061ge"');
+  const large = JSON.stringify({ type: "user", message: { content: "output العربية".repeat(8192) } });
+  const raw = [large, first, "null", large, escaped, '{"usage":', large].join("\n");
+  const parser = spyOn(JSON, "parse");
+  let turns: UsageTurn[];
+  let unnecessary = -1;
+  try {
+    turns = parseTranscriptUsage(raw);
+    unnecessary = parser.mock.calls.filter(([line]) => line === large).length;
+  } finally { parser.mockRestore(); }
+  expect(turns.map(t => t.input)).toEqual([17, 5]);
+  expect(unnecessary).toBe(0);
 });
 
 test("tokensInWindow sums total/input/output within the window only", () => {
@@ -142,6 +159,19 @@ test("usage tail reads bytes across Arabic, emoji and incomplete UTF-8 records",
   } finally { clean(); }
 });
 
+test("a usage key split across byte chunks and an escaped key in the partial tail are both counted", () => {
+  const { file, line, read, clean } = transcriptFixture();
+  try {
+    const first = line("first", 11);
+    const before = " ".repeat(256 * 1024 - first.indexOf('"usage"') - 3);
+    const tail = line("آخر", 19).replace('"usage"', '"u\\u0073age"');
+    writeFileSync(file, before + first + "\n" + JSON.stringify({ result: "عربي".repeat(100_000) }) + "\n" + tail);
+    expect(read().perWindow.hourly.consumedTokens).toBe(30);
+    appendFileSync(file, "\n" + line("third", 4) + "\n");
+    expect(read().perWindow.hourly.consumedTokens).toBe(34);
+  } finally { clean(); }
+});
+
 test("usage tail keeps the first timestamp and field maxima for a response split across refreshes", () => {
   const { file, line, read, clean } = transcriptFixture();
   try {
@@ -153,6 +183,33 @@ test("usage tail keeps the first timestamp and field maxima for a response split
     expect(snap.perWindow.daily.consumedTokens).toBe(85);
     expect(snap.perWindow.hourly.consumedTokens).toBe(5);
   } finally { clean(); }
+});
+
+test("a late duplicate cannot bring an expired response back into a usage window", () => {
+  const { file, line, read, clean } = transcriptFixture();
+  try {
+    const old = line("past", 7, 0, 8 * 86_400_000);
+    writeFileSync(file, old + "\n" + line("active", 9) + "\n");
+    expect(read().turnCount).toBe(1);
+    appendFileSync(file, line("past", 10_000) + "\n" + line("new", 5));
+    expect(read().perWindow.weekly.consumedTokens).toBe(14);
+    appendFileSync(file, "\n" + line("past", 20_000) + "\n");
+    expect(read().turnCount).toBe(2);
+    writeFileSync(file, line("past", 12) + "\n"); // a different transcript has its own IDs
+    expect(read().perWindow.weekly.consumedTokens).toBe(12);
+  } finally { clean(); }
+});
+
+test("malformed counters cannot corrupt the rest of the report or produce fictional turns", () => {
+  const timestamp = "2026-06-19T00:00:00Z";
+  const records = ["7", -1, 0.5, 2 ** 54, {}, null].map(input_tokens =>
+    JSON.stringify({ type: "assistant", timestamp, message: { usage: { input_tokens } } }));
+  records.push(
+    JSON.stringify({ type: "assistant", timestamp, message: { usage: {} } }),
+    respLine("zero", timestamp, { input_tokens: 0 }),
+    respLine("valid", timestamp, { output_tokens: 4 }),
+  );
+  expect(parseTranscriptUsage(records.join("\n")).map(t => t.input + t.output)).toEqual([0, 4]);
 });
 
 test("usage tail invalidates a same-size replacement and a truncate followed by regrowth", () => {

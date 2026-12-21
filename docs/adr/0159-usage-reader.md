@@ -21,6 +21,18 @@ the largest observed value of each counter. An unterminated last record is
 provisional. Reread it from the previous newline on append, including when a
 multi-byte character spans the boundary.
 
+Reject records with no usable counter or an invalid supplied count. A real
+zero is valid. Remove counters outside the weekly window. Retain the expired
+response ID with that file's cursor so a repeated line cannot return it to
+the current week with a later timestamp. Replacement, detected truncation
+or removal drops those IDs with the cursor.
+
+Most transcript records contain no usage. Skip JSON parsing when a line
+has neither the literal usage key nor a Unicode escape that could encode
+it. Parse every candidate normally. Context measurements must still look
+for the first timestamp in every record until they find it. A null record
+cannot invalidate the entire file.
+
 Check file identity, length and the previous end of file before reusing a cursor.
 Replacement and detected truncation require a fresh read. Skip links and
 non-regular files. A read failure cannot advance a cursor. The short end marker

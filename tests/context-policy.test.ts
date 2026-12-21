@@ -238,6 +238,23 @@ test("encodeCwd matches Claude Code's project-dir encoding", () => {
   expect(encodeCwd("/home/my.app")).toBe("-home-my-app"); // dots encode too
 });
 
+test("a null record cannot erase first activity or a later escaped usage observation", () => {
+  const projectsDir = mkdtempSync(join(tmpdir(), "neo-ctx-candidate-"));
+  const folder = "/data/ctx-candidate";
+  const project = join(projectsDir, encodeCwd(folder));
+  const now = Date.parse("2026-12-20T08:00:00Z");
+  try {
+    mkdirSync(project);
+    const first = JSON.stringify({ type: "user", timestamp: new Date(now - 8_000).toISOString() });
+    const assistant = JSON.stringify({ type: "assistant", message: { usage: { input_tokens: 27 } } });
+    const escaped = assistant.replace('"usage"', '"\\u0075sage"');
+    writeFileSync(join(project, "sample.jsonl"), ["null", first, "null", escaped].join("\n"));
+    expect(sessionContext(folder, "sample", { projectsDir, now: () => now })).toMatchObject({
+      turns: 1, contextTokens: 27, ageMs: 8_000,
+    });
+  } finally { rmSync(projectsDir, { recursive: true, force: true }); }
+});
+
 test("sessionContext reads occupancy/turns/age from the transcript JSONL", () => {
   const projectsDir = mkdtempSync(join(tmpdir(), "neo-ctx-"));
   const dir = join(projectsDir, encodeCwd("/p/gold"));

@@ -9,7 +9,7 @@
 // cache_read_input_tokens, output_tokens}.
 import { lstatSync, readdirSync, readFileSync, existsSync } from "node:fs";
 import { join } from "node:path";
-import { readTranscript, type TranscriptState } from "./transcript-reader";
+import { decodeUsageLines, mayContainUsage, readTranscript, type TranscriptState } from "./transcript-reader";
 
 export type UsageTurn = {
   ts: number; // epoch ms (from the line's ISO timestamp)
@@ -93,20 +93,39 @@ export const WINDOW_MS = { hourly: 3600_000, daily: 86400_000, weekly: 604800_00
 // --- pure functions (the unit-test surface) -------------------------------
 
 export function parseTranscriptUsage(jsonl: string): UsageTurn[] {
-  const rows: UsageRows = new Map();
+  const rows = copyUsage();
   addUsage(rows, jsonl);
-  return [...rows.values()];
+  return [...rows.turns.values()];
 }
 
-type UsageRows = Map<string | symbol, UsageTurn>;
+type UsageRows = {
+  turns: Map<string | symbol, UsageTurn>;
+  expired?: Set<string>;
+};
+
+function copyUsage(prior?: UsageRows): UsageRows {
+  return { turns: new Map(prior?.turns), ...(prior?.expired ? { expired: new Set(prior.expired) } : {}) };
+}
+
+function collectUsage(rows: UsageRows, cutoff: number, out?: UsageTurn[]): void {
+  for (const [id, turn] of rows.turns) {
+    if (turn.ts >= cutoff) out?.push(turn);
+    else {
+      // The first observation owns the response's timestamp even after its
+      // counters age out. A repeated ID may arrive on a much later append.
+      if (typeof id === "string") (rows.expired ??= new Set()).add(id);
+      rows.turns.delete(id);
+    }
+  }
+}
 
 function addUsage(rows: UsageRows, jsonl: string): void {
   // One API response is written as several lines that share message.id, each repeating the
   // usage. Count the response once: keep the largest value of each field, and the timestamp
   // of its first line. Lines without an id each stand alone. Order follows first occurrence.
   for (const line of jsonl.split("\n")) {
+    if (!mayContainUsage(line)) continue;
     const trimmed = line.trim();
-    if (!trimmed) continue;
     let obj: { type?: string; timestamp?: string; message?: { id?: string; usage?: Record<string, number> } };
     try {
       obj = JSON.parse(trimmed);
@@ -116,8 +135,10 @@ function addUsage(rows: UsageRows, jsonl: string): void {
     if (obj?.type !== "assistant") continue;
     const u = obj?.message?.usage;
     if (!u) continue;
-    const ts = obj.timestamp ? Date.parse(obj.timestamp) : NaN;
+    const ts = typeof obj.timestamp === "string" ? Date.parse(obj.timestamp) : NaN;
     if (Number.isNaN(ts)) continue;
+    const counts = [u.input_tokens, u.cache_creation_input_tokens, u.cache_read_input_tokens, u.output_tokens];
+    if (!counts.some(n => n != null) || counts.some(n => n != null && (!Number.isSafeInteger(n) || n < 0))) continue;
     const turn: UsageTurn = {
       ts,
       input: u.input_tokens ?? 0,
@@ -126,9 +147,10 @@ function addUsage(rows: UsageRows, jsonl: string): void {
       output: u.output_tokens ?? 0,
     };
     const id = typeof obj.message?.id === "string" && obj.message.id ? obj.message.id : Symbol();
-    const seen = rows.get(id);
+    if (typeof id === "string" && rows.expired?.has(id)) continue;
+    const seen = rows.turns.get(id);
     // Keep the previous snapshot immutable while reading an append that could still fail.
-    rows.set(id, seen ? {
+    rows.turns.set(id, seen ? {
       ts: seen.ts,
       input: Math.max(seen.input, turn.input),
       cacheCreation: Math.max(seen.cacheCreation, turn.cacheCreation),
@@ -267,15 +289,10 @@ export function createUsageMeter(opts: {
     for (const file of files.keys()) if (!paths.has(file)) files.delete(file);
     for (const file of paths) {
       try {
-        const state = readTranscript(file, files.get(file), { copy: rows => new Map(rows), add: addUsage });
+        const state = readTranscript(file, files.get(file), { copy: copyUsage, add: addUsage, decode: decodeUsageLines });
         if (!state) continue;
-        for (const [id, turn] of state.current) {
-          if (turn.ts >= cutoff) all.push(turn);
-          else {
-            state.complete.delete(id);
-            state.current.delete(id);
-          }
-        }
+        collectUsage(state.current, cutoff, all);
+        if (state.complete !== state.current) collectUsage(state.complete, cutoff);
         files.set(file, state);
       } catch {
         // A disappearing or incomplete read never advances this file's cursor.
