@@ -1,3 +1,4 @@
+import { browserTests } from "./browser-process";
 import { afterAll, beforeAll, expect, test } from "bun:test";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -10,8 +11,8 @@ const out = process.env.NEO_SHOTS_DIR;
 const exe = chromium.executablePath();
 const axe = join(import.meta.dir, "../apps/web/node_modules/axe-core/axe.min.js");
 let browser: Browser;
-const available = existsSync(exe) && existsSync(axe);
-beforeAll(async () => { if (available) browser = await chromium.launch({ executablePath: exe }); });
+const { check, run } = browserTests(import.meta.path, existsSync(exe) && existsSync(axe));
+beforeAll(async () => { if (run) browser = await chromium.launch({ executablePath: exe }); });
 afterAll(async () => { await browser?.close(); });
 
 test("workspace language keys match", () => {
@@ -21,7 +22,7 @@ test("workspace language keys match", () => {
 
 for (const lang of ["en", "ar"] as const) for (const phone of [false, true]) {
   const label = lang + "-" + (phone ? "phone" : "desktop");
-  test.skipIf(!available)("workspace ten projects to a failed check and a stale action " + label, async () => {
+  check("workspace ten projects to a failed check and a stale action " + label, async () => {
     const fixture = workspaceFixture(lang, true, true);
     expect(fixture.deps.engine.start).toBeFunction();
     const server = Bun.serve({ hostname: "127.0.0.1", port: 0, idleTimeout: 0, fetch: r => fixture.app.fetch(r) });
@@ -112,7 +113,7 @@ for (const lang of ["en", "ar"] as const) for (const phone of [false, true]) {
 }
 
 for (const lang of ["en","ar"] as const) {
-  test.skipIf(!available)("operator creates and withdraws a dev descriptor without provider traffic " + lang, async () => {
+  check("operator creates and withdraws a dev descriptor without provider traffic " + lang, async () => {
     const f = workspaceFixture(lang, true, true);
     f.deps.workspaceConnections = true;
     f.deps.serviceDirectory = f.folder("private-connections");
@@ -184,7 +185,7 @@ for (const lang of ["en","ar"] as const) {
 }
 
 for (const delay of ["tab hidden", "environment change"]) {
-  test.skipIf(!available)("workspace protects pairing during a delayed " + delay, async () => {
+  check("workspace protects pairing during a delayed " + delay, async () => {
     const f = workspaceFixture("en", true, true);
     const server = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: req => f.app.fetch(req) });
     const url = "http://127.0.0.1:" + server.port;
@@ -232,7 +233,7 @@ for (const delay of ["tab hidden", "environment change"]) {
   }, 60000);
 }
 
-test.skipIf(!available)("workspace rejects mismatched environment evidence and retries the requested target", async () => {
+check("workspace rejects mismatched environment evidence and retries the requested target", async () => {
   const f = workspaceFixture("en", true, true);
   const server = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: req => f.app.fetch(req) });
   const url = "http://127.0.0.1:" + server.port;
@@ -258,7 +259,7 @@ test.skipIf(!available)("workspace rejects mismatched environment evidence and r
 }, 60000);
 
 for (const lang of ["en", "ar"] as const) {
-  test.skipIf(!available)("workspace shows release evidence without mixing builds or rollout stages " + lang, async () => {
+  check("workspace shows release evidence without mixing builds or rollout stages " + lang, async () => {
     const f = workspaceFixture(lang);
     const server = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: req => f.app.fetch(req) });
     const url = "http://127.0.0.1:" + server.port;

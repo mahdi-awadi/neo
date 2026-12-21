@@ -1,9 +1,12 @@
-import { test, expect } from "bun:test";
+import { browserTests } from "./browser-process";
+import { expect } from "bun:test";
 import { existsSync } from "node:fs";
 import { chromium } from "playwright-core";
 import { startConsoleDemo } from "../tools/console-demo/demo";
 
-test.skipIf(!existsSync(chromium.executablePath()))("installed console previews a share once and uploads only on confirmation", async () => {
+const { check } = browserTests(import.meta.path, existsSync(chromium.executablePath()));
+
+check("installed console previews a share once and uploads only on confirmation", async () => {
   const browser = await chromium.launch({ executablePath: chromium.executablePath() });
   const demo = startConsoleDemo();
   try {
@@ -59,7 +62,7 @@ test.skipIf(!existsSync(chromium.executablePath()))("installed console previews 
   }
 }, 60_000);
 
-test.skipIf(!existsSync(chromium.executablePath()))("a signed-out share stays local through login and opens once in Arabic", async () => {
+check("a signed-out share stays local through login and opens once in Arabic", async () => {
   const browser = await chromium.launch({ executablePath: chromium.executablePath() });
   const demo = startConsoleDemo();
   try {

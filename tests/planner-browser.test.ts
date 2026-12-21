@@ -1,4 +1,5 @@
-import { afterAll, beforeAll, expect, test } from "bun:test";
+import { browserTests } from "./browser-process";
+import { afterAll, beforeAll, expect } from "bun:test";
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { chromium, type Browser, type BrowserContext } from "playwright-core";
@@ -7,13 +8,13 @@ import { openPlanner } from "../src/engine/planner";
 import { workspaceFixture } from "./workspace-fixture";
 
 const exe = chromium.executablePath();
-const available = existsSync(exe);
+const { check, run } = browserTests(import.meta.path, existsSync(exe));
 let browser: Browser;
-beforeAll(async () => { if (available) browser = await chromium.launch({executablePath:exe}); });
+beforeAll(async () => { if (run) browser = await chromium.launch({executablePath:exe}); });
 afterAll(async () => { await browser?.close(); });
 
 for (const lang of ["en","ar"] as const) {
-  test.skipIf(!available)("operator planner in " + lang, async () => {
+  check("operator planner in " + lang, async () => {
     let context: BrowserContext | undefined;
     const f = workspaceFixture(lang);
     const planner = openPlanner(":memory:");

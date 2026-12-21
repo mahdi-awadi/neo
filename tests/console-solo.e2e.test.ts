@@ -1,4 +1,5 @@
 // N06–07. Use two real tabs, the normal web endpoints and a fresh in-memory ledger per case.
+import { browserTests } from "./browser-process";
 import { afterAll, beforeAll, expect, spyOn, test } from "bun:test";
 import { existsSync, mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -7,10 +8,11 @@ import type { WorkerSdkState } from "../src/engine/sdk-choice";
 import { startConsoleDemo, startSoloDemo } from "../tools/console-demo/demo";
 
 const exe = chromium.executablePath();
+const { check, run } = browserTests(import.meta.path, existsSync(exe));
 const shots = process.env.NEO_SHOTS_DIR;
 let browser: Browser;
 beforeAll(async () => {
-  if (existsSync(exe)) browser = await chromium.launch({ executablePath: exe });
+  if (run) browser = await chromium.launch({ executablePath: exe });
 });
 afterAll(async () => { await browser?.close(); });
 
@@ -20,7 +22,7 @@ const sizes = {
 };
 
 for (const lang of ["en", "ar"] as const) for (const [size, viewport] of Object.entries(sizes)) {
-  test.skipIf(!existsSync(exe))(`ten projects, one answer across a double tap and a stale tab (${lang} ${size})`, async () => {
+  check(`ten projects, one answer across a double tap and a stale tab (${lang} ${size})`, async () => {
     const demo = startSoloDemo(0, lang);
     const origin = new URL(demo.loginUrl).origin;
     const context = await browser.newContext({ ...viewport, locale: lang, reducedMotion: "reduce", serviceWorkers: "block" });
@@ -184,7 +186,7 @@ test("manual CLI selects ten localized projects, stays on loopback and removes t
   }
 });
 
-test.skipIf(!existsSync(exe))("Usage defaults to English and saves the interactive reserve across languages", async () => {
+check("Usage defaults to English and saves the interactive reserve across languages", async () => {
   const demo = startConsoleDemo();
   const page = await browser.newPage({ ...sizes.phone, locale: "ar", serviceWorkers: "block" });
   page.setDefaultTimeout(8_000);

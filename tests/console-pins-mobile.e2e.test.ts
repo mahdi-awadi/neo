@@ -2,14 +2,15 @@
 // answered by typing; a plan pin shows the plan, rendered, with a Download link, before Approve or Drop.
 // Runs the real console (tools/console-demo) on 127.0.0.1 with Chromium from the local Playwright cache;
 // skipped when that browser is not installed. NEO_SHOTS_DIR=<dir> also saves the screenshots.
-import { test, expect, beforeAll, afterAll, beforeEach, afterEach } from "bun:test";
+import { browserTests } from "./browser-process";
+import { expect, beforeAll, afterAll, beforeEach, afterEach } from "bun:test";
 import { existsSync, mkdirSync } from "node:fs";
 import { join } from "node:path";
 import { chromium, type Browser, type Page } from "playwright-core";
 import { startConsoleDemo, type ConsoleDemo } from "../tools/console-demo/demo";
 
 const exe = chromium.executablePath();
-const run = existsSync(exe);
+const { check, run } = browserTests(import.meta.path, existsSync(exe));
 const SHOTS = process.env.NEO_SHOTS_DIR;
 const PHONE = { viewport: { width: 390, height: 844 }, deviceScaleFactor: 2, isMobile: true, hasTouch: true };
 
@@ -47,7 +48,7 @@ async function shot(page: Page, name: string): Promise<void> {
 }
 const row = (page: Page, text: string) => page.locator("#pins .pinr", { hasText: text });
 
-test.skipIf(!run)(
+check(
   "Open on the stale reminder lands on the question; the operator types an answer and the pin goes",
   async () => {
     const page = await phone();
@@ -75,7 +76,7 @@ test.skipIf(!run)(
   60_000,
 );
 
-test.skipIf(!run)(
+check(
   "a decision with options is answered with one tap",
   async () => {
     const page = await phone();
@@ -89,7 +90,7 @@ test.skipIf(!run)(
   60_000,
 );
 
-test.skipIf(!run)(
+check(
   "Review on a plan pin shows the plan rendered and readable, a Download link, and Approve & build / Drop",
   async () => {
     const page = await phone();
@@ -130,7 +131,7 @@ test.skipIf(!run)(
   60_000,
 );
 
-test.skipIf(!run)(
+check(
   "Arabic (RTL): the opened item reads right-to-left, its labels are Arabic, and numbers stay left-to-right",
   async () => {
     const page = await phone("ar");
@@ -149,7 +150,7 @@ test.skipIf(!run)(
   60_000,
 );
 
-test.skipIf(!run)("a plan cannot start work while its preview is pending or unavailable", async () => {
+check("a plan cannot start work while its preview is pending or unavailable", async () => {
   const page = await phone();
   const gate = Promise.withResolvers<void>();
   try {
@@ -170,7 +171,7 @@ test.skipIf(!run)("a plan cannot start work while its preview is pending or unav
   } finally { gate.resolve(); await page.close(); }
 }, 60_000);
 
-test.skipIf(!run)("a large plan offers download before enabling approval", async () => {
+check("a large plan offers download before enabling approval", async () => {
   const page = await phone();
   try {
     await page.route("**/md-file?*view=html", route => route.fulfill({

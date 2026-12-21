@@ -3,14 +3,15 @@
 // and Arabic (RTL), with ids, paths and numbers left to right. Runs the real console (tools/console-demo) on
 // 127.0.0.1 with Chromium from the local Playwright cache; skipped when that browser is not installed.
 // NEO_SHOTS_DIR=<dir> also saves the screenshots.
-import { test, expect, beforeAll, afterAll, beforeEach, afterEach } from "bun:test";
+import { browserTests } from "./browser-process";
+import { expect, beforeAll, afterAll, beforeEach, afterEach } from "bun:test";
 import { existsSync, mkdirSync } from "node:fs";
 import { join } from "node:path";
 import { chromium, type Browser, type Page } from "playwright-core";
 import { startConsoleDemo, type ConsoleDemo } from "../tools/console-demo/demo";
 
 const exe = chromium.executablePath();
-const run = existsSync(exe);
+const { check, run } = browserTests(import.meta.path, existsSync(exe));
 const SHOTS = process.env.NEO_SHOTS_DIR;
 const PHONE = { viewport: { width: 390, height: 844 }, deviceScaleFactor: 2, isMobile: true, hasTouch: true };
 const PATH = "ui/agency-ui/src/components/booking/PaymentMethodPicker.tsx";
@@ -56,7 +57,7 @@ for (const lang of ["en", "ar"] as const) {
     ? { quick: "quick", standard: "standard", big: "big ↑", title: "moved up from quick", by: "set by the chief of staff", why: "moved up from quick: it touches payments and money" }
     : { quick: "سريع", standard: "عادي", big: "كبير ↑", title: "رُفع من سريع", by: "حدّده مدير المكتب", why: "رُفع من سريع: يمسّ المدفوعات والمال" };
 
-  test.skipIf(!run)(
+  check(
     `${lang}: the Queue tab shows each size chip; the moved-up todo's sheet says why it moved, paths and ids LTR`,
     async () => {
       const page = await queue(lang);

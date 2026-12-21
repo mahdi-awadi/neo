@@ -1,12 +1,13 @@
 // Review fixes seen in a real browser (local Chromium, the console demo): a deploy row's Answer offers a way on, an
 // approval never moves the operator off their tab, and an approval's line breaks stay. Skipped without the browser.
-import { test, expect, beforeAll, afterAll, beforeEach, afterEach } from "bun:test";
+import { browserTests } from "./browser-process";
+import { expect, beforeAll, afterAll, beforeEach, afterEach } from "bun:test";
 import { existsSync } from "node:fs";
 import { chromium, type Browser, type Page } from "playwright-core";
 import { startConsoleDemo, type ConsoleDemo } from "../tools/console-demo/demo";
 
 const exe = chromium.executablePath();
-const run = existsSync(exe);
+const { check, run } = browserTests(import.meta.path, existsSync(exe));
 let demo: ConsoleDemo;
 let browser: Browser;
 
@@ -28,7 +29,7 @@ async function open(): Promise<Page> {
   return page;
 }
 
-test.skipIf(!run)("a deploy row's Answer opens a sheet that links to the project's deploy card", async () => {
+check("a deploy row's Answer opens a sheet that links to the project's deploy card", async () => {
   demo.ledger.openDecision({ kind: "decision", question: "Deploy #7: neo to prod, 3 commits", folder: "/tmp/neo-demo", project: "neo" }, Date.now() - 60_000);
   const page = await open();
   await page.locator("#pins .pinr", { hasText: "Deploy #7" }).locator(".pinact").click();
@@ -39,7 +40,7 @@ test.skipIf(!run)("a deploy row's Answer opens a sheet that links to the project
   await page.close();
 }, 60_000);
 
-test.skipIf(!run)("an approval from any session leaves the operator on their tab, and its line breaks stay", async () => {
+check("an approval from any session leaves the operator on their tab, and its line breaks stay", async () => {
   const page = await open();
   await page.locator('.tab[data-v="threads"]').click();
   await page.waitForFunction(() => document.getElementById("vthreads")!.classList.contains("on"));
@@ -51,7 +52,7 @@ test.skipIf(!run)("an approval from any session leaves the operator on their tab
   await page.close();
 }, 60_000);
 
-test.skipIf(!run)("file events link only UUID download paths and display names as text", async () => {
+check("file events link only UUID download paths and display names as text", async () => {
   const page = await browser.newPage();
   const valid = "/file?token=" + crypto.randomUUID();
   await page.route("**/stream", route => route.fulfill({
@@ -69,7 +70,7 @@ test.skipIf(!run)("file events link only UUID download paths and display names a
   await page.close();
 }, 60_000);
 
-test.skipIf(!run)("thread search accepts only highlight markers and valid thread IDs", async () => {
+check("thread search accepts only highlight markers and valid thread IDs", async () => {
   const page = await open();
   await page.route("**/api/search?**", route => route.fulfill({ json: { rows: [
     { threadId: 7, project: "<b>neo</b>", snippet: "&lt;tag&gt; <mark>found</mark> &amp; &amp;lt;", at: Date.now() },
@@ -89,7 +90,7 @@ test.skipIf(!run)("thread search accepts only highlight markers and valid thread
 }, 60_000);
 
 for (const source of ["project", "change-set"] as const) {
-  test.skipIf(!run)(`a late ${source} response cannot replace a newly opened project`, async () => {
+  check(`a late ${source} response cannot replace a newly opened project`, async () => {
     const page = await open();
     try {
       await page.locator('.tab[data-v="projects"]').click();
@@ -128,7 +129,7 @@ for (const source of ["project", "change-set"] as const) {
   }, 60_000);
 }
 
-test.skipIf(!run)("hiding a pin still refreshes the strip without reopening a previous project", async () => {
+check("hiding a pin still refreshes the strip without reopening a previous project", async () => {
   const page = await open();
   try {
     const listed = await page.evaluate(async () => {
@@ -158,7 +159,7 @@ test.skipIf(!run)("hiding a pin still refreshes the strip without reopening a pr
   }
 }, 60_000);
 
-test.skipIf(!run)("inbox refresh keeps local edits and never applies a new stamp to the old draft", async () => {
+check("inbox refresh keeps local edits and never applies a new stamp to the old draft", async () => {
   const page = await browser.newPage();
   const values = { from:"a@example.invalid", subject:"<b>Subject</b>", text:"<i>Message</i>", channel:"email", geminiEmail:true };
   const draft = { ...values, id:crypto.randomUUID(), status:"drafted", stamp:"1", draft:"<b>First draft</b>" };
@@ -213,7 +214,7 @@ test.skipIf(!run)("inbox refresh keeps local edits and never applies a new stamp
   } finally {await page.close();}
 },60000);
 
-test.skipIf(!run)("formatted messages keep prose and links without creating console controls", async () => {
+check("formatted messages keep prose and links without creating console controls", async () => {
   const page = await browser.newPage();
   const text = '<p><strong>Readable prose</strong> حجز <bdi dir="ltr" class="n">1,250</bdi> <a href="https://example.invalid/" target="_blank">reference</a>' +
     '<span id="foreign" style="color:red" class="pinact" data-act="other">detail</span><button>control</button><a href="#history=other">local</a></p>' +
@@ -236,7 +237,7 @@ test.skipIf(!run)("formatted messages keep prose and links without creating cons
 }, 60_000);
 
 for (const fail of [false, true]) {
-  test.skipIf(!run)(`copy works while syntax highlighting is ${fail ? "unavailable" : "loading"}`, async () => {
+  check(`copy works while syntax highlighting is ${fail ? "unavailable" : "loading"}`, async () => {
     const page = await browser.newPage({ serviceWorkers: "block", reducedMotion: "reduce" });
     const release = Promise.withResolvers<void>();
     const errors: string[] = [];
@@ -290,7 +291,7 @@ for (const fail of [false, true]) {
   }, 60_000);
 }
 
-test.skipIf(!run)("a pending dashboard and font download never block typing and submitting a command", async () => {
+check("a pending dashboard and font download never block typing and submitting a command", async () => {
   const page = await browser.newPage();
   const release = Promise.withResolvers<void>();
   const submitted = Promise.withResolvers<string>();
