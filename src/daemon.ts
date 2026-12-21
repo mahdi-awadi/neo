@@ -528,7 +528,7 @@ async function main(): Promise<void> {
   // URL and the keys come from the env the loader filled (`loadConfig`), named in the config, never logged.
   const historyCfg = cfg.history ?? HISTORY_DEFAULTS;
   // The repo feed's targets (W7 §5.1) and the newest list of them, which `/memory` and `/correct` read (they are sync).
-  const historyRead = createGitRead({ timeoutMs: historyCfg.repos.gitTimeoutMs });
+  const historyRead = createGitRead({ timeoutMs: historyCfg.repos.gitTimeoutMs, batchBytes: historyCfg.provenance.batchBytes });
   const loadTargets = (): Promise<RepoTarget[]> =>
     repoTargets({ ledger, read: historyRead, workRoot: cfg.workRoot, neoFolder, repos: historyCfg.repos, env: process.env });
   // Filled here at boot and refreshed on the engine tick (below), so `/memory` and the memory health do not wait on

@@ -268,6 +268,32 @@ describe("bounds and failures", () => {
     expect(store.sourcePathsOf([REF]).every(r => r.checkedAt === T0)).toBe(true);
   });
 
+  test("several immutable file revisions share a read and unresolved files still use the ordinary check", async () => {
+    const { dir, head, store, cfg } = references(3);
+    const newer = commit(dir, "Change a line", { "src/a.ts": "changed\n" + lines(30) });
+    for (const row of store.sourcePathsOf([REF])) store.resolveSourcePath(row, { state: "ok", anchor: head, checkedAt: 1, checkedHead: head });
+    store.touchSourcePaths("shop", [{ path: "src/a.ts" }]);
+    const batches: string[][] = [], single: string[] = [];
+    const counted: GitRead = {
+      ...read,
+      async git(folder, args) {
+        if (args[0] === "show") single.push(args[1]!);
+        return read.git(folder, args);
+      },
+      async blobs(folder, specs) {
+        expect(folder).toBe(dir);
+        batches.push([...specs].sort());
+        // A partial result still leaves the other revision to the regular path.
+        return new Map([[`${head}:src/a.ts`, lines(30)]]);
+      },
+    };
+    const result = await createPathChecker({ read: counted, store, cfg }).step([], T0);
+    expect(result).toEqual({ checked: 3, stale: 3, backlog: 0 });
+    expect(batches).toEqual([[`${head}:src/a.ts`, `${newer}:src/a.ts`].sort()]);
+    expect(single).toEqual([`${newer}:src/a.ts`]);
+    expect(store.sourcePathsOf([REF]).map(r => r.nowFrom)).toEqual([2, 3, 4]);
+  });
+
   test("losing the writer lock during the final Git read leaves the check pending", async () => {
     const { store, cfg } = references(1);
     let lost = false;

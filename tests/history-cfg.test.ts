@@ -142,7 +142,7 @@ describe("readHistoryCfg W7 keys (F.5)", () => {
       enabled: true, include: [], exclude: [], scanEveryMs: 300_000, itemsPerPass: 400, commitRefs: ["--branches"], merges: false,
       adrGlobs: ["docs/adr/*.md", "**/docs/adr/*.md"], termFiles: ["CONTEXT.md", "**/CONTEXT.md"], fileRefs: {}, memory: true, gitTimeoutMs: 30_000,
     });
-    expect(D.provenance).toEqual({ enabled: true, kinds: D.sources.kinds.filter((k) => !["commit", "attention"].includes(k)), checksPerPass: 200, maxPathsPerSource: 0 });
+    expect(D.provenance).toEqual({ enabled: true, kinds: D.sources.kinds.filter((k) => !["commit", "attention"].includes(k)), checksPerPass: 200, maxPathsPerSource: 0, batchBytes: 8 * 1024 * 1024 });
     expect(D.runCommits).toEqual({ enabled: true, clockSkewMs: 120_000 });
     expect(D.trailers).toEqual({ mode: "off", projects: {} });
   });
@@ -155,7 +155,7 @@ describe("readHistoryCfg W7 keys (F.5)", () => {
       indexer: { embedPriority: ["adr", "todo"] },
       repos: { enabled: false, include: ["neo"], exclude: ["x"], scanEveryMs: 1000, itemsPerPass: 5, commitRefs: ["--branches", "--remotes"], merges: true,
         adrGlobs: ["adr/*.md"], termFiles: ["CONTEXT.md"], fileRefs: { neo: "dev" }, memory: false, gitTimeoutMs: 5000 },
-      provenance: { enabled: false, kinds: ["adr"], checksPerPass: 10, maxPathsPerSource: 3 },
+      provenance: { enabled: false, kinds: ["adr"], checksPerPass: 10, maxPathsPerSource: 3, batchBytes: 0 },
       runCommits: { enabled: false, clockSkewMs: 0 },
       trailers: { mode: "ask", projects: { neo: "require" } },
     });
@@ -163,7 +163,7 @@ describe("readHistoryCfg W7 keys (F.5)", () => {
     expect(c.indexer.embedPriority).toEqual(["adr", "todo"]);
     expect(c.repos).toEqual({ enabled: false, include: ["neo"], exclude: ["x"], scanEveryMs: 1000, itemsPerPass: 5, commitRefs: ["--branches", "--remotes"], merges: true,
       adrGlobs: ["adr/*.md"], termFiles: ["CONTEXT.md"], fileRefs: { neo: "dev" }, memory: false, gitTimeoutMs: 5000 });
-    expect(c.provenance).toEqual({ enabled: false, kinds: ["adr"], checksPerPass: 10, maxPathsPerSource: 3 });
+    expect(c.provenance).toEqual({ enabled: false, kinds: ["adr"], checksPerPass: 10, maxPathsPerSource: 3, batchBytes: 0 });
     expect(c.runCommits).toEqual({ enabled: false, clockSkewMs: 0 });
     expect(c.trailers).toEqual({ mode: "ask", projects: { neo: "require" } });
     // The store sees the same lists.
@@ -176,7 +176,7 @@ describe("readHistoryCfg W7 keys (F.5)", () => {
       indexer: { embedPriority: "todo" },
       repos: { enabled: 1, include: [3], exclude: "a", scanEveryMs: 0, itemsPerPass: -1, commitRefs: ["--all"], merges: "no",
         adrGlobs: ["docs/{a,b}/*.md"], termFiles: [""], fileRefs: { neo: "--upload-pack=x" }, memory: null, gitTimeoutMs: 0 },
-      provenance: { enabled: "on", kinds: ["nope"], checksPerPass: 0, maxPathsPerSource: -1 },
+      provenance: { enabled: "on", kinds: ["nope"], checksPerPass: 0, maxPathsPerSource: -1, batchBytes: -1 },
       runCommits: { enabled: 0, clockSkewMs: -1 },
       trailers: { mode: "always", projects: { neo: "sometimes" } },
     });

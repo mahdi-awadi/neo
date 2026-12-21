@@ -67,6 +67,8 @@ export function runCommandBaseEnv(): Record<string, string> {
 
 export interface RunCommandOpts {
   cwd: string;
+  /** Explicit finite input only. Other children get EOF at startup. */
+  stdin?: Uint8Array;
   /** 0 = no limit (no timer). Absent = the configured `runCommand.timeoutMs`. */
   timeoutMs?: number;
   maxOutputChars?: number;
@@ -78,7 +80,10 @@ export interface RunCommandOpts {
 
 /** Drain ordinary output; a stopped child's inherited pipes cannot hold the result open. */
 function capture(stream: ReadableStream<Uint8Array> | undefined, max: number): { result: Promise<{ text: string; truncated: boolean }>; cancel: () => void; armStopDeadline: (deadline: number, expire: () => void) => void; drain: () => void } {
-  const dec = new TextDecoder();
+  // Bun can strip an initial BOM on each streamed decode. Ignore only the
+  // single mark at the start of the pipe, preserving later data verbatim.
+  const dec = new TextDecoder("utf-8", { ignoreBOM: true });
+  let atStart = true;
   let text = "";
   let truncated = false;
   let finished = false;
@@ -111,7 +116,10 @@ function capture(stream: ReadableStream<Uint8Array> | undefined, max: number): {
         // Once stop fires, readable pipes must not starve SIGKILL even before parent exit.
         if (stopDeadline !== undefined && Date.now() >= stopDeadline) { expireStop?.(); return; }
         if (truncated) continue;
-        text += dec.decode(value, { stream: true });
+        const chunk = dec.decode(value, { stream: true });
+        if (!chunk) continue;
+        text += atStart && chunk.startsWith("\uFEFF") ? chunk.slice(1) : chunk;
+        atStart = false;
         if (text.length > max) {
           text = text.slice(0, max);
           truncated = true;
@@ -146,12 +154,12 @@ export async function runCommand(cmd: string[], opts: RunCommandOpts): Promise<R
   // Keep the post-spawn abort check too: the signal may change while a child is starting.
   if (opts.signal?.aborted) return { exit: null, stdout: "", stderr: "", timedOut: false, truncated: false, durationMs: Date.now() - t0 };
 
-  let proc: Bun.Subprocess<"ignore", "pipe", "pipe">;
+  let proc: Bun.Subprocess<"ignore" | Uint8Array, "pipe", "pipe">;
   try {
     proc = Bun.spawn(cmd, {
       cwd: opts.cwd,
       env: opts.replaceEnv === true ? { ...(opts.env ?? {}) } : { ...runCommandBaseEnv(), ...(opts.env ?? {}) },
-      stdin: "ignore",
+      stdin: opts.stdin instanceof Uint8Array ? opts.stdin : "ignore",
       stdout: "pipe",
       stderr: "pipe",
       detached: true,

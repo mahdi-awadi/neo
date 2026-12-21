@@ -221,12 +221,15 @@ export interface ProvenanceCfg {
   /** Kinds whose code references are anchored and re-checked. */
   kinds: string[];
   checksPerPass: number;
+  /** Maximum bytes accepted from a Git blob batch, including framing. Zero disables batching. */
+  batchBytes: number;
   /** 0 = no limit. */
   maxPathsPerSource: number;
 }
 /** Every kind except `commit` and `attention` (`line` is a query kind, not a stored one). */
 export const PROVENANCE_DEFAULTS: Readonly<ProvenanceCfg> = {
   enabled: true, kinds: SOURCE_KINDS.filter((k) => k !== "commit" && k !== "attention"), checksPerPass: 200, maxPathsPerSource: 0,
+  batchBytes: 8 * 1024 * 1024,
 };
 
 export interface RunCommitsCfg {

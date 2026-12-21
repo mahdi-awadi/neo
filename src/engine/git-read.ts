@@ -155,6 +155,8 @@ export interface GitResult {
 /** The async read boundary the producers take (tests pass a fake). */
 export interface GitRead {
   git(folder: string, args: string[]): Promise<GitResult>;
+  /** Optional fast path for immutable revision:path pairs. An omitted key still needs a normal Git read. */
+  blobs?(folder: string, specs: readonly string[]): Promise<ReadonlyMap<string, string>>;
   /** `gh` runs in the folder, so it finds the repo from its remote. */
   gh(folder: string, args: string[]): Promise<GitResult>;
 }
@@ -173,12 +175,53 @@ export async function unbornBranch(g: (args: string[]) => Promise<GitResult>): P
  *  prompts from gh, no colour codes in the output. */
 const READ_ENV = { GIT_TERMINAL_PROMPT: "0", GIT_OPTIONAL_LOCKS: "0", GH_PAGER: "", GH_PROMPT_DISABLED: "1", NO_COLOR: "1" };
 
-export function createGitRead(o: { timeoutMs: number; exec?: (cmd: string[], opts?: { cwd?: string; timeoutMs?: number; env?: Record<string, string> }) => Promise<ExecResult> }): GitRead {
+/** cat-file reports byte counts even for UTF-8. Reject incomplete or ambiguous
+ *  framing as a unit. Missing objects still need the single-read error checks. */
+function parseBlobs(text: string, specs: readonly string[], budget: number): Map<string, string> {
+  if (text.includes("\uFFFD") || Buffer.byteLength(text) > budget) return new Map();
+  const bytes = Buffer.from(text);
+  const blobs = new Map<string, string>();
+  const decoder = new TextDecoder();
+  let pos = 0;
+  for (const spec of specs) {
+    const nl = bytes.indexOf(10, pos);
+    if (nl < 0) return new Map();
+    const header = bytes.toString("utf8", pos, nl);
+    pos = nl + 1;
+    if (header === spec + " missing") continue;
+    const match = /^[0-9a-f]{40}(?:[0-9a-f]{24})? blob (\d+)$/.exec(header);
+    if (!match) return new Map();
+    const end = pos + Number(match[1]);
+    if (end >= bytes.length || bytes[end] !== 10) return new Map();
+    blobs.set(spec, decoder.decode(bytes.subarray(pos, end)));
+    pos = end + 1;
+  }
+  return pos === bytes.length ? blobs : new Map();
+}
+
+async function gitBlobs(folder: string, specs: readonly string[], timeoutMs: number, budget: number): Promise<ReadonlyMap<string, string>> {
+  // The scrubbed runner must not open a different store from git() under explicit Git routing.
+  if (Object.keys(process.env).some(k => /^GIT_(?:DIR|WORK_TREE|COMMON_DIR|OBJECT_DIRECTORY|ALTERNATE_OBJECT_DIRECTORIES|NAMESPACE|CONFIG.*)$/.test(k))) return new Map();
+  if (!specs.length || !specs.every(s => /^[0-9a-f]{40}(?:[0-9a-f]{24})?:[^\r\n\0]+$/.test(s))) return new Map();
+  const stdin = Buffer.from(specs.join("\n") + "\n");
+  if (stdin.length > budget) return new Map();
+  const result = await runCommand(["git", "cat-file", "--batch"], {
+    cwd: folder, stdin, env: { ...READ_ENV, GIT_NO_LAZY_FETCH: "1" }, timeoutMs, maxOutputChars: budget,
+  });
+  if (result.exit !== 0 || result.truncated || result.timedOut || result.stderr) return new Map();
+  return parseBlobs(result.stdout, specs, budget);
+}
+
+export function createGitRead(o: { timeoutMs: number; batchBytes?: number; exec?: (cmd: string[], opts?: { cwd?: string; timeoutMs?: number; env?: Record<string, string> }) => Promise<ExecResult> }): GitRead {
   const run = o.exec ?? defaultExec;
+  const budget = o.batchBytes ?? 0;
   const result = (r: ExecResult): GitResult =>
     r.code === 0 ? { ok: true, out: r.out } : { ok: false, out: r.out, err: r.code === 124 ? "timeout" : r.err.trim() };
   return {
     git: async (folder, args) => result(await run(["git", "-C", folder, ...args], { timeoutMs: o.timeoutMs, env: READ_ENV })),
+    ...(!o.exec && budget > 0 && Number.isSafeInteger(budget) ? {
+      blobs: (folder: string, specs: readonly string[]) => gitBlobs(folder, specs, o.timeoutMs, budget),
+    } : {}),
     gh: async (folder, args) => result(await run(["gh", ...args], { cwd: folder, timeoutMs: o.timeoutMs, env: READ_ENV })),
   };
 }

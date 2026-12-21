@@ -190,14 +190,41 @@ export function createPathChecker(d: PathCheckerDeps): { step(moves: HeadMove[],
       return f;
     }
 
+    async function prefetch(project: string, h: CheckedHead, rows: SourcePathRow[]): Promise<void> {
+      if (!read.blobs) return;
+      const wanted = new Map<string, string>();
+      const add = (rev: string, path: string) => {
+        const key = `${h.folder}\0${rev}\0${path}`;
+        if (!files.has(key)) wanted.set(`${rev}:${path}`, key);
+      };
+      for (const row of rows) {
+        if (row.project !== project) continue;
+        if (row.anchor) add(row.anchor, row.path);
+        add(h.head, row.path);
+        if (row.nowPath) add(h.head, row.nowPath);
+      }
+      if (wanted.size < 2) return;
+      d.beforeEach?.();
+      const blobs = await read.blobs(h.folder, [...wanted.keys()]);
+      for (const [spec, key] of wanted) {
+        const body = blobs.get(spec);
+        if (body !== undefined) files.set(key, { kind: "lines", lines: body.split("\n") });
+      }
+    }
+
     const slice = Math.max(1, Math.min(50, d.cfg.indexer.sliceRows));
     while (out.checked < limit) {
       const rows = store.pendingSourcePaths(Math.min(slice, limit - out.checked), skip);
       if (!rows.length) break;
       const updates: PathUpdate[] = [];
+      let prepared: string | undefined;
       for (const row of rows) {
         if (skip.includes(row.project)) continue;
         const h = await headOf(row);
+        if (h && row.project !== prepared) {
+          await prefetch(row.project, h, rows);
+          prepared = row.project;
+        }
         const update = h && await check(row, h, now);
         if (!update) {
           skip.push(row.project); // a failing repository does not starve the others; its rows stay pending

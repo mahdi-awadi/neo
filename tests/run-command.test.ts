@@ -16,6 +16,26 @@ const cwd = tmpdir();
 /** An engine-only env NAME for the scrub tests; its value is random per run. */
 const ENGINE_KEY = "NEO_TEST_ENGINE_ONLY_NAME";
 
+test("a bounded command receives only the explicitly supplied input and then EOF", async () => {
+  const input = "first\nمراجعة\n";
+  const sent = await runCommand(["cat"], { cwd, stdin: Buffer.from(input), timeoutMs: 2000 });
+  expect(sent).toMatchObject({ exit: 0, stdout: input, truncated: false, timedOut: false });
+  expect(await runCommand(["cat"], { cwd, timeoutMs: 2000 })).toMatchObject({ exit: 0, stdout: "", timedOut: false });
+});
+
+test("UTF-8 byte order marks inside output survive arbitrary pipe boundaries", async () => {
+  const stdout = new ReadableStream<Uint8Array>({ start(controller) {
+    for (const part of ["\uFEFFheader\n", "\uFEFFfirst\n", "next\n"]) controller.enqueue(Buffer.from(part));
+    controller.close();
+  } });
+  const child = { stdout, stderr: undefined, exited: Promise.resolve(0), pid: -1 };
+  const spawn = spyOn(Bun, "spawn").mockImplementation((() => child) as unknown as typeof Bun.spawn);
+  try {
+    const result = await runCommand(["fixture"], { cwd, timeoutMs: 0 });
+    expect(result.stdout).toBe("header\n\uFEFFfirst\nnext\n");
+  } finally { spawn.mockRestore(); }
+});
+
 test("exit code and output", async () => {
   const r = await runCommand(["sh", "-c", "echo out; echo err >&2; exit 3"], { cwd });
   expect(r.exit).toBe(3);

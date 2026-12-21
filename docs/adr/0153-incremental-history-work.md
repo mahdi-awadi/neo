@@ -40,3 +40,15 @@ commit only when an anchor is missing. Compare a named line range first
 and search outward for moves, preserving the earlier match on a tie.
 Whole-file checks stop at the first difference. Both forms still ignore
 trailing whitespace.
+
+The daemon can prefetch immutable Git blobs for one project in a slice
+with a single `git cat-file --batch`. Only full commit IDs and single-line
+paths enter the pipe. Give the command finite input and close stdin. Parse
+lengths in bytes and preserve UTF-8 marks inside the output across pipe
+reads. Reject ambiguous framing, truncated output and decoding errors.
+Resolve missing entries through the ordinary per-file query, which can
+distinguish absence from failure. Keep the existing timeout and bypass
+batching for custom executors or explicit Git routing. The default accepted
+batch size is 8 MiB including framing. Set `history.provenance.batchBytes`
+to zero for individual reads. The same saved results and query-time rules
+apply in either mode.
