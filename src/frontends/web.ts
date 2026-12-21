@@ -1068,7 +1068,7 @@ function splitConsoleStyle(source: string) {
   const css = source.slice(start + "<style>".length, end);
   if (!css || /%[A-Z_]+%/.test(css)) return { html: source };
   // Keep the frame, composer, splash and their responsive rules in the first
-  // document. A slow stylesheet must not prevent the early module from running.
+  // document. A slow stylesheet must not prevent the early entry from running.
   const sections = css.split("/* input:start */").slice(1);
   if (!sections.length || sections.some(s => !s.includes("/* input:end */"))) return { html: source };
   const initial = sections.map(s => s.slice(0, s.indexOf("/* input:end */"))).join("");
@@ -1107,8 +1107,9 @@ export function loginPage(botUsername: string, lang: Lang = "en", share: string 
 
 interface ConsolePageOptions { workspace?: boolean; feedWindow?: number; lang?: Lang; appJs?: string; csrf?: string }
 
-/** Only the static, locally built entry is eligible for inline execution. The ordinary app mounts
- *  the same form if the entry fails to build or a browser blocks inline scripts. */
+/** Only the static, locally built entry can run directly after the form. It runs in its own
+ * strict scope before the other views are parsed. The app binds the same form if the entry
+ * fails to build or a browser blocks inline scripts. */
 async function signedInPage(opts: ConsolePageOptions): Promise<string> {
   const [appJs, entry] = await Promise.all([
     consoleAppJsVersion().then(v => `/app.js?v=${v}`, () => "/app.js"),

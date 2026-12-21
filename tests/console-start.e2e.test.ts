@@ -65,6 +65,52 @@ for (const lang of ["en", "ar"] as const) {
   });
 }
 
+check("the phone can send before the parser reaches the other views, then keep the next draft", async () => {
+  const demo = startSoloDemo(0, "ar");
+  const page = await browser.newPage({ viewport: { width: 390, height: 844 }, serviceWorkers: "block", reducedMotion: "reduce" });
+  const rest = Promise.withResolvers<void>();
+  const errors: string[] = [];
+  page.on("pageerror", e => errors.push(e.name));
+  page.setDefaultTimeout(10_000);
+  let posts = 0;
+  try {
+    await page.goto(demo.loginUrl, { waitUntil: "commit" });
+    await page.locator("#pins .pinr").first().waitFor({ state: "attached" });
+    const home = new URL("/", demo.loginUrl).href;
+    await page.route(home, async route => {
+      const response = await route.fetch();
+      const mark = '<div class="view" id="vthreads">';
+      const body = (await response.text()).replace(mark, '<script id="blocked-view" src="/delayed.js"></script>' + mark);
+      await route.fulfill({ response, body });
+    });
+    await page.route("**/delayed.js", async route => {
+      await rest.promise;
+      await route.fulfill({ body: "", contentType: "application/javascript" }).catch(() => {});
+    });
+    page.on("request", r => { if (r.method() === "POST" && new URL(r.url()).pathname === "/msg") posts++; });
+    await page.goto(home, { waitUntil: "commit" });
+    await page.locator("#blocked-view").waitFor({ state: "attached" });
+    expect(await page.locator("#vthreads").count()).toBe(0);
+    expect(await page.locator("#ff").evaluate(form => typeof (form as HTMLFormElement).onsubmit)).toBe("function");
+    const input = page.locator("#msg");
+    await input.fill("/help");
+    const sent = page.waitForResponse("**/msg");
+    await page.locator("#ff button[type=submit]").click();
+    expect((await sent).status()).toBe(200);
+    await input.fill("مسودة");
+    rest.resolve();
+    await page.locator("#pins .pinr").first().waitFor({ state: "attached" });
+    expect(await input.inputValue()).toBe("مسودة");
+    expect(posts).toBe(1);
+    expect(demo.workerStarts()).toBe(0);
+    expect(errors).toEqual([]);
+  } finally {
+    rest.resolve();
+    await page.close();
+    await demo.stop();
+  }
+});
+
 check("Arabic mobile input works with both the stylesheet and main module still downloading", async () => {
   await duringBoot("ar", async (page, finish) => {
     const input = page.locator("#msg");

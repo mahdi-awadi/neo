@@ -14,6 +14,12 @@ input. Enable the composer once handlers are bound. Load the dashboard and fonts
 and show the pending state while focus is unknown. A submission still uses the authenticated
 channel, attachment checks and server routing. The splash now has a 100 ms animation budget.
 
+The small signed-in entry runs in its own strict scope directly after the form.
+An inline module at the end of the document needed the browser to finish
+parsing every view before it could enable Send. The rest of the console still
+loads as a module. It reuses the form's input handler, attachments, pending
+requests and draft. Share targets and deep links still wait for routing.
+
 Ledger v36 adds descending creation-time indexes for recent orders and folder history. The
 folder index also serves project activity and resume lookup. An equal timestamp retains rowid
 order. Migrate only through the usual engine startup with a v35 backup. Tools requiring v36
