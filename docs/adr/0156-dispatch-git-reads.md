@@ -19,3 +19,14 @@ hold only needs the common directory. Read each independently and keep the
 combined lookup for callers that need both. Never reuse an earlier HEAD across
 an admission decision or a run. Private workspaces retain their own Git
 authority for all observations.
+
+At commit and completion, a visible checkout requires exit 1 from
+`check-ignore -q .`. Exit 0 means the directory is ignored. A failed
+command, signal or timeout also makes the size measurement unavailable.
+Never count a partial read. Confined workspaces pass their own inventory,
+diff and file reader directly to the same counting code under their lease.
+
+Only paths already dirty at launch need a second fingerprint. Each newly
+dirty path belongs to the run by the existing ownership rule. Avoid an
+extra filesystem lookup per such path while retaining checks on previous
+changes.

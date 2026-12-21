@@ -7,6 +7,7 @@ import { tmpdir } from "node:os";
 import { spawnSync } from "node:child_process";
 import { readRunBaseline, runBaseline, realCommitFinishGit } from "../src/engine/commit-finish";
 import { measureRunChange } from "../src/engine/size-guard";
+import { gitRun } from "../src/engine/git-read";
 import { compileSizeRules, DEFAULT_SIZES_CFG } from "../src/engine/order-size";
 import { DEFAULT_PLAN_PATHS } from "../src/engine/plans";
 
@@ -164,11 +165,39 @@ test("a folder outside git → undefined; a git that fails → undefined", () =>
   writeFileSync(join(plain, "x.ts"), "x\n");
   expect(measure(plain, undefined)).toBeUndefined();
   const { dir, start } = repo();
-  expect(measure(dir, start, { git: () => undefined })).toBeUndefined();
+  const failure = { status: null, stdout: "", stderr: "" };
+  expect(measure(dir, start, { git: () => failure })).toBeUndefined();
   // Only the diff fails: still undefined, never a partial measure.
-  const { git } = require("../src/engine/git-read") as typeof import("../src/engine/git-read");
-  expect(measure(dir, start, { git: (f, a) => (a[0] === "diff" ? undefined : git(f, a)) })).toBeUndefined();
-  expect(measure(dir, start, { git: (f, a) => (a[0] === "ls-files" ? undefined : git(f, a)) })).toBeUndefined();
+  expect(measure(dir, start, { git: (f, a) => (a[0] === "diff" ? failure : gitRun(f, a)) })).toBeUndefined();
+  expect(measure(dir, start, { git: (f, a) => (a[0] === "ls-files" ? failure : gitRun(f, a)) })).toBeUndefined();
+});
+
+test("a failed check-ignore cannot authorize a partial size measurement or further reads", () => {
+  const { dir, start } = repo();
+  for (const status of [null, 128, 0, 1]) {
+    const calls: string[] = [];
+    const change = measure(dir, start, { git: (folder, args) => {
+      calls.push(args[0]!);
+      return args[0] === "check-ignore" ? { status, stdout: "", stderr: "" } : gitRun(folder, args);
+    } });
+    expect(!!change).toBe(status === 1);
+    expect(calls).toEqual(status === 1 ? ["rev-parse", "check-ignore", "diff", "ls-files"] : ["rev-parse", "check-ignore"]);
+  }
+});
+
+test("only previously dirty files require a repeat fingerprint when measuring large changes", () => {
+  const reads: string[] = [];
+  let version = "first";
+  const baseline = runBaseline("/checkout", {
+    ...realCommitFinishGit, root: () => "/checkout", status: () => ["existing.ts"],
+    fingerprint: (path) => { reads.push(path); return version; },
+  })!;
+  expect(Array.from({ length: 1000 }, (_, n) => `new-${n}.ts`).every(path => baseline.own(path))).toBe(true);
+  expect(baseline.own("existing.ts")).toBe(false);
+  version = "second";
+  expect(baseline.own("existing.ts")).toBe(true);
+  expect(reads.length).toBe(3);
+  expect(new Set(reads)).toEqual(new Set(["/checkout/existing.ts"]));
 });
 
 test("runBaseline: outside git → undefined; inside, own() is true for clean paths and changed dirty ones", () => {

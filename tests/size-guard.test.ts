@@ -45,14 +45,15 @@ function fakeFiles(init: Record<string, string> = {}): GuardFiles & { set(rel: s
 /** Fake git: the diff and the untracked list the test sets; `fail` makes every read fail. */
 function fakeGit() {
   const state = { diff: "", others: "", fail: false, calls: 0 };
-  const run = (_folder: string, args: string[]): string | undefined => {
+  const run = (_folder: string, args: string[]) => {
     state.calls++;
-    if (state.fail) return undefined;
-    if (args[0] === "rev-parse") return "\n";
-    if (args[0] === "check-ignore") return undefined;
-    if (args[0] === "diff") return state.diff;
-    if (args[0] === "ls-files") return state.others;
-    return undefined;
+    const result = (status: number | null, stdout = "") => ({ status, stdout, stderr: "" });
+    if (state.fail) return result(null);
+    if (args[0] === "rev-parse") return result(0, "\n");
+    if (args[0] === "check-ignore") return result(1);
+    if (args[0] === "diff") return result(0, state.diff);
+    if (args[0] === "ls-files") return result(0, state.others);
+    return result(null);
   };
   return { state, run };
 }

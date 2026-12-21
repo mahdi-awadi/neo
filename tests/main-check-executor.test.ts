@@ -11,7 +11,7 @@ import { createWorkspaceOperationLock, workspaceContainerLabels, type WorkspaceC
 import { openLedger } from "../src/engine/ledger";
 import type { MainWorkspace } from "../src/engine/main-workspace-types";
 import { clearVerifyCache, verify, type VerifyDeps } from "../src/engine/verify";
-import { measureRunChange } from "../src/engine/size-guard";
+import { measureChangeSnapshot, realGuardFiles } from "../src/engine/size-guard";
 import { compileSizeRules, DEFAULT_SIZES_CFG } from "../src/engine/order-size";
 import { DEFAULT_VERIFY_CFG } from "../src/engine/verify-cfg";
 import type { ResolvedPolicy } from "../src/engine/verify-policy";
@@ -952,22 +952,18 @@ test("raw numstat feeds the existing run measure with baseline and line semantic
     const diff = await f.execute({ kind: "numstat", base: f.initial });
     const others = await f.execute({ kind: "fileInventory", mode: "untracked" });
     expect(diff.status).toBe(0); expect(diff.stdout).toContain("2\t1\ta.txt\0");
-    const measured = measureRunChange({ folder: f.repo, startSha: f.initial,
-      rules: compileSizeRules(DEFAULT_SIZES_CFG, "fixture", []),
-      git: (_folder, args) => args[0] === "rev-parse" ? "" : args[0] === "check-ignore" ? undefined : args[0] === "diff" ? diff.stdout : others.stdout,
-    });
+    const snapshot = {
+      folder: f.repo, prefix: "", rules: compileSizeRules(DEFAULT_SIZES_CFG, "fixture", []),
+      diff: diff.stdout, untracked: others.stdout.split("\0").filter(Boolean), files: realGuardFiles,
+    };
+    const measured = measureChangeSnapshot(snapshot);
     expect(measured?.lines).toBe(5); expect(measured?.created.has("new.txt")).toBe(true);
-    const serviced = measureRunChange({ folder: f.repo, startSha: f.initial,
-      rules: compileSizeRules(DEFAULT_SIZES_CFG, "fixture", []),
-      git: (_folder, args) => args[0] === "rev-parse" ? "" : args[0] === "check-ignore" ? undefined : args[0] === "diff" ? "1\t0\tsvc/src/a.ts\0" : "svc/new.ts\0",
+    const serviced = measureChangeSnapshot({
+      ...snapshot, diff: "1\t0\tsvc/src/a.ts\0", untracked: ["svc/new.ts"],
       files: { exists: p => p === join(f.repo, "svc/Dockerfile"), read: () => "one\nlast" },
     });
     expect(serviced?.lines).toBe(3); expect([...serviced!.services]).toEqual(["svc"]);
-    const owned = measureRunChange({ folder: f.repo, startSha: f.initial,
-      baseline: { root: f.repo, own: p => p !== "a.txt" },
-      rules: compileSizeRules(DEFAULT_SIZES_CFG, "fixture", []),
-      git: (_folder, args) => args[0] === "rev-parse" ? "" : args[0] === "check-ignore" ? undefined : args[0] === "diff" ? diff.stdout : others.stdout,
-    });
+    const owned = measureChangeSnapshot({ ...snapshot, baseline: { root: f.repo, own: p => p !== "a.txt" } });
     expect(owned?.lines).toBe(2); expect(owned?.files.has("a.txt")).toBe(false);
   } finally { f.close(); }
 });

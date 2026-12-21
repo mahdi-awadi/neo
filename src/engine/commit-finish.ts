@@ -182,7 +182,8 @@ export function readRunBaseline(folder: string, g: CommitFinishGit = realCommitF
   }
   const print = (p: string) => g.fingerprint(join(root, p));
   const before = new Map<string, string>(dirty.map((p) => [p, print(p)]));
-  return { kind: "ok", baseline: { root, startSha: snapshot?.head, own: (p) => before.get(p) !== print(p) } };
+  // Only previously dirty paths have a fingerprint to compare against.
+  return { kind: "ok", baseline: { root, startSha: snapshot?.head, own: (p) => !before.has(p) || before.get(p) !== print(p) } };
 }
 
 /** Record `folder`'s baseline. Call at the run's start. Undefined when git cannot read the folder (not a
