@@ -183,6 +183,7 @@ async function callTool(
   args: Record<string, unknown>,
   timeoutMs: number,
   killGraceMs: number,
+  schedule: typeof startLimitTimer,
 ): Promise<string> {
   const proc = Bun.spawn([bin], { stdin: "pipe", stdout: "pipe", stderr: "ignore" });
   // Give interactive work precedence under CPU contention. Only the newly
@@ -211,13 +212,13 @@ async function callTool(
     forced = true;
     try { proc.kill("SIGKILL"); } catch { /* already gone */ }
   };
-  const timer = startLimitTimer(timeoutMs, () => {
+  const timer = schedule(timeoutMs, () => {
     stop();
     if (!rebuilding) return deadline.reject(timeoutError());
     // A rebuild can finish writing its index after TERM. Allow two more
     // intervals to drain, then release the shared slot even if stdout
     // never closes. Zero disables the operation deadline altogether.
-    drain = startLimitTimer(2 * timeoutMs, () => {
+    drain = schedule(2 * timeoutMs, () => {
       force();
       deadline.reject(timeoutError());
     });
@@ -271,7 +272,7 @@ async function callTool(
     if (!forced) {
       stop();
       // Do not delay a completed request while a one-shot server exits.
-      const cleanup = startLimitTimer(killGraceMs, force);
+      const cleanup = schedule(killGraceMs, force);
       if (cleanup) {
         const clear = () => clearTimeout(cleanup);
         void proc.exited.then(clear, clear);
@@ -284,18 +285,19 @@ async function callTool(
 export function stdioCodebaseMemoryClient(
   bin: string,
   opts: { listTimeoutMs?: number; indexTimeoutMs?: number; killGraceMs?: number } = {},
+  schedule = startLimitTimer,
 ): CodebaseMemoryClient {
   const listTimeoutMs = opts.listTimeoutMs ?? CM_LIST_TIMEOUT_MS_DEFAULT;
   const indexTimeoutMs = opts.indexTimeoutMs ?? CM_INDEX_TIMEOUT_MS_DEFAULT;
   const killGraceMs = limitMs(opts.killGraceMs) ?? DEFAULT_RUN_COMMAND_CFG.killGraceMs;
   return {
     async listProjects() {
-      const text = await callTool(bin, "list_projects", {}, listTimeoutMs, killGraceMs);
+      const text = await callTool(bin, "list_projects", {}, listTimeoutMs, killGraceMs, schedule);
       const parsed = JSON.parse(text) as { projects?: CmProject[] };
       return parsed.projects ?? [];
     },
     async indexRepository(repoPath) {
-      await callTool(bin, "index_repository", { repo_path: repoPath }, indexTimeoutMs, killGraceMs);
+      await callTool(bin, "index_repository", { repo_path: repoPath }, indexTimeoutMs, killGraceMs, schedule);
     },
   };
 }

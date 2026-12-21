@@ -255,7 +255,28 @@ for await (const line of console) {
   }
 }
 `, { mode:0o700 });
-  return stdioCodebaseMemoryClient(executable, { indexTimeoutMs:1_000, listTimeoutMs:1_000, killGraceMs:600 });
+  // Exercise the real child and signals, but trigger each timeout only once
+  // the server reaches the phase under test. Startup can exceed a second.
+  const timers = new Map<number, () => void>();
+  const client = stdioCodebaseMemoryClient(executable,
+    { indexTimeoutMs:1_000, listTimeoutMs:1_000, killGraceMs:600 },
+    (ms, fire) => {
+      if (!ms) return;
+      const backup = setTimeout(() => { timers.delete(ms); fire(); }, 9_000);
+      backup.unref();
+      timers.set(ms, () => { clearTimeout(backup); fire(); });
+      return backup;
+    });
+  async function advance(ms: number, marker: "working" | "stopping") {
+    const path = join(root, marker);
+    for (let i=0; i<500 && !existsSync(path); ++i) await Bun.sleep(10);
+    expect(existsSync(path)).toBe(true);
+    const fire = timers.get(ms);
+    expect(fire).toBeDefined();
+    timers.delete(ms);
+    fire!();
+  }
+  return { client, advance };
 }
 
 async function expectServerGone(root: string) {
@@ -270,7 +291,10 @@ test("a repository finishing on the first stop request can still confirm its ind
   if (process.platform !== "linux") return;
   const root = dir();
   try {
-    await slowServer(root).indexRepository("cooperative");
+    const { client, advance } = slowServer(root);
+    const result = client.indexRepository("cooperative");
+    await advance(1_000, "working");
+    await result;
     await expectServerGone(root);
     expect(readFileSync(join(root, "stopping"), "utf8")).toBe(readFileSync(join(root, "replied"), "utf8"));
   } finally { rmSync(root, {recursive:true, force:true}); }
@@ -281,7 +305,7 @@ test("a rebuild ignoring TERM cannot occupy the shared slot forever or save a la
   const root = dir();
   const next = dir();
   try {
-    const server = slowServer(root), store = memStore();
+    const { client, advance } = slowServer(root), store = memStore();
     const started = Promise.withResolvers<void>();
     const notices: string[] = [];
     const indexer = makeIndexer({
@@ -289,7 +313,7 @@ test("a rebuild ignoring TERM cannot occupy the shared slot forever or save a la
       async indexRepository(path) {
         if (path === root) {
           started.resolve();
-          await server.indexRepository(path);
+          await client.indexRepository(path);
         }
       },
     }, {waitMs:0, store, fingerprint:() => "fresh", log:m => notices.push(m)});
@@ -297,6 +321,8 @@ test("a rebuild ignoring TERM cannot occupy the shared slot forever or save a la
     const a = indexer.ensureIndexed(root);
     await started.promise;
     const b = indexer.ensureIndexed(next);
+    await advance(1_000, "working");
+    await advance(2_000, "stopping");
     await Promise.all([a, b]);
     await expectServerGone(root);
     expect(store.get(next)).toBe("fresh");
@@ -313,7 +339,13 @@ test("an unresponsive list call cannot supply projects after its deadline", asyn
   if (process.platform !== "linux") return;
   const root = dir();
   try {
-    await expect(slowServer(root).listProjects()).rejects.toThrow("timed out");
+    const { client, advance } = slowServer(root);
+    const result = client.listProjects().catch((e: unknown) => e);
+    await advance(1_000, "working");
+    const error = await result;
+    expect(error).toBeInstanceOf(Error);
+    expect(error).toMatchObject({ message:"timed out after 1000ms" });
+    await advance(600, "stopping");
     await expectServerGone(root);
     expect(existsSync(join(root, "replied"))).toBe(false);
   } finally { rmSync(root, {recursive:true, force:true}); }
@@ -323,7 +355,9 @@ test("a successful one-shot server ignoring the close request is still reaped", 
   if (process.platform !== "linux") return;
   const root = dir();
   try {
-    await slowServer(root).indexRepository("complete");
+    const { client, advance } = slowServer(root);
+    await client.indexRepository("complete");
+    await advance(600, "stopping");
     await expectServerGone(root);
     expect(existsSync(join(root, "replied"))).toBe(false);
   } finally { rmSync(root, {recursive:true, force:true}); }
