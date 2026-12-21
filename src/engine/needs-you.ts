@@ -221,7 +221,7 @@ function todoItem(t: TodoRow, pinned: boolean): NeedsYouItem {
 
 /** Everything that needs the operator now, in a stable order: decisions (oldest first), failed todos,
  *  needs-you attention items, then manual pins. Snoozed items are out until their snooze ends. */
-export function needsYou(d: NeedsYouDeps, now: number): NeedsYouItem[] {
+export function needsYou(d: NeedsYouDeps, now: number, open?: readonly AttentionRow[]): NeedsYouItem[] {
   const pinRows = new Map(d.ledger.listPins().map((p) => [p.ref, p]));
   const pins = new Map([...pinRows].map(([ref, p]) => [ref, p.state]));
   const out: NeedsYouItem[] = [];
@@ -266,7 +266,7 @@ export function needsYou(d: NeedsYouDeps, now: number): NeedsYouItem[] {
   // A "decision open 24h" reminder stands in for its decision only while that decision is open and not
   // already listed (the operator hid it); beside its decision, or once it is answered, it is moot (ADR-0071).
   const moot = (r: AttentionRow): boolean => r.kind === "decision_stale" && (seen.has(`dec:${r.key}`) || !staleDecisionOf(r, d.ledger));
-  for (const r of d.ledger.allOpenAttention(now)) {
+  for (const r of open ?? d.ledger.allOpenAttention(now)) {
     if (attentionClass(r.kind) === "needs_you" && visibleRow(r) && !moot(r)) add(attentionItem(r, pins.get(`att:${r.id}`) === "pinned", d.ledger, now));
   }
   for (const [ref, state] of pins) {

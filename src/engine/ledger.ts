@@ -715,7 +715,19 @@ function orderIdentity(row:StoredOrderIdentity):Order {
   return {id:row.id,source:row.source as OrderSource,folder:row.folder,task:row.task,chatId:row.chat_id,createdAt:row.created_at};
 }
 
+/** Only facts needed across the projects list. Never fetch the briefs,
+ * thread bodies or completed task rows just to display a count. */
+export interface ProjectListFacts {
+  todos: Array<{ folder: string; listed: number; retry: number }>;
+  queue: Array<{ folder: string; id: number; status: "queued" | "running" }>;
+  threads: string[];
+}
+
+const TODO_ORDER = `CASE status WHEN 'running' THEN 0 WHEN 'queued' THEN 1 ELSE 2 END,
+  CASE WHEN status = 'queued' THEN position END ASC, COALESCE(ended_at, created_at) DESC, id DESC`;
+
 export interface Ledger {
+  projectListFacts(): ProjectListFacts;
   /** `cause` links the order to the message that started it; `parentOrderId` is the company order
    *  that dispatched it (spec §3.3). Both optional: an order without them stores NULL. */
   recordOrder(order: Order, opts?: { cause?: Cause; parentOrderId?: string }): void;
@@ -3286,6 +3298,15 @@ export function openLedger(
         (r) => r.folder,
       );
     },
+    projectListFacts() {
+      return {
+        todos: db.query(`SELECT folder, MAX(status IN ('running','queued','waiting')) AS listed,
+          MAX(status = 'retry') AS retry FROM project_todos GROUP BY folder`).all() as ProjectListFacts["todos"],
+        queue: db.query(`SELECT folder, id, status FROM project_todos WHERE status IN ('queued','running')
+          ORDER BY ${TODO_ORDER}`).all() as ProjectListFacts["queue"],
+        threads: (db.query("SELECT DISTINCT project FROM threads WHERE project IS NOT NULL").all() as Array<{ project: string }>).map(r => r.project),
+      };
+    },
     listRecent(limit = 20) {
       const rows = db
         .query(
@@ -5002,9 +5023,7 @@ export function openLedger(
       const rows = db
         .query(
           `SELECT * FROM project_todos ${where.length ? `WHERE ${where.join(" AND ")}` : ""}
-           ORDER BY CASE status WHEN 'running' THEN 0 WHEN 'queued' THEN 1 ELSE 2 END,
-                    CASE WHEN status = 'queued' THEN position END ASC,
-                    COALESCE(ended_at, created_at) DESC, id DESC
+           ORDER BY ${TODO_ORDER}
            LIMIT ?`,
         )
         .all(...params) as TodoDbRow[];

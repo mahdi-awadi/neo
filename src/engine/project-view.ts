@@ -8,7 +8,7 @@ import { readTodoWait } from "./todo-wait";
 import type { StructuredAsk } from "./structured-question";
 import { existsSync, realpathSync } from "node:fs";
 import { basename, join, resolve } from "node:path";
-import type { Ledger, PlanStatus, ThreadState, AttentionSeverity, AttentionSource } from "./ledger";
+import { PAGE_MAX, type Ledger, type PlanStatus, type ThreadState, type AttentionSeverity, type AttentionSource, type ProjectListFacts } from "./ledger";
 import type { Registry } from "./registry";
 import type { SessionInfo } from "../types";
 import type { SessionState } from "./liveness";
@@ -18,7 +18,7 @@ import type { ScanMeta } from "./producers/scan";
 import type { DeployMeta, ProbeMeta } from "./producers/probe";
 import { activeTodos, depGroupsOf, incidentCounts, incidentLine, prLinksOf, projectScorecard, type DashDepGroup, type DashPrLink, type DashTodo, type IncidentCounts } from "./dashboard";
 import { sizeTag } from "./order-size";
-import { describeSession, stateOf } from "./session-status";
+import { sessionStatusView } from "./session-status";
 import { listOpen } from "./attention";
 import { attentionActions, type AttentionAction } from "./attention-actions";
 import { msgRef } from "./trace";
@@ -370,8 +370,8 @@ export function recentThreads(ledger: Ledger, name: string): ThreadSummary[] {
 }
 
 /** Every needs-you item (ADR-0065). */
-function allNeedsYou(d: Omit<ProjectViewDeps, "read">, now: number): NeedsYouItem[] {
-  return needsYou({ ledger: d.ledger, keepPatterns: d.keepPatterns ?? DEFAULT_KEEP_PATTERNS }, now);
+function allNeedsYou(d: Omit<ProjectViewDeps, "read">, now: number, open?: AttentionRow[]): NeedsYouItem[] {
+  return needsYou({ ledger: d.ledger, keepPatterns: d.keepPatterns ?? DEFAULT_KEEP_PATTERNS }, now, open);
 }
 
 /** A project's share of the needs-you list; an item with no project belongs to Neo itself. */
@@ -381,12 +381,13 @@ function projectNeeds(d: Omit<ProjectViewDeps, "read">, name: string, all: Needs
 }
 
 /** The facts both forms share. `all`: the needs-you list when the caller read it once for many projects. */
-function common(d: Omit<ProjectViewDeps, "read">, name: string, folder: string, now: number, all?: NeedsYouItem[]) {
+function common<Q extends Pick<DashTodo, "id" | "status">>(d: Omit<ProjectViewDeps, "read">, name: string, folder: string, now: number,
+  readQueue: () => Q[], all?: NeedsYouItem[], batch?: ProjectIndex) {
   const session = part("session", name, () => d.registry.findByFolder(folder), undefined);
-  const queue = part("queue", name, () => activeTodos(d.ledger, folder), []);
+  const queue = part("queue", name, readQueue, []);
   // A dependency PR the group card stands for (`grouped: 1`, ADR-0097) is not counted or listed on its own.
-  const open = part("attention", name, () => listOpen(d.ledger, { project: name, now }).filter((r) => r.facts?.grouped !== 1), []);
-  const threads = part("threads", name, () => recentThreads(d.ledger, name), []);
+  const open = part("attention", name, () => (batch ? batch.open.get(name) ?? [] : listOpen(d.ledger, { project: name, now })).filter((r) => r.facts?.grouped !== 1), []);
+  const threads = batch ? [] : part("threads", name, () => recentThreads(d.ledger, name), []);
   // Fail closed: a read that throws leaves the needs-you list unknown, and the badge says attention.
   const needs = part("needsYou", name, () => projectNeeds(d, name, all ?? allNeedsYou(d, now)), undefined);
   const scan = part("scanMeta", name, () => d.ledger.getMeta(`gh:${name}`)?.value as ScanMeta | undefined, undefined);
@@ -396,8 +397,8 @@ function common(d: Omit<ProjectViewDeps, "read">, name: string, folder: string, 
     () => {
       const raw = d.ledger.getMeta(`probe:${name}`)?.value as ProbeMeta | undefined;
       const probe = raw && typeof raw.ok === "boolean" && fresh(raw.at, now, d.probeStaleMs ?? defaultStaleMs()) ? raw : undefined;
-      const anyTodo = queue.length > 0 || d.ledger.listTodos({ folder, limit: 1 }).length > 0;
-      const hasData = !!session || anyTodo || open.length > 0 || !!scan || !!probe || threads.length > 0;
+      const anyTodo = batch ? batch.hasTodos.has(folder) : queue.length > 0 || d.ledger.listTodos({ folder, limit: 1 }).length > 0;
+      const hasData = !!session || anyTodo || open.length > 0 || !!scan || !!probe || (batch ? batch.hasThreads.has(name) : threads.length > 0);
       const healthUrl = d.projects[name]?.healthUrl ?? d.deployTargets?.(name).find((t) => t.primary)?.healthUrl;
       return projectHealth({ healthUrl, probe, needs: needs ? needs.length : 1, hasData });
     },
@@ -407,10 +408,11 @@ function common(d: Omit<ProjectViewDeps, "read">, name: string, folder: string, 
 }
 
 /** The list form: no git reads, sync. Undefined for a project the engine does not know. */
-export function projectSummary(d: Omit<ProjectViewDeps, "read">, name: string, now: number, all?: NeedsYouItem[]): ProjectSummary | undefined {
-  const folder = part("folder", name, () => projectFolder(d, name), undefined);
+export function projectSummary(d: Omit<ProjectViewDeps, "read">, name: string, now: number, all?: NeedsYouItem[], batch?: ProjectIndex): ProjectSummary | undefined {
+  const folder = part("folder", name, () => batch?.folders.get(name) ?? projectFolder(d, name), undefined);
   if (!folder) return undefined;
-  const c = common(d, name, folder, now, all);
+  const c = common<Pick<DashTodo, "id" | "status">>(d, name, folder, now,
+    () => batch ? batch.queue.get(folder) ?? [] : activeTodos(d.ledger, folder), all, batch);
   const attention: Record<AttentionSeverity, number> = { high: 0, normal: 0, low: 0 };
   for (const r of c.open) attention[r.severity]++;
   const waits = part("waits", name, () => c.queue.filter((q) => q.status === "queued").map((q) => readTodoWait(d.ledger, q.id)?.text).find((x) => x !== undefined), undefined);
@@ -429,14 +431,17 @@ export function projectSummary(d: Omit<ProjectViewDeps, "read">, name: string, n
 }
 
 function sessionNow(registry: Registry, s: SessionInfo, now: number, name: string): { state: SessionState; line: string } {
-  return part("now", name, () => ({ state: stateOf(registry, s, now), line: describeSession(registry, s, now) }), { state: "idle" as SessionState, line: "" });
+  return part("now", name, () => {
+    const { state, line } = sessionStatusView(registry, s, now);
+    return { state, line };
+  }, { state: "idle" as SessionState, line: "" });
 }
 
 /** The full view of one project. Undefined for a project the engine does not know. Never throws. */
 export async function projectView(d: ProjectViewDeps, name: string, now: number): Promise<ProjectView | undefined> {
   const folder = part("folder", name, () => projectFolder(d, name), undefined);
   if (!folder) return undefined;
-  const c = common(d, name, folder, now);
+  const c = common(d, name, folder, now, () => activeTodos(d.ledger, folder));
   const cfg = d.projects[name] ?? {};
 
   let nowPart: ProjectView["now"] = null;
@@ -688,18 +693,56 @@ export function projectDeps(o: {
   };
 }
 
+type ProjectDirectory = Pick<ProjectViewDeps, "ledger" | "registry" | "neoFolder">;
+
+function projectNames(d: ProjectDirectory, orders: string[], active: { folder: string }[]): string[] {
+  const out = new Set<string>([basename(d.neoFolder)]);
+  for (const s of d.registry.list()) out.add(basename(s.order.folder));
+  for (const f of orders) if (existsSync(f)) out.add(basename(f));
+  for (const t of active) out.add(basename(t.folder));
+  return [...out].filter(Boolean).sort();
+}
+
 /** Every project the engine knows, by name, sorted: Neo itself, the open sessions, the folders the
  *  ledger has orders for (still on disk) and the folders of running or queued todos. */
-export function knownProjects(d: Pick<ProjectViewDeps, "ledger" | "registry" | "neoFolder">): string[] {
-  const names =
-    faults.guard("projectView.known", () => {
-      const out = new Set<string>([basename(d.neoFolder)]);
-      for (const s of d.registry.list()) out.add(basename(s.order.folder));
-      for (const f of d.ledger.folders()) if (existsSync(f)) out.add(basename(f));
-      for (const t of d.ledger.listTodos({ statuses: ["running", "queued", "waiting"] })) out.add(basename(t.folder));
-      return out;
-    }) ?? new Set<string>();
-  return [...names].filter(Boolean).sort();
+export function knownProjects(d: ProjectDirectory): string[] {
+  return faults.guard("projectView.known", () => projectNames(d, d.ledger.folders(),
+    d.ledger.listTodos({ statuses: ["running", "queued", "waiting"] }))) ?? [];
+}
+
+interface ProjectIndex {
+  names: string[];
+  folders: Map<string, string>;
+  hasTodos: Set<string>;
+  hasThreads: Set<string>;
+  queue: Map<string, ProjectListFacts["queue"]>;
+  attention: AttentionRow[];
+  open: Map<string, AttentionRow[]>;
+}
+
+/** A request-local index for the list. Only the detail page needs full task
+ * and thread rows. Fall back to the original lookup for ambiguous names. */
+function projectIndex(d: ProjectDirectory, now: number): ProjectIndex {
+  const orders = d.ledger.folders();
+  const { todos, queue, threads } = d.ledger.projectListFacts();
+  const names = projectNames(d, orders, todos.filter(t => t.listed));
+  const folders = new Map<string, string>();
+  const choices = new Set(orders);
+  for (const t of todos) if (t.listed || t.retry) choices.add(t.folder);
+  // folderNamed uses a bounded, case-insensitive LIKE before its exact check.
+  // Never pick a winner for a collision here. Preserve live session priority.
+  for (const group of Map.groupBy(choices, f => basename(f).toLowerCase()).values()) {
+    const f = group[0]!;
+    if (group.length === 1 && f.endsWith("/" + basename(f))) folders.set(basename(f), f);
+  }
+  for (const s of [...d.registry.list()].reverse()) folders.set(basename(s.order.folder), s.order.folder);
+  folders.set(basename(d.neoFolder), d.neoFolder);
+  const attention = d.ledger.allOpenAttention(now);
+  const open = Map.groupBy(attention, r => r.project);
+  // Match listOpen's per-project page before excluding grouped rows.
+  for (const rows of open.values()) if (rows.length > PAGE_MAX) rows.length = PAGE_MAX;
+  return { names, folders, attention, open, hasTodos: new Set(todos.map(t => t.folder)),
+    hasThreads: new Set(threads), queue: Map.groupBy(queue, t => t.folder) };
 }
 
 /** What needs the operator comes first. */
@@ -709,10 +752,10 @@ export const HEALTH_ICON: Record<ProjectHealth, string> = { ok: "🟢", attentio
 /** The project list: one summary per known project, health first then name, at most `limit` rows;
  *  `total` counts them all. */
 export function projectSummaries(d: Omit<ProjectViewDeps, "read">, now: number, limit: number): { rows: ProjectSummary[]; total: number } {
-  // One needs-you read for the whole list; a failed read leaves each project to read its own.
-  const needs = faults.guard("projectView.needsYou", () => allNeedsYou(d, now), {});
-  const all = knownProjects(d)
-    .map((n) => projectSummary(d, n, now, needs))
+  const batch = faults.guard("projectView.list", () => projectIndex(d, now));
+  const needs = faults.guard("projectView.needsYou", () => allNeedsYou(d, now, batch?.attention), {});
+  const all = (batch?.names ?? knownProjects(d))
+    .map((n) => projectSummary(d, n, now, needs, batch))
     .filter((s): s is ProjectSummary => s !== undefined)
     .sort((a, b) => HEALTH_RANK[a.health] - HEALTH_RANK[b.health] || a.name.localeCompare(b.name));
   return { rows: all.slice(0, Math.max(0, limit)), total: all.length };
