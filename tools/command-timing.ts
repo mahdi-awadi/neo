@@ -140,14 +140,23 @@ function messages(db: Database, { since, until }: Window, suffix: string | null)
   // Never correlate the two by order ID or by position.
   const deliveries = { midTurn: [] as number[], afterTurn: [] as number[], resumed: [] as number[], joined: [] as number[] };
   const claudeNext: number[] = [], claudeLater: number[] = [], codexTurn: number[] = [];
+  const approvalWaits: number[] = [];
+  let timeouts = 0;
   let accepted = 0, heldForApproval = 0, missingTiming = 0;
   type Message = { kind: string; outcome: string; held: unknown; midTurn: number; delivery: unknown; provider: string; priority: string; wait: unknown };
   const events = db.query<Message, [number, number, string | null, string | null, string | null]>(`
     SELECT kind,j->>'outcome' AS outcome,j->>'held' AS held,j->>'midTurn' AS midTurn,j->>'deliveryMs' AS delivery,
-           j->>'provider' AS provider,j->>'priority' AS priority,j->>'waitMs' AS wait
-    FROM (SELECT kind,${safeData} AS j FROM events WHERE ${inWindow} AND kind IN ('project_message','worker_followup') AND ${folderFilter})`);
+           j->>'provider' AS provider,j->>'priority' AS priority,
+           CASE WHEN kind='worker_followup' THEN j->>'waitMs'
+                WHEN kind='approval_timeout' AND json_type(j,'$.waitedMs')='integer' THEN j->>'waitedMs' END AS wait
+    FROM (SELECT kind,${safeData} AS j FROM events WHERE ${inWindow} AND kind IN ('project_message','worker_followup','approval_timeout') AND ${folderFilter})`);
   for (const e of events.iterate(since, until, suffix, suffix, suffix)) {
-    if (e.kind === "project_message") {
+    if (e.kind === "approval_timeout") {
+      // The timeout can follow an approval opened before the window, with
+      // zero or many intervening messages. Use only its own elapsed time.
+      timeouts++;
+      if (validMs(e.wait)) approvalWaits.push(e.wait);
+    } else if (e.kind === "project_message") {
       if (e.outcome !== "resumed" && e.outcome !== "joined" && e.outcome !== "steered") continue;
       accepted++;
       if (e.held === "approval") heldForApproval++;
@@ -161,6 +170,7 @@ function messages(db: Database, { since, until }: Window, suffix: string | null)
     }
   }
   return {
+    approvalTimeouts: { recorded: timeouts, missingTiming: timeouts - approvalWaits.length, waited: distribution(approvalWaits) },
     forwarding: { accepted, heldForApproval, missingTiming, midTurn: distribution(deliveries.midTurn), afterTurn: distribution(deliveries.afterTurn),
       resumed: distribution(deliveries.resumed), joined: distribution(deliveries.joined) },
     followups: { claudeNext: distribution(claudeNext), claudeLater: distribution(claudeLater), codexTurn: distribution(codexTurn) },

@@ -150,6 +150,25 @@ test("forward acceptance and follow-up wait have distinct clocks, with fixed lab
   expect(JSON.stringify(report)).not.toContain("private");
 });
 
+test("approval timeouts use their own clock and never assign the wait to a forwarded message", () => {
+  event("older", "approval_timeout", 99, { waitedMs: 99 });
+  event("older", "project_message", 100, { outcome: "steered", deliveryMs: 20, midTurn: true });
+  event("older", "approval_timeout", 101, { waitedMs: 7_200_004, reason: "private command" });
+  event("other", "approval_timeout", 102, { waitedMs: 82 }, "/private/malalpha");
+  event("older", "approval_timeout", 103, { waitedMs: "123" });
+  event("older", "approval_timeout", 104, { waitedMs: -1 });
+  event("older", "approval_timeout", 105);
+  event("older", "approval_timeout", 106, { waitedMs: true });
+  event("older", "approval_timeout", 1000, { waitedMs: 30 });
+  const report = commandTiming(path, { ...span, project: "alpha" });
+  expect(report.approvalTimeouts).toMatchObject({
+    recorded: 5, missingTiming: 4, waited: { count: 1, p50Ms: 7_200_004, maxMs: 7_200_004 },
+  });
+  expect(report.forwarding).toMatchObject({ accepted: 1, heldForApproval: 0, midTurn: { p50Ms: 20 } });
+  expect(JSON.stringify(report)).not.toContain("private");
+  expect(commandTiming(path, span).approvalTimeouts.recorded).toBe(6);
+});
+
 test("read only even for missing and older files, with explicit UTC window and project validation", () => {
   const missing = join(dir, "missing");
   expect(() => commandTiming(missing, span)).toThrow();

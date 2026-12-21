@@ -36,3 +36,13 @@ that operation occurs. Keep both within total preparation. Show the existing
 handoff wait on the queued task as soon as the transfer starts, even if the
 next heartbeat is a minute away. A new status does not release the claim,
 start the order, skip the note or change the session's context policy.
+
+## Approval timeouts · 21 December 2026
+
+The queue waited two hours on a tool while a message to the same worker
+was accepted in 20 ms. Count each recorded timeout in the interval and
+summarize the elapsed wait reported by the governor. The wait may have
+begun earlier. Preserve missing timings as a count. Exclude command
+arguments, reasons and decision text. No message can be matched to the
+wait by its order or time alone. An open or manually answered approval
+does not produce a timeout.
