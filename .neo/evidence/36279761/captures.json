@@ -1,0 +1,244 @@
+{
+ "captures": [
+  {
+   "screen": "build-label-current-desktop",
+   "phase": "before",
+   "locale": "en",
+   "dir": "ltr",
+   "file": "before-current-desktop-en.png",
+   "consoleErrors": 0,
+   "failedRequests": 0,
+   "label": "v0.1.0 \u00b7 b710b32"
+  },
+  {
+   "screen": "build-label-current-desktop",
+   "phase": "before",
+   "locale": "ar",
+   "dir": "rtl",
+   "file": "before-current-desktop-ar.png",
+   "consoleErrors": 0,
+   "failedRequests": 0,
+   "label": "v0.1.0 \u00b7 b710b32"
+  },
+  {
+   "screen": "build-label-current-phone",
+   "phase": "before",
+   "locale": "en",
+   "dir": "ltr",
+   "file": "before-current-phone-en.png",
+   "consoleErrors": 0,
+   "failedRequests": 0,
+   "label": "v0.1.0 \u00b7 b710b32"
+  },
+  {
+   "screen": "build-label-current-phone",
+   "phase": "before",
+   "locale": "ar",
+   "dir": "rtl",
+   "file": "before-current-phone-ar.png",
+   "consoleErrors": 0,
+   "failedRequests": 0,
+   "label": "v0.1.0 \u00b7 b710b32"
+  },
+  {
+   "screen": "build-label-behind-desktop",
+   "phase": "before",
+   "locale": "en",
+   "dir": "ltr",
+   "file": "before-behind-desktop-en.png",
+   "consoleErrors": 0,
+   "failedRequests": 0,
+   "label": "v0.1.0 \u00b7 b710b32"
+  },
+  {
+   "screen": "build-label-behind-desktop",
+   "phase": "before",
+   "locale": "ar",
+   "dir": "rtl",
+   "file": "before-behind-desktop-ar.png",
+   "consoleErrors": 0,
+   "failedRequests": 0,
+   "label": "v0.1.0 \u00b7 b710b32"
+  },
+  {
+   "screen": "build-label-behind-phone",
+   "phase": "before",
+   "locale": "en",
+   "dir": "ltr",
+   "file": "before-behind-phone-en.png",
+   "consoleErrors": 0,
+   "failedRequests": 0,
+   "label": "v0.1.0 \u00b7 b710b32"
+  },
+  {
+   "screen": "build-label-behind-phone",
+   "phase": "before",
+   "locale": "ar",
+   "dir": "rtl",
+   "file": "before-behind-phone-ar.png",
+   "consoleErrors": 0,
+   "failedRequests": 0,
+   "label": "v0.1.0 \u00b7 b710b32"
+  },
+  {
+   "screen": "build-label-unknown-desktop",
+   "phase": "before",
+   "locale": "en",
+   "dir": "ltr",
+   "file": "before-unknown-desktop-en.png",
+   "consoleErrors": 0,
+   "failedRequests": 0,
+   "label": "v0.1.0 \u00b7 b710b32"
+  },
+  {
+   "screen": "build-label-unknown-desktop",
+   "phase": "before",
+   "locale": "ar",
+   "dir": "rtl",
+   "file": "before-unknown-desktop-ar.png",
+   "consoleErrors": 0,
+   "failedRequests": 0,
+   "label": "v0.1.0 \u00b7 b710b32"
+  },
+  {
+   "screen": "build-label-unknown-phone",
+   "phase": "before",
+   "locale": "en",
+   "dir": "ltr",
+   "file": "before-unknown-phone-en.png",
+   "consoleErrors": 0,
+   "failedRequests": 0,
+   "label": "v0.1.0 \u00b7 b710b32"
+  },
+  {
+   "screen": "build-label-unknown-phone",
+   "phase": "before",
+   "locale": "ar",
+   "dir": "rtl",
+   "file": "before-unknown-phone-ar.png",
+   "consoleErrors": 0,
+   "failedRequests": 0,
+   "label": "v0.1.0 \u00b7 b710b32"
+  },
+  {
+   "screen": "build-label-current-desktop",
+   "phase": "after",
+   "locale": "en",
+   "dir": "ltr",
+   "file": "after-current-desktop-en.png",
+   "consoleErrors": 0,
+   "failedRequests": 0,
+   "label": "v0.1.0 \u00b7 b710b32 latest"
+  },
+  {
+   "screen": "build-label-current-desktop",
+   "phase": "after",
+   "locale": "ar",
+   "dir": "rtl",
+   "file": "after-current-desktop-ar.png",
+   "consoleErrors": 0,
+   "failedRequests": 0,
+   "label": "v0.1.0 \u00b7 b710b32 \u0627\u0644\u0623\u062d\u062f\u062b"
+  },
+  {
+   "screen": "build-label-current-phone",
+   "phase": "after",
+   "locale": "en",
+   "dir": "ltr",
+   "file": "after-current-phone-en.png",
+   "consoleErrors": 0,
+   "failedRequests": 0,
+   "label": "v0.1.0 \u00b7 b710b32 latest"
+  },
+  {
+   "screen": "build-label-current-phone",
+   "phase": "after",
+   "locale": "ar",
+   "dir": "rtl",
+   "file": "after-current-phone-ar.png",
+   "consoleErrors": 0,
+   "failedRequests": 0,
+   "label": "v0.1.0 \u00b7 b710b32 \u0627\u0644\u0623\u062d\u062f\u062b"
+  },
+  {
+   "screen": "build-label-behind-desktop",
+   "phase": "after",
+   "locale": "en",
+   "dir": "ltr",
+   "file": "after-behind-desktop-en.png",
+   "consoleErrors": 0,
+   "failedRequests": 0,
+   "label": "v0.1.0 \u00b7 b710b32 behind \u2066+3\u2069"
+  },
+  {
+   "screen": "build-label-behind-desktop",
+   "phase": "after",
+   "locale": "ar",
+   "dir": "rtl",
+   "file": "after-behind-desktop-ar.png",
+   "consoleErrors": 0,
+   "failedRequests": 0,
+   "label": "v0.1.0 \u00b7 b710b32 \u0645\u062a\u0623\u062e\u0631\u0629 \u2066+3\u2069"
+  },
+  {
+   "screen": "build-label-behind-phone",
+   "phase": "after",
+   "locale": "en",
+   "dir": "ltr",
+   "file": "after-behind-phone-en.png",
+   "consoleErrors": 0,
+   "failedRequests": 0,
+   "label": "v0.1.0 \u00b7 b710b32 behind \u2066+3\u2069"
+  },
+  {
+   "screen": "build-label-behind-phone",
+   "phase": "after",
+   "locale": "ar",
+   "dir": "rtl",
+   "file": "after-behind-phone-ar.png",
+   "consoleErrors": 0,
+   "failedRequests": 0,
+   "label": "v0.1.0 \u00b7 b710b32 \u0645\u062a\u0623\u062e\u0631\u0629 \u2066+3\u2069"
+  },
+  {
+   "screen": "build-label-unknown-desktop",
+   "phase": "after",
+   "locale": "en",
+   "dir": "ltr",
+   "file": "after-unknown-desktop-en.png",
+   "consoleErrors": 0,
+   "failedRequests": 0,
+   "label": "v0.1.0 \u00b7 b710b32"
+  },
+  {
+   "screen": "build-label-unknown-desktop",
+   "phase": "after",
+   "locale": "ar",
+   "dir": "rtl",
+   "file": "after-unknown-desktop-ar.png",
+   "consoleErrors": 0,
+   "failedRequests": 0,
+   "label": "v0.1.0 \u00b7 b710b32"
+  },
+  {
+   "screen": "build-label-unknown-phone",
+   "phase": "after",
+   "locale": "en",
+   "dir": "ltr",
+   "file": "after-unknown-phone-en.png",
+   "consoleErrors": 0,
+   "failedRequests": 0,
+   "label": "v0.1.0 \u00b7 b710b32"
+  },
+  {
+   "screen": "build-label-unknown-phone",
+   "phase": "after",
+   "locale": "ar",
+   "dir": "rtl",
+   "file": "after-unknown-phone-ar.png",
+   "consoleErrors": 0,
+   "failedRequests": 0,
+   "label": "v0.1.0 \u00b7 b710b32"
+  }
+ ]
+}

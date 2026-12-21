@@ -12,7 +12,7 @@ Local commits `0f1913cd` (UI) and `26b4be61` (state), ADR-0056 amendment. Built 
 the next restart (ADR-0054). No push, no CI/CD. The console label under the logo now adds `latest`
 (current), `behind +N` or nothing (unknown: not checked yet, or git unreadable). One git computation
 (`restartReport`), no second read. On a phone the label sits inside the menu drawer. Evidence:
-`.neo/evidence/b4457cfe/` (`bun tools/console-demo/capture-build.ts`).
+`.neo/evidence/b4457cfe/` and `36279761/` (`bun tools/console-demo/capture-build.ts`). Fix 600f5200: `latest` is never `current` when the boot commit is gone from the repo.
 
 ## Interactive startup · 2026-12-19
 
