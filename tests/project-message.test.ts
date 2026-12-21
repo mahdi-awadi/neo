@@ -49,6 +49,27 @@ function setup(cfgOver: Record<string, unknown> = {}) {
 }
 const send = (deps: PipelineDeps, project: string, text: string) => sendProjectMessage(deps, { project, text, replyChat: 7 });
 
+test("a forwarded message during tool approval stays queued and names the hold without exposing the command", async () => {
+  const { deps, registry, live, replies, ledger, starts } = setup();
+  const { s, told } = live();
+  const block = { kind: "approval" as const, label: "PRIVATE COMMAND", since: 1 };
+  registry.noteBlocked(s.id, block);
+  const r = await send(deps, "waselni", "continue");
+  expect(r).toMatchObject({ ok: true, outcome: "steered" });
+  expect(told).toEqual(["continue"]);
+  expect(starts).toEqual([]);
+  expect(registry.get(s.id)?.blockedOn).toEqual(block);
+  for (const text of [r.text, replies[0]!.text]) {
+    expect(text).toContain("waiting for approval");
+    expect(text).toContain("Allow or Deny");
+    expect(text).not.toContain("PRIVATE COMMAND");
+    expect(text).not.toContain("next step");
+  }
+  const data = ledger.listEvents({ kind: "project_message" })[0]!.data;
+  expect(data).toMatchObject({ outcome: "steered", held: "approval", deliveryMs: expect.any(Number) });
+  expect(JSON.stringify(data)).not.toContain("PRIVATE COMMAND");
+});
+
 test("a working session gets the message at its next step, like the operator's own; the task is not replaced", async () => {
   const { deps, live, replies, ledger, starts } = setup();
   const { told } = live();

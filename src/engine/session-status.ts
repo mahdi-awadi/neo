@@ -42,6 +42,9 @@ export function liveSignals(registry: Registry, s: SessionInfo): LivenessSignals
   };
 }
 
+/** Safe on both operator and agent channels. Never echo the tool's arguments in a delivery receipt. */
+export const APPROVAL_WAIT = "A tool is waiting for approval. The operator can choose Allow or Deny on the original request.";
+
 /**
  * A brief/answer has been delivered into this session — clear a raised DECISION block, because the
  * message either answers it or supersedes it. Deliberately leaves an `approval` block alone: that

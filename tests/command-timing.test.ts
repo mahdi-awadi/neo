@@ -132,7 +132,7 @@ test("queue counts only the first start of in-window todos and shows pending and
 });
 
 test("forward acceptance and follow-up wait have distinct clocks, with fixed labels and missing samples", () => {
-  event("old", "project_message", 101, { outcome: "steered", deliveryMs: 2, midTurn: true });
+  event("old", "project_message", 101, { outcome: "steered", deliveryMs: 2, midTurn: true, held: "approval" });
   event("old", "project_message", 101, { outcome: "steered", deliveryMs: 3, midTurn: false });
   event("old", "project_message", 101, { outcome: "resumed" });
   event("old", "project_message", 101, { outcome: "joined", deliveryMs: 10 });
@@ -143,7 +143,7 @@ test("forward acceptance and follow-up wait have distinct clocks, with fixed lab
   event("old", "worker_followup", 101, { provider: "codex", priority: "turn", waitMs: 900 }, "/private/malalpha");
   const report = commandTiming(path, { ...span, project: "alpha" });
   expect(report.forwarding).toMatchObject({
-    accepted: 4, missingTiming: 1, midTurn: { p50Ms: 2 }, afterTurn: { p50Ms: 3 },
+    accepted: 4, heldForApproval: 1, missingTiming: 1, midTurn: { p50Ms: 2 }, afterTurn: { p50Ms: 3 },
     resumed: { count: 0 }, joined: { count: 1, p50Ms: 10 },
   });
   expect(report.followups).toMatchObject({ claudeNext: { count: 1, p50Ms: 5 }, claudeLater: { count: 0 }, codexTurn: { count: 1, p50Ms: 200 } });

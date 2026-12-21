@@ -1818,6 +1818,26 @@ test("tools hint: an operator path gets it only when listed in hintPaths", async
   expect(await run(["dispatch"])).not.toContain("Ask tools_for");
 });
 
+for (const steersMidTurn of [true, false]) {
+  test(`an operator message during tool approval explains the hold and preserves the request (steer=${steersMidTurn})`, async () => {
+    const f = fakeStart({ steersMidTurn });
+    const h = harness({ start: f.start });
+    await handleMessage(`/open ${scratch()} start`, 5, h.base);
+    const s = h.registry.list()[0]!;
+    h.registry.setFocus(5, s.id, "pinned");
+    const block = { kind: "approval" as const, label: "PRIVATE COMMAND", since: 1 };
+    h.registry.noteBlocked(s.id, block);
+    await handleMessage("continue", 5, h.base);
+    const line = h.replies.find(r => r.startsWith("↩︎"))!;
+    expect(line).toContain("waiting for approval");
+    expect(line).toContain("Allow or Deny");
+    expect(line).not.toContain("next step");
+    expect(line).not.toContain("PRIVATE COMMAND");
+    expect(f.followUps()).toEqual(["continue"]);
+    expect(h.registry.get(s.id)?.blockedOn).toEqual(block);
+  });
+}
+
 test("an operator follow-up to a worker that steers mid-turn is sent as steer and says it lands at the next step", async () => {
   const dir = scratch();
   const f = fakeStart({ steersMidTurn: true });

@@ -140,16 +140,17 @@ function messages(db: Database, { since, until }: Window, suffix: string | null)
   // Never correlate the two by order ID or by position.
   const deliveries = { midTurn: [] as number[], afterTurn: [] as number[], resumed: [] as number[], joined: [] as number[] };
   const claudeNext: number[] = [], claudeLater: number[] = [], codexTurn: number[] = [];
-  let accepted = 0, missingTiming = 0;
-  type Message = { kind: string; outcome: string; midTurn: number; delivery: unknown; provider: string; priority: string; wait: unknown };
+  let accepted = 0, heldForApproval = 0, missingTiming = 0;
+  type Message = { kind: string; outcome: string; held: unknown; midTurn: number; delivery: unknown; provider: string; priority: string; wait: unknown };
   const events = db.query<Message, [number, number, string | null, string | null, string | null]>(`
-    SELECT kind,j->>'outcome' AS outcome,j->>'midTurn' AS midTurn,j->>'deliveryMs' AS delivery,
+    SELECT kind,j->>'outcome' AS outcome,j->>'held' AS held,j->>'midTurn' AS midTurn,j->>'deliveryMs' AS delivery,
            j->>'provider' AS provider,j->>'priority' AS priority,j->>'waitMs' AS wait
     FROM (SELECT kind,${safeData} AS j FROM events WHERE ${inWindow} AND kind IN ('project_message','worker_followup') AND ${folderFilter})`);
   for (const e of events.iterate(since, until, suffix, suffix, suffix)) {
     if (e.kind === "project_message") {
       if (e.outcome !== "resumed" && e.outcome !== "joined" && e.outcome !== "steered") continue;
       accepted++;
+      if (e.held === "approval") heldForApproval++;
       const route = e.outcome !== "steered" ? e.outcome : e.midTurn === 1 ? "midTurn" : e.midTurn === 0 ? "afterTurn" : undefined;
       if (route && validMs(e.delivery)) deliveries[route].push(e.delivery);
       else missingTiming++;
@@ -160,7 +161,7 @@ function messages(db: Database, { since, until }: Window, suffix: string | null)
     }
   }
   return {
-    forwarding: { accepted, missingTiming, midTurn: distribution(deliveries.midTurn), afterTurn: distribution(deliveries.afterTurn),
+    forwarding: { accepted, heldForApproval, missingTiming, midTurn: distribution(deliveries.midTurn), afterTurn: distribution(deliveries.afterTurn),
       resumed: distribution(deliveries.resumed), joined: distribution(deliveries.joined) },
     followups: { claudeNext: distribution(claudeNext), claudeLater: distribution(claudeLater), codexTurn: distribution(codexTurn) },
   };

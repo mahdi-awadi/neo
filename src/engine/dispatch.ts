@@ -143,7 +143,7 @@ import {
 import { faults } from "./fault";
 import { todoTitle } from "./todo-title";
 import { createCheckpointWatch, steerAllows, createResumeProbe, type ResumeProbe } from "./context-checkpoint";
-import { clearDecisionBlock, describeSession, sessionEvidence, sessionsReport, stateOf } from "./session-status";
+import { APPROVAL_WAIT, clearDecisionBlock, describeSession, sessionEvidence, sessionsReport, stateOf } from "./session-status";
 import { knownProjects, projectDeps, projectSummaries, summaryLine } from "./project-view";
 import { DEFAULT_LIVENESS_THRESHOLDS, type LivenessThresholds } from "./liveness";
 import type { CodebaseMemoryIndexer, IndexResult } from "./codebase-memory";
@@ -1612,8 +1612,13 @@ export async function dispatchToProject(
       // A brief arriving answers (or supersedes) a raised DECISION; a pending approval is left
       // alone, since that one is still suspending the worker mid-tool.
       clearDecisionBlock(deps.registry, existing.id);
-      if (turnActive) {
-        event("dispatch_queued", { orderId: order.id, folder, data: { project: name, workClass } });
+      const approval = existing.blockedOn?.kind === "approval";
+      if (turnActive || approval) {
+        event("dispatch_queued", { orderId: order.id, folder, data: { project: name, workClass, ...(approval ? { held: "approval" } : {}) } });
+        if (approval) {
+          acknowledge(`→ queued for ${name}. ${APPROVAL_WAIT}\n${task}`);
+          return `Queued behind the current turn in ${name}. ${APPROVAL_WAIT}`;
+        }
         acknowledge(`→ queued for ${name} (busy): ${task}`);
         return (
           `${name} is ${state} — I queued this brief behind its current turn (${status}). It runs when the ` +

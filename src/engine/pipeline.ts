@@ -57,7 +57,7 @@ import { engineTimeouts } from "./limits";
 import { createCheckpointWatch, createResumeProbe, type CheckpointWatch, type ResumeProbe } from "./context-checkpoint";
 import { profileDeps } from "./worker-profile";
 import { canResumeWith } from "./sdk-choice";
-import { clearDecisionBlock, describeSession } from "./session-status";
+import { APPROVAL_WAIT, clearDecisionBlock, describeSession } from "./session-status";
 import type { Priority } from "./priority";
 import { patientApproval, noteDenyCorrection, noteCorrection } from "./escalation";
 import { DEFAULT_GOVERNOR_CFG } from "./governor";
@@ -520,6 +520,10 @@ export async function handleMessage(
     }
     if (out.kind === "steered") {
       if (oneShot) registry.clearFocus(chatId);
+      if (out.held === "approval") {
+        acknowledge(`↩︎ queued for ${out.live.name}. ${APPROVAL_WAIT}`);
+        return null;
+      }
       const when = out.midTurn ? "it'll see this at its next step" : "runs after its current turn";
       acknowledge(`↩︎ queued for ${out.live.name} (${when}) — ${describeSession(registry, out.live, now(), deps.cfg.liveness)}`);
       return null;
@@ -667,7 +671,7 @@ function claimInteractive(deps:PipelineDeps,folder:string,resume?:SessionInfo):C
  *  its next step; else after its in-flight turn), resumed an idle one, or turned away (still closing, or
  *  already reopening). */
 export type DeliverOutcome =
-  | { kind: "steered"; live: SessionInfo; midTurn: boolean }
+  | { kind: "steered"; live: SessionInfo; midTurn: boolean; held?: "approval" }
   | { kind: "resumed"; live: SessionInfo; run: Promise<SessionRun> }
   | { kind: "held"; live: SessionInfo }
   | { kind: "closing" }
@@ -754,6 +758,7 @@ export async function deliverToSession(
     // steer (Codex) runs them after the in-flight turn.
     const hold = soloDeliveryHold(live, "interactive", control, deps.cfg.providers?.ownWork);
     if (hold) return { kind: "refused", text: hold };
+    const approval = live.blockedOn?.kind === "approval";
     const steer = () => {
       const input = body();
       try { control.followUp(withLiveNotes(deps, live.id, live.order.folder, input.text, now()), "steer", cause); }
@@ -775,7 +780,7 @@ export async function deliverToSession(
     // The message answers (or replaces) a raised DECISION. A pending approval is left alone — it is still
     // suspending the worker mid-tool and clears on its verdict.
     clearDecisionBlock(registry, live.id);
-    return { kind: "steered", live, midTurn: control.steersMidTurn === true };
+    return { kind: "steered", live, midTurn: control.steersMidTurn === true, ...(approval ? { held: "approval" as const } : {}) };
   }
   // Idle/ended project — resume the SAME registry entry, carrying its sdk session id.
   const joining = joinable.get(live.id);

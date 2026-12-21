@@ -556,6 +556,28 @@ test("a background dispatch still runs while spend is under the interactive rese
   expect(started).toBe(true);
 });
 
+test("a brief queued during tool approval tells both channels how to continue without copying the command", async () => {
+  const root = mkdtempSync(join(tmpdir(), "neo-held-"));
+  const folder = join(root, "eticket-v3");
+  mkdirSync(folder);
+  const { d, replies } = makeDeps();
+  const s = d.registry.add({ id: "d1", source: "neo", folder, task: "x", chatId: -2, createdAt: 0 }, 0);
+  d.registry.setStatus(s.id, "running");
+  const sent: string[] = [];
+  d.registry.attachControl(s.id, { followUp: (_, when) => void sent.push(when!), queued: () => 1, active: () => true, interrupt: async () => {} });
+  const block = { kind: "approval" as const, label: "PRIVATE COMMAND", since: 1 };
+  d.registry.noteBlocked(s.id, block);
+  const out = await dispatchToProject("eticket-v3", "next job", d, 1, { root, workClass: "interactive" });
+  expect(sent).toEqual(["after-turn"]);
+  expect(d.registry.get(s.id)?.blockedOn).toEqual(block);
+  for (const text of [out, replies[0]!.text]) {
+    expect(text).toContain("waiting for approval");
+    expect(text).toContain("Allow or Deny");
+    expect(text).not.toContain("PRIVATE COMMAND");
+  }
+  expect(d.ledger.listEvents({ kind: "dispatch_queued" })[0]?.data?.held).toBe("approval");
+});
+
 test("a queued-behind-busy dispatch records dispatch_queued (a turn is in flight)", async () => {
   const root = mkdtempSync(join(tmpdir(), "neo-disp-"));
   mkdirSync(join(root, "eticket-v3"));
