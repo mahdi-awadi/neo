@@ -835,7 +835,8 @@ test("a sub-run that goes truly silent after init IS stall-aborted after the gra
     1,
     { start: start as never, root },
   );
-  await new Promise((r) => setTimeout(r, 120));
+  await waitForObservation("silent worker interrupted after grace", () =>
+    interrupted && replies.some(t => t.includes("timed out") && t.includes("stall")));
   expect(interrupted).toBe(true);
   expect(replies.some((t) => t.includes("timed out") && t.includes("stall"))).toBe(true);
 });
@@ -869,7 +870,8 @@ test("on timeout the worker first gets a wrap-up follow-up, and finishing within
     1,
     { start: fakeStart as never, root },
   );
-  await new Promise((r) => setTimeout(r, 120));
+  await waitForObservation("worker finishes wrap-up before interrupt", () =>
+    replies.some(t => t.includes("finished") && t.includes("committed green work")));
   expect(followUps.some((t) => t.toLowerCase().includes("commit") && t.toLowerCase().includes("wip"))).toBe(true);
   expect(interrupted).toBe(false); // wrapped up gracefully — never hard-aborted
   expect(replies.some((t) => t.includes("finished") && t.includes("committed green work"))).toBe(true);
