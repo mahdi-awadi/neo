@@ -24,3 +24,18 @@ Test individual rows against the list, including two same-named folders,
 queued waits, historical work, waiting and retry states, alert counts over
 the page limit and a queue change between polls. Count reads separately
 to catch a return to per-project scans.
+
+## Workspace evidence
+
+Read the latest revision, up to 20 open decisions and the five latest
+change legs for each visible project in three queries in one transaction.
+Key results by input position so a shared name or folder cannot merge
+rows. Select the newest order before checking its source and reject ties.
+This keeps a customer order from exposing an older revision. The revision
+query reads no task text. Each card and verification still has to match
+its own project, folder, order and revision before display.
+
+Across 31 alternating pairs on a read-only 35-project ledger, the complete
+lists matched. Median list time went from 86.6 ms to 7.3 ms. In a separate
+run the Workspace projection on an existing list went from 7.2 ms to 1.9 ms.
+Both comparisons used an empty session registry and no external services.

@@ -723,11 +723,19 @@ export interface ProjectListFacts {
   threads: string[];
 }
 
+export interface WorkspaceFacts {
+  latest?: { id: string; headSha?: string; verificationId?: number };
+  decisions: DecisionRow[];
+  legs: LegRow[];
+}
+
 const TODO_ORDER = `CASE status WHEN 'running' THEN 0 WHEN 'queued' THEN 1 ELSE 2 END,
   CASE WHEN status = 'queued' THEN position END ASC, COALESCE(ended_at, created_at) DESC, id DESC`;
 
 export interface Ledger {
   projectListFacts(): ProjectListFacts;
+  /** One result per requested project in input order. No task text or customer revision. */
+  workspaceFacts(projects: readonly { name: string; folder: string }[], decisionLimit: number, legLimit: number): WorkspaceFacts[];
   /** `cause` links the order to the message that started it; `parentOrderId` is the company order
    *  that dispatched it (spec §3.3). Both optional: an order without them stores NULL. */
   recordOrder(order: Order, opts?: { cause?: Cause; parentOrderId?: string }): void;
@@ -3306,6 +3314,40 @@ export function openLedger(
           ORDER BY ${TODO_ORDER}`).all() as ProjectListFacts["queue"],
         threads: (db.query("SELECT DISTINCT project FROM threads WHERE project IS NOT NULL").all() as Array<{ project: string }>).map(r => r.project),
       };
+    },
+    workspaceFacts(projects, decisionLimit, legLimit) {
+      if (!projects.length) return [];
+      // Bind only the safe query inputs. Each indexed subquery is bounded for
+      // one project, even when its neighbours have a large backlog.
+      const input = JSON.stringify(projects.map(({ name, folder }) => ({ name, folder })));
+      const out: WorkspaceFacts[] = projects.map(() => ({ decisions: [], legs: [] }));
+      return db.transaction(() => {
+        // Select the latest order before testing its source. A customer order
+        // or a tie at the newest timestamp must hide all earlier revisions.
+        const latest = db.query(`SELECT p.key AS slot, o.id, x.head_sha, x.verification_id
+          FROM json_each(?) p CROSS JOIN orders o
+          LEFT JOIN outcomes x ON x.order_id = o.id
+          WHERE o.rowid = (SELECT rowid FROM orders WHERE folder = json_extract(p.value, '$.folder')
+                           ORDER BY created_at DESC LIMIT 1)
+            AND o.source = 'neo' AND NOT EXISTS
+            (SELECT 1 FROM orders t WHERE t.folder = o.folder AND t.created_at = o.created_at AND t.rowid != o.rowid)`)
+          .all(input) as Array<{ slot: number; id: string; head_sha: string | null; verification_id: number | null }>;
+        for (const r of latest) out[r.slot]!.latest = { id: r.id, headSha: r.head_sha ?? undefined, verificationId: r.verification_id ?? undefined };
+
+        const decisions = db.query(`SELECT p.key AS slot, d.* FROM json_each(?) p CROSS JOIN decisions d
+          WHERE d.rowid IN (SELECT rowid FROM decisions WHERE status = 'open' AND tainted = 0 AND
+            (project = json_extract(p.value, '$.name') OR folder = json_extract(p.value, '$.folder'))
+            ORDER BY created_at, rowid LIMIT ?)
+          ORDER BY p.key, d.created_at, d.rowid`).all(input, clampPage(decisionLimit)) as Array<DecisionDbRow & { slot: number }>;
+        for (const d of decisions) out[d.slot]!.decisions.push(mapDecisionRow(d));
+
+        const legs = db.query(`SELECT p.key AS slot, l.* FROM json_each(?) p CROSS JOIN changeset_legs l
+          WHERE l.id IN (SELECT id FROM changeset_legs WHERE project = json_extract(p.value, '$.name')
+                         ORDER BY id DESC LIMIT ?)
+          ORDER BY p.key, l.id DESC`).all(input, clampPage(legLimit)) as Array<Record<string, unknown> & { slot: number }>;
+        for (const l of legs) out[l.slot]!.legs.push(mapLeg(l));
+        return out;
+      })();
     },
     listRecent(limit = 20) {
       const rows = db

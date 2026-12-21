@@ -2,6 +2,8 @@ import { expect, test } from "bun:test";
 import { manifestHash } from "../src/engine/deploy-manifest";
 import type { DeployManifest } from "../src/engine/deploy-types";
 import { revision, workspaceFixture } from "./workspace-fixture";
+import type { ChangesetPlan } from "../src/engine/changeset-types";
+import type { WorkspaceView } from "../src/engine/workspace";
 
 test("workspace pages and assets require the feature flag and a current admin session", async () => {
   for (const enabled of [false, true]) {
@@ -45,6 +47,64 @@ test("latest exact revision, accepted API consumers and safe decision options ar
     expect(api.decisions[0]).toMatchObject({ id: f.id, options: ["Keep both fields", "Defer the change"] });
     expect(api.impacts).toContainEqual(expect.objectContaining({ client: "shop-ios", api: "checkout", result: "fail" }));
     expect(api.tests).toContainEqual(expect.objectContaining({ name: "Legacy price field", ok: false }));
+  } finally { f.stop(); }
+});
+
+test("the project page reads revision, decisions and recent changes for the visible projects together", async () => {
+  const f = workspaceFixture();
+  try {
+    let fanout = 0;
+    for (const key of ["lastOrderAt", "ordersInWindow", "orderFacts", "openDecisionsFor", "legsOfProject"] as const) {
+      const read = f.ledger[key];
+      Object.assign(f.ledger, { [key]: (...args: unknown[]) => { fanout++; return Reflect.apply(read, f.ledger, args); } });
+    }
+    const snapshot = async () => (await (await f.request("/api/workspace")).json()) as WorkspaceView;
+    const view = await snapshot();
+    expect(view.projects).toHaveLength(10);
+    expect(view.projects.find(r => r.name === "shop-api")).toMatchObject({ passed: 4, failed: 1 });
+    expect(fanout).toBe(0);
+    const add = (name: string, id: string, source: "neo" | "customer", at: number) => {
+      f.ledger.recordOrder({ id, source, folder: f.folder(name), task: "private raw task", chatId: 7, createdAt: at });
+      f.ledger.recordOutcome(id, "done", "private raw result");
+      f.ledger.setOrderEnd(id, { headSha: revision(id) });
+    };
+    add("shop-api", "tie", "neo", f.now - 120_000);
+    add("shop-web", "customer", "customer", f.now);
+    const next = await snapshot();
+    for (const name of ["shop-api", "shop-web"]) {
+      const item = next.projects.find(p => p.name === name);
+      expect(item?.revision).toBeUndefined();
+      expect(item?.tests).toEqual([]);
+    }
+    add("shop-api", "later", "neo", f.now);
+    expect((await snapshot()).projects.find(p => p.name === "shop-api")?.revision).toBe(revision("later"));
+  } finally { f.stop(); }
+});
+
+test("per-project decision and change limits are applied before additional visibility filters", async () => {
+  const f = workspaceFixture();
+  try {
+    for (const project of ["shop-api", "shop-web"]) {
+      for (let i = 0; i < 22; i++) f.ledger.openDecision({
+        kind: "decision", project, folder: f.folder(project), orderId: project,
+        question: "Choice " + i, options: ["a", "b"], ...(i === 0 ? { tainted: true } : {}),
+      }, f.now + i);
+      const plan: ChangesetPlan = { v: 1, title: "Work", kind: "additive", provider: project, apis: ["api"], envs: ["dev"],
+        legs: [], catalog: {}, policies: {} };
+      for (let i = 0; i < 6; i++) {
+        f.ledger.insertChangeset({ ...plan, plan, planHash: project + "-" + i, proposedBy: "company" },
+          [{ key: "a", seq: 1, project, folder: i === 4 ? f.folder("other") : f.folder(project), role: "provider", after: [] }], f.now + i);
+      }
+    }
+    const view = await (await f.request("/api/workspace")).json() as WorkspaceView;
+    for (const name of ["shop-api", "shop-web"]) {
+      const row = view.projects.find(p => p.name === name)!;
+      expect(row.decisions).toHaveLength(20);
+      expect(row.decisions.some(d => d.question === "Choice 0")).toBe(false);
+      expect(row.decisions.at(-1)?.question).toBe(name === "shop-api" ? "Choice 19" : "Choice 20");
+      expect(row.changes.map(x => x.id)).toEqual(f.ledger.legsOfProject(name, 5).filter(l => l.folder === f.folder(name)).map(l => l.changesetId));
+      expect(row.changes).toHaveLength(4);
+    }
   } finally { f.stop(); }
 });
 

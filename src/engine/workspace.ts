@@ -6,7 +6,7 @@ import { manifestHash } from "./deploy-manifest";
 import type { MobileProject } from "../../contracts/ui";
 import { hasOwnCardEditor, textAnswerRefusal } from "./decision-settle";
 import type { Environment, DeployState } from "./deploy-types";
-import type { Ledger, StoredVerification } from "./ledger";
+import type { Ledger, StoredVerification, WorkspaceFacts } from "./ledger";
 import type { ProjectRegistry } from "./project-registry";
 import type { ProjectSummary } from "./project-view";
 import { findSecret } from "./secret-patterns";
@@ -60,21 +60,17 @@ function exactVerification(ledger: Ledger, p: ProjectSummary, id?: number, head?
   return v && v.project === p.name && v.folder === p.folder && v.headSha === head && v.orderId === order ? v : undefined;
 }
 
-function projectRead(ledger: Ledger, p: ProjectSummary): WorkspaceProject {
-  const last = ledger.lastOrderAt(p.folder);
-  const orders = last === undefined ? [] : ledger.ordersInWindow(p.folder, last, last + 1, 2);
-  // An ambiguous latest order is not evidence. Neither is a customer run.
-  const order = orders.length === 1 && ledger.orderById(orders[0]!.id)?.source === "neo" ? orders[0] : undefined;
+function projectRead(ledger: Ledger, p: ProjectSummary, facts: WorkspaceFacts): WorkspaceProject {
+  const order = facts.latest;
   const head = revision(order?.headSha);
-  const id = order && ledger.orderFacts(order.id).verificationId;
-  const v = exactVerification(ledger, p, id, head, order?.id);
+  const v = exactVerification(ledger, p, order?.verificationId, head, order?.id);
   const checks = v?.evidence.filter(e => !e.private && ["check", "contract", "migration", "acceptance"].includes(e.kind)) ?? [];
   const tests = checks.map(e => ({
     name: safeText(e.name, 160) ? e.name : "", ok: e.ok === true,
     ...(Number.isFinite(e.durationMs) ? { durationMs: e.durationMs } : {}),
   })).sort((a, b) => Number(a.ok) - Number(b.ok));
   const failed = tests.filter(t => !t.ok).length;
-  const decisions = ledger.openDecisionsFor(p.name, p.folder, 20).flatMap(d => {
+  const decisions = facts.decisions.flatMap(d => {
     if (d.project !== p.name || (d.folder && d.folder !== p.folder) || d.tainted || d.spec || !d.orderId || d.orderId.startsWith("engine:") ||
         !d.options?.length || d.options.length > 8 || !safeText(d.question, 600) || !d.options.every(x => safeText(x, 140)) ||
         hasOwnCardEditor(d.question) || textAnswerRefusal(d, ledger)) return [];
@@ -82,7 +78,7 @@ function projectRead(ledger: Ledger, p: ProjectSummary): WorkspaceProject {
     if (o?.source !== "neo" || o.folder !== p.folder) return [];
     return [{ id: d.id, question: d.question, options: d.options, createdAt: d.createdAt }];
   });
-  const changes = ledger.legsOfProject(p.name, 5).filter(l => l.folder === p.folder).map(l => {
+  const changes = facts.legs.filter(l => l.folder === p.folder).map(l => {
     const sha = revision(l.headSha);
     const verificationId = exactVerification(ledger, p, l.verificationId, sha, l.orderId)?.id;
     return { id: l.changesetId, role: l.role, state: l.state, revision: sha, verificationId };
@@ -126,7 +122,8 @@ export function workspaceView(d: WorkspaceDeps, environment: Environment = "dev"
   for (const r of d.list.rows) bind(r.name, r.folder);
   for (const n of graph.projects()) bind(n, graph.entry(n)!.folder);
   const rows = d.list.rows.filter(r => safeName(r.name) && !ambiguous.has(r.name));
-  const projects = rows.map(p => projectRead(d.ledger, p));
+  const facts = d.ledger.workspaceFacts(rows, 20, 5);
+  const projects = rows.map((p, i) => projectRead(d.ledger, p, facts[i]!));
   const all = new Map(projects.map(p => [p.name, p]));
   const folders = new Map(rows.map(r => [r.name, r.folder]));
   const seen = new Set<string>();
