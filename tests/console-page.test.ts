@@ -29,6 +29,12 @@ test("the console bundle builds and parses as JavaScript", async () => {
   expect(() => new Function(js)).not.toThrow();
 });
 
+test("the initial console script excludes the syntax highlighting engine", async () => {
+  const js = await consoleAppJs();
+  expect(js.includes("registerLanguage")).toBe(false);
+  expect(js.includes("highlightAuto")).toBe(false);
+});
+
 test("the page shell loads the bundle and embeds the configured feed window", () => {
   const html = consolePage({ feedWindow: 37, appJs: "/app.js?v=abc123" });
   expect(html).toContain('<script type="module" src="/app.js?v=abc123"></script>');

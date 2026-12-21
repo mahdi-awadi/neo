@@ -235,6 +235,61 @@ test.skipIf(!run)("formatted messages keep prose and links without creating cons
   await page.close();
 }, 60_000);
 
+for (const fail of [false, true]) {
+  test.skipIf(!run)(`copy works while syntax highlighting is ${fail ? "unavailable" : "loading"}`, async () => {
+    const page = await browser.newPage({ serviceWorkers: "block", reducedMotion: "reduce" });
+    const release = Promise.withResolvers<void>();
+    const errors: string[] = [];
+    const syntax = /\/console-code\.js\?v=[0-9a-f]{16}$/;
+    let requests = 0;
+    try {
+      page.setDefaultTimeout(10_000);
+      page.on("pageerror", e => errors.push(e.message));
+      await page.addInitScript(() => {
+        Object.defineProperty(navigator, "clipboard", { value: {
+          writeText: async (text: string) => { document.body.dataset.copied = text; },
+        } });
+      });
+      const value = 'const item = "<safe>";';
+      const text = '<pre class="code" data-lang="ts"><code>const item = "&lt;safe&gt;";</code></pre>' +
+        '<pre class="code" data-lang="js"><code>const prior = 1;</code></pre>';
+      await page.route("**/stream", route => route.fulfill({
+        contentType: "text/event-stream",
+        body: "retry: 60000\n\ndata: " + JSON.stringify({ type: "message", text }) + "\n\n",
+      }));
+      await page.route(syntax, async route => {
+        requests++;
+        await release.promise;
+        if (fail) await route.abort().catch(() => {});
+        else await route.continue().catch(() => {});
+      });
+      const requested = page.waitForRequest(syntax);
+      await page.goto(demo.loginUrl, { waitUntil: "domcontentloaded" });
+      await requested;
+      const block = page.locator("#feed .cbw").first();
+      expect(await block.locator("code").textContent()).toBe(value);
+      expect(await block.locator(".hljs").count()).toBe(0);
+      await block.locator("button.copy").click();
+      await page.waitForFunction(t => document.body.dataset.copied === t, value);
+      const other = page.locator("#feed pre.code code").nth(1);
+      await other.evaluate(node => { node.textContent = "changed"; });
+      const failed = fail ? page.waitForEvent("requestfailed", req => syntax.test(req.url())) : undefined;
+      release.resolve();
+      if (failed) {
+        await failed;
+        expect(await block.locator(".hljs").count()).toBe(0);
+      } else {
+        await block.locator("code.hljs .hljs-keyword").waitFor();
+      }
+      expect(requests).toBe(1);
+      expect(await block.locator("code").textContent()).toBe(value);
+      expect(await block.locator("safe").count()).toBe(0);
+      expect(await other.textContent()).toBe("changed");
+      expect(errors).toEqual([]);
+    } finally { release.resolve(); await page.close(); }
+  }, 60_000);
+}
+
 test.skipIf(!run)("a pending dashboard and font download never block typing and submitting a command", async () => {
   const page = await browser.newPage();
   const release = Promise.withResolvers<void>();

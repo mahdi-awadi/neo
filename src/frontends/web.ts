@@ -493,6 +493,10 @@ export function createWebApp(deps: WebAppDeps): WebApp {
     if (req.method === "GET" && path === "/console.css" && CONSOLE_STYLE) {
       return staticAsset(req, CONSOLE_STYLE.css, assetPolicy(url, CONSOLE_STYLE.version), "text/css");
     }
+    if (req.method === "GET" && path === CODE_PATH) {
+      const js = await bundle("code-highlighter.ts");
+      return staticAsset(req, js, assetPolicy(url, await codeVersion()));
+    }
     if (req.method === "GET" && path === "/app.js") {
       // Only the current versioned URL may be kept, and only by the browser (`private`: never a CDN,
       // the bundle is behind the session). A CDN rewrote plain `no-cache` to hours (ADR-0023).
@@ -1172,11 +1176,11 @@ function manifest(lang: Lang) {
 const bundles = new Map<string, Promise<string>>();
 /** A browser bundle, built once per daemon from ./web/<entry> by Bun.build (no other build tool). A
  *  failed build is reported by the request that asked and retried by the next one. */
-function bundle(entry: string): Promise<string> {
+function bundle(entry: string, define?: Record<string, string>): Promise<string> {
   let built = bundles.get(entry);
   if (!built) {
     const build = Bun.build({ entrypoints: [join(WEB_DIR, entry)], target: "browser", format: "esm", minify: true,
-      ...(entry.endsWith(".tsx") ? { define: { "process.env.NODE_ENV": JSON.stringify("production") } } : {}),
+      define: entry.endsWith(".tsx") ? { "process.env.NODE_ENV": JSON.stringify("production") } : define,
     }).then((r) => {
       if (!r.success || !r.outputs[0]) throw new AggregateError(r.logs, `${entry} bundle failed`);
       return r.outputs[0].text();
@@ -1190,9 +1194,17 @@ function bundle(entry: string): Promise<string> {
   return built;
 }
 
-/** The console's browser bundle (/app.js, behind the session). */
-export function consoleAppJs(): Promise<string> {
-  return bundle("app.ts");
+const CODE_PATH = "/console-code.js";
+let codeHash: string | undefined;
+async function codeVersion(): Promise<string> {
+  return codeHash ??= createHash("sha256").update(await bundle("code-highlighter.ts")).digest("hex").slice(0, 16);
+}
+
+/** Embed the optional module's URL in the main bundle. If it failed to build,
+ * the first code block can retry without preventing the console from loading. */
+export async function consoleAppJs(): Promise<string> {
+  const path = await codeVersion().then(v => `${CODE_PATH}?v=${v}`, () => CODE_PATH);
+  return bundle("app.ts", { NEO_HIGHLIGHTER_URL: JSON.stringify(path) });
 }
 
 /** The bundle's content version (ADR-0023): the page asks for `/app.js?v=<version>`, so a changed

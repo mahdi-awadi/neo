@@ -24,23 +24,25 @@ test("resolveLang: fence names and aliases map to a registered language; unknown
   expect(resolveLang("Dockerfile")).toBe("dockerfile");
   expect(resolveLang("")).toBeUndefined();
   expect(resolveLang("cobol")).toBeUndefined();
+  expect(resolveLang("constructor")).toBeUndefined();
+  expect(resolveLang("__proto__")).toBeUndefined();
 });
 
-test("highlightHtml: token spans over escaped text; diff lines get addition/deletion classes", () => {
-  const sh = highlightHtml('echo "<x>" # note', "bash")!;
+test("highlightHtml: token spans over escaped text; diff lines get addition/deletion classes", async () => {
+  const sh = await highlightHtml('echo "<x>" # note', "bash");
   expect(sh).toContain('<span class="hljs-built_in">echo</span>');
   expect(sh).toContain("&lt;x&gt;");
   expect(sh).toContain('<span class="hljs-comment"># note</span>');
   expect(sh).not.toContain("<x>");
-  const diff = highlightHtml("-old\n+new", "diff")!;
+  const diff = await highlightHtml("-old\n+new", "diff");
   expect(diff).toContain('<span class="hljs-deletion">-old</span>');
   expect(diff).toContain('<span class="hljs-addition">+new</span>');
 });
 
-test("highlightHtml: no language, an unknown one, or an oversized block → undefined (stays plain)", () => {
-  expect(highlightHtml("x", "")).toBeUndefined();
-  expect(highlightHtml("x", "cobol")).toBeUndefined();
-  expect(highlightHtml("a".repeat(HIGHLIGHT_MAX + 1), "bash")).toBeUndefined();
+test("highlightHtml: no language, an unknown one, or an oversized block → undefined (stays plain)", async () => {
+  expect(await highlightHtml("x", "")).toBeUndefined();
+  expect(await highlightHtml("x", "cobol")).toBeUndefined();
+  expect(await highlightHtml("a".repeat(HIGHLIGHT_MAX + 1), "bash")).toBeUndefined();
 });
 
 test("lazy: blocks are highlighted only when they scroll into view, once, then unobserved", () => {

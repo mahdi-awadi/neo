@@ -279,6 +279,28 @@ test("GET / serves the login page when unauthenticated and the console when auth
   expect(page).toContain(`<script type="module" src="/app.js?v=${await consoleAppJsVersion()}"></script>`);
 });
 
+test("the optional syntax module is behind the same login and versioned by its own bytes", async () => {
+  const a = app();
+  const cookie = cookieFrom(await a.instance.fetch(new Request(loginUrl(555))));
+  const get = (path: string, encoding = "identity") => a.instance.fetch(new Request(`http://neo.test${path}`, {
+    headers: { cookie, "accept-encoding": encoding },
+  }));
+  const start = await (await get("/app.js")).text();
+  const path = start.match(/import\(["'](\/console-code\.js\?v=[0-9a-f]{16})["']\)/)?.[1];
+  expect(path).toBeTruthy();
+  expect((await a.instance.fetch(new Request(`http://neo.test${path}`))).status).toBe(401);
+  const asset = await get(path!);
+  expect(asset.status).toBe(200);
+  expect(asset.headers.get("content-type")).toContain("text/javascript");
+  expect(asset.headers.get("cache-control")).toBe("private, max-age=31536000, immutable");
+  const source = await asset.text();
+  expect(source.includes("registerLanguage")).toBe(true);
+  expect(path).toBe(`/console-code.js?v=${createHash("sha256").update(source).digest("hex").slice(0, 16)}`);
+  expect((await get(path!, "gzip")).headers.get("content-encoding")).toBe("gzip");
+  expect((await get("/console-code.js?v=stale")).headers.get("cache-control")).toBe("private, no-cache");
+  expect((await (await get("/")).text()).includes("/console-code.js")).toBe(false);
+});
+
 test("the console stylesheet is versioned, authenticated and compressed separately from the token-bearing shell", async () => {
   const a = app();
   const cookie = cookieFrom(await a.instance.fetch(new Request(loginUrl(555))));
