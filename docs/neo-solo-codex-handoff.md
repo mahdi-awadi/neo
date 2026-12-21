@@ -2,7 +2,7 @@
 
 **Start here.** Continue the multi-project platform in `mahdi-awadi/neo`. The operator is Neo, a solo developer using Claude Code and ChatGPT Codex across ten projects. Optimize verified work per dollar and hands-on time. Keep both direct CLIs usable. The reported monthly baseline is USD 200 for Claude plus USD 100 for ChatGPT. No savings or platform-wide 10× improvement has been demonstrated.
 
-## Local acceptance · 2026-12-18
+## Local acceptance · 2026-12-21
 
 Use [the single-operator checks](solo-implementation.md#local-acceptance-for-one-operator) for the current plan. Run `bun --no-env-file tools/solo/check.ts`. There are 39 active tickets across 37 groups. All 75 regression files named in the plan are included. Each ticket has separate local and original evidence in the progress file. N18–N22 remain parked under ADR 0133. Both SDK adapters still run scripted sandbox checks. No external tester is required.
 

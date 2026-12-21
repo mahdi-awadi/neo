@@ -1,6 +1,6 @@
 # Neo Solo implementation and evidence
 
-**Local acceptance passed on 2026-12-18.** All 37 check groups passed across 39 active tickets. Five migration tickets are parked. The operator can repeat the checks without an outside tester.
+**Local acceptance passed on 2026-12-21.** All 37 check groups passed across 39 active tickets. Five migration tickets are parked. The operator can repeat the checks without an outside tester.
 
 The original tracker has 44 tickets. Each ticket has a `localResult` from the last recorded run and a separate `status` for the original scope. A passing fixture cannot satisfy a real pilot or billing requirement. N01–N12 passed their original acceptance checks. N13 has a time-limited private scope for one development checkout. N14 has three matched comparisons ready for operator review. Check the private journal before any further runs. Later software and local rehearsals can be inspected now. They do not grant authority to launch a trial or change production.
 

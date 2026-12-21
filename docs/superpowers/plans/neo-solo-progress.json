@@ -2,7 +2,7 @@
   "version": 1,
   "source": "073dcf6e1175293c58f644ad195c5ae1fb7065bc",
   "localAcceptance": {
-    "date": "2026-12-18",
+    "date": "2026-12-21",
     "command": "bun --no-env-file tools/solo/check.ts",
     "sections": [
       { "args": "", "passed": 37, "total": 37 }
