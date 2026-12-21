@@ -238,8 +238,8 @@ test("a side lane moved to big: at its end it joins the main queue at the end, a
   expect(t.result).toContain(`side/${side.id}`);
 });
 
-test("a checkpoint continuation of a quick todo is standard (rule handoff); a big one keeps its size", async () => {
-  for (const size of ["quick", "big"] as const) {
+for (const size of ["quick", "big"] as const) {
+  test(`a checkpoint continuation of a ${size} todo is ${size === "quick" ? "standard" : "big"}`, async () => {
     const root = mkdtempSync(join(tmpdir(), "neo-tsz-cp-"));
     const folder = join(root, "eticket-v3");
     mkdirSync(folder);
@@ -274,19 +274,20 @@ test("a checkpoint continuation of a quick todo is standard (rule handoff); a bi
     const queue = createTodoQueue({ ledger, registry, onFailure: () => "continue", dispatchOpts: { start: start as never, now: () => 1_000, signals: () => ({ occupancy: 0.1, turns: 1, ageMs: 0, idleMs: 0 }) } });
     queue.setLauncher(() => ({ deps, replyChat: 1 }));
     await queue.submit({ project: "eticket-v3", brief: "build all phases", workClass: "interactive", size }, deps, 1);
-    await settle();
+    await waitForObservation("the checkpoint worker", () => runs.length > 0);
     writeFileSync(neoNotePath(folder), "## Goal\nall phases\n## Next steps\n1. phase 3\n");
     runs[0]!.finish(done("note written"));
-    await settle(80);
-    const cont = ledger.listTodos({ folder }).find((t) => t.brief === continuationBrief("build all phases"))!;
+    const continuation = () => ledger.listTodos({ folder }).find((t) => t.brief === continuationBrief("build all phases"));
+    await waitForObservation("the checkpoint continuation", () => !!continuation());
+    const cont = continuation()!;
     if (size === "quick") {
       expect(cont).toMatchObject({ size: "standard", sizeBy: "company", sizeUp: expect.objectContaining({ from: "quick", to: "standard", rule: "handoff" }) });
     } else {
       expect(cont).toMatchObject({ size: "big" });
       expect(cont.sizeUp).toBeUndefined();
     }
-  }
-});
+  }, 30_000);
+}
 
 test("a side continuation (an answered side question) keeps a quick size", async () => {
   const s = queueSetup();

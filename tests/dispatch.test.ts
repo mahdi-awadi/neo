@@ -2096,8 +2096,11 @@ test("the same digest fingerprint dispatchSpinDigests times → one alert to ope
   while (!ctl.h) await settle(2); // the run starts in the background
   let n = 0;
   const beat = setInterval(() => (ctl.h!.onToolUse!(`b${n}`, "Bash", { command: `bun test --run ${n++}` }), ctl.h!.onActivity!("Bash: bun test (run 3)")), 4);
-  await settle(200);
-  clearInterval(beat);
+  try {
+    // Let progress cross the three-digest boundary even on a busy runner.
+    await waitForObservation("five active progress digests", () =>
+      replies.filter(r => r.text.startsWith("[dispatch progress]")).length >= 5);
+  } finally { clearInterval(beat); }
   const alerts = replies.filter((r) => r.text.includes("no new commit or note"));
   expect(alerts).toHaveLength(1);
   expect(alerts[0]!.priority).toBe("alert");

@@ -1,6 +1,7 @@
 // WCCA W7 T22 (spec §8.4, T.7): the trailer finish. One follow-up per run, at a settled end, asks the worker to add
 // Neo's trailers to its own local commits that lack them; the result line names what is still missing.
 import { test, expect } from "bun:test";
+import { waitForObservation } from "./helpers/observe";
 import { mkdtempSync, mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
@@ -65,7 +66,6 @@ function drivenStart() {
   };
   return { ctl, start };
 }
-const settle = (ms = 150) => new Promise((r) => setTimeout(r, ms));
 const good: RunResult = { ok: true, sessionId: "s1", summary: "built it", costUsd: 0 };
 
 async function begin(mode: "off" | "ask" | "require", chat = 1, opts: { customer?: boolean } = {}) {
@@ -75,7 +75,7 @@ async function begin(mode: "off" | "ask" | "require", chat = 1, opts: { customer
   const ends: TodoEnd[] = [];
   const { ctl, start } = drivenStart();
   await dispatchToProject("proj", "build it", d, chat, { start: start as never, root, cause: { msgId: 1, threadId: 79 }, hooks: { onEnd: (e) => void ends.push(e) } });
-  await settle();
+  await waitForObservation("the trailer worker to start", () => !!ctl.h);
   return { d, replies, ends, ctl, dir };
 }
 
@@ -86,10 +86,11 @@ const commit = (dir: string, file: string, msg: string, trailers: string[] = [])
   return sh(dir, "rev-parse", "HEAD");
 };
 
-const turnEnd = async (ctl: Awaited<ReturnType<typeof begin>>["ctl"]) => {
-  ctl.h!.onTurnComplete!(good);
+const turnEnd = async (ctl: Awaited<ReturnType<typeof begin>>["ctl"], result = good) => {
+  const actions = ctl.closes + ctl.followUps.length;
+  ctl.h!.onTurnComplete!(result);
   ctl.h!.onSettled!();
-  await settle();
+  await waitForObservation("a new follow-up or close", () => ctl.closes + ctl.followUps.length > actions);
 };
 
 test("T.7: a local commit without trailers gets ONE follow-up; the run stays open; the next settle closes it", async () => {
@@ -109,7 +110,7 @@ test("T.7: a local commit without trailers gets ONE follow-up; the run stays ope
 });
 
 test("T.7: nothing missing, nothing sent; the run closes", async () => {
-  const { d, ctl, dir } = await begin("ask");
+  const { d, ctl, dir, ends } = await begin("ask");
   const t = ctl.order!.task;
   const lines = [...t.matchAll(/^(Neo-(?:Trace|Order|Plan): .+)$/gm)].map((m) => m[1]!).slice(0, 3);
   commit(dir, "b.ts", "feat: b", lines);
@@ -117,7 +118,7 @@ test("T.7: nothing missing, nothing sent; the run closes", async () => {
   expect(ctl.followUps).toHaveLength(0);
   expect(ctl.closes).toBe(1);
   ctl.resolve!(good);
-  await settle();
+  await waitForObservation("the checked trailer report", () => ends.length > 0);
   expect(d.ledger.listEvents({ kind: "trailers_checked" })[0]?.data).toMatchObject({ ok: [expect.any(String)], missing: [] });
 });
 
@@ -151,9 +152,7 @@ test("a commit a remote branch holds is never touched (published history)", asyn
 test("a wrap-up end is not a settled finish: no trailer follow-up on a failed turn", async () => {
   const { ctl, dir } = await begin("ask");
   commit(dir, "b.ts", "feat: b");
-  ctl.h!.onTurnComplete!({ ...good, ok: false, summary: "boom" });
-  ctl.h!.onSettled!();
-  await settle();
+  await turnEnd(ctl, { ...good, ok: false, summary: "boom" });
   expect(ctl.followUps).toHaveLength(0);
   ctl.resolve!(good);
 });
@@ -164,7 +163,7 @@ test("the result line names the commits still missing after the follow-up, and t
   await turnEnd(ctl);
   expect(ctl.followUps).toHaveLength(1);
   ctl.resolve!({ ok: false, sessionId: "s1", summary: "could not amend", costUsd: 0, apiError: "overloaded" });
-  await settle();
+  await waitForObservation("the failed amendment report", () => ends.length > 0);
   expect(ends[0]).toMatchObject({ ok: true });
   expect(ends[0]!.summary).toContain("built it");
   expect(ends[0]!.summary).toContain(`⚠ 1 commit without Neo trailers (${sha.slice(0, 7)})`);
@@ -178,7 +177,7 @@ test("amended by the follow-up: no warning line", async () => {
   const lines = [...ctl.followUps[0]!.matchAll(/^(Neo-(?:Trace|Order|Plan): .+)$/gm)].map((m) => m[1]!).slice(0, 3);
   sh(dir, "commit", "--amend", "--no-edit", ...lines.flatMap((l) => ["--trailer", l]));
   ctl.resolve!(good);
-  await settle();
+  await waitForObservation("the amended commit report", () => ends.length > 0);
   expect(ends[0]!.summary).not.toContain("without Neo trailers");
 });
 
