@@ -1,6 +1,6 @@
 // W6 T8 (spec 5.7; AC 6.2.7): the sources of "live", containment, and the shared live-version reader.
 import { test, expect, describe } from "bun:test";
-import { deployedVersion, liveBelief, liveSourceFor, legLive, type LiveDeps } from "../src/engine/live-facts";
+import { createLiveGit, deployedVersion, liveBelief, liveSourceFor, legLive, type LiveDeps } from "../src/engine/live-facts";
 import type { DeployTarget, Environment } from "../src/engine/deploy-types";
 
 const meta = (m: Record<string, unknown>) => (k: string) => (k in m ? ({ value: m[k], at: 1 } as never) : undefined);
@@ -67,7 +67,41 @@ function deps(o: Partial<LiveDeps> & { meta?: Record<string, unknown>; anc?: Rec
 const leg = (source: Parameters<typeof legLive>[0]["source"], env: Environment = "prod") =>
   ({ legId: 1, project: "shop", folder: "/x", head: "H", orderId: "o1", env, source });
 
+test("the live Git reader checks both revisions once and keeps a failed read unknown", () => {
+  for (const [status, expected] of [[0, true], [1, false], [128, undefined], [null, undefined]] as const) {
+    const calls: string[][] = [];
+    const git = createLiveGit({ timeoutMs: 1 }, (_folder, args) => {
+      calls.push(args);
+      return { status, stdout: "", stderr: "" };
+    });
+    expect(git.isAncestor("/missing", "a".repeat(40), "b".repeat(40))).toBe(expected);
+    expect(calls).toEqual([["merge-base", "--is-ancestor", "--", "a".repeat(40), "b".repeat(40)]]);
+  }
+});
+
 describe("legLive", () => {
+  test("a full matching revision needs one local commit check on every observation", async () => {
+    for (const size of [40, 64]) {
+      const head = "a".repeat(size);
+      const x = deps({ meta: { "deploy:shop:prod": { sha: head } }, objs: [head] });
+      let objects = 0, ancestry = 0;
+      x.d.git.hasObject = (_folder, sha) => { objects++; return x.objs.has(sha); };
+      x.d.git.isAncestor = () => { ancestry++; return true; };
+      const i = { ...leg("probe"), head };
+      expect((await legLive(i, x.d)).state).toBe("live");
+      expect({ objects, ancestry }).toEqual({ objects: 1, ancestry: 0 });
+      x.objs.clear();
+      expect((await legLive(i, x.d)).state).toBe("unknown");
+      expect(x.calls.fetch).toBe(1);
+      expect(objects).toBe(3);
+    }
+  });
+  test("an identical abbreviated version still requires an ancestry result", async () => {
+    const head = "a".repeat(12);
+    const x = deps({ meta: { "deploy:shop:prod": { sha: head } }, objs: [head] });
+    x.d.git.isAncestor = () => undefined;
+    expect((await legLive({ ...leg("probe"), head }, x.d)).state).toBe("unknown");
+  });
   test("none is not applicable", async () => {
     expect((await legLive(leg("none"), deps().d)).state).toBe("not_applicable");
   });

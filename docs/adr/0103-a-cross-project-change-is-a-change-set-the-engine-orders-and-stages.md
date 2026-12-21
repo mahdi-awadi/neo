@@ -221,3 +221,19 @@ without `neo.yaml` behaves exactly as today.
   seen as live until the operator confirms it. The fences stay tool-level (ADR-0084 D3). A project whose live version
   is unknown holds its dependents until someone confirms it.
 - **Built is not live** (ADR-0054): the last task of the spec records the build commit in this status line.
+
+## Checking live commits · 21 December 2026
+
+The Git reader asks `git merge-base --is-ancestor` once for both
+revisions. Git resolves the two objects and reports containment with
+exit 0, or its absence with exit 1. A failure to resolve either commit,
+a timeout or an interrupted read leaves containment unknown. Previously
+two preliminary object checks ran before a boolean query that could
+classify an error in the last step as a definite negative.
+
+For version probes, Neo still verifies that the observed revision
+resolves to a commit in the current repository. Once that succeeds,
+equal full commit IDs prove containment without a separate ancestry
+query. A missing commit still gets the existing single fetch attempt.
+Short forms, different revisions and squash merges go through the
+ancestry check. No proof is carried over to a later observation.
