@@ -222,6 +222,20 @@ test("dashboard rows carry the context band and the last reset; the snapshot lis
   expect(snap.contextEvents[1]).toMatchObject({ steps: 12, success: true });
 });
 
+test("the dashboard reset survives more than one page of unrelated context events", () => {
+  const ledger = openLedger(":memory:");
+  const registry = createRegistry();
+  registry.add(order({ id: "reader", folder: "/p/alpha" }));
+  ledger.recordContextEvent("/p/alpha", "clear", 0.9, 20);
+  ledger.recordContextEvent("/p/alpha", "fresh", 0, 20, { reason: "new" });
+  for (let i = 0; i < 32; i++) ledger.recordContextEvent("/p/alpha", i % 2 ? "resumed" : "deferred", 0.5, 21 + i);
+  ledger.recordContextEvent("/p/beta", "handoff", 0.7, 100);
+  const snap = dashboardSnapshot({ ledger, registry, chatId: 0, now: 200 });
+  expect(snap.projects[0]?.lastReset).toEqual({ verdict: "fresh", reason: "new", at: 20 });
+  expect(snap.contextEvents).toHaveLength(20);
+  expect(snap.contextEvents[0]).toMatchObject({ project: "beta", verdict: "handoff" });
+});
+
 // AC4.7 (spec §8.5): ctx% over 100 is impossible — the dashboard shows "?" (ctxSuspect), never the number.
 test("an occupancy over 1 is no percentage: ctxSuspect instead of ctxPct", () => {
   const registry = createRegistry();

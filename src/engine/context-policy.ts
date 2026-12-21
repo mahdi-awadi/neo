@@ -373,11 +373,11 @@ export function contextLabel(occupancy: number, cfg?: BandCfg): string {
 }
 
 /** Verdicts that replaced a session (a `deferred` or `resumed` row is not a reset). */
-const RESET_VERDICTS = new Set(["handoff", "clear", "fresh"]);
+const RESET_VERDICTS = ["handoff", "clear", "fresh"] as const;
 
 /** The folder's newest context reset, if any. */
 export function lastContextReset(ledger: Pick<Ledger, "listContextEvents">, folder: string): ContextEventRow | undefined {
-  return ledger.listContextEvents({ folder, limit: 20 }).find((e) => RESET_VERDICTS.has(e.verdict));
+  return ledger.listContextEvents({ folder, verdicts: RESET_VERDICTS, limit: 1 })[0];
 }
 
 /** `↻ handoff 2h ago (above-sweet-spot)` */

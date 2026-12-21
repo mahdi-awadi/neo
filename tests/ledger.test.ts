@@ -227,6 +227,19 @@ test("context events list per folder, newest first, capped", () => {
   expect(l.listContextEvents(2)).toHaveLength(2); // legacy numeric limit
 });
 
+test("context event pages filter before limiting and keep insertion order for timestamp ties", () => {
+  const l = openLedger(":memory:");
+  const older = l.recordContextEvent("/a", "clear", 0, 100);
+  const recent = l.recordContextEvent("/b", "handoff", 0, 125);
+  const newer = l.recordContextEvent("/a", "fresh", 0, 100);
+  const latest = l.recordContextEvent("/a", "resumed", 0, 125);
+  expect(l.listContextEvents(3).map(e => e.id)).toEqual([latest, recent, newer]);
+  expect(l.listContextEvents({ folder: "/a", verdicts: ["clear", "fresh"], limit: 1 }).map(e => e.id)).toEqual([newer]);
+  expect(l.listContextEvents({ verdicts: ["clear", "handoff"] }).map(e => e.id)).toEqual([recent, older]);
+  expect(l.listContextEvents({ verdicts: [] })).toEqual([]);
+  expect(l.listContextEvents(0)).toEqual([]);
+});
+
 test("updateContextEventDetail merges into the row's detail", () => {
   const l = openLedger(":memory:");
   const id = l.recordContextEvent("/p/a", "resumed", 0, 1, { detail: { handoffId: 7 } });

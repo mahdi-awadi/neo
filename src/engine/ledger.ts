@@ -965,7 +965,7 @@ export interface Ledger {
    *  row id, so a later measurement can fill in its detail. */
   recordContextEvent(folder: string, verdict: string, occupancy: number, at?: number, extra?: ContextEventExtra): number;
   /** Newest first. A number is the legacy `limit`. */
-  listContextEvents(opts?: number | { folder?: string; limit?: number }): ContextEventRow[];
+  listContextEvents(opts?: number | { folder?: string; verdicts?: readonly string[]; limit?: number }): ContextEventRow[];
   /** Merge `detail` into a context event's detail (e.g. a resumed session's orientation). */
   updateContextEventDetail(id: number, detail: Record<string, unknown>): void;
   /** The folder's newest `handoff` that no `resumed` (or later `clear`) row has followed yet — the
@@ -4162,12 +4162,23 @@ export function openLedger(
       return Number(r.lastInsertRowid);
     },
     listContextEvents(opts = {}) {
-      const { folder, limit = 50 } = typeof opts === "number" ? { limit: opts } : opts;
-      const rows = (
-        folder === undefined
-          ? db.query(`SELECT rowid AS id, * FROM context_events ORDER BY at DESC, rowid DESC LIMIT ?`).all(limit)
-          : db.query(`SELECT rowid AS id, * FROM context_events WHERE folder = ? ORDER BY at DESC, rowid DESC LIMIT ?`).all(folder, limit)
-      ) as ContextEventDbRow[];
+      const { folder, verdicts, limit = 50 } = typeof opts === "number" ? { limit: opts } : opts;
+      const filters: string[] = [];
+      const args: string[] = [];
+      if (folder !== undefined) { filters.push("folder = ?"); args.push(folder); }
+      if (verdicts) {
+        if (!verdicts.length) return [];
+        filters.push("verdict IN (SELECT value FROM json_each(?))");
+        args.push(JSON.stringify(verdicts));
+      }
+      const where = filters.length ? "WHERE " + filters.join(" AND ") : "";
+      // The global feed has no time index. Sort narrow keys first and load
+      // only the selected detail records. IN does not retain the inner order.
+      const page = `FROM context_events ${where} ORDER BY at DESC, rowid DESC LIMIT ?`;
+      const query = folder === undefined
+        ? `SELECT rowid AS id, * FROM context_events WHERE rowid IN (SELECT rowid ${page}) ORDER BY at DESC, rowid DESC`
+        : `SELECT rowid AS id, * ${page}`; // A folder already has an ordered index.
+      const rows = db.query(query).all(...args, limit) as ContextEventDbRow[];
       return rows.map(contextEventRow);
     },
     updateContextEventDetail(id, detail) {
