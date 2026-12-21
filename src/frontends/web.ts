@@ -27,6 +27,7 @@ import type { AdminStore } from "../engine/admin";
 import type { SessionStore } from "../engine/web-session";
 import type { UsageMeter } from "../engine/usage";
 import type { createDashboardJournal } from "../engine/dashboard-journal";
+import type { createWorkspaceJournal } from "../engine/workspace-journal";
 import { listRepos } from "../engine/dashboard";
 import { verifyTelegramLogin } from "../engine/telegram-auth";
 import { createWebChannel, type EngineDeps, type WebChannel, type WebEvent } from "../engine/web-channel";
@@ -93,6 +94,7 @@ export interface WebAppDeps {
   engine: EngineDeps; // cfg, ledger, registry, meter, start? — shared with Telegram
   usage?: UsageMeter; // measured subscription usage (for /usage)
   readSpend?: ReturnType<typeof createDashboardJournal>["read"];
+  readWorkspace?: ReturnType<typeof createWorkspaceJournal>["read"];
   botToken: string;
   botUsername: string; // for the Login Widget (resolved via getMe at startup)
   sessions: SessionStore;
@@ -494,9 +496,19 @@ export function createWebApp(deps: WebAppDeps): WebApp {
         if (site && site !== "same-origin" && site !== "none") return refuse(req, path, 403, "cross_site");
         const env = url.searchParams.get("environment") ?? "dev";
         if (!ENVIRONMENTS.includes(env as Environment)) return new Response(null, { status: 400, ...NO_STORE });
-        const snapshot = view(env as Environment, true);
-        if (deps.planner) snapshot.plannerEnabled = true;
-        return Response.json(snapshot, NO_STORE);
+        const environment = env as Environment;
+        if (!deps.readWorkspace) {
+          const snapshot = view(environment, true);
+          if (deps.planner) snapshot.plannerEnabled = true;
+          return Response.json(snapshot, NO_STORE);
+        }
+        // A slow read may outlive this session. Keep the final gate on
+        // the command thread. Never retry a failed reader inline.
+        const snapshot = await deps.readWorkspace(environment).catch(() => undefined);
+        if (deps.sessions.verify(token, now()) !== uid0) return new Response(null, {status:401, ...NO_STORE});
+        if (!deps.admin.isAdmin(uid0)) return refuse(req, path, 403, "not_admin");
+        if (!snapshot || snapshot.environment !== environment) return new Response(null, {status:503, ...NO_STORE});
+        return Response.json(deps.planner ? {...snapshot,plannerEnabled:true} : snapshot, NO_STORE);
       }
       if (path === "/workspace" || path === "/workspace/app.js" || path === "/workspace/style.css") {
         const lang = pageLang(req, deps.engine.cfg.consoleLang ?? "en");

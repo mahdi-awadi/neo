@@ -87,11 +87,9 @@ function taskPreview(tasks: WorkspaceTaskFact[]) {
 
 const stateOrder: WorkerState[] = ["working", "quiet", "starting", "consulting", "wedged", "awaiting-operator", "idle"];
 
-function observe(registry: Registry, p: WorkspaceSource, s: SessionInfo, now: number) {
-  const canonical = !s.lane && !s.mainWorkspace && registry.findByFolder(p.folder) === s;
-  const ctx = { project: p.name };
-  const observed = canonical && p.state ? p.state :
-    faults.guard("workspace.state", () => stateOf(registry, s, now), ctx) ?? "idle";
+function observe(registry: Registry, s: SessionInfo, now: number, knownState?: SessionState) {
+  const ctx = { project: basename(sessionProjectFolder(s)) };
+  const observed = knownState ?? faults.guard("workspace.state", () => stateOf(registry, s, now), ctx) ?? "idle";
   // Both waits suspend the liveness clock. Only the operator's wait needs a human.
   const state: WorkerState = observed === "awaiting-operator" && s.blockedOn?.kind === "agent" ? "consulting" : observed;
   const tools = registry.getControl(s.id)?.tools;
@@ -113,8 +111,8 @@ function observe(registry: Registry, p: WorkspaceSource, s: SessionInfo, now: nu
 
 // A project can be executing in one lane while a second lane waits for an answer.
 // Preserve both facts. Keep the operation, worker and clocks bound to one session.
-function summarize(registry: Registry, p: WorkspaceSource, sessions: SessionInfo[], tasks: WorkspaceTaskFact[], now: number) {
-  const live = sessions.map(s => observe(registry, p, s, now)).filter(s => s.state !== "idle" || s.background);
+function summarize(sessions: SessionFact[], tasks: WorkspaceTaskFact[]) {
+  const live = sessions.flatMap(s => s.activity && (s.activity.state !== "idle" || s.activity.background) ? [s.activity] : []);
   live.sort((a, b) => stateOrder.indexOf(a.state) - stateOrder.indexOf(b.state) || b.lastActivityAt - a.lastActivityAt);
   const first = live[0];
   const background = live.reduce((n, s) => n + s.background, 0);
@@ -137,16 +135,34 @@ function summarize(registry: Registry, p: WorkspaceSource, sessions: SessionInfo
   return { activity, queued: queued.length };
 }
 
-export function sessionProjectFolder(s: SessionInfo) {
+function sessionProjectFolder(s: SessionInfo) {
   return s.mainWorkspace?.projectFolder ?? s.lane?.projectFolder ?? s.order.folder;
 }
 
-export function workspaceActivity(registry: Registry, work: WorkspaceTaskFact[], now: number, sources: WorkspaceSource[]) {
+// The reader only needs checkout bindings and typed facts. Neither the order
+// nor SDK controls, raw labels, output or command arguments cross the thread.
+export interface SessionFact {
+  folder: string;
+  projectFolder: string;
+  primary: boolean;
+  activity?: ReturnType<typeof observe>;
+}
+
+export function sessionFacts(registry: Registry, now: number, sources: WorkspaceSource[] = []): SessionFact[] {
+  const states = new Map(sources.map(p => [p.folder,p.state]));
+  return registry.list().map(s => {
+    const folder = s.order.folder, projectFolder = sessionProjectFolder(s);
+    const primary = !s.lane && !s.mainWorkspace && registry.findByFolder(folder) === s;
+    const allowed = s.status === "running" && s.order.source === "neo" && !s.customerDriven && !s.lane?.customer;
+    const activity = allowed ? observe(registry, s, now, primary ? states.get(folder) : undefined) : undefined;
+    return {folder, projectFolder, primary, activity};
+  });
+}
+
+export function workspaceActivity(known: SessionFact[], work: WorkspaceTaskFact[], sources: WorkspaceSource[]) {
   const byFolder = Map.groupBy(work.filter(t => t.origin === "operator" || t.origin === "company"), t => t.folder);
-  const known = registry.list();
-  const copies = new Set(known.filter(s => sessionProjectFolder(s) !== s.order.folder).map(s => s.order.folder));
-  const live = Map.groupBy(known.filter(s => s.status === "running" && s.order.source === "neo" && !s.customerDriven && !s.lane?.customer),
-    sessionProjectFolder);
+  const copies = new Set(known.filter(s => s.projectFolder !== s.folder).map(s => s.folder));
+  const live = Map.groupBy(known.filter(s => s.activity), s => s.projectFolder);
   // The very first order in a separate worktree may have no previous entry
   // for its parent. Never inherit the copy's health or actions.
   const projects = new Map(sources.map(p => [p.folder, p]));
@@ -155,7 +171,7 @@ export function workspaceActivity(registry: Registry, work: WorkspaceTaskFact[],
   }
   for (const folder of copies) if (!live.has(folder)) projects.delete(folder);
   return Array.from(projects.values(), p => {
-    const summary = summarize(registry, p, live.get(p.folder) ?? [], byFolder.get(p.folder) ?? [], now);
+    const summary = summarize(live.get(p.folder) ?? [], byFolder.get(p.folder) ?? []);
     const priority = summary.activity.active ? 0 : p.needs || summary.activity.needsInput ? 1 : summary.activity.total ? 2 : 3;
     return { p, ...summary, priority };
   });

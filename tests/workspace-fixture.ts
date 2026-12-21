@@ -16,10 +16,11 @@ import type { CatalogEntry } from "../src/engine/catalog";
 
 export const revision = (project: string) => createHash("sha256").update(project).digest("hex").slice(0, 40);
 
-export function workspaceFixture(lang: "en" | "ar" = "en", enabled = true, companion = false) {
+export function workspaceFixture(lang: "en" | "ar" = "en", enabled = true, companion = false, onDisk = false) {
   const root = mkdtempSync(join(tmpdir(), "neo-workspace-"));
   const folder = (name: string) => join(root, name);
-  const ledger = openLedger(":memory:");
+  const path = onDisk ? folder("ledger.db") : ":memory:";
+  const ledger = openLedger(path);
   const now = Date.now();
   const projects = ["shop-api", "shop-web", "shop-android", "shop-ios", "market-api", "market-web", "atlas", "calendar", "directory", "reports"];
   const api = "checkout";
@@ -74,5 +75,5 @@ export function workspaceFixture(lang: "en" | "ar" = "en", enabled = true, compa
   const app = createWebApp(deps);
   const request = (path: string, headers: Record<string, string> = {}, method = "GET") =>
     app.fetch(new Request("https://console.invalid" + path, { headers: { cookie: "neo_session=" + token, ...headers }, method }));
-  return { request, token, workerStarts: () => starts, deps, app, ledger, id, now, folder, stop: () => rmSync(root, { recursive: true, force: true }) };
+  return { request, token, path, workerStarts: () => starts, deps, app, ledger, id, now, folder, stop: () => rmSync(root, { recursive: true, force: true }) };
 }

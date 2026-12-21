@@ -76,6 +76,7 @@ import { gitWrite, sweepVerifyRoots } from "./engine/lane-worktree";
 import type { Meter } from "./engine/budget";
 import { createDaemonUsageMeter } from "./engine/usage-reader";
 import { createDashboardJournal } from "./engine/dashboard-journal";
+import { createWorkspaceJournal } from "./engine/workspace-journal";
 import { openTrustStore } from "./engine/trust";
 import { openPlanner } from "./engine/planner";
 import { openInbox } from "./engine/inbox";
@@ -1321,6 +1322,14 @@ async function main(): Promise<void> {
     });
     webDeps.readSpend = journal.read;
     stopHooks.push(async () => journal.close());
+    const workspaceReader = process.env.NEO_WORKSPACE === "1" ? createWorkspaceJournal({
+      path:LEDGER_PATH, busyTimeoutMs, cfg, registry, neoFolder,
+      companion:process.env.NEO_COMPANION === "1", workspaceConfig:process.env.NEO_WORKSPACE_CONFIG,
+    }) : undefined;
+    if (workspaceReader) {
+      webDeps.readWorkspace = workspaceReader.read;
+      stopHooks.push(async () => workspaceReader.close());
+    }
     const publicHint = cfg.publicUrl ? ` · ${cfg.publicUrl}` : "";
     const webAt = `http://${cfg.webHost}:${cfg.webPort}`;
     // A failed bind (e.g. the WEB_HOST bridge IP missing until Docker is up) must not take the daemon
@@ -1336,6 +1345,7 @@ async function main(): Promise<void> {
       onBound: () => {
         webBound = true;
         faults.contain("web.journal", journal.warm);
+        if (workspaceReader) faults.contain("web.workspace", workspaceReader.warm);
         console.log(`  web       -> ${webAt} (sign in as @${botUsername})${publicHint}${webFailed ? " — bound after retry" : ""}`);
       },
     });

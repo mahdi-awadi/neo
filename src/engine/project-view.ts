@@ -398,7 +398,7 @@ function common<Q extends Pick<DashTodo, "id" | "status">>(d: Omit<ProjectViewDe
       const raw = d.ledger.getMeta(`probe:${name}`)?.value as ProbeMeta | undefined;
       const probe = raw && typeof raw.ok === "boolean" && fresh(raw.at, now, d.probeStaleMs ?? defaultStaleMs()) ? raw : undefined;
       const anyTodo = batch ? batch.hasTodos.has(folder) : queue.length > 0 || d.ledger.listTodos({ folder, limit: 1 }).length > 0;
-      const hasData = !!session || anyTodo || open.length > 0 || !!scan || !!probe || (batch ? batch.hasThreads.has(name) : threads.length > 0);
+      const hasData = !!session || !!batch?.primary?.has(folder) || anyTodo || open.length > 0 || !!scan || !!probe || (batch ? batch.hasThreads.has(name) : threads.length > 0);
       const healthUrl = d.projects[name]?.healthUrl ?? d.deployTargets?.(name).find((t) => t.primary)?.healthUrl;
       return projectHealth({ healthUrl, probe, needs: needs ? needs.length : 1, hasData });
     },
@@ -710,9 +710,11 @@ export function knownProjects(d: ProjectDirectory): string[] {
     d.ledger.listTodos({ statuses: ["running", "queued", "waiting"] }))) ?? [];
 }
 
+type SessionFolder = { folder: string; primary: boolean };
 interface ProjectIndex {
   names: string[];
   folders: Map<string, string>;
+  primary?: Set<string>;
   hasTodos: Set<string>;
   hasThreads: Set<string>;
   queue: Map<string, ProjectListFacts["queue"]>;
@@ -722,10 +724,11 @@ interface ProjectIndex {
 
 /** A request-local index for the list. Only the detail page needs full task
  * and thread rows. Fall back to the original lookup for ambiguous names. */
-function projectIndex(d: ProjectDirectory, now: number): ProjectIndex {
+function projectIndex(d: ProjectDirectory, now: number, captured?: SessionFolder[]): ProjectIndex {
   const orders = d.ledger.folders();
   const { todos, queue, threads } = d.ledger.projectListFacts();
-  const names = projectNames(d, orders, todos.filter(t => t.listed));
+  const listed = todos.filter(t => t.listed);
+  const names = projectNames(d, orders, captured ? [...listed, ...captured] : listed);
   const folders = new Map<string, string>();
   const choices = new Set(orders);
   for (const t of todos) if (t.listed || t.retry) choices.add(t.folder);
@@ -735,13 +738,15 @@ function projectIndex(d: ProjectDirectory, now: number): ProjectIndex {
     const f = group[0]!;
     if (group.length === 1 && f.endsWith("/" + basename(f))) folders.set(basename(f), f);
   }
-  for (const s of [...d.registry.list()].reverse()) folders.set(basename(s.order.folder), s.order.folder);
+  const current = captured ? captured.map(s => s.folder) : d.registry.list().map(s => s.order.folder);
+  for (const folder of current.reverse()) folders.set(basename(folder), folder);
   folders.set(basename(d.neoFolder), d.neoFolder);
   const attention = d.ledger.allOpenAttention(now);
   const open = Map.groupBy(attention, r => r.project);
   // Match listOpen's per-project page before excluding grouped rows.
   for (const rows of open.values()) if (rows.length > PAGE_MAX) rows.length = PAGE_MAX;
-  return { names, folders, attention, open, hasTodos: new Set(todos.map(t => t.folder)),
+  const primary = captured && new Set(captured.filter(s => s.primary).map(s => s.folder));
+  return { names, folders, primary, attention, open, hasTodos: new Set(todos.map(t => t.folder)),
     hasThreads: new Set(threads), queue: Map.groupBy(queue, t => t.folder) };
 }
 
@@ -751,8 +756,8 @@ export const HEALTH_ICON: Record<ProjectHealth, string> = { ok: "🟢", attentio
 
 /** The project list: one summary per known project, health first then name, at most `limit` rows;
  *  `total` counts them all. */
-export function projectSummaries(d: Omit<ProjectViewDeps, "read">, now: number, limit: number): { rows: ProjectSummary[]; total: number } {
-  const batch = faults.guard("projectView.list", () => projectIndex(d, now));
+export function projectSummaries(d: Omit<ProjectViewDeps, "read">, now: number, limit: number, captured?: SessionFolder[]): { rows: ProjectSummary[]; total: number } {
+  const batch = faults.guard("projectView.list", () => projectIndex(d, now, captured));
   const needs = faults.guard("projectView.needsYou", () => allNeedsYou(d, now, batch?.attention), {});
   const all = (batch?.names ?? knownProjects(d))
     .map((n) => projectSummary(d, n, now, needs, batch))

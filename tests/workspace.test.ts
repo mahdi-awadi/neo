@@ -7,6 +7,57 @@ import type { ChangesetPlan } from "../src/engine/changeset-types";
 import type { WorkspaceView } from "../src/engine/workspace";
 import { noteTodoWait } from "../src/engine/todo-wait";
 
+test("the Workspace read stays behind the admin gate, rechecks expiry and leaves the console free while waiting", async () => {
+  const f = workspaceFixture();
+  try {
+    const snapshot = await (await f.request("/api/workspace")).json() as WorkspaceView;
+    let pending!: () => void;
+    const gate = new Promise<void>(resolve => { pending = resolve; });
+    let reads = 0;
+    f.deps.readWorkspace = async env => { reads++; await gate; return {...snapshot,environment:env}; };
+    expect((await f.request("/api/workspace",{cookie:""})).status).toBe(401);
+    expect((await f.request("/api/workspace",{"sec-fetch-site":"cross-site"})).status).toBe(403);
+    expect((await f.request("/api/workspace?environment=unknown")).status).toBe(400);
+    expect(reads).toBe(0);
+    const inFlight = f.request("/api/workspace");
+    try {
+      expect((await f.request("/api/state")).status).toBe(200);
+      const sent = await f.app.fetch(new Request("https://console.invalid/msg", {
+        method:"POST", headers:{cookie:"neo_session="+f.token, "content-type":"application/json",
+          "x-neo-csrf":f.deps.sessions.csrf(f.token)}, body:JSON.stringify({text:"/help"}),
+      }));
+      expect(await sent.json()).toEqual({ok:true});
+      expect(reads).toBe(1);
+      f.deps.sessions.verify = () => undefined;
+    } finally { pending(); }
+    const refused = await inFlight;
+    expect(refused.status).toBe(401);
+    expect(await refused.text()).not.toContain("shop-api");
+    expect(f.workerStarts()).toBe(0);
+  } finally { f.stop(); }
+});
+
+test("a failed or mismatched background read cannot fall back to blocking the command thread", async () => {
+  const f = workspaceFixture();
+  try {
+    const snap = await (await f.request("/api/workspace")).json() as WorkspaceView;
+    let inline = 0;
+    const facts=f.ledger.workspaceFacts;
+    f.ledger.workspaceFacts = (...args) => { inline++; return facts(...args); };
+    for (const fail of [true,false]) {
+      f.deps.readWorkspace = async () => {
+        if (fail) throw Error("private database failure");
+        return snap;
+      };
+      const response = await f.request("/api/workspace?environment=prod");
+      expect(response.status).toBe(503);
+      expect(response.headers.get("cache-control")).toContain("no-store");
+      expect(await response.text()).not.toMatch(/private|shop-api/);
+    }
+    expect(inline).toBe(0);
+  } finally { f.stop(); }
+});
+
 test("workspace separates live work, parked sessions and queued tasks without disclosing task contents", async () => {
   const f = workspaceFixture();
   try {

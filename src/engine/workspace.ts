@@ -8,7 +8,7 @@ import { hasOwnCardEditor, textAnswerRefusal } from "./decision-settle";
 import type { Environment, DeployState } from "./deploy-types";
 import { PAGE_MAX, type Ledger, type StoredVerification, type WorkspaceFacts } from "./ledger";
 import type { Registry } from "./registry";
-import { sessionProjectFolder, workspaceActivity, type WorkspaceActivity, type WorkspaceSource } from "./workspace-activity";
+import { sessionFacts, workspaceActivity, type SessionFact, type WorkspaceActivity, type WorkspaceSource } from "./workspace-activity";
 import type { ProjectRegistry } from "./project-registry";
 import type { ProjectSummary } from "./project-view";
 import { findSecret } from "./secret-patterns";
@@ -47,7 +47,7 @@ export interface WorkspaceView {
 export interface WorkspaceDeps {
   ledger: Ledger;
   registry: ProjectRegistry;
-  sessions: Registry;
+  sessions: Registry | SessionFact[];
   composeFolders?: ReadonlySet<string>;
   list: { rows: ProjectSummary[]; total: number };
   companion: boolean;
@@ -127,16 +127,14 @@ export function workspaceView(d: WorkspaceDeps, environment: Environment = "dev"
   }
   const work = d.ledger.workspaceTasks();
   for (const f of d.ledger.folders()) bind(basename(f), f);
-  for (const s of d.sessions.list()) {
-    const f = sessionProjectFolder(s);
-    bind(basename(f), f);
-  }
+  const sessions = Array.isArray(d.sessions) ? d.sessions : sessionFacts(d.sessions, d.now, d.list.rows);
+  for (const { projectFolder } of sessions) bind(basename(projectFolder), projectFolder);
   for (const t of work) bind(t.project, t.folder);
   for (const r of d.list.rows) bind(r.name, r.folder);
   for (const n of graph.projects()) bind(n, graph.entry(n)!.folder);
   // Rank before capping the expensive evidence reads. A busy project near the
   // end of the alphabet must remain visible among hundreds of idle projects.
-  const visible = workspaceActivity(d.sessions, work, d.now, d.list.rows)
+  const visible = workspaceActivity(sessions, work, d.list.rows)
     .filter(({p}) => safeName(p.name) && !ambiguous.has(p.name));
   const selected = visible.sort((a, b) => a.priority - b.priority).slice(0, PAGE_MAX);
   const rows = selected.map(r => r.p);

@@ -9,6 +9,22 @@ background work and the difference between executing and waiting.
 
 ## One authenticated read
 
+The daemon opens one read-only SQLite connection on a dedicated local
+thread for the enabled Workspace. The command handler collects the live
+checkout bindings, state and typed activity of each session. The reader
+combines these with a single ledger snapshot, the accepted project graph,
+local repositories and service evidence. The thread has no SDK controls or
+web session. Static settings exclude provider keys and the bot token.
+
+One read runs at a time. Requests for the same environment can share the
+next queued read. A started read cannot answer a newer refresh, for
+example after a decision. Capture session facts when the read starts.
+Recheck the web session and admin ownership after waiting. Refuse an
+unavailable reader or the wrong environment with HTTP 503. Retrying the
+work on the main thread would reintroduce the delay. The connection is
+closed with the web service. Small in-memory fixtures and the separate
+phone grant checks still use the same projection in process.
+
 Keep the existing operator endpoint. Use the same session state as `/list` and
 the project list in ADR-0164. Fold side and owned workspaces into their
 canonical projects. An open session between turns counts as idle unless the
@@ -81,4 +97,6 @@ Run the Workspace tests and both browser languages. Cover a long list, a
 busy project with parallel work, parked sessions, a dropped connection,
 pairing, stale decisions, zero results and revision mismatches. Exercise the
 phone and desktop layouts, keyboard selection, accessibility checks and the
-empty draft handoff to Console.
+empty draft handoff to Console. Check the reader against a direct view of
+the same fixture, including a write between snapshots. Hold a pending read
+while submitting a Console message and expiring the session.
