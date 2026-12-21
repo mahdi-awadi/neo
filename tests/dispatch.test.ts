@@ -2360,9 +2360,12 @@ test("a stall-aborted dispatch reports where it stopped: last commit, latest not
   ctl.h!.onMessage("Task 4 complete, starting Task 5.", "text");
   ctl.h!.onActivity!("Agent: Implement Task 5");
   ctl.h!.onMessage("🔧 Bash: go test", "tool"); // a tool line is never the "latest note"
-  await settle(150);
-  const report = sent.find((t) => t.startsWith("[dispatch result]"));
-  expect(report).toBeDefined();
+  // A delayed stall tick must still start the separate wrap-up grace period.
+  const results = () => sent.filter((t) => t.startsWith("[dispatch result]"));
+  await waitForObservation("stall report and operator alert", () =>
+    results().length > 0 && replies.some((r) => r.priority === "alert"));
+  expect(results()).toHaveLength(1);
+  const [report] = results();
   expect(report).toContain("stall");
   expect(report).toContain("2f51a025 feat: task 4");
   expect(report).toContain("Task 4 complete, starting Task 5.");
