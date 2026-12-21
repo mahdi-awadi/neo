@@ -45,7 +45,7 @@ export function reconcile(
   return { opened, resolved };
 }
 
-export type RaiseLedger = Pick<Ledger, "transaction" | "attentionRows" | "insertAttention" | "updateAttention" | "setPin">;
+export type RaiseLedger = Pick<Ledger, "transaction" | "attentionByKey" | "insertAttention" | "updateAttention" | "setPin">;
 
 /** One draft against its row (if any): new → insert; open → refresh; resolved → reopen (the same row);
  *  dismissed by the operator → stays closed while it is still there. */
@@ -72,7 +72,7 @@ function upsert(ledger: RaiseLedger, row: AttentionRow | undefined, d: Attention
  *  facts changed is raised again (a PR item dismissed for one block does not hide the next). */
 export function raise(ledger: RaiseLedger, d: AttentionDraft, now: number, opts: { reopenOnChange?: boolean } = {}): number {
   return ledger.transaction(() => {
-    const row = ledger.attentionRows(d.project, d.source).find((r) => r.kind === d.kind && r.key === d.key);
+    const row = ledger.attentionByKey(d.project, d.source, d.kind, d.key);
     return upsert(ledger, row, d, now, opts.reopenOnChange).id;
   });
 }

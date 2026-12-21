@@ -853,6 +853,8 @@ export interface Ledger {
   threadListRow(id: number): ThreadListRow | undefined;
   /** Every attention row (open or resolved) one producer has for one project. */
   attentionRows(project: string, source: AttentionSource): AttentionRow[];
+  /** One identity, including resolved items that may reopen. */
+  attentionByKey(project: string, source: AttentionSource, kind: string, key: string): AttentionRow | undefined;
   attentionById(id: number): AttentionRow | undefined;
   /** A new open item; returns its id. */
   insertAttention(d: AttentionDraft, at: number): number;
@@ -3679,6 +3681,11 @@ export function openLedger(
     },
     attentionRows(project, source) {
       return (db.query(`SELECT * FROM attention_items WHERE project = ? AND source = ?`).all(project, source) as AttentionDbRow[]).map(mapAttentionRow);
+    },
+    attentionByKey(project, source, kind, key) {
+      const r = db.query(`SELECT * FROM attention_items WHERE project = ? AND source = ? AND kind = ? AND key = ?`)
+        .get(project, source, kind, key) as AttentionDbRow | null;
+      return r ? mapAttentionRow(r) : undefined;
     },
     attentionById(id) {
       const r = db.query(`SELECT * FROM attention_items WHERE id = ?`).get(id) as AttentionDbRow | null;

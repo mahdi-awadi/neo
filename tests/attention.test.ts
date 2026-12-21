@@ -1,5 +1,5 @@
 // P4 Task 4.1 (ADR-0018, spec §7): one table, one reconcile for every producer.
-import { test, expect } from "bun:test";
+import { test, expect, spyOn } from "bun:test";
 import { Database } from "bun:sqlite";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -16,6 +16,25 @@ const draft = (over: Partial<AttentionDraft> = {}): AttentionDraft => ({
   title: "dev is 2 commits ahead of origin/dev",
   severity: "normal",
   ...over,
+});
+
+test("a single alert looks up its full identity without reading the whole source", () => {
+  const l = openLedger(":memory:");
+  const d = draft({ source: "verify", kind: "todo_wait", key: "todo:10" });
+  const others = [{ ...d, source: "git" as const }, { ...d, project: "other" },
+    { ...d, kind: "acceptance" }, { ...d, key: "todo:1" }].map(x => raise(l, x, 100));
+  const scan = spyOn(l, "attentionRows");
+  try {
+    const id = raise(l, d, 200);
+    expect(others).not.toContain(id);
+    expect(raise(l, { ...d, title: "second" }, 300)).toBe(id);
+    l.updateAttention(id, { resolvedAt: 350 });
+    expect(raise(l, { ...d, title: "third" }, 400)).toBe(id);
+    expect(l.attentionById(id)).toMatchObject({ firstSeen: 200, lastSeen: 400, title: "third" });
+    expect(l.attentionById(id)?.resolvedAt).toBeUndefined();
+    expect(others.map(i => l.attentionById(i)?.lastSeen)).toEqual([100, 100, 100, 100]);
+    expect(scan).not.toHaveBeenCalled();
+  } finally { scan.mockRestore(); }
 });
 
 test("a new draft opens an item; the same draft again only moves last_seen", () => {

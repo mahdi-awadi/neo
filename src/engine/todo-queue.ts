@@ -711,9 +711,8 @@ export function createTodoQueue(q: TodoQueueDeps): TodoQueue {
     }, { todo: t.id });
   };
   const resolveWaitAlert = (t: TodoRow): void => {
-    for (const row of ledger.attentionRows(t.project, "verify")) {
-      if (row.kind === "todo_wait" && row.key === `todo:${t.id}` && row.resolvedAt === undefined) ledger.updateAttention(row.id, { resolvedAt: now() });
-    }
+    const row = ledger.attentionByKey(t.project, "verify", "todo_wait", `todo:${t.id}`);
+    if (row && row.resolvedAt === undefined) ledger.updateAttention(row.id, { resolvedAt: now() });
   };
   /** The todo started, ended or was cancelled: forget its wait and close its long-wait alert. */
   const settleWait = (t: TodoRow): void => {

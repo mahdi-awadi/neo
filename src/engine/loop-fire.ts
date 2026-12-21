@@ -63,7 +63,7 @@ export interface FireEnd { outcome: LoopOutcome; delivered: boolean }
 const STORE_METHODS = [
   "startLoopRun", "endLoopRun", "loopDaySpend", "getObserve", "setObserve", "quietRuns", "setQuietRuns", "noticeDay", "setNoticeDay",
 ] as const;
-const LEDGER_METHODS = ["transaction", "attentionRows", "insertAttention", "updateAttention", "setPin", "recordEvent"] as const;
+const LEDGER_METHODS = ["transaction", "attentionRows", "attentionByKey", "insertAttention", "updateAttention", "setPin", "recordEvent"] as const;
 
 function hasMethods(x: unknown, names: readonly string[]): boolean {
   if (!x || typeof x !== "object") return false;

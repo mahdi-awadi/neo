@@ -389,7 +389,11 @@ test("a live background hold clears a misleading retry card and never hides an a
       stop: async () => ({ ok: false }), background: async () => ({ ok: false }),
     },
   });
-  await queue.pump();
+  const scan = spyOn(ledger, "attentionRows");
+  try {
+    await queue.pump();
+    expect(scan).not.toHaveBeenCalled();
+  } finally { scan.mockRestore(); }
   expect(open()).toHaveLength(0);
   background = true;
   await queue.pump();

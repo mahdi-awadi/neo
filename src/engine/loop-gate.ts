@@ -243,11 +243,12 @@ const DOCS_SOURCE = "docs";
 const DOCS_KIND_PREFIX = "docs_";
 export const DOCS_UNREADABLE_EVENT = "docs_audit_unreadable";
 
-type AttentionLedger = Pick<Ledger, "attentionRows" | "transaction" | "recordEvent">;
+type AttentionLedger = Pick<Ledger, "attentionRows" | "attentionByKey" | "transaction" | "recordEvent">;
 /** The ledger as the attention helpers need it, or undefined when the call holds only a narrow fake. */
 function attentionLedger(l: BuiltinGateArgs["ledger"]): Ledger | undefined {
   const x = l as Partial<AttentionLedger> | undefined;
-  return x && typeof x.attentionRows === "function" && typeof x.transaction === "function" && typeof x.recordEvent === "function" ? (l as unknown as Ledger) : undefined;
+  return x && typeof x.attentionRows === "function" && typeof x.attentionByKey === "function" &&
+    typeof x.transaction === "function" && typeof x.recordEvent === "function" ? (l as unknown as Ledger) : undefined;
 }
 
 function runAudit(loop: LoopDef, d: BuiltinGateArgs): { report: DocsAuditReport; cfg: DocsAuditCfg } {
