@@ -2,6 +2,24 @@
 import { test, expect } from "bun:test";
 import { createToolCalls, markCommand, MARKER_ENV, logPathOf } from "../src/engine/tool-calls";
 
+test("the start of a file check survives backgrounding without retaining its command in background status", () => {
+  const c = createToolCalls(() => 123);
+  const command = "echo start\nuntil ls /private-name/out-*.txt; do sleep 1; done";
+  c.onToolUse("watch", "Bash", { command });
+  expect(c.running()[0]?.fileWaitSince).toBe(123);
+  c.onTask({ subtype: "task_started", task_id: "job", tool_use_id: "watch" });
+  c.onToolResult("watch", "Output is being written to: /tmp/task.output. If needed…");
+  expect(c.liveBackground()).toEqual([{ toolUseId: "watch", taskId: "job", log: "/tmp/task.output", fileWaitSince: 123 }]);
+  c.onTask({ subtype: "task_notification", task_id: "job", tool_use_id: "watch" });
+  expect(c.liveBackground()).toEqual([]);
+  c.onToolUse("watch", "Bash", { command: "true" });
+  c.onTask({ subtype: "task_started", task_id: "next", tool_use_id: "watch" });
+  c.onToolResult("watch", "Output is being written to: /tmp/next.output. If needed…");
+  expect(c.liveBackground()[0]?.fileWaitSince).toBeUndefined();
+  c.onToolUse("text", "Agent", { description: command });
+  expect(c.running()[0]?.fileWaitSince).toBeUndefined();
+});
+
 test("a tool call runs from its tool_use to its tool_result; its summary is the command or description", () => {
   let t = 1000;
   const c = createToolCalls(() => t);

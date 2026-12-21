@@ -2,6 +2,7 @@
 // SDK task the CLI starts for it (task_started arrives for a foreground Bash call too — see
 // docs/sdk-notes.md). The console strip, /stop, /bg and the company's tool_control act on this list.
 // Deterministic bookkeeping only.
+import { fileWait } from "./file-wait";
 
 /** The env var that marks every host process of one Bash call (the governor hook exports it). */
 export const MARKER_ENV = "NEO_TOOL_USE_ID";
@@ -27,6 +28,15 @@ export interface RunningCall {
   since: number;
   /** The SDK task the CLI runs it as, once `task_started` named it. */
   taskId?: string;
+  /** Only the start time survives backgrounding, never the command text. */
+  fileWaitSince?: number;
+}
+
+export interface BackgroundCall {
+  toolUseId: string;
+  taskId: string;
+  log?: string;
+  fileWaitSince?: number;
 }
 
 /** The SDK's text when a call was backgrounded: "… Output is being written to: <path>. If …". */
@@ -52,7 +62,7 @@ export interface ToolCallsTracker {
   logOf(toolUseId: string): string | undefined;
   /** The backgrounded calls whose SDK task has not ended. A backgrounded call has left `running()` (its result
    *  came back at once), so this is the only list of work that goes on without a running call. */
-  liveBackground(): Array<{ toolUseId: string; taskId: string; log?: string }>;
+  liveBackground(): BackgroundCall[];
   /** How many SDK tasks (background shells and async subagents) have started and not yet notified. */
   liveTasks(): number;
 }
@@ -62,15 +72,21 @@ export function createToolCalls(now: () => number = () => Date.now()): ToolCalls
   const tasks = new Map<string, string>(); // toolUseId -> live taskId
   const logs = new Map<string, string>(); // toolUseId -> output file of a backgrounded call
   const background = new Set<string>(); // toolUseIds whose task was registered in the background (async agents)
+  const fileWaits = new Map<string, number>();
   return {
     onToolUse(id, tool, input) {
       if (!id) return;
-      calls.set(id, { toolUseId: id, tool, summary: summaryOf(tool, input), since: now() });
+      const call: RunningCall = { toolUseId: id, tool, summary: summaryOf(tool, input), since: now() };
+      const command = tool === "Bash" ? (input as { command?: unknown } | null)?.command : undefined;
+      if (typeof command === "string" && fileWait(command)) call.fileWaitSince = call.since;
+      calls.set(id, call);
     },
     onToolResult(id, text) {
       if (!id) return;
+      const since = calls.get(id)?.fileWaitSince;
       calls.delete(id);
       const log = text ? logPathOf(text) : undefined;
+      if (since !== undefined && log) fileWaits.set(id, since);
       if (log) logs.set(id, log);
       // A FOREGROUND call's task (task_started comes for those too, is_backgrounded false) gets no
       // task_notification: its result ends it. A result that names an output log moved it to the background.
@@ -89,6 +105,7 @@ export function createToolCalls(now: () => number = () => Date.now()): ToolCalls
         if (c) c.taskId = taskId;
       } else if (m.subtype === "task_notification") {
         tasks.delete(toolUseId);
+        fileWaits.delete(toolUseId);
         background.delete(toolUseId);
         if (typeof m.output_file === "string") logs.set(toolUseId, m.output_file);
       }
@@ -99,6 +116,11 @@ export function createToolCalls(now: () => number = () => Date.now()): ToolCalls
     // Backgrounded = its result named an output log; live = task_started seen and no task_notification yet.
     // A foreground call's task never has a log, so it is not listed.
     liveTasks: () => tasks.size,
-    liveBackground: () => [...tasks].filter(([id]) => logs.has(id)).map(([toolUseId, taskId]) => ({ toolUseId, taskId, log: logs.get(toolUseId) })),
+    liveBackground: () => [...tasks].filter(([id]) => logs.has(id)).map(([toolUseId, taskId]) => {
+      const call: BackgroundCall = { toolUseId, taskId, log: logs.get(toolUseId) };
+      const since = fileWaits.get(toolUseId);
+      if (since !== undefined) call.fileWaitSince = since;
+      return call;
+    }),
   };
 }

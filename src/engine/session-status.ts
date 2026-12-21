@@ -63,11 +63,23 @@ export function clearDecisionBlock(registry: Registry, id: string): void {
 function observedSignals(registry: Registry, s: SessionInfo, now: number, th: LivenessThresholds, fs: ProcFs = realProcFs): LivenessSignals {
   const signals = liveSignals(registry, s);
   const state = sessionState(s, signals, th, now);
-  if (state !== "wedged" && state !== "working" && state !== "quiet") return signals;
+  if (s.status !== "running" || state === "starting" || state === "awaiting-operator") return signals;
   const tools = registry.getControl(s.id)?.tools;
   if (tools) {
     try {
-      Object.assign(signals, runningCallEvidence(state === "wedged" ? tools.running() : [], fs, tools.liveBackground?.()));
+      const background = tools.liveBackground?.() ?? [];
+      // An SDK task can outlive its turn. Its own start time is better
+      // evidence than the session clock, which other calls keep refreshing.
+      for (const task of background) {
+        if (task.fileWaitSince !== undefined && (signals.fileWaitSince === undefined || task.fileWaitSince < signals.fileWaitSince)) {
+          signals.fileWaitSince = task.fileWaitSince;
+        }
+      }
+      if (state === "idle" && signals.fileWaitSince === undefined) return signals;
+      const calls = state === "wedged" ? tools.running() : [];
+      Object.assign(signals, runningCallEvidence(calls, fs, background));
+      // The process marker must identify this particular foreground call.
+      if (signals.liveCommand && !background.length && calls.length === 1) signals.fileWaitSince = calls[0]!.fileWaitSince;
     } catch { /* Missing process evidence cannot establish command liveness. */ }
   }
   return signals;

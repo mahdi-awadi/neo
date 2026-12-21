@@ -56,6 +56,8 @@ export interface LivenessSignals {
   liveCommand?: boolean;
   /** A marked shell child is in a read on its inherited stdin socket. */
   stdinBlocked?: boolean;
+  /** Start of a live shell that contains a simple file check loop. */
+  fileWaitSince?: number;
   /** Set while the operator owes an answer (mirrors `SessionInfo.blockedOn`; passed for callers
    *  that know it before the registry does). */
   blockedOn?: BlockedOn;
@@ -138,6 +140,7 @@ export interface LivenessEvidence {
   stdinWait: boolean;
   liveCommand?: boolean;
   stdinBlocked?: boolean;
+  fileWaitSince?: number;
 }
 
 export function livenessEvidence(
@@ -159,6 +162,7 @@ export function livenessEvidence(
     blockedForMs: b ? Math.max(0, now - b.since) : undefined,
     ...(sig.liveCommand ? { liveCommand: true } : {}),
     ...(sig.stdinBlocked ? { stdinBlocked: true } : {}),
+    ...(sig.fileWaitSince !== undefined ? { fileWaitSince: sig.fileWaitSince } : {}),
     stdinWait: sig.stdinBlocked === true || looksLikeStdinWait(s.activity?.label),
   };
 }
@@ -185,6 +189,8 @@ export function describeLiveness(
   if (ev.state === "awaiting-operator" && ev.blockedOn) {
     parts.push(`${ev.blockedOn.kind}: ${ev.blockedOn.label}`);
     parts.push(`blocked ${humanAge(ev.blockedForMs ?? 0)}`);
+  } else if (ev.fileWaitSince !== undefined && !ev.stdinBlocked) {
+    parts.push(`command with a file check running for ${humanAge(Math.max(0, now - ev.fileWaitSince))}`);
   } else if (ev.state === "idle") {
     parts.push("nothing in flight");
   } else if (ev.state === "starting") {

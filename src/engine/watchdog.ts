@@ -36,6 +36,7 @@ export interface WatchdogOpts {
 
 // A long-turn notice must not suppress a fault that follows before the next reminder.
 const lastNotice = new WeakMap<SessionInfo, { at: number; activityAt: number; kind: "stdin" | "silent" | "long" }>();
+const reportedFileWait = new WeakMap<SessionInfo, number>();
 
 /** Alert on sessions that look genuinely wrong (deduped via alertedAt). Returns those alerted. */
 export function sweepStuck(registry: Registry, opts: WatchdogOpts): SessionInfo[] {
@@ -50,9 +51,16 @@ export function sweepStuck(registry: Registry, opts: WatchdogOpts): SessionInfo[
 
     let reason: string | undefined;
     let notice = false;
+    const fileWait = !ev.stdinBlocked && ev.fileWaitSince !== undefined;
     if (ev.stdinBlocked) {
       notice = true;
       reason = `${s.name} has a command waiting for input on the worker's stdin. Check the current call in /list. /stop ${s.name} stops just that command.`;
+    } else if (fileWait) {
+      const since = ev.fileWaitSince!;
+      if (now - since < stuckAfterMs || reportedFileWait.get(s) === since) continue;
+      reportedFileWait.set(s, since);
+      notice = true;
+      reason = `${s.name} has a command with a file check running for ${humanAge(now - since)}. Check whether the original job is still running and whether the expected files match its output.`;
     } else if (ev.liveCommand && ev.lastActivityMs >= stuckAfterMs) {
       notice = true;
       reason = `${s.name} has a live command and no SDK activity for ${humanAge(ev.lastActivityMs)}. Progress is unknown${stdin}.`;
@@ -81,16 +89,16 @@ export function sweepStuck(registry: Registry, opts: WatchdogOpts): SessionInfo[
     }
     if (!reason) continue;
 
-    if (notice) {
+    if (notice && !fileWait) {
       const last = lastNotice.get(s);
       const kind = ev.stdinBlocked ? "stdin" : ev.liveCommand && ev.lastActivityMs >= stuckAfterMs ? "silent" : "long";
       // Silence alone is no new evidence. Report a newly observed input wait
       // promptly, and leave the fault cooldown independent of every notice.
       if (last?.kind === kind && (now - last.at < alertRepeatMs || (kind !== "long" && last.activityAt === s.lastActivityAt))) continue;
       lastNotice.set(s, { at: now, activityAt: s.lastActivityAt, kind });
-    } else registry.noteAlert(s.id, now);
+    } else if (!notice) registry.noteAlert(s.id, now);
     try {
-      opts.record?.(ev.stdinBlocked ? "session_stdin_wait" : notice ? "session_long_turn" : "session_stuck", {
+      opts.record?.(ev.stdinBlocked ? "session_stdin_wait" : fileWait ? "session_file_wait" : notice ? "session_long_turn" : "session_stuck", {
         liveCommand: ev.liveCommand === true,
         project: s.name,
         folder: s.order.folder,
@@ -99,7 +107,8 @@ export function sweepStuck(registry: Registry, opts: WatchdogOpts): SessionInfo[
         queued: ev.queued,
         lastActivityMs: ev.lastActivityMs,
         lastOutputMs: ev.lastOutputMs,
-        activity: ev.activity ?? null,
+        activity: fileWait ? null : ev.activity ?? null,
+        ...(fileWait && { fileCheckMs: now - ev.fileWaitSince! }),
         activityForMs: ev.activityForMs ?? null,
         stdinWait: ev.stdinWait,
       });

@@ -1,5 +1,5 @@
 import { test, expect } from "bun:test";
-import { stateOf } from "../src/engine/session-status";
+import { describeSession, stateOf } from "../src/engine/session-status";
 import { createRegistry } from "../src/engine/registry";
 import { sweepStuck } from "../src/engine/watchdog";
 import type { SessionControl, SessionInfo } from "../src/types";
@@ -216,13 +216,48 @@ test("an SDK pulse while waiting for a background tool does not mean a lost idle
   expect(alerts.join(" ")).not.toContain("never went idle");
 });
 
-function silentShell() {
+test("an SDK background file wait is visible between turns and explained once per check", () => {
+  const { r, s } = mk();
+  r.setStatus(s.id, "running");
+  r.noteActivity(s.id, "waiting", 0);
+  let since = 0;
+  const target = () => ({ toolUseId: "t", taskId: "a", fileWaitSince: since });
+  let attached = true;
+  let inTurn = false;
+  r.attachControl(s.id, control({ active: () => inTurn, tools: {
+    provider: "claude", running: () => [], liveBackground: () => attached ? [target()] : [],
+    stop: async () => ({ ok: false }), background: async () => ({ ok: false }),
+  } }));
+  const alerts: string[] = [], events: string[] = [];
+  const run = (now: number) => sweepStuck(r, { ...OPTS, now,
+    alert: (_, text) => alerts.push(text), record: kind => events.push(kind) });
+  expect(run(300_000)).toHaveLength(0);
+  expect(describeSession(r, s, 700_000)).toContain("file check");
+  expect(describeSession(r, s, 700_000)).not.toContain("nothing in flight");
+  expect(run(700_000)).toHaveLength(1);
+  expect(events).toEqual(["session_file_wait"]);
+  expect(alerts[0]).toContain("expected files");
+  expect(alerts[0]).not.toMatch(/\/kill|\/stop|wedged/);
+  r.noteHeartbeat(s.id, 710_000);
+  inTurn = true;
+  expect(run(1_750_000)).toHaveLength(0);
+  since = 1_800_000;
+  expect(run(2_500_000)).toHaveLength(1);
+  expect(events).toEqual(["session_file_wait", "session_file_wait"]);
+  attached = false;
+  expect(run(2_510_000)).toHaveLength(1);
+  expect(events.at(-1)).toBe("session_stuck");
+  inTurn = false;
+  expect(describeSession(r, s, 2_510_000)).toContain("nothing in flight");
+});
+
+function silentShell(wait = false) {
   const { r, s } = mk();
   r.setStatus(s.id, "running");
   r.noteActivity(s.id, "Bash: first line of a long script", 0);
   r.attachControl(s.id, control({ tools: {
     provider: "claude",
-    running: () => [{ toolUseId: "tool_one", tool: "Bash", taskId: "t", summary: "first line", since: 0 }],
+    running: () => [{ toolUseId: "tool_one", tool: "Bash", taskId: "t", summary: "first line", since: 0, ...(wait && { fileWaitSince: 0 }) }],
     stop: async () => ({ ok: false }), background: async () => ({ ok: false }),
   } }));
   const fs = {
@@ -240,6 +275,20 @@ function silentShell() {
     alert: (_, text) => alerts.push(text), record: (kind, data) => events.push({ kind, data }) });
   return { r, s, fs, events, alerts, run };
 }
+
+test("a foreground file check needs a live matching shell and never hides a subsequent fault or stdin wait", () => {
+  const { run, fs, events } = silentShell(true);
+  fs.readingStdin = () => false;
+  run(700_000);
+  expect(events[0]?.kind).toBe("session_file_wait");
+  fs.readingStdin = pid => pid === 12;
+  run(710_000);
+  expect(events[1]?.kind).toBe("session_stdin_wait");
+  fs.environ = () => undefined;
+  fs.list = () => [];
+  run(720_000);
+  expect(events.at(-1)?.kind).toBe("session_stuck");
+});
 
 test("a verified inherited stdin wait is actionable once, even late in a multiline script", () => {
   const { s, run, events, alerts } = silentShell();

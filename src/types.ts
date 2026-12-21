@@ -3,6 +3,7 @@ import type { SessionLane } from "./engine/lanes";
 import type { MainWorkspaceExecution } from "./engine/main-workspace-types";
 import type { BlockedOn } from "./engine/liveness";
 import type { Cause } from "./engine/ledger";
+import type { BackgroundCall, RunningCall } from "./engine/tool-calls";
 
 export type { BlockedOn };
 
@@ -103,13 +104,13 @@ export interface SessionControl {
  *  backgroundTasks/stopTask. Codex: no per-call control — `stop` ends the current turn. */
 export interface ToolCalls {
   provider: "claude" | "codex";
-  running(): Array<{ toolUseId: string; tool: string; summary: string; since: number; taskId?: string }>;
+  running(): RunningCall[];
   background(toolUseId: string): Promise<{ ok: boolean; taskId?: string; reason?: string }>;
   stop(toolUseId: string): Promise<{ ok: boolean; taskId?: string; reason?: string }>;
   /** The log file of a backgrounded call, once the SDK named it. */
   logOf?(toolUseId: string): string | undefined;
   /** The backgrounded calls whose task has not ended (they are no longer in `running()`). */
-  liveBackground?(): Array<{ toolUseId: string; taskId: string; log?: string }>;
+  liveBackground?(): BackgroundCall[];
   /** How many SDK tasks (background shells, async subagents) have started and not yet notified. */
   liveTasks?(): number;
 }

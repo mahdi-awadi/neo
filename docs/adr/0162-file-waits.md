@@ -20,3 +20,13 @@ This is a conservative shape check using the shared shell splitter. It
 does not interpret arbitrary programs, infer when files should exist,
 rewrite commands, or change the Codex sandbox. The tests execute a real
 Bash probe with one and then both alternatives present.
+
+Single-pattern loops can be legitimate. Preserve the start time of a
+recognized check while its shell is running, including when a tool result
+moves it to the SDK background list. Use the existing process marker to
+confirm a silent foreground shell. For background work, use the SDK's live
+task list, including between turns. Drop the observation on completion.
+Status describes the command rather than inferring which line is running.
+After the existing silence threshold, issue one informational notice per
+wait. Include the age and omit command text in that event. A subsequent
+verified input wait or a missing shell can still trigger its own warning.
