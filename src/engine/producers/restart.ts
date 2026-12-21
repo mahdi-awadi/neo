@@ -65,7 +65,7 @@ export function restartDrafts(d: RestartDeps): AttentionDraft[] | "error" {
 
 /** Observe both the alerts and the header from the same commit IDs. Only
  * the alert detail may contain commit subjects. */
-export function restartReport(d: RestartDeps): { drafts: AttentionDraft[]; gap?: IntegrationGap } | "error" {
+export function restartReport(d: RestartDeps): { drafts: AttentionDraft[]; gap?: IntegrationGap; current?: true } | "error" {
   if (!d.boot) return "error";
   const boot = d.boot;
   const run = d.run ?? git;
@@ -136,7 +136,8 @@ export function restartReport(d: RestartDeps): { drafts: AttentionDraft[]; gap?:
   if (d.configHash && boot.configHash && d.configHash !== boot.configHash) {
     out.push({ ...at, key: "config", title: "config.json changed since boot — keys read at boot apply after a restart" });
   }
-  if (!gap) return { drafts: out };
+  // No gap AND the integration tip was read: it is already inside the running build.
+  if (!gap) return d.integrationBranch && integTip ? { drafts: out, current: true } : { drafts: out };
   const { lines: _detail, ...summary } = gap;
   return { drafts: out, gap: summary };
 }
@@ -225,4 +226,25 @@ const VERSION_RE = /^\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.-]{1,32})?$/;
 export function runningBuild(boot: Pick<BootRow, "headSha" | "branch"> | undefined, pkgVersion: string | undefined): RunningBuild | undefined {
   if (!boot) return undefined;
   return { ...(pkgVersion && VERSION_RE.test(pkgVersion) ? { version: pkgVersion } : {}), sha: boot.headSha.slice(0, 7), branch: boot.branch };
+}
+
+/** Is the running build the latest integration branch? Only a successful check can say "current". */
+export type BuildLatest = "current" | "behind" | "unknown";
+
+export interface BuildView extends RunningBuild {
+  latest: BuildLatest;
+  /** Commits on the integration branch that are not running (only when `latest` is "behind"). */
+  behind?: number;
+  integration?: string;
+  /** When the check last read git (epoch ms); absent when never checked. */
+  checkedAt?: number;
+}
+
+/** The last successful read of the one gap computation (restart-scan). */
+export interface BuildCheck { gap?: IntegrationGap; current?: boolean; checkedAt: number }
+
+export function buildView(build: RunningBuild, check: BuildCheck | undefined): BuildView {
+  if (check?.gap) return { ...build, latest: "behind", behind: check.gap.commits, integration: check.gap.integration, checkedAt: check.checkedAt };
+  if (check?.current) return { ...build, latest: "current", checkedAt: check.checkedAt };
+  return { ...build, latest: "unknown" };
 }

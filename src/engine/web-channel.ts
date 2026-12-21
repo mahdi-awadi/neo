@@ -4,7 +4,7 @@
 // Allow/Deny approvals out-of-band (the web equivalent of Telegram's inline buttons).
 // All logic lives here (tested); frontends/web.ts is just Bun.serve glue over it.
 import { DEFAULT_TOOL_CONTROL_CFG } from "./tool-control";
-import type { RunningBuild } from "./producers/restart";
+import { buildView, type BuildCheck, type RunningBuild } from "./producers/restart";
 import { attentionDepsFrom, type PrWiring } from "./attention-actions";
 import { DEFAULT_ATTENTION_CFG } from "./producers/engine";
 import { rmSync } from "node:fs";
@@ -200,7 +200,7 @@ export function replyLineIds(meta?: { msgId?: number; cause?: { threadId?: numbe
   return knownIds({ msgId: meta?.msgId, threadId: meta?.cause?.threadId, answerTo: meta?.answerTo });
 }
 
-export function createWebChannel(opts: { desk?: EscalationDesk; cards?: CardActions; cardInbox?: CardInboxDeps; engine: EngineDeps; chatId: number; usage?: UsageMeter; requestReload?: () => void; requestReloadWhenIdle?: () => string[]; bus?: OperatorBus; updates?: CommandDeps["updates"]; gated?: CommandDeps["gated"]; deployGap?: CommandDeps["deployGap"]; build?: RunningBuild; neoFolder?: string; pr?: PrWiring; memory?: CommandDeps["memory"]; efficiency?: EfficiencyWiring; deployFront?: DeployFrontendDeps }): WebChannel {
+export function createWebChannel(opts: { desk?: EscalationDesk; cards?: CardActions; cardInbox?: CardInboxDeps; engine: EngineDeps; chatId: number; usage?: UsageMeter; requestReload?: () => void; requestReloadWhenIdle?: () => string[]; bus?: OperatorBus; updates?: CommandDeps["updates"]; gated?: CommandDeps["gated"]; deployGap?: CommandDeps["deployGap"]; buildCheck?: () => BuildCheck | undefined; build?: RunningBuild; neoFolder?: string; pr?: PrWiring; memory?: CommandDeps["memory"]; efficiency?: EfficiencyWiring; deployFront?: DeployFrontendDeps }): WebChannel {
   // The replay window (ADR-0014): only the newest cfg.webFeedWindow feed events are kept. The
   // feed is a live view — the ledger and Telegram keep the record — so older events just drop out.
   const replay: Array<{ id: number; e: WebEvent }> = [];
@@ -578,7 +578,7 @@ export function createWebChannel(opts: { desk?: EscalationDesk; cards?: CardActi
         loopsObserveDefault: loopsObserveDefault(),
         ...dashboardSnapshot({
         ...(deploy ? { deploy } : {}),
-        ...(opts.build ? { build: opts.build } : {}),
+        ...(opts.build ? { build: buildView(opts.build, opts.buildCheck?.()) } : {}),
         registry: opts.engine.registry,
         ledger: opts.engine.ledger,
         usage: opts.usage,

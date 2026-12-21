@@ -6,7 +6,7 @@
 import { bearerOk } from "../engine/bearer";
 import { handleTrigger, type TriggerDeps } from "../engine/triggers";
 import { resolveProject } from "../engine/project-folder";
-import type { RunningBuild } from "../engine/producers/restart";
+import type { BuildCheck, RunningBuild } from "../engine/producers/restart";
 import type { EfficiencyWiring } from "../engine/efficiency-boot";
 import type { PrWiring } from "../engine/attention-actions";
 import { inboxStamp, parseCardAction, type Outcome } from "../engine/card-actions";
@@ -113,6 +113,7 @@ export interface WebAppDeps {
   gated?: CommandDeps["gated"];
   /** Finished work that does not run (ADR-0054): /list and the console header. */
   deployGap?: CommandDeps["deployGap"];
+  buildCheck?: () => BuildCheck | undefined;
   /** The running build, fixed at boot: the build label under the logo (ADR-0056). */
   build?: RunningBuild;
   /** Operator-channel broadcast bus — mirror this surface to/from Telegram (see operator-bus.ts). */
@@ -157,7 +158,7 @@ export function createWebApp(deps: WebAppDeps): WebApp {
         operatorChat: () => deps.engine.cfg.decisionsChatId ?? deps.admin.adminId(),
       })
     : undefined;
-  const channel: WebChannel = createWebChannel({ ...(cardInbox ? { cardInbox } : {}), ...(deps.desk ? { desk: deps.desk } : {}), ...(deps.cards ? { cards: deps.cards } : {}), engine: deps.engine, chatId: WEB_CHAT, usage: deps.usage, requestReload: deps.requestReload, requestReloadWhenIdle: deps.requestReloadWhenIdle, bus: deps.bus, updates: deps.updates, gated: deps.gated, deployGap: deps.deployGap, ...(deps.build ? { build: deps.build } : {}), neoFolder: deps.neoFolder, ...(deps.pr ? { pr: deps.pr } : {}), ...(deps.memory ? { memory: deps.memory } : {}), ...(deps.efficiency ? { efficiency: deps.efficiency } : {}), ...(deps.deployFront ? { deployFront: deps.deployFront } : {}) });
+  const channel: WebChannel = createWebChannel({ ...(cardInbox ? { cardInbox } : {}), ...(deps.desk ? { desk: deps.desk } : {}), ...(deps.cards ? { cards: deps.cards } : {}), engine: deps.engine, chatId: WEB_CHAT, usage: deps.usage, requestReload: deps.requestReload, requestReloadWhenIdle: deps.requestReloadWhenIdle, bus: deps.bus, updates: deps.updates, gated: deps.gated, deployGap: deps.deployGap, ...(deps.buildCheck ? { buildCheck: deps.buildCheck } : {}), ...(deps.build ? { build: deps.build } : {}), neoFolder: deps.neoFolder, ...(deps.pr ? { pr: deps.pr } : {}), ...(deps.memory ? { memory: deps.memory } : {}), ...(deps.efficiency ? { efficiency: deps.efficiency } : {}), ...(deps.deployFront ? { deployFront: deps.deployFront } : {}) });
 
   const workspace = deps.workspaceEnabled ?? process.env.NEO_WORKSPACE === "1";
   const devices = deps.companionEnabled ?? process.env.NEO_COMPANION === "1";

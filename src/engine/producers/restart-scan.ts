@@ -1,6 +1,6 @@
 import { createBackgroundReader } from "../background-reader";
 import { engineTimeouts } from "../limits";
-import type { IntegrationGap, RestartDeps, restartDrafts, restartReport } from "./restart";
+import type { BuildCheck, IntegrationGap, RestartDeps, restartDrafts, restartReport } from "./restart";
 
 type Facts = Omit<RestartDeps, "run">;
 type Drafts = ReturnType<typeof restartDrafts>;
@@ -17,8 +17,10 @@ export function createRestartScan(
   let running = false;
   let closed = false;
   let latest: IntegrationGap | undefined;
+  let checked: BuildCheck | undefined;
   return {
     gap: () => latest,
+    check: (): BuildCheck | undefined => checked,
     async tick() {
       if (running || closed) return;
       running = true;
@@ -26,9 +28,12 @@ export function createRestartScan(
         const result = await reader.read(snapshot());
         if (closed) return;
         latest = result === "error" ? undefined : result.gap;
+        checked = result === "error" ? undefined
+          : { ...(result.gap ? { gap: result.gap } : {}), ...(result.current ? { current: true } : {}), checkedAt: Date.now() };
         publish(result === "error" ? result : result.drafts);
       } catch (error) {
         latest = undefined;
+        checked = undefined;
         if (!closed) throw error;
       } finally { running = false; }
     },
@@ -36,6 +41,7 @@ export function createRestartScan(
       if (closed) return;
       closed = true;
       latest = undefined;
+      checked = undefined;
       reader.close();
     },
   };
