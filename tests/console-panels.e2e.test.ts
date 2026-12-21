@@ -22,13 +22,20 @@ const POLL_WAIT = 20_000;
 if (process.env.NEO_PANELS_BROWSER_CHILD !== "1") {
   test.skipIf(!run)("console panels in an isolated browser process", async () => {
     const result = await runCommand([process.execPath, "--no-env-file", "test", "--timeout", "30000", import.meta.path], {
-      cwd: process.cwd(), env: { NEO_PANELS_BROWSER_CHILD: "1" },
+      cwd: process.cwd(), env: {
+        NEO_PANELS_BROWSER_CHILD: "1",
+        ...(process.env.PLAYWRIGHT_BROWSERS_PATH ? { PLAYWRIGHT_BROWSERS_PATH: process.env.PLAYWRIGHT_BROWSERS_PATH } : {}),
+      },
       timeoutMs: 90_000, maxOutputChars: 20_000,
     });
     if (result.exit !== 0 || result.timedOut) {
       throw new Error(`Isolated console panels failed (${result.exit}, timed out: ${result.timedOut}):\n${result.spawnError ?? ""}\n${result.stdout}\n${result.stderr}`);
     }
     expect(result.exit).toBe(0);
+    // A child without access to the browser cache reports its tests as
+    // skipped and still exits successfully.
+    expect(result.stderr + result.stdout).toMatch(/^\s*[1-9]\d* pass$/m);
+    expect(result.stderr + result.stdout).not.toMatch(/^\s*[1-9]\d* skip$/m);
   }, 100_000);
 } else {
 
