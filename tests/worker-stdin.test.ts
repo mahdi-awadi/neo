@@ -34,6 +34,25 @@ test("a later stdin reader in a multiline tool cannot wait on the SDK socket", a
   expect(await withOpenInput(prepared)).toEqual({ exit: 0, timedOut: false, stdout: "first\nafter " + id, stderr: "" });
 });
 
+test("an interpreter after cd receives its heredoc, then EOF when a program is missing", async () => {
+  // Use the reported interpreter where installed. Bash -s exercises the same
+  // open descriptor on minimal test images without Python.
+  const python = Bun.which("python3", { PATH: "/usr/bin:/bin" });
+  const reader = python ? "python3 -" : "/bin/bash -s";
+  const command = [
+    reader + " <<'END'", python ? "print('script')" : "echo script", "END",
+    "cd . && " + reader + " 2>/dev/null && printf done",
+  ].join("\n");
+  const check = buildCanUseTool({ onEscalation: async () => "allow" } as never, "/tmp", "neo");
+  const permission = await check("Bash", { command }, { toolUseID: id });
+  if (permission.behavior !== "allow" || typeof permission.updatedInput?.command !== "string") {
+    throw new Error("expected the permission callback to supply a Bash command");
+  }
+  for (const script of [(await pre(command)).prepared, permission.updatedInput.command]) {
+    expect(await withOpenInput(script)).toEqual({ exit: 0, timedOut: false, stdout: "script\ndone", stderr: "" });
+  }
+});
+
 test("explicit stdin, working directory, status and process marker survive preparation", async () => {
   const command = [
     "printf 'pipe ' | cat", "cat <<< 'here string'", "cat < /dev/null",

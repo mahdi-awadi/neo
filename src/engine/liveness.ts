@@ -54,6 +54,8 @@ export interface LivenessSignals {
   hasWorker?: boolean;
   /** A verified command is still present. This cannot establish that it is making progress. */
   liveCommand?: boolean;
+  /** The SDK lists a Bash call. This is not proof of a running process. */
+  pendingBash?: boolean;
   /** A marked shell child is in a read on its inherited stdin socket. */
   stdinBlocked?: boolean;
   /** Start of a live shell that contains a simple file check loop. */
@@ -140,6 +142,7 @@ export interface LivenessEvidence {
   /** Best-effort: the last activity looks like a command that sits on an interactive prompt. */
   stdinWait: boolean;
   liveCommand?: boolean;
+  pendingBash?: boolean;
   stdinBlocked?: boolean;
   fileWaitSince?: number;
 }
@@ -162,6 +165,7 @@ export function livenessEvidence(
     blockedOn: b,
     blockedForMs: b ? Math.max(0, now - b.since) : undefined,
     ...(sig.liveCommand ? { liveCommand: true } : {}),
+    ...(sig.pendingBash ? { pendingBash: true } : {}),
     ...(sig.stdinBlocked ? { stdinBlocked: true } : {}),
     ...(sig.fileWaitSince !== undefined ? { fileWaitSince: sig.fileWaitSince } : {}),
     stdinWait: sig.stdinBlocked === true || looksLikeStdinWait(s.activity?.label),

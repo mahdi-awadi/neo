@@ -368,3 +368,65 @@ test("the same silent command gives one notice until new evidence or new activit
   run(2_900_000);
   expect(events).toHaveLength(3);
 });
+
+test("a silent Bash turn without a verifiable process gives one fault, even for hours of silence", () => {
+  for (const [label, ages] of [
+    ["Bash: python3 - <<'EOF'\np='private/source'…", [10, 26, 42, 58, 73, 89, 540, 589]],
+    ["Bash: cd /private/source && python3 - 2>/dev/n…", [10, 25, 41, 56, 72, 87, 103, 118, 134, 149]],
+  ] as const) {
+    const { r, s } = mk();
+    r.setStatus(s.id, "running");
+    r.attachControl(s.id, control());
+    r.noteActivity(s.id, label, 0);
+    const alerts: string[] = [], events: string[] = [];
+    for (const age of ages) sweepStuck(r, { ...OPTS, now: age * 60_000,
+      alert: (_, text) => alerts.push(text), record: kind => events.push(kind) });
+    expect(events).toEqual(["session_stuck"]);
+    expect(alerts).toHaveLength(1);
+    expect(alerts[0]).toContain("/list");
+    expect(alerts[0]).not.toMatch(/\/kill|\/stop|private\/source|python3/);
+    expect(s.lastActivityAt).toBe(0);
+    expect(stateOf(r, s, 36_000_000)).toBe("wedged");
+  }
+});
+
+test("a missing marker cannot hide a confirmed input wait or repeat on intermittent process reads", () => {
+  const { r, s, run, fs, alerts, events } = silentShell();
+  const { environ, cmdline } = fs;
+  let visible = false;
+  fs.environ = pid => visible ? environ(pid) : undefined;
+  fs.cmdline = pid => visible ? cmdline(pid) : [];
+  run(700_000);
+  expect(events[0]).toMatchObject({ kind: "session_stuck", data: { liveCommand: false, shellProcessUnconfirmed: true } });
+  visible = true;
+  run(701_000);
+  expect(events[1]?.kind).toBe("session_stdin_wait");
+  expect(alerts[1]).toContain("/stop");
+  visible = false;
+  run(1_700_000);
+  visible = true;
+  run(2_700_000);
+  expect(events).toHaveLength(2);
+  expect(alerts.join(" ")).not.toContain("/kill");
+  // A new turn can have the same label and no marker again.
+  visible = false;
+  r.noteTurnActive(s.id, 2_800_000);
+  r.noteActivity(s.id, "Bash: first line of a long script", 2_800_001);
+  run(3_500_000);
+  expect(events.map(e => e.kind)).toEqual(["session_stuck", "session_stdin_wait", "session_stuck"]);
+});
+
+test("a pending Bash call identifies a command even if another label overwrote it, never liveness", () => {
+  const { r, s, run, fs, alerts, events } = silentShell();
+  r.noteActivity(s.id, "thinking", 1);
+  fs.list = () => { throw new Error("unreadable"); };
+  fs.environ = () => undefined;
+  run(700_000);
+  run(1_700_000);
+  expect(events).toHaveLength(1);
+  expect(events[0]).toMatchObject({ kind: "session_stuck", data: { state: "wedged", liveCommand: false } });
+  expect(alerts[0]).not.toContain("/kill");
+  r.noteHeartbeat(s.id, 1_800_000);
+  run(2_900_000);
+  expect(events).toHaveLength(2);
+});

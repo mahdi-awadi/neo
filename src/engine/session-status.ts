@@ -80,6 +80,7 @@ function observedSignals(registry: Registry, s: SessionInfo, now: number, th: Li
       }
       if (state === "idle" && signals.fileWaitSince === undefined) return signals;
       const calls = state === "wedged" ? tools.running() : [];
+      if (calls.some(call => call.tool === "Bash")) signals.pendingBash = true;
       Object.assign(signals, runningCallEvidence(calls, fs, background));
       // The process marker must identify this particular foreground call.
       if (signals.liveCommand && !background.length && calls.length === 1) signals.fileWaitSince = calls[0]!.fileWaitSince;

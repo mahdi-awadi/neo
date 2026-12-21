@@ -26,3 +26,25 @@ The long-lived security scanner containers use Docker's init process on creation
 reaps orphaned scanner children that would otherwise accumulate under `sleep` and add
 work to every host-wide process search. Existing installations pick this up on their
 next authorized container recreation.
+
+## One warning per observation during a silent command · 21 December 2026
+
+Two commands on the previous build generated 38 and 10 alerts. In one
+case the last label showed a Python heredoc that had already run. A later
+reader in the same shell was waiting for input. A partial label can
+identify the tool but cannot identify which line is executing.
+
+When a silent turn has a pending Bash call or the last label names Bash,
+failure to verify a live process still counts as a fault. Record
+`session_stuck` with `shellProcessUnconfirmed` and direct the operator to
+`/list` once. Omit the command and any termination advice from that alert.
+Use the same rule for Claude and Codex. The process check, the dispatch
+stall limit and the controls keep their own evidence requirements.
+
+Remember which findings have been reported since the last SDK activity.
+A verified input wait can follow an inconclusive check immediately. A
+lost process can still raise a fault after a live observation. A process
+table that alternates between readable and unavailable cannot produce
+the same warning twice in the same silence. Keep only the finding kinds
+and timestamps on the in-memory session. Fresh activity and new turns
+are judged again. Other faults keep their configured repeat interval.
