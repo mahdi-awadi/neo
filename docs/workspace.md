@@ -6,9 +6,24 @@ The workspace adds a project view to the existing Neo console. It is off by defa
 (cd apps/web && bun install --frozen-lockfile --ignore-scripts)
 ```
 
-Set `NEO_WORKSPACE=1` on the console process, restart it, sign in as the operator and open **Workspace** or **مساحة العمل** at `/workspace`. The language button shares the console preference. Select a project or use the search box to filter by project or product. On narrow screens, open **Projects** first. Select a client to see its own revision and checks. Refresh after external work finishes. **Console** returns to the existing dashboard.
+Set `NEO_WORKSPACE=1` on the console process and restart it with operator approval. Sign in as the operator and open **Workspace** or **مساحة العمل** at `/workspace`. The language button shares the console preference.
 
-The authenticated `GET /api/workspace?environment=dev` returns version 1. The default is `dev`. The environment selector scopes compatibility, deployment and service reports. Project checks, the queue and decisions remain project-wide. An invalid environment returns 400. Workspace disables actions during refresh and environment changes. If a response fails or names the wrong environment, Workspace clears the evidence and offers a refresh for the requested environment. The page, scripts, styles and read endpoint require an admin session and prohibit caching. Ordinary option answers use the existing CSRF-protected `/api/card-action`. A competing answer refreshes the view and displays a stale notice. Other actions stay in the console.
+## Find the work
+
+The overview opens on **Active**, then **Needs you**, **Queued** or **Recent projects** as work changes. Each counter counts projects. A project can be active while another task waits for a slot or an answer.
+
+- **Active** shows current worker sessions, background tasks and runs recorded in the queue. An open session between turns is idle. **Quiet** means the worker is in a turn with no recent visible output. The last activity time includes internal worker signals. **Consulting** means an agent is waiting for another agent's answer.
+- **Needs you** includes decisions, approvals, acceptance, failed checks and project alerts. Answer a supported decision here or open the project in Console for the original controls.
+- **Queued** lists projects with pending work. Select one to see task numbers, categories and available wait reasons. A task waiting for a worker slot starts through the usual queue. Paused work stays paused. The preview includes at most five tasks and keeps a place for each outstanding status.
+- Use **Projects** on a phone or the sidebar on a desktop to search by project or product. Press Enter on a unique result. Select a client to see its own revision and checks.
+
+**New task** opens Console's existing form for a project in its repository list. Type while the picker checks the project. Sending stays disabled until it finishes. If the destination cannot be confirmed, choose a repository yourself. An existing draft keeps its destination. **Console** opens that project's dashboard. **History** fills in the project filter. Enter search terms to find results in that project. Returning to Workspace refreshes its activity.
+
+**Recent runs** shows up to three recorded outcomes from the latest eight orders in that checkout. A finished run means the worker ended. Look at the verification beside the revision for its result. **Test results** lists any public checks tied to that revision.
+
+The authenticated `GET /api/workspace?environment=dev` returns version 1. The default is `dev`. The environment selector scopes compatibility, deployment and service reports. Project checks, the queue and decisions remain project-wide. An invalid environment returns 400. The page, scripts, styles and read endpoint require an admin session and prohibit caching.
+
+While visible, Workspace refreshes every 15 seconds. An open dialog, a pending action or a visible pairing code suspends automatic reads. A network failure during automatic refresh marks the snapshot as stale and disables actions. Losing authorization, receiving the wrong environment or failing a manual refresh clears the view. Refresh retries the requested environment. Manual refresh and environment changes disable actions while pending. Ordinary option answers use the existing CSRF-protected `/api/card-action`. A competing answer refreshes the view and displays a stale notice. See [the activity design](adr/0165-workspace-activity.md).
 
 Phone pairing is separate. Set `NEO_COMPANION=1` to expose **Pair phone** for the selected project. Set `NEO_COMPANION_READ_ONLY=1` to prevent phone answers. Select the one-time code and copy it privately. It disappears on expiry, project change or hiding the tab. A code requested before hiding the tab stays hidden even if it arrives after you return. **Revoke all phones** invalidates outstanding grants and codes. Revoke before disabling the feature.
 

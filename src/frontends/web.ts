@@ -27,6 +27,7 @@ import type { AdminStore } from "../engine/admin";
 import type { SessionStore } from "../engine/web-session";
 import type { UsageMeter } from "../engine/usage";
 import type { createDashboardJournal } from "../engine/dashboard-journal";
+import { listRepos } from "../engine/dashboard";
 import { verifyTelegramLogin } from "../engine/telegram-auth";
 import { createWebChannel, type EngineDeps, type WebChannel, type WebEvent } from "../engine/web-channel";
 import { applyMemoryForget, type CommandDeps } from "../engine/commands";
@@ -177,9 +178,10 @@ export function createWebApp(deps: WebAppDeps): WebApp {
   const registry = workspace || devices ? createProjectRegistry(registryCfgOf(deps.engine.cfg), {
     workRoot: deps.engine.cfg.workRoot, isSecretPath: isDeployKeyPath, catalogs: () => acceptedCatalogsOf(deps.engine.ledger),
   }) : undefined;
-  const view = (environment: Environment = "dev", includeServices = false, list = channel.projects()) => workspaceView({
+  const view = (environment: Environment = "dev", includeServices = false, list = channel.projects("workspace")) => workspaceView({
     ledger: deps.engine.ledger, registry: registry!, list, companion: devices, now: now() * 1000,
-    activeFolders: deps.engine.registry.list().map(s => s.order.folder),
+    sessions: deps.engine.registry,
+    composeFolders: includeServices ? new Set(listRepos(deps.engine.cfg.workRoot)) : undefined,
     ...settings,
     ...(includeServices ? { services: (project: string, visible: (fact: ServiceSummary) => boolean) => readServiceSummary(deps.neoFolder ?? process.cwd(), project, now() * 1000, deps.serviceDirectory, visible) } : {}),
   }, environment);
@@ -187,7 +189,7 @@ export function createWebApp(deps: WebAppDeps): WebApp {
     ledger: deps.engine.ledger, cards: channel.cards, admin: deps.admin, sessions: deps.sessions,
     now: () => now() * 1000, projects: () => {
       // Bind a grant to the checkout that produced this exact snapshot. Keep paths off the wire.
-      const list = channel.projects();
+      const list = channel.projects("workspace");
       const folders = new Map(list.rows.map(r => [r.name, r.folder]));
       return view("dev", false, list).projects.map(p => ({ ...p, folder: folders.get(p.name) ?? "" }));
     },

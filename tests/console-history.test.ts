@@ -290,7 +290,9 @@ test("the tab, the view, the forget dialog and the wiring are on the page", () =
   expect(APP).toContain('"history"');
   expect(APP).toContain('case "history-forget":\n      return historyPanel.forget(el.dataset.ref ?? "");');
   expect(APP).toContain("mountHistory(");
-  expect(APP).toMatch(/#\(project\|history\)=/);
+  expect(APP).toMatch(/#\(project\|history\|task\|project-history\)=/);
+  expect(APP).toContain("historyPanel.search(name)");
+  expect(APP).toContain("historyPanel.filterProject(name)");
 });
 
 test("Remember and Forget go through act() (busy + toast); Forget sends nothing without a reason", () => {

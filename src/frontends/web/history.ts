@@ -244,6 +244,8 @@ export interface PanelDeps {
 }
 
 export interface HistoryPanel {
+  /** Workspace opens a project filter. Search waits for the operator's words. */
+  filterProject(name: string): void;
   /** Search for `q` now (the `#history=` link, a Telegram `/find` hand-off). */
   search(q: string): void;
   /** The confirm dialog for one card's Forget. */
@@ -276,11 +278,11 @@ export function mountHistory(d: PanelDeps): HistoryPanel {
     b.setAttribute("aria-pressed", String(picked.has(k)));
   };
   // On a phone the filters fold away behind one button.
-  $("hfbtn").onclick = () => {
-    const open = !$("hfil").classList.contains("open");
+  function showFilters(open: boolean) {
     $("hfil").classList.toggle("open", open);
     $("hfbtn").setAttribute("aria-expanded", String(open));
-  };
+  }
+  $("hfbtn").onclick = () => showFilters(!$("hfil").classList.contains("open"));
   $("hfclear").onclick = () => {
     picked.clear();
     kinds.querySelectorAll("[data-kind]").forEach((b) => b.setAttribute("aria-pressed", "false"));
@@ -344,6 +346,14 @@ export function mountHistory(d: PanelDeps): HistoryPanel {
   };
 
   return {
+    filterProject(name) {
+      ctl?.abort();
+      ctl = undefined;
+      ($("hproj") as HTMLInputElement).value = name;
+      showFilters(true);
+      draw({ kind:"idle" });
+      $("hq").focus();
+    },
     search(q) {
       ($("hq") as HTMLInputElement).value = q;
       run();

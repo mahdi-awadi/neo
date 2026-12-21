@@ -178,7 +178,7 @@ export interface WebChannel {
   /** The operator closes a thread (ADR-0038). Undefined: no such thread (or no tracing). */
   closeThread(id: number): (ThreadCloseResult & { ok: true }) | undefined;
   /** The project list (P6, spec §9): one summary per known project, health first, at most PAGE_MAX. */
-  projects(): { rows: ProjectSummary[]; total: number };
+  projects(scope?: "workspace"): { rows: ProjectSummary[]; total: number };
   /** ADR-0065: everything that needs the operator (the pinned strip). */
   needsYou(): NeedsYouItem[];
   /** ADR-0127: the pinned answers, newest first. */
@@ -679,9 +679,11 @@ export function createWebChannel(opts: { desk?: EscalationDesk; cards?: CardActi
       // An attention item's snooze button names the configured hours, as on the project page.
       return d ? { ...d, snoozeHours: (opts.engine.cfg.attention ?? DEFAULT_ATTENTION_CFG).snoozeHours } : undefined;
     },
-    projects() {
+    projects(scope) {
       const { ledger, registry, cfg } = opts.engine;
-      return projectSummaries(projectDeps({ ledger, registry, cfg, neoFolder: opts.neoFolder, ...(opts.deployFront?.targets ? { deployTargets: opts.deployFront.targets } : {}) }), Date.now(), PAGE_MAX);
+      // Workspace applies the page limit after ranking the same in-memory summaries by current work.
+      return projectSummaries(projectDeps({ ledger, registry, cfg, neoFolder: opts.neoFolder, ...(opts.deployFront?.targets ? { deployTargets: opts.deployFront.targets } : {}) }), Date.now(),
+        scope === "workspace" ? Number.MAX_SAFE_INTEGER : PAGE_MAX);
     },
     async project(name) {
       const { ledger, registry, cfg } = opts.engine;

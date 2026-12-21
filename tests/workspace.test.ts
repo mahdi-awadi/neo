@@ -5,6 +5,245 @@ import type { DeployManifest } from "../src/engine/deploy-types";
 import { revision, workspaceFixture } from "./workspace-fixture";
 import type { ChangesetPlan } from "../src/engine/changeset-types";
 import type { WorkspaceView } from "../src/engine/workspace";
+import { noteTodoWait } from "../src/engine/todo-wait";
+
+test("workspace separates live work, parked sessions and queued tasks without disclosing task contents", async () => {
+  const f = workspaceFixture();
+  try {
+    const r = f.deps.engine.registry;
+    const project = "shop-web", folder = f.folder(project);
+    const row = f.ledger.addTodo({ project, folder, workClass: "interactive", createdBy: "operator", workKind: "bug",
+      brief: "private raw task", summary: "private summary" }, f.now - 90_000);
+    f.ledger.updateTodo(row.id, { status: "running", startedAt: f.now - 80_000 });
+    const s = r.add({ id: "private-session", source: "neo", folder, task: "private session", chatId: 1, createdAt: f.now }, f.now - 80_000);
+    r.noteActivity(s.id, "Bash: private raw command", f.now - 1_000);
+    let active = true;
+    let background = false;
+    let tool = "Bash";
+    r.attachControl(s.id, { active: () => active, followUp() {}, queued: () => 0, interrupt: async () => {},
+      tools: { provider: "claude",
+        running: () => [{ toolUseId:"private-tool", summary:"private command", since:f.now - 4_000, tool }],
+        liveBackground: () => background ? [{ taskId: "private-id", toolUseId: "private-tool" }] : [],
+        stop: async () => ({ ok: false }), background: async () => ({ ok: false }) } });
+    const queued = f.ledger.listTodos({folder, statuses:["queued"]})[0]!;
+    noteTodoWait(f.ledger, queued.id, "host_capacity", "private wait", f.now - 4000);
+    const snapshot = async () => {
+      const raw = await (await f.request("/api/workspace")).text();
+      expect(raw).not.toMatch(/private|internal-runner|Bash:|neo-workspace-/);
+      return (JSON.parse(raw) as WorkspaceView).projects.find(p => p.name === project)!;
+    };
+    const p = await snapshot();
+    expect(p.queued).toBe(1);
+    expect(p.activity.operation).toEqual({kind:"command", since:f.now - 4_000});
+    expect(p.activity.worker).toBe("claude");
+    tool = "private-tool";
+    expect((await snapshot()).activity.operation).toBeUndefined();
+    tool = "Edit";
+    expect((await snapshot()).activity.operation?.kind).toBe("edit");
+    expect(p.activity).toMatchObject({ state: "working", running: 1, lastActivityAt: f.now - 1_000, total: 2 });
+    expect(p.activity.tasks).toEqual([
+      { id: row.id, kind: "bug", status: "running", since: f.now - 80_000 },
+      { id: queued.id, kind: "feature", status: "queued", since: queued.createdAt, hold: "capacity" },
+    ]);
+    active = false;
+    background = true;
+    expect((await snapshot()).activity.operation).toBeUndefined();
+    expect((await snapshot()).activity).toMatchObject({ state: "background", background: 1 });
+    background = false;
+    f.ledger.updateTodo(row.id, { status: "done", endedAt: f.now });
+    expect((await snapshot()).activity.state).toBe("queued");
+    f.ledger.setTodoPaused(folder, "private reason");
+    expect((await snapshot()).activity.state).toBe("paused");
+    f.ledger.updateTodo(queued.id, { status: "cancelled" });
+    expect((await snapshot()).activity.state).toBe("idle");
+    expect(f.workerStarts()).toBe(0);
+  } finally { f.stop(); }
+});
+
+test("workspace shows direct and side work, excludes customer details and bounds the task preview", async () => {
+  const f = workspaceFixture();
+  try {
+    const r = f.deps.engine.registry;
+    for (const project of ["reports", "atlas", "calendar", "market-web"]) {
+      const direct = project !== "atlas";
+      const s = r.add({ id: "run-" + project, source: project === "calendar" ? "customer" : "neo",
+        folder: f.folder(direct ? project : "side-copy"), task: "private source", chatId: 1, createdAt: f.now }, f.now - 1_500,
+        direct ? {} : {lane: {kind: "read-only", projectFolder: f.folder(project)}} );
+      r.attachControl(s.id, { active: () => true, followUp() {}, queued: () => 0, interrupt: async () => {} });
+      if (project === "market-web") r.noteBlocked(s.id, { kind: "approval", since: f.now - 1000, label: "private authorization" });
+    }
+    for (let i=0;i<8;i++) {
+      const project = "directory", folder = f.folder(project);
+      const task = f.ledger.addTodo({project,folder,brief:"private brief",createdBy:i===0?"customer":"operator",workClass:"background",
+        workKind: i===0 ? "migration" : "chore"}, f.now - 50 + i);
+      noteTodoWait(f.ledger, task.id, "private-wait", "private", f.now);
+    }
+    const raw = await (await f.request("/api/workspace")).text();
+    expect(raw).not.toMatch(/private|run-calendar|migration/);
+    const projects = (JSON.parse(raw) as WorkspaceView).projects;
+    const activity = (name:string) => projects.find(p=>p.name===name)!.activity;
+    expect(activity("reports").state).toBe("working");
+    expect(activity("atlas").state).toBe("working");
+    expect(projects.some(p => p.name === "side-copy")).toBe(false);
+    expect(activity("calendar").state).toBe("idle");
+    expect(activity("market-web").state).toBe("awaiting-operator");
+    expect(activity("market-web").operation?.kind).toBe("approval");
+    expect(activity("market-web").active).toBe(false);
+    expect(activity("directory")).toMatchObject({ state:"queued", total:7 });
+    expect(activity("directory").tasks).toHaveLength(5);
+    expect(activity("directory").tasks[0]).not.toHaveProperty("hold");
+  } finally { f.stop(); }
+});
+
+test("first side session appears on its project even without a previous order, and a same-folder lane cannot hide a project", async () => {
+  const f = workspaceFixture();
+  try {
+    const r = f.deps.engine.registry;
+    for (const [project, copy, customer] of [
+      ["brand-new","temporary",false], ["studio-only","temporary-client",true], ["reports","reports",true],
+    ] as const) {
+      const session = r.add({id:copy,folder:f.folder(copy),source:"neo",task:"private",chatId:1,createdAt:f.now}, f.now,
+        {lane:{kind:"read-only",projectFolder:f.folder(project),...(customer ? {customer:true} : {})}});
+      r.attachControl(session.id, {followUp(){},queued:()=>0,active:()=>true,interrupt:async()=>{}});
+    }
+    const result = await (await f.request("/api/workspace")).json() as WorkspaceView;
+    expect(result.projects.find(p => p.name === "brand-new")?.activity.state).toBe("working");
+    expect(result.projects.find(p => p.name === "reports")?.activity.state).toBe("idle");
+    expect(result.projects.map(p => p.name).join(" ")).not.toMatch(/temporary|studio-only/);
+    expect(result.total).toBe(11);
+  } finally { f.stop(); }
+});
+
+test("a broken live tools view keeps the project, worker state and other projects available", async () => {
+  const f = workspaceFixture();
+  try {
+    const r = f.deps.engine.registry;
+    const s = r.add({id:"atlas",folder:f.folder("atlas"),source:"neo",task:"private",chatId:1,createdAt:f.now});
+    r.attachControl(s.id, {followUp(){},queued:()=>0,active:()=>true,interrupt:async()=>{},
+      tools:{provider:"claude", liveTasks:() => { throw Error("tool view closed"); },
+        running:() => { throw Error("tool view closing"); },
+        stop:async()=>({ok:false}),background:async()=>({ok:false})}});
+    const response = await f.request("/api/workspace");
+    expect(response.status).toBe(200);
+    const result = await response.json() as WorkspaceView;
+    expect(result.projects).toHaveLength(10);
+    expect(result.projects[0]).toMatchObject({name:"atlas",activity:{state:"working",active:true}});
+    expect(result.projects[0]?.activity.operation).toBeUndefined();
+  } finally { f.stop(); }
+});
+
+test("workspace keeps the queue head and review visible with concurrent tasks", async () => {
+  const f = workspaceFixture();
+  try {
+    const project = "calendar", folder = f.folder(project);
+    const add = () => f.ledger.addTodo({project, folder, brief:"private", createdBy:"operator", workClass:"interactive"});
+    for (let i=0; i<7; i++) f.ledger.updateTodo(add().id, {status:"running", startedAt:f.now - 4000});
+    const review = add(), queued = add();
+    f.ledger.updateTodo(review.id, {status:"awaiting-acceptance", endedAt:f.now - 1000});
+    noteTodoWait(f.ledger, queued.id, "plan_held", "private plan", f.now);
+    const data = await (await f.request("/api/workspace")).json() as WorkspaceView;
+    const activity = data.projects.find(p => p.name === project)!.activity;
+    expect(activity).toMatchObject({state:"running",active:true,running:7,needsInput:true,total:9});
+    expect(activity.tasks).toHaveLength(5);
+    expect(activity.tasks.map(j => j.status)).toEqual(["running","running","running","awaiting-acceptance","queued"]);
+    expect(activity.tasks.at(-1)).toMatchObject({id:queued.id,hold:"plan"});
+    expect(f.workerStarts()).toBe(0);
+  } finally { f.stop(); }
+});
+
+test("workspace activity never pairs one worker's command with another worker or a customer checkout", async () => {
+  const f = workspaceFixture();
+  try {
+    const r = f.deps.engine.registry, folder = f.folder("atlas");
+    for (const [id, provider, at] of [["editor","claude",50_000],["review","codex",2_000],["customer","claude",500]] as const) {
+      const session = r.add({ id, source:"neo", folder:id === "editor" ? folder : f.folder("side-" + id), task:"private", chatId:1, createdAt:f.now - at },
+        f.now - at, id === "editor" ? {} : {lane:{kind:"read-only",projectFolder:folder,...(id === "customer" ? {customer:true} : {})}});
+      r.attachControl(session.id, {active:() => true,followUp(){},queued:() => 0,interrupt:async()=>{},
+        tools:{provider,running:() => [{tool:id === "editor" ? "Edit" : "Read", toolUseId:id,summary:"private",since:f.now-at}],
+          background:async()=>({ok:false}),stop:async()=>({ok:false})}});
+      if (id === "review") r.noteBlocked(id, {kind:"approval",label:"private",since:f.now - 1000});
+    }
+    const snapshot = await (await f.request("/api/workspace")).json() as WorkspaceView;
+    const activity = snapshot.projects.find(p => p.name === "atlas")!.activity;
+    expect(activity).toMatchObject({ state:"working", active:true, needsInput:true, worker:"claude", operation:{kind:"edit"} });
+    expect(snapshot.projects.some(p => p.name.startsWith("side-"))).toBe(false);
+    expect(f.workerStarts()).toBe(0);
+  } finally { f.stop(); }
+});
+
+test("workspace prioritizes live projects before applying the page limit", async () => {
+  const f = workspaceFixture();
+  try {
+    for (let i = 0; i < 110; i++) {
+      const project = "example-" + i;
+      f.ledger.addTodo({project, folder:f.folder(project), brief:"private", createdBy:"operator", workClass:"interactive"});
+    }
+    f.deps.engine.registry.add({id:"starting",source:"neo",folder:f.folder("zulu"),task:"private",chatId:1,createdAt:f.now});
+    const data = await (await f.request("/api/workspace")).json() as WorkspaceView;
+    expect(data.total).toBeGreaterThan(data.projects.length);
+    expect(data.projects[0]).toMatchObject({name:"zulu",activity:{state:"starting"}});
+  } finally { f.stop(); }
+});
+
+test("workspace separates an agent consultation from an operator hold and omits completed and fenced sessions", async () => {
+  const f = workspaceFixture();
+  try {
+    const r = f.deps.engine.registry;
+    for (const project of ["reports", "directory", "calendar"]) {
+      const session = r.add({id:project,folder:f.folder(project),source:"neo",task:"private",chatId:1,createdAt:f.now});
+      r.attachControl(session.id, {followUp(){},queued:()=>0,active:()=>true,interrupt:async()=>{}});
+      if (project === "reports") r.noteBlocked(project, {kind:"agent",since:f.now-3000,label:"private question"});
+      if (project === "calendar") session.customerDriven = true;
+      if (project === "directory") session.status = "done";
+    }
+    const response = await (await f.request("/api/workspace")).text();
+    expect(response).not.toContain("private");
+    const rows = (JSON.parse(response) as WorkspaceView).projects;
+    expect(rows.find(p => p.name === "reports")!.activity).toMatchObject({
+      state:"consulting", active:true, needsInput:false, operation:{kind:"agent",since:f.now-3000},
+    });
+    for (const name of ["calendar", "directory"]) {
+      const p = rows.find(p => p.name === name)!;
+      expect(p.activity).toMatchObject({state:"idle",active:false});
+      expect(p.activity.lastActivityAt).toBeUndefined();
+    }
+  } finally { f.stop(); }
+});
+
+test("recent Workspace runs are bounded, ordered and safe when the current request has no revision", async () => {
+  const f = workspaceFixture();
+  try {
+    const project = "atlas", folder = f.folder(project);
+    const add = (i: number, status: string, origin?: "operator" | "customer", source: "neo" | "customer" = "neo") => {
+      const id = "private-" + i, at = f.now - i * 10_000;
+      const task = origin && f.ledger.addTodo({project,folder,createdBy:origin,brief:"private",workClass:"interactive"});
+      if (task) f.ledger.updateTodo(task.id,{status:"done",orderId:id,startedAt:at,endedAt:at+6000});
+      f.ledger.recordOrder({id,source,folder,task:"private",chatId:1,createdAt:at});
+      f.ledger.setOrderStart(id, {todoId:task?.id,workKind:task ? "investigate" : undefined});
+      if (status) f.ledger.recordOutcome(id,status,"private command and result",at+6000);
+      return task?.id;
+    };
+    add(8,"done");
+    add(7,"interrupted");
+    add(6,"error");
+    const id = add(5,"done","operator");
+    add(4,"private status");
+    add(3,"error","customer");
+    add(2,"done",undefined,"customer");
+    add(1,"");
+    const raw = await (await f.request("/api/workspace")).text();
+    expect(raw).not.toContain("private");
+    const p = (JSON.parse(raw) as WorkspaceView).projects.find(p => p.name === project)!;
+    expect(p.revision).toBeUndefined();
+    expect(p.tests).toEqual([]);
+    expect(p.recent).toEqual([
+      {todoId:id, kind:"investigate", status:"done", startedAt:f.now - 50_000, endedAt:f.now - 44_000},
+      {status:"failed", startedAt:f.now - 60_000, endedAt:f.now - 54_000},
+      {status:"interrupted", startedAt:f.now - 70_000, endedAt:f.now - 64_000},
+    ]);
+    expect(f.workerStarts()).toBe(0);
+  } finally { f.stop(); }
+});
 
 test("workspace pages and assets require the feature flag and a current admin session", async () => {
   for (const enabled of [false, true]) {

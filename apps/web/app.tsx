@@ -1,32 +1,21 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useEffectEvent, useRef, useState } from "react";
 import { PlannerPanel } from "./planner";
 import { OperationsPanel } from "./operations";
 import { createRoot } from "react-dom/client";
-import { ArrowUpRight, Box, ChevronDown, ChevronRight, CircleCheck, CircleDashed, CircleX, GitBranch,
-  GitCommitHorizontal, Layers, ListChecks, MessageCircleQuestion, PanelLeft, RefreshCw, Search, Smartphone, X } from "lucide-react";
+import { ArrowUpRight, ArrowUp, Box, ChevronDown, ChevronRight, CircleCheck, CircleX, GitBranch,
+  GitCommitHorizontal, ListChecks, MessageCircleQuestion, RefreshCw, Search, Smartphone, X } from "lucide-react";
 import type { WorkspaceProject, WorkspaceView } from "../../src/engine/workspace";
-import en from "./en.json";
-import ar from "./ar.json";
+import { Filters, overview, ProjectActivity, ProjectSignal, RecentRuns, State, WorkDetails, type Filter } from "./activity";
+import { lang, stamp, t, time } from "./locale";
 
-const lang = document.documentElement.lang === "ar" ? "ar" : "en";
-const t: typeof en = lang === "ar" ? ar : en;
 const csrf = document.querySelector<HTMLMetaElement>('meta[name="neo-csrf"]')!.content;
-const time = (at: number) => new Date(at).toLocaleTimeString(lang, { hour: "2-digit", minute: "2-digit" });
 const percent = new Intl.NumberFormat(lang, { style:"percent", maximumFractionDigits:6 });
-const stamp = (at: number) => new Date(at).toLocaleString(lang, { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" });
 const revision = (sha: string) => <code dir="ltr" title={sha}>{sha.slice(0, 9)}</code>;
 const language = () => {
   document.cookie = "neo_lang=" + (lang === "ar" ? "en" : "ar") + "; Path=/; SameSite=Lax; Max-Age=31536000";
   location.reload();
 };
 document.title = t.workspace + " · Neo";
-
-function Status({ p }: { p: WorkspaceProject }) {
-  const failed = p.failed || p.verification?.result === "fail" || p.health === "down";
-  const needs = p.needs || p.health === "attention" || p.verification?.result === "blocked";
-  const state = failed ? "failed" : needs ? "needs" : p.verification?.result === "pass" ? "verified" : "unverified";
-  return <span className={"status " + state}><i/>{t[state]}</span>;
-}
 
 function Verification({ p }: { p: WorkspaceProject }) {
   const v = p.verification;
@@ -40,7 +29,6 @@ function Verification({ p }: { p: WorkspaceProject }) {
           {check.durationMs !== undefined && <small>{check.durationMs} {t.ms}</small>}
           <span className="sr">{check.ok ? t.passed : t.failed}</span>
         </div>)}
-      {!p.tests.length && <p>{t.noTests}</p>}
       {p.passed + p.failed > p.tests.length && <p>{t.partial}</p>}
     </div>
   </section>;
@@ -53,6 +41,8 @@ function Workspace() {
   const [failedTarget, setFailedTarget] = useState<WorkspaceView["environment"]>();
   const [query, setQuery] = useState("");
   const [project, setProject] = useState("");
+  const [filter, setFilter] = useState<Filter>();
+  const [stale, setStale] = useState(false);
   const [expanded, setExpanded] = useState(false);
   const [notice, setNotice] = useState<Notice>();
   const [pair, setPair] = useState<Pair>();
@@ -63,34 +53,54 @@ function Workspace() {
   const lock = useRef(false);
   const heading = useRef<HTMLHeadingElement>(null);
   const current = useRef(0);
-  const load = async (environment: WorkspaceView["environment"] = "dev") => {
+  const refreshing = useRef(false);
+  const load = async (environment: WorkspaceView["environment"] = "dev", background = false) => {
     const seq = ++current.current;
-    setLoading(true);
-    setFailedTarget(undefined);
-    setPair(undefined);
+    refreshing.current = true;
+    if (!background) {
+      setLoading(true);
+      setFailedTarget(undefined);
+      setPair(undefined);
+    }
+    let unavailable = false;
     try {
-      const r = await fetch("/api/workspace?environment=" + environment, { cache: "no-store", credentials: "same-origin" });
+      const r = await fetch("/api/workspace?environment=" + environment, {
+        cache: "no-store", credentials: "same-origin", signal: AbortSignal.timeout(12_000),
+      });
+      unavailable = r.status === 401 || r.status === 403 || r.status === 404;
       if (!r.ok) throw Error();
       const data = await r.json() as WorkspaceView;
       if (seq !== current.current) return;
-      if (data.version !== 1 || data.environment !== environment) throw Error();
+      if (data.version !== 1 || data.environment !== environment || !data.projects.every(p => p.activity)) {
+        unavailable = true;
+        throw Error();
+      }
+      if (background && (document.hidden || document.querySelector("dialog[open]"))) return;
+      setStale(false);
       setView(data);
     } catch {
-      if (seq === current.current) { setView(undefined); setFailedTarget(environment); }
+      if (seq !== current.current) return;
+      if (background && !unavailable) setStale(true);
+      else { setView(undefined); setFailedTarget(environment); setExpanded(false); }
     } finally {
-      if (seq === current.current) setLoading(false);
+      if (seq === current.current) { refreshing.current = false; setLoading(false); }
     }
   };
+  const refreshVisible = useEffectEvent(() => {
+    if (!view || document.hidden || refreshing.current || lock.current || pair || document.querySelector("dialog[open]")) return;
+    void load(view.environment, true);
+  });
   useEffect(() => {
     void load();
+    const timer = setInterval(refreshVisible, 15_000);
     const clear = () => {
       if (document.hidden) {
         visibility.current++;
         setPair(undefined);
-      }
+      } else refreshVisible();
     };
     document.addEventListener("visibilitychange", clear);
-    return () => document.removeEventListener("visibilitychange", clear);
+    return () => { clearInterval(timer); document.removeEventListener("visibilitychange", clear); current.current++; };
   }, []);
   useEffect(() => {
     if (!pair) return;
@@ -99,18 +109,31 @@ function Workspace() {
   }, [pair]);
 
   const projects = view?.projects ?? [];
-  const p = projects.find(row => row.name === project) ?? projects.find(row => row.failed && row.needs)
-    ?? projects.find(row => row.failed) ?? projects[0];
-  const select = (name: string) => {
+  const model = overview(projects, filter);
+  const p = projects.find(row => row.name === project) ?? model.rows[0] ?? projects[0];
+  const select = (name: string, focus = true) => {
     if (lock.current) return;
     setProject(name);
     setExpanded(false);
     setNotice(undefined);
     setPair(undefined);
-    requestAnimationFrame(() => { heading.current?.focus({ preventScroll: true }); window.scrollTo(0, 0); });
+    if (focus) requestAnimationFrame(() => {
+      heading.current?.focus({ preventScroll: true });
+      heading.current?.closest(".detail")?.scrollIntoView({ block: window.matchMedia("(max-width: 1179px)").matches ? "start" : "nearest" });
+    });
+  };
+  const choose = (key: Filter) => {
+    if (lock.current) return;
+    setFilter(key);
+    const rows = model.groups[key];
+    select(rows.find(row => row === p)?.name ?? rows[0]?.name ?? p?.name ?? "", false);
   };
   const act = async (path: "card-action" | "companion/code" | "companion/revoke", body: object) => {
-    if (lock.current || loading) return;
+    if (lock.current || loading || stale) return;
+    // Supersede an in-flight automatic read before taking an action on this exact project.
+    current.current++;
+    refreshing.current = false;
+    if (p) setProject(p.name);
     const visibleAtStart = visibility.current;
     lock.current = true;
     setBusy(true);
@@ -153,63 +176,91 @@ function Workspace() {
       <a href="/">{t.console}<ArrowUpRight/></a>
     </div></header>
     <div className={"layout" + (expanded ? " open" : "")}>
-      <button type="button" id="show-projects" aria-expanded={expanded} aria-controls="project-list" onClick={() => setExpanded(!expanded)}>
-        <PanelLeft/>{t.projects} <span>{projects.length}</span><ChevronDown/>
+      <button type="button" id="show-projects" disabled={!projects.length} aria-expanded={expanded} aria-controls="project-list" onClick={() => {
+        setExpanded(!expanded);
+        if (!expanded) requestAnimationFrame(() => document.querySelector<HTMLInputElement>(".search input")?.focus({preventScroll:true}));
+      }}>
+        <Search/>{t.projects} <span>{projects.length}</span><ChevronDown/>
       </button>
-      <aside id="project-list" aria-label={t.projects}>
+      <aside id="project-list" aria-label={t.projects} onKeyDown={e => {
+        if (expanded && e.key === "Escape") { setExpanded(false); document.getElementById("show-projects")?.focus(); }
+      }}>
         <div className="rail-title"><strong>{t.projects}</strong><span>{projects.length}</span></div>
         <label className="search"><Search/><input type="search" value={query} placeholder={t.search} aria-label={t.search}
+          onKeyDown={e => {
+            if (e.key !== "Enter" || e.nativeEvent.isComposing) return;
+            const matches = [...groups.values()].flat();
+            if (matches.length === 1) select(matches[0]!.name);
+          }}
           onChange={e => setQuery(e.target.value)}/></label>
         {Array.from(groups, ([product, rows]) => <div key={product}>
           <h2 className="product"><Box/>{product}</h2>
           {rows.map(row => <button className="project" key={row.name} data-project={row.name} aria-current={p === row ? "page" : undefined}
             onClick={() => select(row.name)}><bdi>{row.name}</bdi>
-            {row.failed ? <CircleX className="red" aria-label={t.failed}/> : row.needs ? <MessageCircleQuestion aria-label={t.needs}/> :
-              row.verification?.result === "pass" ? <CircleCheck className="green" aria-label={t.passed}/> : <CircleDashed aria-label={t.unverified}/>}</button>)}
+            <ProjectSignal p={row}/></button>)}
         </div>)}
         {view && !groups.size && <p>{t.empty}</p>}
         {view && view.total > projects.length && <p>{t.incomplete}</p>}
       </aside>
       <main aria-busy={loading}>
         {p && view ? <>
+          <Filters model={model} choose={choose}/>
+          <ProjectActivity key={model.category} model={model} now={view.at} project={p.name}
+            reset={() => { setFilter(undefined); select("", false); }}
+            select={select} busy={busy} stale={stale} refresh={() => { setNotice(undefined); void load(view.environment); }}/>
+          <article key={p.name} className="detail" aria-label={t.activity.selected}
+            onFocusCapture={() => setProject(p.name)} onPointerDownCapture={() => setProject(p.name)}>
           <div className="toolbar">
-            <div className="breadcrumbs"><Layers/><bdi>{p.product ?? t.projects}</bdi><ChevronRight/><bdi>{p.name}</bdi></div>
-            <OperationsPanel disabled={busy} key={JSON.stringify([p.name,view.environment])} project={p.name} environment={view.environment} csrf={csrf} lang={lang} t={t}/>
-            <button className="refresh" disabled={busy} aria-label={t.refresh} title={t.refresh} onClick={() => { setNotice(undefined); void load(view.environment); }}><RefreshCw/></button>
+            <button className="back" type="button" onClick={() => {
+              document.querySelector<HTMLElement>("#overview h2")?.focus({preventScroll:true}); window.scrollTo(0,0);
+            }}><ArrowUp/>{t.activity.back}</button>
+            <bdi className="group-name">{p.product ?? t.activity.selected}</bdi>
+            <OperationsPanel disabled={busy || stale} key={JSON.stringify([p.name,view.environment])} project={p.name} environment={view.environment} csrf={csrf} lang={lang} t={t}/>
             <select aria-label={t.environment} disabled={busy} value={view.environment}
               onChange={e => void load(e.target.value as WorkspaceView["environment"])}>
               <option value="dev">{t.dev}</option><option value="staging">{t.staging}</option><option value="prod">{t.prod}</option>
             </select>
           </div>
-          <div className="headline"><h1 tabIndex={-1} ref={heading}><bdi>{p.name}</bdi></h1><Status p={p}/></div>
-          <div className="revision"><GitCommitHorizontal/>{p.revision ? <>{t.revision} {revision(p.revision)}</> : t.noRevision}
-            {p.verification && <><span>·</span><time dateTime={new Date(p.verification.endedAt).toISOString()}>{stamp(p.verification.endedAt)}</time></>}
-          </div>
-          <div className="stats">
-            <div><small>{t.passed}</small><strong className="green">{p.tests.length ? p.passed : "—"}</strong></div>
-            <div><small>{t.failed}</small><strong className={p.failed ? "red" : ""}>{p.tests.length ? p.failed : "—"}</strong></div>
-            <div><small>{t.clients}</small><strong>{p.mapped ? p.clients.length : "—"}</strong></div>
-            <div><small>{t.queued}</small><strong>{p.queued}</strong></div>
-          </div>
+          <div className="headline"><h1 tabIndex={-1} ref={heading}><bdi>{p.name}</bdi></h1><State p={p}/></div>
+          <WorkDetails p={p} now={view.at}/>
           {notice && <div className="notice" role="status" data-notice={notice}>{t[notice]}</div>}
           {decisions.map(d => <section key={d.id} className="decision">
             <div><h2><MessageCircleQuestion/>{t.waiting}</h2><strong dir="auto">{d.question}</strong></div>
-            <div className="answers">{d.options.map((option, i) => <button key={i} data-option={i} disabled={busy}
+            <div className="answers">{d.options.map((option, i) => <button key={i} data-option={i} disabled={busy || stale}
               onClick={() => void act("card-action", { kind: "decision", id: d.id, answer: { option: i } })}><bdi>{option}</bdi></button>)}</div>
           </section>)}
-          {p.needs > decisions.length && <a className="more" href="/">{t.more}<ArrowUpRight/></a>}
-          <div className="results">
-            <Verification p={p}/>
-            <section className="card"><div className="cardHead"><h2><GitBranch/>{t.clients}</h2></div>
+          {(p.needs > decisions.length || (p.activity.needsInput && !decisions.length)) &&
+            <a className="more" href={"/#project=" + encodeURIComponent(p.name)}>{t.more}<ArrowUpRight/></a>}
+          {p.revision && <div className="revision"><GitCommitHorizontal/>{t.revision} {revision(p.revision)}
+            {p.verification && <>
+              <span className={"chip " + (p.verification.result === "blocked" ? "needs" : p.verification.result)}
+                data-verification={p.verification.result}>
+                {p.verification.result === "unavailable" ? t.checkUnavailable :
+                  p.verification.result === "blocked" ? t.held : t[p.verification.result]}
+              </span>
+              <time dateTime={new Date(p.verification.endedAt).toISOString()}>{stamp(p.verification.endedAt)}</time>
+            </>}
+          </div>}
+          {(p.tests.length > 0 || p.impacts.length > 0) && <div className="stats">
+            {p.tests.length > 0 && <>
+              <div><small>{t.passed}</small><strong className="green">{p.passed}</strong></div>
+              <div><small>{t.failed}</small><strong className={p.failed ? "red" : ""}>{p.failed}</strong></div>
+            </>}
+            {p.impacts.length > 0 && <div><small>{t.clients}</small><strong>{p.clients.length}</strong></div>}
+          </div>}
+          {view.graph === "invalid" && <p className="sync-error">{t.invalidGraph}</p>}
+          {p.product && !p.mapped && view.graph === "accepted" && <p>{t.unknownEnv}</p>}
+          {(p.tests.length > 0 || p.impacts.length > 0) && <div className="results">
+            {p.tests.length > 0 && <Verification p={p}/>}
+            {p.impacts.length > 0 && <section className="card"><div className="cardHead"><h2><GitBranch/>{t.clients}</h2></div>
               {p.impacts.map(row => <button key={row.client + "/" + row.api} className="impact" data-client={row.client}
                 disabled={!projects.some(q => q.name === row.client)} onClick={() => select(row.client)}>
                 <span><bdi>{row.client}</bdi><small dir="ltr">{row.api}{row.version ? " " + row.version : ""} · {row.revision ? revision(row.revision) : "—"}</small></span>
                 <span className={"chip " + row.result}>{row.result === "unavailable" ? t.missing : t[row.result]}</span><ChevronRight/>
               </button>)}
-              {!p.impacts.length && <p>{view.graph === "invalid" ? t.invalidGraph : !p.product && !p.mapped ? t.noGraph :
-                !p.mapped ? t.unknownEnv : t.noClients}</p>}
-            </section>
-          </div>
+            </section>}
+          </div>}
+          <RecentRuns p={p}/>
           {p.services.length > 0 && <section className="card secondary">
             <div className="cardHead"><h2>{t.services}</h2></div>
             {p.services.map((s, i) => <div key={i} className="check">
@@ -278,15 +329,19 @@ function Workspace() {
             </div>
           </section>}
           {view.companion && <div className="devices">
-            <button id="pair" disabled={busy} onClick={() => void act("companion/code", { project: p.name })}><Smartphone/>{t.pair}</button>
-            <button id="revoke" disabled={busy} onClick={() => void act("companion/revoke", {})}>{t.revoke}</button>
+            <button id="pair" disabled={busy || stale} onClick={() => void act("companion/code", { project: p.name })}><Smartphone/>{t.pair}</button>
+            <button id="revoke" disabled={busy || stale} onClick={() => void act("companion/revoke", {})}>{t.revoke}</button>
             {pair && <div className="code" role="status"><span>{t.code}</span><code dir="ltr" id="pair-code">{pair.code}</code>
               <small>{t.expires} {time(pair.expiresAt)}</small><button onClick={() => setPair(undefined)} aria-label={t.dismiss}><X/></button></div>}
           </div>}
+          </article>
         </> : failedTarget ? <>
           <p role="alert">{t.unavailable}</p>
           <button type="button" className="refresh" onClick={() => void load(failedTarget)}><RefreshCw/>{t.refresh}</button>
-        </> : <p role="status">{view ? t.empty : t.loading}</p>}
+        </> : view ? <section className="empty-workspace">
+          <p role="status">{t.activity.noProjects}</p>
+          <button type="button" className="refresh" disabled={busy} onClick={() => void load(view.environment)}><RefreshCw/>{t.refresh}</button>
+        </section> : <p role="status">{t.loading}</p>}
       </main>
     </div>
   </>;

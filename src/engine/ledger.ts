@@ -723,8 +723,24 @@ export interface ProjectListFacts {
   threads: string[];
 }
 
+/** Internal activity facts. Never select task instructions, output or hold text. */
+export interface WorkspaceTaskFact {
+  project: string;
+  folder: string;
+  id: number;
+  status: Extract<TodoStatus, "running" | "queued" | "retry" | "waiting" | "awaiting-acceptance">;
+  origin: NewTodo["createdBy"];
+  kind: string;
+  createdAt: number;
+  startedAt: number | null;
+  retryAt: number | null;
+  paused: number;
+  reason: unknown;
+}
+
 export interface WorkspaceFacts {
-  latest?: { id: string; headSha?: string; verificationId?: number };
+  latest?: { id: string; createdAt: number; headSha?: string; verificationId?: number };
+  recent: Array<{ status: "done" | "failed" | "interrupted" | "cancelled"; startedAt: number; endedAt: number; kind?: WorkKind; todoId?: number }>;
   decisions: DecisionRow[];
   legs: LegRow[];
 }
@@ -734,6 +750,7 @@ const TODO_ORDER = `CASE status WHEN 'running' THEN 0 WHEN 'queued' THEN 1 ELSE 
 
 export interface Ledger {
   projectListFacts(): ProjectListFacts;
+  workspaceTasks(): WorkspaceTaskFact[];
   /** One result per requested project in input order. No task text or customer revision. */
   workspaceFacts(projects: readonly { name: string; folder: string }[], decisionLimit: number, legLimit: number): WorkspaceFacts[];
   /** `cause` links the order to the message that started it; `parentOrderId` is the company order
@@ -3327,24 +3344,58 @@ export function openLedger(
         threads: (db.query("SELECT DISTINCT project FROM threads WHERE project IS NOT NULL").all() as Array<{ project: string }>).map(r => r.project),
       };
     },
+    workspaceTasks() {
+      return db.query(`SELECT t.project, t.folder, t.id, t.status, t.work_kind AS kind,
+        t.created_by AS origin, t.created_at AS createdAt, t.started_at AS startedAt, t.retry_at AS retryAt,
+        p.folder IS NOT NULL AS paused,
+        CASE WHEN json_valid(m.value) THEN json_extract(m.value, '$.reason') END AS reason
+        FROM project_todos t LEFT JOIN todo_paused p ON p.folder = t.folder
+        LEFT JOIN meta m ON t.status = 'queued' AND m.key = 'todo-wait:' || t.id
+        WHERE t.status IN ('running','waiting','awaiting-acceptance','queued','retry')
+        ORDER BY CASE t.status WHEN 'running' THEN 0 WHEN 'waiting' THEN 1 WHEN 'awaiting-acceptance' THEN 2
+          WHEN 'queued' THEN 3 ELSE 4 END,
+          CASE WHEN t.status = 'queued' THEN t.position END, t.created_at, t.id`).all() as WorkspaceTaskFact[];
+    },
     workspaceFacts(projects, decisionLimit, legLimit) {
       if (!projects.length) return [];
       // Bind only the safe query inputs. Each indexed subquery is bounded for
       // one project, even when its neighbours have a large backlog.
       const input = JSON.stringify(projects.map(({ name, folder }) => ({ name, folder })));
-      const out: WorkspaceFacts[] = projects.map(() => ({ decisions: [], legs: [] }));
+      const out: WorkspaceFacts[] = projects.map(() => ({ recent: [], decisions: [], legs: [] }));
       return db.transaction(() => {
         // Select the latest order before testing its source. A customer order
         // or a tie at the newest timestamp must hide all earlier revisions.
-        const latest = db.query(`SELECT p.key AS slot, o.id, x.head_sha, x.verification_id
+        const latest = db.query(`SELECT p.key AS slot, o.id, o.created_at, x.head_sha, x.verification_id
           FROM json_each(?) p CROSS JOIN orders o
           LEFT JOIN outcomes x ON x.order_id = o.id
           WHERE o.rowid = (SELECT rowid FROM orders WHERE folder = json_extract(p.value, '$.folder')
                            ORDER BY created_at DESC LIMIT 1)
             AND o.source = 'neo' AND NOT EXISTS
             (SELECT 1 FROM orders t WHERE t.folder = o.folder AND t.created_at = o.created_at AND t.rowid != o.rowid)`)
-          .all(input) as Array<{ slot: number; id: string; head_sha: string | null; verification_id: number | null }>;
-        for (const r of latest) out[r.slot]!.latest = { id: r.id, headSha: r.head_sha ?? undefined, verificationId: r.verification_id ?? undefined };
+          .all(input) as Array<{ slot: number; id: string; created_at: number; head_sha: string | null; verification_id: number | null }>;
+        for (const r of latest) out[r.slot]!.latest = { id: r.id, createdAt: r.created_at, headSha: r.head_sha ?? undefined, verificationId: r.verification_id ?? undefined };
+
+        // History is separate from the current revision. Bound the indexed
+        // lookback even if a folder has thousands of private or open orders.
+        const recent = db.query(`SELECT p.key AS slot, o.created_at AS startedAt, x.at AS endedAt,
+            CASE WHEN x.status = 'error' OR (x.status = 'done' AND x.verdict = 'failed') THEN 'failed'
+              ELSE x.status END AS status, o.work_kind AS kind, t.id AS todoId
+          FROM json_each(?) p CROSS JOIN orders o JOIN outcomes x ON x.order_id = o.id
+          LEFT JOIN project_todos t ON t.id = o.todo_id AND t.project = json_extract(p.value, '$.name')
+            AND t.folder = o.folder AND t.order_id = o.id AND t.created_by IN ('operator','company')
+          WHERE o.rowid IN (SELECT rowid FROM orders WHERE folder = json_extract(p.value, '$.folder')
+                            ORDER BY created_at DESC LIMIT 8)
+            AND o.source = 'neo' AND (o.todo_id IS NULL OR t.id IS NOT NULL) AND x.at >= o.created_at
+            AND x.status IN ('done','error','failed','cancelled','interrupted')
+          ORDER BY p.key, x.at DESC, o.rowid DESC`).all(input) as Array<{
+            slot: number; startedAt: number; endedAt: number; status: WorkspaceFacts["recent"][number]["status"];
+            kind: string | null; todoId: number | null;
+          }>;
+        for (const {slot, startedAt, endedAt, status, kind, todoId} of recent) {
+          const history = out[slot]!.recent;
+          if (history.length < 3) history.push({ status, startedAt, endedAt,
+            ...(isWorkKind(kind) ? {kind} : {}), ...(todoId ? {todoId} : {}) });
+        }
 
         const decisions = db.query(`SELECT p.key AS slot, d.* FROM json_each(?) p CROSS JOIN decisions d
           WHERE d.rowid IN (SELECT rowid FROM decisions WHERE status = 'open' AND tainted = 0 AND

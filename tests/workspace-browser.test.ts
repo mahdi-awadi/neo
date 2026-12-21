@@ -4,8 +4,11 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { chromium, type Browser, type Page } from "playwright-core";
 import { workspaceFixture } from "./workspace-fixture";
+import { noteTodoWait } from "../src/engine/todo-wait";
 import en from "../apps/web/en.json";
 import ar from "../apps/web/ar.json";
+import consoleEn from "../src/frontends/web/locales/en/console.json";
+import consoleAr from "../src/frontends/web/locales/ar/console.json";
 
 const out = process.env.NEO_SHOTS_DIR;
 const exe = chromium.executablePath();
@@ -18,6 +21,10 @@ afterAll(async () => { await browser?.close(); });
 test("workspace language keys match", () => {
   expect(Object.keys(en).sort()).toEqual(Object.keys(ar).sort());
   expect(Object.keys(en.ops).sort()).toEqual(Object.keys(ar.ops).sort());
+  expect(Object.keys(en.activity).sort()).toEqual(Object.keys(ar.activity).sort());
+  for (const section of ["hold","kind","state","operation","worker","list","empty","outcome"] as const) {
+    expect(Object.keys(en.activity[section]).sort()).toEqual(Object.keys(ar.activity[section]).sort());
+  }
 });
 
 for (const lang of ["en", "ar"] as const) for (const phone of [false, true]) {
@@ -111,6 +118,330 @@ for (const lang of ["en", "ar"] as const) for (const phone of [false, true]) {
     }
   }, 60_000);
 }
+
+for (const lang of ["en", "ar"] as const) {
+  check("workspace activity prioritizes running work and keeps the selected project during updates " + lang, async () => {
+    const f = workspaceFixture(lang);
+    const reg = f.deps.engine.registry;
+    const project = "atlas", folder = f.folder(project);
+    for (const name of [project,"shop-web","shop-api","market-api"]) mkdirSync(join(f.folder(name),".git"));
+    const job = f.ledger.addTodo({ project, folder, workClass: "interactive", createdBy: "operator",
+      workKind: "bug", brief: "private raw task" }, f.now - 540_000);
+    f.ledger.updateTodo(job.id, { status: "running", startedAt: f.now - 90_000 });
+    let working = true;
+    for (const name of [project, "calendar", "market-web"]) {
+      const session = reg.add({ source:"neo", id:"fixture-" + name, folder:f.folder(name),
+        chatId:1, task:"private work", createdAt:f.now - 90_000 }, f.now - 90_000);
+      reg.noteActivity(session.id, "Bash: private", f.now - (name === project ? 1000 : 20_000));
+      if (name === project) reg.noteOutput(session.id, f.now - 1000);
+      reg.attachControl(session.id, { active: () => name === project ? working : name === "calendar",
+        followUp() {}, queued: () => 0, interrupt: async () => {},
+        tools: { provider:name === "calendar" ? "codex" : "claude", liveTasks: () => name === "market-web" ? 1 : 0,
+          running:() => name === project && working ? [{tool:"Bash", toolUseId:"private", summary:"private", since:f.now-33_000}] : [],
+          stop:async () => ({ok:false}), background:async () => ({ok:false}) } });
+      if (name === project) f.ledger.recordOrder(session.order);
+    }
+    const waiting = f.ledger.listTodos({folder:f.folder("shop-web"), statuses:["queued"]})[0]!;
+    noteTodoWait(f.ledger, waiting.id, "host_capacity", "private reason", f.now - 1000);
+    const server = Bun.serve({hostname:"127.0.0.1", port:0, fetch:r => f.app.fetch(r)});
+    const url = "http://127.0.0.1:" + server.port;
+    const context = await browser.newContext({locale:lang, viewport:{ width:390, height:844 }, isMobile:true,
+      hasTouch:true, reducedMotion:"reduce", serviceWorkers:"block"});
+    const errors: string[] = [];
+    try {
+      await context.addCookies([{ name:"neo_session", value:f.token, url, httpOnly:true }]);
+      const page = await context.newPage();
+      page.setDefaultTimeout(7500);
+      page.on("pageerror", e => errors.push(e.message));
+      await page.goto(url + "/workspace");
+      const activity = page.locator("[data-activity-project]");
+      await page.locator("h1").waitFor();
+      expect(await page.locator("[data-operation=command]").count()).toBe(1);
+      expect(await page.locator(".revision,.stats,.results").count()).toBe(0);
+      expect(await page.locator("[data-compose-project]").getAttribute("href")).toBe("/#task=atlas");
+      expect(await page.locator("[data-run-status=done]").count()).toBe(1);
+      expect(await activity.count()).toBe(3);
+      expect(await activity.first().getAttribute("data-activity-project")).toBe(project);
+      expect(await activity.first().innerText()).toContain("#" + job.id);
+      expect(await page.locator("[data-filter=active]").getAttribute("aria-pressed")).toBe("true");
+      expect(await page.locator("[data-filter=queued]").getAttribute("data-count")).toBe("2");
+      expect(await activity.last().evaluate(el => el.getBoundingClientRect().bottom < innerHeight)).toBe(true);
+      const capture = async (label: string) => {
+        expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+        if (out) await page.screenshot({path:join(out, "activity-" + label + "-" + lang + ".png"), animations:"disabled"});
+      };
+      await capture("phone");
+      await page.evaluate(readFileSync(axe, "utf8"));
+      const inspect = "axe.run({runOnly:{type:'tag',values:['wcag2a','wcag2aa','wcag21aa']}}).then(r=>r.violations.map(v=>[v.id,v.nodes.map(n=>n.target)]))";
+      expect(await page.evaluate<unknown[]>(inspect)).toEqual([]);
+      await page.setViewportSize({width:1440,height:940});
+      await capture("desktop");
+      expect(await page.evaluate<unknown[]>(inspect)).toEqual([]);
+      await page.setViewportSize({width:320,height:680});
+      await capture("narrow");
+      expect(await page.locator(".shortcuts").evaluate(el => el.clientHeight <= 50)).toBe(true);
+      // The order of live workers can change while a keyboard user is about to open a task.
+      await page.locator("[data-compose-project]").focus();
+      reg.noteActivity("fixture-calendar", "Read", Date.now());
+      await page.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));
+      await page.locator('[data-activity-project="calendar"]:nth-child(2)').waitFor();
+      expect(await page.locator("h1").innerText()).toBe(project);
+      expect(await page.locator(":focus").getAttribute("href")).toBe("/#task=atlas");
+      await page.locator('[data-activity-project="atlas"]').press("Enter");
+      await page.locator("h1:focus").filter({hasText:project}).waitFor();
+      const labels = lang === "en" ? en : ar;
+      const body = await page.locator("main").innerText();
+      for (const text of [labels.noTests, labels.noGraph, labels.noRevision, "private"]) expect(body).not.toContain(text);
+      expect(await page.locator("a[data-console]").getAttribute("href")).toBe("/#project=atlas");
+      await page.locator("[data-filter=needs]").click();
+      await capture("attention");
+      await page.locator('[data-activity-project="shop-api"]').click();
+      await page.locator("[data-option='0']").waitFor();
+      await page.locator("[data-filter=queued]").click();
+      await capture("waiting");
+      const row = page.locator('[data-activity-project="shop-web"]');
+      expect(await row.innerText()).toContain(labels.activity.hold.capacity);
+      await row.click();
+      await page.locator("h1:focus").filter({hasText:"shop-web"}).waitFor();
+      working = false;
+      f.ledger.updateTodo(job.id, {status:"done", endedAt:Date.now()});
+      await page.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));
+      await page.locator('[data-filter=active][data-count="2"]').waitFor();
+      expect(await page.locator("h1").innerText()).toBe("shop-web");
+      expect(await page.locator("[data-filter=queued]").getAttribute("aria-pressed")).toBe("true");
+      await capture("queue");
+      await page.locator("a[data-console]").click();
+      await page.waitForURL(url + "/#project=shop-web");
+      expect(f.workerStarts()).toBe(0);
+      expect(errors).toEqual([]);
+    } finally { await context.close(); server.stop(true); f.stop(); }
+  }, 60_000);
+}
+
+check("workspace refreshes only on visible screens and protects actions after an interrupted refresh", async () => {
+  const f = workspaceFixture("en", true, true);
+  const server = Bun.serve({hostname:"127.0.0.1", port:0, fetch:r => f.app.fetch(r)});
+  const url = "http://127.0.0.1:" + server.port;
+  const context = await browser.newContext({viewport:{width:390,height:844},serviceWorkers:"block"});
+  try {
+    await context.addCookies([{ name:"neo_session", value:f.token, url, httpOnly:true }]);
+    const page = await context.newPage();
+    page.setDefaultTimeout(7500);
+    await page.clock.install({time:new Date(f.now)});
+    let reads = 0, status = 200;
+    await page.route("**/api/workspace?environment=dev", route => {
+      reads++;
+      return status === 200 ? route.continue() : route.fulfill({ status });
+    });
+    const visibility = (value: boolean) => page.evaluate(hidden => {
+      Object.defineProperty(document,"hidden",{configurable:true,value:hidden});
+      document.dispatchEvent(new Event("visibilitychange"));
+    }, value);
+    await page.goto(url + "/workspace");
+    const action = page.locator("[data-option]").first();
+    await action.waitFor();
+    expect(reads).toBe(1);
+    await visibility(true);
+    await page.clock.fastForward(45_000);
+    expect(reads).toBe(1);
+    status = 503;
+    await visibility(false);
+    await page.getByText(en.activity.stale).waitFor();
+    expect(reads).toBe(2);
+    expect(await action.isDisabled()).toBe(true);
+    expect(await page.locator("#pair").isDisabled()).toBe(true);
+    expect(await page.locator("#operations").isDisabled()).toBe(true);
+    expect(await page.locator("h1").innerText()).toBe("shop-api");
+    status = 200;
+    await page.clock.fastForward(15_000);
+    await page.locator("#pair:enabled").waitFor();
+    expect(await action.isEnabled()).toBe(true);
+    expect(reads).toBe(3);
+    await page.locator("#pair").click();
+    await page.locator("#pair-code").waitFor();
+    await page.clock.fastForward(15_000);
+    expect(reads).toBe(3);
+    await visibility(true);
+    await page.locator("#pair-code").waitFor({state:"detached"});
+    status = 401;
+    await visibility(false);
+    await page.getByText(en.unavailable).waitFor();
+    expect(await page.locator("[data-option],#operations,#pair,[data-project],h1").count()).toBe(0);
+    expect(f.workerStarts()).toBe(0);
+  } finally { await context.close(); server.stop(true); f.stop(); }
+},60_000);
+
+for (const lang of ["en", "ar"] as const) {
+  check("workspace scopes History to the selected project without running a global search " + lang, async () => {
+    const f = workspaceFixture(lang);
+    const server = Bun.serve({hostname:"127.0.0.1",port:0,fetch:r => f.app.fetch(r)});
+    const url = "http://127.0.0.1:" + server.port;
+    const context = await browser.newContext({locale:lang,viewport:{width:390,height:844},serviceWorkers:"block"});
+    try {
+      await context.addCookies([{ name:"neo_session", value:f.token, url, httpOnly:true }]);
+      const page = await context.newPage();
+      page.setDefaultTimeout(7500);
+      const queries: string[][] = [];
+      await page.route("**/api/history?*", route => {
+        const params = new URL(route.request().url()).searchParams;
+        queries.push([params.get("project") ?? "", params.get("q") ?? ""]);
+        return route.fulfill({ json:{ ok:true, hits:[], mode:{ exact:true, words:true } } });
+      });
+      await page.goto(url + "/workspace");
+      await page.locator('[data-activity-project="shop-api"]').click();
+      await page.getByRole("link",{name:(lang === "en" ? en : ar).activity.history,exact:true}).click();
+      await page.locator("#hq").waitFor();
+      expect(await page.locator("#hproj").inputValue()).toBe("shop-api");
+      expect(await page.locator("#hproj").isVisible()).toBe(true);
+      expect(await page.locator("#hq").inputValue()).toBe("");
+      expect(queries).toEqual([]);
+      await page.locator("#hq").fill("checkout");
+      await Promise.all([page.waitForRequest("**/api/history?*"),page.locator("#hq").press("Enter")]);
+      expect(queries).toEqual([["shop-api","checkout"]]);
+      expect(f.workerStarts()).toBe(0);
+    } finally { await context.close(); server.stop(true); f.stop(); }
+  },60_000);
+
+  check("workspace opens a blank task for one exact project without sending or replacing a draft " + lang, async () => {
+    const f = workspaceFixture(lang);
+    for (const project of ["shop-api", "shop-web"]) mkdirSync(join(f.folder(project), ".git"));
+    const server = Bun.serve({hostname:"127.0.0.1", port:0, fetch:r => f.app.fetch(r)});
+    const url = "http://127.0.0.1:" + server.port;
+    const context = await browser.newContext({locale:lang,viewport:lang === "ar" ? {width:360,height:800} : {width:1280,height:850},
+      serviceWorkers:"block", reducedMotion:"reduce"});
+    try {
+      await context.addCookies([{ name:"neo_session", value:f.token, url, httpOnly:true }]);
+      const page = await context.newPage();
+      page.setDefaultTimeout(7500);
+      const errors:string[] = [];
+      let submissions = 0;
+      page.on("pageerror", e => errors.push(e.message));
+      await page.route("**/*", route => {
+        const path = new URL(route.request().url());
+        if (path.origin !== url) return route.abort();
+        if (["/api/open","/msg"].includes(path.pathname) && route.request().method() === "POST") {
+          submissions++;
+          return route.abort();
+        }
+        return route.continue();
+      });
+      await page.goto(url + "/workspace");
+      await page.locator("h1").waitFor();
+      const draft = page.locator("[data-compose-project]");
+      expect(await draft.count()).toBe(1);
+      expect(await draft.getAttribute("href")).toBe("/#task=shop-api");
+      await page.locator("[data-filter=queued]").click();
+      await page.locator('[data-activity-project="market-api"]').click();
+      expect(await draft.count()).toBe(0);
+      await page.locator('[data-activity-project="shop-web"]').click();
+      const stateStarted = Promise.withResolvers<void>(), allowState = Promise.withResolvers<void>();
+      await page.route("**/api/state?*", async route => {
+        stateStarted.resolve();
+        await allowState.promise;
+        await route.continue();
+      }, { times:1 });
+      const repo = page.locator("#repo"), task = page.locator("#task");
+      try {
+        await draft.click();
+        await stateStarted.promise;
+        await page.locator("#task:focus").waitFor();
+        expect(await repo.isDisabled()).toBe(true);
+        expect(await page.locator("#open-project").isDisabled()).toBe(true);
+        expect(await task.inputValue()).toBe("");
+        await task.fill("draft while loading");
+        await task.press("Control+Enter");
+        expect(submissions).toBe(0);
+      } finally { allowState.resolve(); }
+      await page.locator("#repo:enabled").waitFor();
+      expect(await repo.inputValue()).toBe(f.folder("shop-web"));
+      expect(await task.inputValue()).toBe("draft while loading");
+      const labels = (lang === "en" ? consoleEn : consoleAr).newProject;
+      expect(await page.locator("#open-project").innerText()).toBe(labels.sendTask);
+      await task.fill("");
+      if (out) await page.screenshot({path:join(out, "draft-" + lang + ".png")});
+      expect(await page.locator("#side").evaluate(el => el instanceof HTMLElement && !el.inert)).toBe(true);
+      await task.fill("unfinished local draft");
+      await page.evaluate(() => { location.hash = "task=shop-api"; });
+      await page.locator(".toast.bad").waitFor();
+      expect(await repo.inputValue()).toBe(f.folder("shop-web"));
+      expect(await task.inputValue()).toBe("unfinished local draft");
+      await task.fill("");
+      // Same number of repositories, different checkout. Re-read before
+      // selecting a name and refuse a missing destination.
+      const readState = page.waitForResponse(r => r.url().includes("/api/state?"));
+      await page.route("**/api/state?*", async route => {
+        const response = await route.fetch();
+        const state = await response.json();
+        state.repos = [f.folder("shop-web"),f.folder("reports")];
+        await route.fulfill({ json:state });
+      });
+      await page.evaluate(() => { location.hash="task=reports"; });
+      await readState;
+      await page.waitForFunction(() => (document.getElementById("repo") as HTMLSelectElement).value.endsWith("/reports"));
+      await page.evaluate(() => { location.hash="task=missing"; });
+      await page.locator(".toast.bad").filter({hasText:labels.notFound}).waitFor();
+      expect(await repo.inputValue()).toBe("");
+      expect(await task.inputValue()).toBe("");
+      expect(submissions).toBe(0);
+      expect(f.workerStarts()).toBe(0);
+      expect(errors).toEqual([]);
+    } finally { await context.close(); server.stop(true); f.stop(); }
+  },60_000);
+}
+
+check("workspace offers useful recent work when idle, quick search and a way back from empty filters", async () => {
+  const f = workspaceFixture("en");
+  const server = Bun.serve({hostname:"127.0.0.1",port:0,fetch:r => f.app.fetch(r)});
+  const url = "http://127.0.0.1:" + server.port;
+  const context = await browser.newContext({viewport:{width:360,height:800},serviceWorkers:"block"});
+  try {
+    await context.addCookies([{ name:"neo_session", value:f.token, url, httpOnly:true }]);
+    const page = await context.newPage();
+    page.setDefaultTimeout(7500);
+    let empty = false;
+    await page.route("**/api/workspace?environment=dev",async route => {
+      const response = await route.fetch();
+      const data = await response.json();
+      const projects = empty ? [] : data.projects.map((p:any) => ({
+        ...p, health:"unknown", needs:0, queued:0, decisions:[], verification:p.name === "reports" ? p.verification : undefined,
+        lastOrderAt:p.name === "reports" ? data.at - 5000 : data.at - 4_000_000,
+        passed:0, failed:0, tests:[], revision:p.name === "reports" ? p.revision : undefined, impacts:[], clients:[], recent:[],
+        activity:{state:"idle",active:false,needsInput:false,running:0,background:0,total:0,tasks:[]},
+      }));
+      await route.fulfill({ json:{...data,projects,total:projects.length} });
+    });
+    await page.goto(url + "/workspace");
+    const rows = page.locator("[data-activity-project]");
+    await page.getByText(en.activity.list.recent,{exact:true}).waitFor();
+    expect(await rows.first().getAttribute("data-activity-project")).toBe("reports");
+    expect(await page.locator('[data-verification="pass"]').count()).toBe(1);
+    expect(await page.locator(".stats,.results").count()).toBe(0);
+    expect(await rows.count()).toBe(4);
+    await page.locator(".expand-list").click();
+    expect(await rows.count()).toBe(10);
+    await page.locator("[data-filter=active]").click();
+    expect(await rows.count()).toBe(0);
+    expect(await page.locator(".all-clear").innerText()).toContain(en.activity.empty.active);
+    await page.locator("[data-reset-filter]").click();
+    expect(await rows.count()).toBe(4);
+    await page.locator("#show-projects").click();
+    const search = page.getByRole("searchbox");
+    await search.fill("studio");
+    expect(await page.locator("[data-project]").count()).toBe(4);
+    await search.fill("atlas");
+    await search.press("Enter");
+    await page.locator("h1:focus").filter({hasText:"atlas"}).waitFor();
+    expect(await page.locator(".revision,.stats,.results").count()).toBe(0);
+    empty = true;
+    await page.locator(".list-head .refresh").click();
+    await page.getByText(en.activity.noProjects).waitFor();
+    expect(await page.locator("[data-option], .detail, [data-activity-project]").count()).toBe(0);
+    empty = false;
+    await page.getByRole("button",{name:en.refresh}).click();
+    await rows.first().waitFor();
+    expect(f.workerStarts()).toBe(0);
+  } finally { await context.close(); server.stop(true); f.stop(); }
+},60_000);
 
 for (const lang of ["en","ar"] as const) {
   check("operator creates and withdraws a dev descriptor without provider traffic " + lang, async () => {

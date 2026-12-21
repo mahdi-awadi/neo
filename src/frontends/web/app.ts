@@ -273,10 +273,11 @@ function renderAll(): void {
   if (changed("recent", [S.recent, S.contextEvents])) renderRecent();
 }
 
+let repoRead = 0;
 function renderRepos(): void {
   const sel = $("repo") as HTMLSelectElement;
-  if (sel.dataset.n === String(S.repos.length)) return;
-  sel.dataset.n = String(S.repos.length);
+  repoRead++;
+  if (!changed("repos", S.repos)) return;
   const cur = sel.value;
   sel.replaceChildren();
   const none = document.createElement("option");
@@ -289,7 +290,7 @@ function renderRepos(): void {
     o.textContent = r.split("/").pop()!;
     sel.appendChild(o);
   });
-  if (cur) sel.value = cur;
+  if (cur && S.repos.includes(cur)) sel.value = cur;
 }
 
 function renderSdk(): void {
@@ -511,6 +512,7 @@ function renderDeploy(): void {
 }
 
 function openProject(): void {
+  if (($("repo") as HTMLSelectElement).disabled) return;
   const folder = val("repo");
   const task = val("task").trim();
   if (!folder || !task) {
@@ -1934,15 +1936,58 @@ function attentionItemHtml(it: Any, noteChip: string, from: string): string {
     `</div>`
   );
 }
+/** A Workspace shortcut selects only a current, unambiguous entry in the existing form.
+ * The URL contains no task text or path. It cannot change a draft, pin a session or send. */
+async function prepareProjectTask(name: string) {
+  const hash = location.hash;
+  const repo = $("repo") as HTMLSelectElement;
+  const task = $("task") as HTMLTextAreaElement;
+  const send = $("open-project") as HTMLButtonElement;
+  if (task.value || repo.disabled || send.disabled) return toast(tx("newProject.draftBusy"), false);
+  // Start typing before dashboard data arrives. The temporary option has
+  // no folder value, even if a keyboard shortcut tries to submit the form.
+  const before = repoRead;
+  const pending = new Option(tx("newProject.checking", { name }), "", false, true);
+  repo.disabled = send.disabled = true;
+  repo.prepend(pending);
+  repo.selectedIndex = 0;
+  const label = document.querySelector<HTMLElement>('[data-i18n="newProject.section"]');
+  if (label) label.textContent = tx("newProject.taskSection");
+  send.textContent = tx("newProject.sendTask");
+  if (MEDIUM.matches) setDrawer(true, false);
+  task.focus({ preventScroll: true });
+  task.scrollIntoView({ block: "nearest" });
+  try {
+    await (stateLoad ?? loadState());
+    pending.remove();
+    const matches = Array.from(repo.options).filter(o => o.value && !/\s/.test(o.value) && o.value.split("/").pop() === name);
+    if (location.hash !== hash || before === repoRead || matches.length !== 1) {
+      repo.value = "";
+      toast(tx("newProject.notFound"), false);
+      return;
+    }
+    repo.value = matches[0]!.value;
+  } finally {
+    pending.remove();
+    repo.disabled = send.disabled = false;
+  }
+}
+
 /** A console link `#project=<name>` (the Telegram dashboard's "open console") opens that project. */
 function openFromHash(): void {
-  const m = /^#(project|history)=(.+)$/.exec(location.hash);
+  const m = /^#(project|history|task|project-history)=(.+)$/.exec(location.hash);
   if (!m) return;
   let name: string;
   try {
     name = decodeURIComponent(m[2]!);
   } catch {
     return; // a malformed link (`#project=%E0`) is ignored — it must never stop the console starting
+  }
+  if (m[1] === "task" || m[1] === "project-history") {
+    if (!/^[\w.-]{1,100}$/.test(name)) return;
+    if (m[1] === "task") return void prepareProjectTask(name);
+    tab("history");
+    return historyPanel.filterProject(name);
   }
   if (m[1] === "history") {
     // A Telegram `/find` reply links here with its query (ADR-0067).

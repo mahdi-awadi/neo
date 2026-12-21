@@ -6,7 +6,9 @@ import { manifestHash } from "./deploy-manifest";
 import type { MobileProject } from "../../contracts/ui";
 import { hasOwnCardEditor, textAnswerRefusal } from "./decision-settle";
 import type { Environment, DeployState } from "./deploy-types";
-import type { Ledger, StoredVerification, WorkspaceFacts } from "./ledger";
+import { PAGE_MAX, type Ledger, type StoredVerification, type WorkspaceFacts } from "./ledger";
+import type { Registry } from "./registry";
+import { sessionProjectFolder, workspaceActivity, type WorkspaceActivity, type WorkspaceSource } from "./workspace-activity";
 import type { ProjectRegistry } from "./project-registry";
 import type { ProjectSummary } from "./project-view";
 import { findSecret } from "./secret-patterns";
@@ -15,6 +17,10 @@ import { goalView, type Goal } from "./workspace-goals";
 import { mapped, productTarget, type Product } from "./workspace-product";
 
 export interface WorkspaceProject extends MobileProject {
+  activity: WorkspaceActivity;
+  recent: WorkspaceFacts["recent"];
+  canCompose?: true;
+  lastOrderAt?: number;
   product?: string;
   services: ServiceSummary[];
   goals: ReturnType<typeof goalView>[];
@@ -41,7 +47,8 @@ export interface WorkspaceView {
 export interface WorkspaceDeps {
   ledger: Ledger;
   registry: ProjectRegistry;
-  activeFolders?: string[];
+  sessions: Registry;
+  composeFolders?: ReadonlySet<string>;
   list: { rows: ProjectSummary[]; total: number };
   companion: boolean;
   now: number;
@@ -54,13 +61,13 @@ const revision = (v: string | undefined) => v && /^[0-9a-f]{40}$/.test(v) ? v : 
 const safeText = (v: string, max: number) => !!v.trim() && v.length <= max && !findSecret(v) &&
   !/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u202a-\u202e]/u.test(v);
 
-function exactVerification(ledger: Ledger, p: ProjectSummary, id?: number, head?: string, order?: string) {
+function exactVerification(ledger: Ledger, p: WorkspaceSource, id?: number, head?: string, order?: string) {
   if (!id || !head || !order) return;
   const v = ledger.verificationById(id);
   return v && v.project === p.name && v.folder === p.folder && v.headSha === head && v.orderId === order ? v : undefined;
 }
 
-function projectRead(ledger: Ledger, p: ProjectSummary, facts: WorkspaceFacts): WorkspaceProject {
+function projectRead(ledger: Ledger, p: WorkspaceSource, facts: WorkspaceFacts, activity: WorkspaceActivity, queued: number): WorkspaceProject {
   const order = facts.latest;
   const head = revision(order?.headSha);
   const v = exactVerification(ledger, p, order?.verificationId, head, order?.id);
@@ -84,7 +91,8 @@ function projectRead(ledger: Ledger, p: ProjectSummary, facts: WorkspaceFacts): 
     return { id: l.changesetId, role: l.role, state: l.state, revision: sha, verificationId };
   });
   return {
-    name: p.name, needs: p.needs, health: p.health, queued: p.queue, decisions, impacts: [], clients: [], changes, services: [], goals: [], mapped: false,
+    name: p.name, needs: p.needs, health: p.health, activity, queued, recent: facts.recent, lastOrderAt: order?.createdAt,
+    decisions, impacts: [], clients: [], changes, services: [], goals: [], mapped: false,
     revision: head, tests: tests.slice(0, 40), passed: tests.length - failed, failed,
     ...(v ? { verification: { id: v.id, result: v.result, endedAt: v.endedAt } } : {}),
   };
@@ -117,13 +125,27 @@ export function workspaceView(d: WorkspaceDeps, environment: Environment = "dev"
     if (basename(folder) !== name || (byName.has(name) && byName.get(name) !== folder)) ambiguous.add(name);
     byName.set(name, folder);
   }
-  for (const f of [...d.ledger.folders(), ...d.activeFolders ?? []]) bind(basename(f), f);
-  for (const t of d.ledger.listTodos({ statuses: ["running", "waiting", "queued", "retry"] })) bind(t.project, t.folder);
+  const work = d.ledger.workspaceTasks();
+  for (const f of d.ledger.folders()) bind(basename(f), f);
+  for (const s of d.sessions.list()) {
+    const f = sessionProjectFolder(s);
+    bind(basename(f), f);
+  }
+  for (const t of work) bind(t.project, t.folder);
   for (const r of d.list.rows) bind(r.name, r.folder);
   for (const n of graph.projects()) bind(n, graph.entry(n)!.folder);
-  const rows = d.list.rows.filter(r => safeName(r.name) && !ambiguous.has(r.name));
+  // Rank before capping the expensive evidence reads. A busy project near the
+  // end of the alphabet must remain visible among hundreds of idle projects.
+  const visible = workspaceActivity(d.sessions, work, d.now, d.list.rows)
+    .filter(({p}) => safeName(p.name) && !ambiguous.has(p.name));
+  const selected = visible.sort((a, b) => a.priority - b.priority).slice(0, PAGE_MAX);
+  const rows = selected.map(r => r.p);
   const facts = d.ledger.workspaceFacts(rows, 20, 5);
-  const projects = rows.map((p, i) => projectRead(d.ledger, p, facts[i]!));
+  const projects = selected.map(({p, activity, queued}, i) => projectRead(d.ledger, p, facts[i]!, activity, queued));
+  for (const [i, p] of projects.entries()) {
+    const folder = rows[i]!.folder;
+    if (d.composeFolders?.has(folder) && !/\s/.test(folder)) p.canCompose = true;
+  }
   const all = new Map(projects.map(p => [p.name, p]));
   const folders = new Map(rows.map(r => [r.name, r.folder]));
   const seen = new Set<string>();
@@ -170,5 +192,5 @@ export function workspaceView(d: WorkspaceDeps, environment: Environment = "dev"
     }
     p.clients = [...new Set(p.impacts.map(i => i.client))].sort();
   }
-  return { version: 1, at: d.now, companion: d.companion, environment, graph: status, projects, total: d.list.total };
+  return { version: 1, at: d.now, companion: d.companion, environment, graph: status, projects, total: visible.length };
 }

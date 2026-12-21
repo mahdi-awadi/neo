@@ -21,6 +21,11 @@
     "notChecked": "Not checked yet"
   },
   "newProject": {
+    "taskSection": "Project task",
+    "sendTask": "Send task",
+    "checking": "Checking {{name}}…",
+    "draftBusy": "Your current draft or selection was kept. Finish it before changing projects.",
+    "notFound": "Could not confirm the project. Choose a repository in the task form.",
     "section": "New project",
     "pickRepo": "— pick a repo —",
     "taskPlaceholder": "What should Neo do in this project?",
