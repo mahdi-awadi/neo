@@ -283,7 +283,7 @@ test("operator diff collection binds local Git counts to the exact checked revis
     expect(stale.stderr.toString()).not.toContain(folder);
     expect(ledger.countEvents({kind:"companion_diff",since:0})).toBe(1);
   } finally { rmSync(root,{recursive:true,force:true}); }
-});
+}, 60_000); // Four separate CLI runs with a 12 s deadline each, plus Git setup.
 
 test("a delayed review cannot replace the phone's newer selection or submit a superseded answer", async () => {
   for (const delayed of ["challenge", "answer"]) {
