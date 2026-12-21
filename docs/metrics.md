@@ -1,5 +1,8 @@
 # Command timing
 
+See the [20–21 December 2026 measurements](benchmarks/2026-12-20.md) for
+live observations, controlled queue comparisons and their limits.
+
 ```sh
 bun --no-env-file tools/command-timing.ts
 bun --no-env-file tools/command-timing.ts --ledger data/ledger.db --since 2026-12-19 --until 2026-12-20T12:00:00Z --project example
