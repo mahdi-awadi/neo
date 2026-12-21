@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { waitForObservation } from "./helpers/observe";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -202,10 +203,16 @@ describe("host jobs (AC 5.2.8)", () => {
   });
   test("a job process outlives the caller (real detached spawn)", async () => {
     const out = join(tmp, "out.txt");
-    const { pid } = realSpawnDetached(["/bin/sh", "-c", `sleep 0.3; echo done > ${out}`], { logFile: join(tmp, "job.log") });
+    const release = join(tmp, "release");
+    const { pid } = realSpawnDetached(["/bin/sh", "-c", `
+      left=100
+      while [ ! -f "$1" ] && [ "$left" -gt 0 ]; do sleep 0.05; left=$((left-1)); done
+      [ -f "$1" ] && echo done > "$2"
+    `, "fixture", release, out], { logFile: join(tmp, "job.log") });
     expect(pid).toBeGreaterThan(0);
     expect(existsSync(out)).toBe(false);
-    await new Promise((r) => setTimeout(r, 900));
+    writeFileSync(release, "continue");
+    await waitForObservation("detached job output", () => existsSync(out) && readFileSync(out, "utf8").length > 0);
     expect(readFileSync(out, "utf8")).toBe("done\n");
   });
   test("a job runs in a user-manager scope when there is one (survives KillUserProcesses), else unchanged", () => {
