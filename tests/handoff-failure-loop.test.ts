@@ -3,11 +3,11 @@
 // next attempt at once: another 3-minute handoff on the same fat session, for ever, while every todo read
 // "the project's session is writing its handoff note" with no session shown.
 import { afterAll, afterEach, expect, test } from "bun:test";
-import { mkdtempSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { mkdtempSync, mkdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { tmpdir } from "node:os";
 import { loadConfig } from "../src/config";
-import { runHandoff, recordSessionContextLaunch, handoffFailureBlock, HANDOFF_SECTIONS, engineHandoffNote, missingSections, neoNotePath, setNeoNotesDir } from "../src/engine/context-policy";
+import { runHandoff, recordSessionContextLaunch, handoffFailureBlock, HANDOFF_SECTIONS, engineHandoffNote, missingSections, neoNotePath, setNeoNotesDir, finalizeHandoffNote, handoffPreamble, noteStamp } from "../src/engine/context-policy";
 import { encodeCwd } from "../src/engine/encode-cwd";
 import { profileDeps } from "../src/engine/worker-profile";
 import { createTodoQueue } from "../src/engine/todo-queue";
@@ -24,6 +24,64 @@ const tick = () => new Promise((resolve) => setTimeout(resolve, 25));
 
 const previousNotes = dirname(neoNotePath("/x"));
 afterAll(() => setNeoNotesDir(previousNotes));
+
+test("a redirected handoff note cannot supply a pending brief or receive engine facts", () => {
+  const root = mkdtempSync(join(tmpdir(), "neo-note-redirected-"));
+  const folder = "/sample";
+  setNeoNotesDir(join(root, "notes"));
+  try {
+    const ledger = openLedger(":memory:");
+    const id = ledger.recordContextEvent(folder, "handoff", 0.6, 100);
+    const source = join(root, "other.md");
+    writeFileSync(source, note);
+    symlinkSync(source, neoNotePath(folder));
+    const preamble = handoffPreamble(folder, ledger, { handoffNoteMaxChars: 2000 }, 200);
+    const result = finalizeHandoffNote(folder, { occupancy: 0.6, at: 1, boundary: "settled" },
+      { before: undefined, fallback: () => note });
+    expect(preamble).toBeUndefined();
+    expect(ledger.pendingHandoff(folder)?.id).toBe(id);
+    expect(noteStamp(folder)).toBeUndefined();
+    expect(result.note).toBeUndefined();
+    expect(readFileSync(source, "utf8")).toBe(note);
+  } finally { setNeoNotesDir(previousNotes); rmSync(root, { recursive: true, force: true }); }
+});
+
+test("a finalized handoff replaces the old file atomically with a private note", () => {
+  const root = mkdtempSync(join(tmpdir(), "neo-note-atomic-"));
+  const folder = "/sample";
+  setNeoNotesDir(join(root, "notes"));
+  try {
+    const file = neoNotePath(folder);
+    writeFileSync(file, note);
+    const old = statSync(file);
+    expect(finalizeHandoffNote(folder, { occupancy: 0.6, at: 1, boundary: "settled" },
+      { before: undefined, fallback: () => "unused" }).note).toBe(note);
+    const current = statSync(file);
+    expect(current.ino).not.toBe(old.ino);
+    expect(current.mode & 0o777).toBe(0o600);
+    expect(readFileSync(file, "utf8")).toContain("## Engine facts");
+  } finally { setNeoNotesDir(previousNotes); rmSync(root, { recursive: true, force: true }); }
+});
+
+test("a handoff note replaced by a pipe never parks a read or a write", async () => {
+  const root = mkdtempSync(join(tmpdir(), "neo-note-special-"));
+  try {
+    const code = `import { setNeoNotesDir, neoNotePath, handoffPreamble, finalizeHandoffNote } from ${JSON.stringify(join(import.meta.dir, "../src/engine/context-policy"))};
+      import { openLedger } from ${JSON.stringify(join(import.meta.dir, "../src/engine/ledger"))};
+      setNeoNotesDir(${JSON.stringify(root)});
+      const ledger = openLedger(":memory:"), folder = "/sample";
+      if (Bun.spawnSync(["mkfifo", neoNotePath(folder)]).exitCode) process.exit(2);
+      ledger.recordContextEvent(folder, "handoff", 0.6, 100);
+      if (handoffPreamble(folder, ledger, { handoffNoteMaxChars: 2000 }, 200)) process.exit(3);
+      const result = finalizeHandoffNote(folder, { occupancy: 0.6, at: 1, boundary: "settled" },
+        { before: undefined, fallback: () => "check" });
+      if (result.note || !ledger.pendingHandoff(folder)) process.exit(4);`;
+    const child = Bun.spawn([process.execPath, "--no-env-file", "-e", code], { stdout: "ignore", stderr: "pipe" });
+    const limit = setTimeout(() => child.kill(), 8_000);
+    try { expect(await child.exited).toBe(0); }
+    finally { clearTimeout(limit); }
+  } finally { rmSync(root, { recursive: true, force: true }); }
+}, 15_000);
 
 function rig(ok: { value: boolean }, during?: { hook?: () => void }, legacy = false) {
   const root = mkdtempSync(join(tmpdir(), "neo-handoff-fail-"));
@@ -56,6 +114,22 @@ function rig(ok: { value: boolean }, during?: { hook?: () => void }, legacy = fa
   queue.setLauncher(() => ({ deps, replyChat: 1 }));
   return { folder, ledger, registry, queue, todo, state, policy: cfg.contextPolicy };
 }
+
+test("a required handoff never directs a worker to read or write a redirected note", async () => {
+  const { folder, ledger, registry, policy } = rig({ value: true });
+  const path = neoNotePath(folder);
+  const target = join(folder, "base.txt");
+  symlinkSync(target, path);
+  let runs = 0;
+  await runHandoff(registry.get("old-big")!, policy, { registry, ledger, requireContinuity: true, run: async () => {
+    runs++;
+    return { ok: true, sessionId: "big-original", summary: note, costUsd: 0 };
+  } });
+  expect(runs).toBe(0);
+  expect(registry.get("old-big")?.sdkSessionId).toBe("big-original");
+  expect(readFileSync(path, "utf8")).toBe("clean");
+  expect(ledger.listContextEvents({ folder }).some(r => r.verdict === "handoff-failed")).toBe(true);
+});
 
 test("a required handoff that writes no note is recorded as a failure on the session", async () => {
   const { folder, ledger, registry, policy } = rig({ value: false });

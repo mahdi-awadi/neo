@@ -1,7 +1,7 @@
 import { DEFAULT_WORKER_TOOL_OUTPUT } from "../src/engine/worker-tool-output";
 import { test, expect } from "bun:test";
 import { sessionContext, neoNotePath, recordSessionWindow, contextWindows, recordSessionContextLaunch } from "../src/engine/context-policy";
-import { mkdtempSync, mkdirSync, writeFileSync, appendFileSync, rmSync } from "node:fs";
+import { mkdtempSync, mkdirSync, writeFileSync, appendFileSync, rmSync, symlinkSync } from "node:fs";
 import { basename, dirname, join, relative } from "node:path";
 import { tmpdir, homedir } from "node:os";
 import { handleMessage, deliverToCompany, dispatchDepsFrom } from "../src/engine/pipeline";
@@ -1548,6 +1548,19 @@ test("a message sent while a session closes for its handoff reaches the fresh se
   expect(f.runs).toHaveLength(2);
   expect(f.runs[1].resume).toBeUndefined(); // a fresh session
   expect(f.runs[1].task).toContain("and then the README");
+});
+
+test("a fresh start never points a worker to a redirected note", async () => {
+  const dir = gitScratch();
+  const target = join(dir, "other.md");
+  writeFileSync(target, "only for the other project");
+  symlinkSync(target, neoNotePath(dir));
+  try {
+    const { f, base } = sweetHarness(0.1);
+    await handleMessage(`/open ${dir} carry on`, 9, base);
+    expect(f.runs[0].task).not.toContain(neoNotePath(dir));
+    expect(f.runs[0].task).not.toContain("only for the other project");
+  } finally { rmSync(neoNotePath(dir), { force: true }); }
 });
 
 test("a fresh start after a handoff gets the note inline and measures its orientation", async () => {

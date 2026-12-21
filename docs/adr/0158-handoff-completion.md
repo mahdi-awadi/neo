@@ -17,3 +17,12 @@ on errors, too.
 The existing note checks, writer rules, hold limits and durable retirement of
 the old session stay in force. A required handoff still needs a complete note
 saved at the canonical path. This change does not close interactive sessions.
+
+The canonical note can be absent or a regular file. A FIFO on that path
+could stall every project on the daemon thread, even during recovery. Use
+the shared nonblocking reader that refuses symlinks and verifies the open
+file. Reject redirected or special notes before instructing a worker to use
+them. Keep pending handoffs intact on a read failure. The engine writes a
+private temporary file and renames it into place, so another reader sees a
+complete note. Include file identity in change detection to recognize
+same-size replacements within a single filesystem clock tick.

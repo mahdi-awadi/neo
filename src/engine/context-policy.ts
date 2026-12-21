@@ -8,7 +8,8 @@ import { assistantCacheRead } from "./resume-cache";
 import { decodeUsageLines, inspectTranscript, mayContainUsage, readTranscript, sessionTranscriptPath, transcriptTail, type TranscriptState } from "./transcript-reader";
 import { CLAUDE_TIER_MODELS } from "./model-resolver";
 import type { IntegrationGap } from "./producers/restart";
-import { lstatSync, existsSync, readFileSync, writeFileSync, statSync, mkdirSync, renameSync, rmSync } from "node:fs";
+import { lstatSync, existsSync, readFileSync, statSync, mkdirSync, renameSync, rmSync } from "node:fs";
+import { nodeNoteFs } from "./memory-dir";
 import { dirname, join, resolve } from "node:path";
 import { homedir } from "node:os";
 import type { Order, SessionInfo, Provider } from "../types";
@@ -313,9 +314,22 @@ export function setNeoNotesDir(dir: string): void {
 export function neoNotePath(folder: string): string {
   return join(neoNotesDir, `${encodeCwd(folder)}.md`);
 }
+/** A missing file can be created. A redirected or special file must never
+ *  be passed on to the worker or replaced as if it were absent. */
+function inspectNote(path: string) {
+  const st = lstatSync(path, { throwIfNoEntry: false });
+  if (st && !st.isFile()) throw new Error("Expected a regular handoff note");
+  return st;
+}
+function readNoteFile(path: string): string {
+  const text = nodeNoteFs.read(path);
+  if (text === undefined) throw new Error("Cannot read handoff note");
+  return text;
+}
 function writeNoteFile(path: string, content: string): void {
   mkdirSync(dirname(path), { recursive: true });
-  writeFileSync(path, content);
+  inspectNote(path);
+  nodeNoteFs.writeAtomic(path, content);
 }
 function writeNeoNote(folder: string, content: string): void {
   writeNoteFile(neoNotePath(folder), content);
@@ -662,13 +676,13 @@ export async function finalizeScopedHandoffNote(store: ScopedHandoffNoteStore, s
   return true;
 }
 
-/** The note's identity right now (mtime + size), or undefined when there is none. Taken BEFORE a
+/** The note's identity right now (file, mtime and size), or undefined when there is none. Taken BEFORE a
  *  handoff turn and compared after it: comparing the mtime with the wall clock is wrong, because file
  *  times come from a coarse kernel clock that can lag `Date.now()` by milliseconds. */
 export function noteStamp(folder: string): string | undefined {
   try {
-    const st = statSync(neoNotePath(folder));
-    return `${st.mtimeMs}:${st.size}`;
+    const st = inspectNote(neoNotePath(folder));
+    return st && `${st.dev}:${st.ino}:${st.mtimeMs}:${st.size}`;
   } catch {
     return undefined;
   }
@@ -686,7 +700,7 @@ export function finalizeHandoffNote(
   try {
     const now = noteStamp(folder);
     const written = now !== undefined && now !== opts.before;
-    const body = written ? readFileSync(path, "utf8") : opts.fallback();
+    const body = written ? readNoteFile(path) : opts.fallback();
     const note = handoffNoteBody(body);
     writeNeoNote(folder, finalizedHandoffText(note, facts));
     return { written, missing: missingSections(note), note };
@@ -709,7 +723,7 @@ export function handoffPreamble(
     const pending = ledger.pendingHandoff(folder);
     if (!pending) return undefined;
     const path = neoNotePath(folder);
-    let note = existsSync(path) ? readFileSync(path, "utf8").trim() : "(the handoff note is missing — check the git log)";
+    let note = inspectNote(path) ? readNoteFile(path).trim() : "(the handoff note is missing — check the git log)";
     if (note.length > cfg.handoffNoteMaxChars) note = `${note.slice(0, cfg.handoffNoteMaxChars)}\n\n(note truncated — read ${path} for the rest)`;
     const own = existsSync(join(folder, "HANDOFF.md"));
     const eventId = ledger.recordContextEvent(folder, "resumed", 0, now, { reason: pending.reason, boundary: "resume", detail: { handoffId: pending.id } });
@@ -971,7 +985,7 @@ export function idleStateNote(session: SessionInfo, now: number, cause = "this s
 
 export interface WriteNoteOpts {
   now?: () => number;
-  /** Injectable writer (tests); defaults to writeFileSync. */
+  /** Injectable writer (tests). The default replaces a regular note atomically. */
   write?: (path: string, content: string) => void;
 }
 
@@ -1182,8 +1196,7 @@ export function recoverExpiredSession(
 /** Hand off with the engine's own note (D9). True when the handoff completed, as `completeHandoff` reports it. */
 export function engineWrittenHandoff(session: SessionInfo, cfg: ContextPolicyCfg, deps: HandoffDeps, failures: number): boolean {
   const folder = session.order.folder;
-  let saved: string | undefined;
-  try { saved = readFileSync(neoNotePath(folder), "utf8"); } catch {}
+  const saved = nodeNoteFs.read(neoNotePath(folder));
   const reply = engineHandoffNote(folder, session.sdkSessionId, { task: session.order.task, failures, saved });
   return completeHandoff(session, cfg, { ...deps, requireContinuity: true }, { before: noteStamp(folder), occupancy: 0, reply, writtenBy: "engine" });
 }
@@ -1196,7 +1209,7 @@ function setNoteAside(folder: string): { prev?: string; settle: (ok: boolean) =>
   const path = neoNotePath(folder);
   const prev = `${path}.prev`;
   try {
-    if (!existsSync(path)) return { settle: () => {} };
+    if (!inspectNote(path)) return { settle: () => {} };
     renameSync(path, prev);
   } catch {
     return { settle: () => {} };
@@ -1213,6 +1226,7 @@ function setNoteAside(folder: string): { prev?: string; settle: (ok: boolean) =>
 }
 
 async function handoffTurnThenComplete(session: SessionInfo, cfg: ContextPolicyCfg, deps: HandoffDeps): Promise<boolean> {
+  try { inspectNote(neoNotePath(session.order.folder)); } catch { return false; }
   const aside = deps.requireContinuity ? setNoteAside(session.order.folder) : { settle: () => {} };
   let ok = false;
   try {
@@ -1286,7 +1300,7 @@ async function handoffTurn(session: SessionInfo, cfg: ContextPolicyCfg, deps: Ha
   if (deps.requireContinuity) {
     const written = noteStamp(session.order.folder) !== undefined && noteStamp(session.order.folder) !== before;
     let complete = false;
-    try { complete = written && missingSections(readFileSync(neoNotePath(session.order.folder), "utf8")).length === 0; } catch {}
+    try { complete = written && missingSections(readNoteFile(neoNotePath(session.order.folder))).length === 0; } catch {}
     if (!complete && !(reply && missingSections(reply).length === 0)) return false;
   }
   return completeHandoff(session, cfg, deps, { before, occupancy: sig.occupancy, reply });
@@ -1311,7 +1325,10 @@ export function completeHandoff(
   if (reason === "absolute-checkpoint" && absoluteHeld(folder, deps, opts.occupancy, sessionId)) return false;
   if (strict) {
     let valid = false;
-    try { valid = noteStamp(folder) !== undefined && noteStamp(folder) !== opts.before && missingSections(readFileSync(neoNotePath(folder), "utf8")).length === 0; } catch {}
+    try {
+      const stamp = noteStamp(folder);
+      valid = stamp !== undefined && stamp !== opts.before && missingSections(readNoteFile(neoNotePath(folder))).length === 0;
+    } catch {}
     if (!valid && !(opts.reply && missingSections(opts.reply).length === 0)) return false;
   }
   let detail: Record<string, unknown> = {};
@@ -1329,7 +1346,7 @@ export function completeHandoff(
     );
     // A required transition may clear its only resume ID only after a complete note is
     // persisted at the canonical path. A valid in-memory reply alone is insufficient.
-    if (strict && (note.note === undefined || note.missing.length > 0 || missingSections(readFileSync(neoNotePath(folder), "utf8")).length > 0)) return false;
+    if (strict && (note.note === undefined || note.missing.length > 0 || missingSections(readNoteFile(neoNotePath(folder))).length > 0)) return false;
     noteText = note.note ?? "";
     const { note: _text, ...rest } = note;
     detail = { ...rest, branch: git.branch, head: git.head, uncommitted: git.uncommitted?.length, ...(opts.writtenBy ? { writtenBy: opts.writtenBy } : {}) };
