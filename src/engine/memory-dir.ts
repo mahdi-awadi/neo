@@ -51,7 +51,9 @@ export const nodeNoteFs: NoteFs = {
   read(path, maxBytes) {
     let fd: number | undefined;
     try {
-      fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW);
+      // Opening a FIFO for a blocking read waits for a writer before fstat
+      // can reject it. A regular note ignores O_NONBLOCK.
+      fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
       if (!fstatSync(fd).isFile()) return undefined;
       if (maxBytes === undefined) return readFileSync(fd, "utf8");
       const buf = Buffer.alloc(maxBytes);
