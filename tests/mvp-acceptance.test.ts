@@ -25,9 +25,9 @@ test("the plan covers database recovery, scheduling, silent commands, history an
   const expected = {
     P1: ["sqlite", "migration-ownership", "history-daemon-wiring", "history-cfg", "run-command", "ledger-retention", "ledger-workspace-consumers", "run-heads", "message-routes",
       "git-read", "commit-finish", "size-measure", "size-guard"],
-    P2: ["worker-stdin", "watchdog", "queue-timing", "todo-queue", "todo-lanes", "project-message", "command-timing", "resume-cache", "worker-transition",
+    P2: ["worker-stdin", "watchdog", "consult", "queue-timing", "todo-queue", "todo-lanes", "project-message", "command-timing", "resume-cache", "worker-transition",
       "usage-reader", "transcript-reader", "reload", "reload-when-idle", "session-runner-bg-settle", "dispatch-report", "dispatch-evidence", "dispatch-reload-after-finish",
-      "session-status", "liveness", "liveness-wiring", "handoff-failure-loop", "dispatch-commit-finish", "todo-wait-recheck"],
+      "session-status", "liveness", "liveness-wiring", "handoff-failure-loop", "handoff-unchanged-note", "tools-usage", "dispatch-commit-finish", "todo-wait-recheck"],
     P3: ["history-work", "history-search", "history-provenance", "code-refs", "console-start.e2e", "console-page", "format", "feed-line", "dashboard-journal"],
     Loops: ["fault-injection", "heartbeat", "memory-health-items", "memory-dir", "attention", "background-reader", "producer-restart"],
     P4: ["project-view", "needs-you", "workspace", "workspace-browser"],

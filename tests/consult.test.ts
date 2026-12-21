@@ -1,6 +1,7 @@
 // The consult runner (ADR-0050 rev. 2, spec §6, §10 criterion 7): a read-only one-shot run that answers
 // one question in the target's folder. `runOrder` is a fake here — no real SDK call.
-import { expect, test } from "bun:test";
+import { expect, spyOn, test } from "bun:test";
+import { waitForObservation } from "./helpers/observe";
 import { mkdtempSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
@@ -120,19 +121,33 @@ test("a consult that never settles is bounded by the stall limit and resolves { 
 
 test("a consult that keeps streaming is not cut by the stall limit", async () => {
   const folder = scratch("neo-consult-target-");
-  const calls: RunHandlers[] = [];
-  const run = (_o: Order, h: RunHandlers): Promise<RunResult> => {
-    calls.push(h);
-    return new Promise<RunResult>((resolve) => {
-      const beat = setInterval(() => h.onHeartbeat?.(), 5);
-      setTimeout(() => {
-        clearInterval(beat);
-        resolve({ ok: true, sessionId: "s", summary: "late but alive", costUsd: 0 });
-      }, 120);
-    });
+  const cfg = cfgFor(folder, { dispatchStallMs: 40 });
+  const ledger = { recordOrder() {}, recordOutcome() {} };
+  // Keep the real stall timer. A busy runner can delay a 5 ms interval for longer
+  // than the whole cutoff, so supply the SDK timeline explicitly.
+  let clock = Date.now();
+  let polling = false;
+  let polls = 0;
+  const run = async (_o: Order, h: RunHandlers): Promise<RunResult> => {
+    for (let i = 0; i < 4; i++) {
+      clock += 30;
+      h.onHeartbeat?.();
+    }
+    clock += 20; // 140 ms of work, only 20 ms of silence
+    polling = true;
+    await waitForObservation("stall monitor re-armed after the last heartbeat", () => polls >= 2);
+    return { ok: true, sessionId: "s", summary: "late but alive", costUsd: 0 };
   };
-  const out = await createConsultRunner({ runOrder: run, cfg: cfgFor(folder, { dispatchStallMs: 40 }), ledger: openLedger(":memory:") })({ folder, prompt: "P", workClass: "interactive" });
-  expect(out).toEqual({ ok: true, answer: "late but alive" });
+  const now = spyOn(Date, "now").mockImplementation(() => {
+    if (polling) polls++;
+    return clock;
+  });
+  try {
+    const out = await createConsultRunner({ runOrder: run, cfg, ledger })({ folder, prompt: "P", workClass: "interactive" });
+    expect(out).toEqual({ ok: true, answer: "late but alive" });
+  } finally {
+    now.mockRestore();
+  }
 }, 5_000);
 
 test("consultPrompt: the question as quoted data, the asker from the job, and the rules", () => {
