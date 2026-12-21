@@ -217,6 +217,20 @@ for (const lang of ["en", "ar"] as const) {
       await page.setViewportSize({width:1440,height:940});
       await capture("desktop");
       expect(await page.evaluate<unknown[]>(inspect)).toEqual([]);
+      await page.setViewportSize({width:768,height:1024});
+      await capture("tablet");
+      // Latin names in an Arabic list should start by the project icon just like their subtitles.
+      expect(await activity.first().locator(".row-label").evaluate(el => {
+        const range = document.createRange();
+        range.selectNodeContents(el.querySelector("bdi")!);
+        const edge = document.dir === "rtl" ? "right" : "left";
+        return Math.abs(el.getBoundingClientRect()[edge] - range.getBoundingClientRect()[edge]);
+      })).toBeLessThan(2);
+      const targets = page.locator(".logo a,.logo button,.search input,.project,.shortcuts a,[data-filter]");
+      expect(await targets.evaluateAll(nodes => nodes.filter(el => {
+        const box = el.getBoundingClientRect();
+        return box.width < 44 || box.height < 44;
+      }).map(el => el.tagName + "." + el.className))).toEqual([]);
       await page.setViewportSize({width:320,height:680});
       await capture("narrow");
       expect(await page.locator(".shortcuts").evaluate(el => el.clientHeight <= 50)).toBe(true);

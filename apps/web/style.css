@@ -22,7 +22,7 @@ header{background:#10241f;color:white}
 .logo{height:66px;padding:0 3%;gap:22px}
 .logo>svg{width:69px;height:auto;margin-block-start:-5px}
 .logo strong{font-size:1.03rem;font-weight:550;letter-spacing:.01em;padding-inline-start:20px;border-inline-start:1px solid #466159}
-.logo button,.logo a{font-size:.93rem;font-weight:500;color:#ecfff7;min-height:38px}
+.logo button,.logo a{font-size:.93rem;font-weight:500;color:#ecfff7;min-height:44px;min-width:44px;justify-content:center}
 .logo button{margin-inline-start:auto}
 .logo a{border:1px solid #486059;padding:0 14px;border-radius:8px;gap:4px}
 .logo :is(button,a):hover{color:#72edbc}
@@ -102,7 +102,7 @@ h2{font-weight:640;font-size:1.02rem}
 .impact>svg{color:var(--muted)}
 .devices,.code,.notice{gap:16px;flex-wrap:wrap}
 .devices{margin-top:20px}
-.devices button,.more{font-weight:570;color:var(--green);min-height:42px;font-size:.91rem}
+.devices button,.more{font-weight:570;color:var(--green);min-height:44px;font-size:.91rem}
 .devices button#revoke{font-weight:490;color:var(--muted)}
 .code,.notice{width:100%;padding:10px 18px;color:var(--green)}
 .code button{margin-inline-start:auto}
@@ -116,7 +116,7 @@ h2{font-weight:640;font-size:1.02rem}
   .logo{height:58px;padding-inline:15px;gap:12px}
   .logo>svg{width:48px}
   .logo strong{font-size:.9rem;padding-inline-start:11px}
-  .logo button,.logo a{font-size:.8rem;min-height:44px;min-width:44px;justify-content:center}
+  .logo button,.logo a{font-size:.8rem}
   .logo a{padding:0 9px}
   .logo a svg{width:14px}
   .layout{display:block;padding:0 15px}
@@ -191,7 +191,7 @@ h2{font-weight:640;font-size:1.02rem}
 .tone-4{color:#73406c;background:#f6e2f1}
 .tone-5{color:#15575f;background:#d3eff0}
 .row-label{display:grid;gap:3px;flex:1;min-width:0;line-height:1.35}
-.row-label>bdi{font-size:1rem;font-weight:660;letter-spacing:-.012em;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.row-label>bdi{justify-self:start;max-width:100%;font-size:1rem;font-weight:660;letter-spacing:-.012em;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .row-label small{font-size:.84rem;line-height:1.45}
 .go{width:16px;color:#60766f}
 [dir=rtl] .go{transform:scaleX(-1)}
@@ -244,6 +244,10 @@ h2{font-weight:640;font-size:1.02rem}
 .recent-runs .job svg{color:inherit}
 .recent-runs .job strong{color:var(--ink)}
 [dir=rtl] :is(.overview h2,.row-label>bdi,.headline h1,.list-head small){letter-spacing:normal}
+@media(any-pointer:coarse){
+  .project,.search input,.answers button,.refresh{min-height:44px}
+  .search input{font-size:16px}
+}
 @media(min-width:761px){
   aside{position:sticky;top:0;max-height:100svh;overflow-y:auto;scrollbar-width:thin;align-self:start}
 }
