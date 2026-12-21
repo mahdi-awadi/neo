@@ -25,6 +25,11 @@ test("workspace pages and assets require the feature flag and a current admin se
         const page = await f.request("/workspace");
         expect(page.headers.get("content-security-policy")).toContain("frame-ancestors 'none'");
         expect(await page.text()).toContain(f.deps.sessions.csrf(f.token));
+        const secondToken = f.deps.sessions.issue(555, Math.floor(f.now / 1000) - 1);
+        const second = await (await f.request("/workspace", { cookie: "neo_session=" + secondToken + "; neo_lang=ar" })).text();
+        expect(second).toContain('lang="ar" dir="rtl"');
+        expect(second).toContain(f.deps.sessions.csrf(secondToken));
+        expect(second).not.toContain(f.deps.sessions.csrf(f.token));
       }
     } finally { f.stop(); }
   }
@@ -164,13 +169,15 @@ test("equally named checkouts cannot share service reports, decisions or compani
   } finally { f.stop(); }
 });
 
-test("both static browser bundles transfer fewer bytes with gzip, without compressing private pages", async () => {
+test("static scripts and styles transfer fewer bytes with gzip, without compressing private pages", async () => {
   const f = workspaceFixture("en", true);
   try {
     const headers = { "accept-encoding": "br, gzip, deflate" };
-    for (const path of ["/workspace/app.js", "/app.js"]) {
+    for (const path of ["/workspace/app.js", "/app.js", "/workspace/style.css", "/console.css"]) {
       const plain = await (await f.request(path)).bytes();
       const res = await f.request(path, headers);
+      expect(res.headers.get("content-type")).toContain(path.endsWith(".css") ? "text/css" : "text/javascript");
+      if (path.startsWith("/workspace/")) expect(res.headers.get("cache-control")).toBe("private, no-store");
       expect(res.headers.get("vary")).toContain("Accept-Encoding");
       expect(res.headers.get("content-encoding")).toBe("gzip");
       const encoded = await res.bytes();

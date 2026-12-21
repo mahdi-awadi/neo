@@ -999,6 +999,19 @@ export function keepBinding<T>(
 // built once from ./web/app.ts, every string from ./web/locales through i18next.
 const WEB_DIR = join(import.meta.dir, "web");
 const WORKSPACE_DIR = join(import.meta.dir, "../../apps/web");
+// Load optional assets only when enabled. Cache source files, never a
+// rendered page or anything derived from a session.
+let workspaceTemplate: string | undefined;
+let workspaceStyle: string | undefined;
+const workspaceLabels = new Map<Lang, string>();
+function workspaceLabel(lang: Lang): string {
+  let label = workspaceLabels.get(lang);
+  if (label === undefined) {
+    label = escHtml(JSON.parse(readFileSync(join(WORKSPACE_DIR, `${lang}.json`), "utf8")).workspace);
+    workspaceLabels.set(lang, label);
+  }
+  return label;
+}
 
 const WORKSPACE_ENTRY = "../../../apps/web/app.tsx";
 function assetPolicy(url: URL, version: string) {
@@ -1036,9 +1049,11 @@ async function workspacePage(req: Request, path: string, lang: Lang, csrf: strin
     return staticAsset(req, await bundle(WORKSPACE_ENTRY), headers);
   }
   if (path === "/workspace/style.css") {
-    return new Response(Bun.file(join(WORKSPACE_DIR, "style.css")), { headers: { ...headers, "content-type": "text/css; charset=utf-8" } });
+    workspaceStyle ??= readFileSync(join(WORKSPACE_DIR, "style.css"), "utf8");
+    return staticAsset(req, workspaceStyle, headers, "text/css");
   }
-  const html = fill(readFileSync(join(WORKSPACE_DIR, "index.html"), "utf8"), {
+  workspaceTemplate ??= readFileSync(join(WORKSPACE_DIR, "index.html"), "utf8");
+  const html = fill(workspaceTemplate, {
     LANG: lang, DIR: createConsoleI18n(lang).dir(lang), CSRF: escHtml(csrf),
   });
   return new Response(html, { headers: { ...headers, "content-type": "text/html; charset=utf-8" } });
@@ -1110,7 +1125,7 @@ function renderConsolePage(opts: ConsolePageOptions, entry: string): string {
   const i18n = createConsoleI18n(lang);
   const label = (key: string) => escHtml(i18n.t(key));
   const link = opts.workspace
-    ? `<a class="workspace-link" href="/workspace">${escHtml(JSON.parse(readFileSync(join(WORKSPACE_DIR, `${lang}.json`), "utf8")).workspace)}</a>`
+    ? `<a class="workspace-link" href="/workspace">${workspaceLabel(lang)}</a>`
     : "";
   return fill(CONSOLE_HTML, {
     ...THEME_SLOTS, WORKSPACE_LINK: link, LANG: lang, DIR: i18n.dir(lang),

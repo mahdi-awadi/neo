@@ -43,6 +43,14 @@ the marked input, frame and responsive rules inline, preload the full sheet and
 apply it when ready. Both sets come from the same template. The rest of the
 page can take longer to load without delaying a command or replacing its draft.
 
+## Workspace static assets (2026-12-21)
+
+The optional Workspace stylesheet follows the same gzip negotiation as the
+script. Both retain the admin check and private no-store policy. Load static
+source files and translated link labels once on first use. Fill the page
+language, direction and CSRF token separately for every request. An
+English and Arabic session test checks that these values stay separate.
+
 ## Consequences
 
 - An open tab keeps its bundle until it reloads the page; the next page load always gets the new one.
