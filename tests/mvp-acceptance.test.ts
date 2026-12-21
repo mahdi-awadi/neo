@@ -28,8 +28,10 @@ test("the plan covers database recovery, scheduling, silent commands, history an
     P2: ["worker-stdin", "watchdog", "consult", "queue-timing", "todo-queue", "todo-lanes", "project-message", "command-timing", "resume-cache", "worker-transition",
       "usage-reader", "transcript-reader", "reload", "reload-when-idle", "session-runner-bg-settle", "dispatch-report", "dispatch-evidence", "dispatch-reload-after-finish",
       "session-status", "liveness", "liveness-wiring", "handoff-failure-loop", "handoff-unchanged-note", "tools-usage", "dispatch-commit-finish", "todo-wait-recheck"],
-    P3: ["history-work", "history-search", "history-provenance", "code-refs", "console-start.e2e", "console-page", "format", "feed-line", "dashboard-journal"],
-    Loops: ["fault-injection", "heartbeat", "memory-health-items", "memory-dir", "attention", "background-reader", "producer-restart"],
+    P3: ["history-work", "history-search", "history-indexer", "history-provenance", "code-refs", "console-start.e2e", "console-page",
+      "console-hardening.e2e", "console-panels.e2e", "console-pins-mobile.e2e", "format", "feed-line", "dashboard-journal"],
+    Loops: ["fault-injection", "heartbeat", "memory-health-items", "memory-dir", "attention", "history-attention",
+      "instruction-snapshot-safety", "producer-engine", "background-reader", "producer-restart"],
     P4: ["project-view", "needs-you", "workspace", "workspace-browser"],
   };
   for (const [phase, names] of Object.entries(expected)) {
