@@ -57,7 +57,7 @@ Run `bun --no-env-file tools/mvp-check.ts` from the repository root with depende
 | 3 | Admin authentication, sessions, streaming, history search, rendering and browser input while the console loads |
 | Loops | Goals, triggers, scheduling, heartbeat fault handling, memory alerts, authoring and persistence |
 | 3b | Gateway access, provider isolation, simulated drafts, late failures and approval checks |
-| 4 | Dashboard, project board, planner and browser checks in English and Arabic |
+| 4 | Dashboard, project lists, attention counts, Workspace evidence, planner and browser checks in English and Arabic |
 
 The phase notes below record historical milestones. Their counts and live observations apply to those revisions. The local run does not contact live providers, validate the deployed domain, deliver email or start the production daemon. For the separate 44-ticket backlog see [Solo acceptance](docs/solo-implementation.md#local-acceptance-for-one-operator).
 

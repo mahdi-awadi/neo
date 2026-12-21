@@ -12,15 +12,15 @@ export const phases = [
   suite("P2", "dispatch completion and graceful reload", "reload reload-when-idle session-runner-bg-settle dispatch-report dispatch-evidence dispatch-reload-after-finish"),
   suite("P2", "context and skill selection", "context-meter context-policy transcript-reader session-runner-context codebase-memory dispatch-telemetry skill-set"),
   suite("P2", "queue and command delivery", "todo-queue todo-lanes todo-wait-recheck project-message trace-pipeline worker-transition resume-cache queue-timing command-timing"),
-  suite("P2", "worker activity and input", "worker-stdin tool-control tool-calls tool-calls-runner session-runner-tool-output watchdog"),
+  suite("P2", "worker activity and input", "worker-stdin tool-control tool-calls tool-calls-runner session-runner-tool-output session-status liveness liveness-wiring watchdog"),
   suite("P3", "operator authentication and console", "admin telegram-auth web-session web-channel web dashboard-journal console-history console-rich-feed"),
   suite("P3", "history and input", "history-work history-search console-page console-compose console-attachments console-paste format feed-line telegram-format"),
   suite("P3", "early command entry", "console-start.e2e"),
   suite("P3", "console browser", "console-hardening.e2e"),
-  suite("Loops", "triggers, goals and scheduling", "goal trigger loop-runner project-loop scheduler loops loop-context-gate heartbeat fault-injection memory-health-items attention background-reader producer-restart backup-schedule backup-run backup-rotate"),
+  suite("Loops", "triggers, goals and scheduling", "goal trigger loop-runner project-loop scheduler loops loop-context-gate heartbeat fault-injection memory-health-items memory-dir attention background-reader producer-restart backup-schedule backup-run backup-rotate"),
   suite("Loops", "authoring and persistence", "create-loop-tool loop-validate loop-defs loop-state"),
   suite("P3b", "isolated email drafting", "gemini-email inbox-actions card-actions-kinds history-firewall"),
-  suite("P4", "dashboard and planner", "dashboard project-dashboard workspace planner workspace-operations"),
+  suite("P4", "dashboard and planner", "dashboard project-dashboard project-view needs-you workspace planner workspace-operations"),
   suite("P4", "desktop and phone browser", "workspace-browser planner-browser"),
 ];
 

@@ -25,9 +25,11 @@ test("the plan covers database recovery, scheduling, silent commands, history an
   const expected = {
     P1: ["sqlite", "migration-ownership", "history-daemon-wiring", "ledger-retention", "ledger-workspace-consumers", "run-heads", "message-routes"],
     P2: ["worker-stdin", "watchdog", "queue-timing", "todo-queue", "todo-lanes", "project-message", "command-timing", "resume-cache", "worker-transition",
-      "usage-reader", "transcript-reader", "reload", "reload-when-idle", "session-runner-bg-settle", "dispatch-report", "dispatch-evidence", "dispatch-reload-after-finish"],
+      "usage-reader", "transcript-reader", "reload", "reload-when-idle", "session-runner-bg-settle", "dispatch-report", "dispatch-evidence", "dispatch-reload-after-finish",
+      "session-status", "liveness", "liveness-wiring"],
     P3: ["history-work", "history-search", "console-start.e2e", "console-page", "format", "feed-line", "dashboard-journal"],
-    Loops: ["fault-injection", "heartbeat", "memory-health-items", "attention", "background-reader", "producer-restart"],
+    Loops: ["fault-injection", "heartbeat", "memory-health-items", "memory-dir", "attention", "background-reader", "producer-restart"],
+    P4: ["project-view", "needs-you", "workspace", "workspace-browser"],
   };
   for (const [phase, names] of Object.entries(expected)) {
     const files = phases.filter(group => group.ids.includes(phase)).flatMap(group => group.cmd.slice(5));
