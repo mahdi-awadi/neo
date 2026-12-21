@@ -1,7 +1,11 @@
-import { describe, expect, test } from "bun:test";
+import { describe, expect, setDefaultTimeout, test } from "bun:test";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+
+// A single case can launch several complete scans of disposable Git trees.
+// Leave each scanner's own deadline and timeout assertions in force.
+setDefaultTimeout(60_000);
 
 // scan.sh driven end to end with a fake `docker` on PATH (ADR-0051). The fake semgrep reports one
 // finding per file and "times out" (exit 124, no output) on a part holding a file named *slow*.

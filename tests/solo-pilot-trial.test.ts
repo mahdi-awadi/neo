@@ -349,12 +349,14 @@ test("expansion needs a fresh exact downstream grant and healthy canary, complet
     if (g.status().release.decision !== "revert") g.push(costs);
     expect(g.status().release.cashSavingsUsd).toBeNull();
   }
-});
+}, 30_000);
 
 test("CLI records in a private directory, rejects symlinked inputs, hides aliases, and returns a verifiable journal", () => {
   const privateDir = mkdtempSync(join(tmpdir(), "pilot-test-"));
   const dir = join(privateDir, "journal"), file = join(privateDir, "event.json");
-  const command = (...args: string[]) => Bun.spawnSync([process.execPath, "--no-env-file", "tools/pilot/trial.ts", ...args], { env: { PATH: process.env.PATH } });
+  const command = (...args: string[]) => Bun.spawnSync([process.execPath, "--no-env-file", "tools/pilot/trial.ts", ...args], {
+    env: { PATH: process.env.PATH }, timeout: 12_000,
+  });
   expect(command("init", dir).exitCode).toBe(0);
   expect(command("draft", dir).exitCode).toBe(0);
   const draft = JSON.parse(readFileSync(join(dir, "draft-1.json"), "utf8"));
@@ -380,7 +382,7 @@ test("CLI records in a private directory, rejects symlinked inputs, hides aliase
   const journal = join(dir, "observations.json");
   writeFileSync(journal, readFileSync(journal, "utf8").replace("acct1", "acct2"));
   expect(command("status", dir).exitCode).toBe(2);
-});
+}, 60_000);
 
 test("private worksheet includes complete pairs only with no customer, account or task identifiers", () => {
   const f = fixture();

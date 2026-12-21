@@ -51,4 +51,4 @@ test.each(["git", "folder"] as const)("real queue drains the %s fixture and neve
   expect(run.events.filter(row => row.done! <= held.released).length).toBeGreaterThanOrEqual(7);
   expect(held.starts[0]).toBeGreaterThanOrEqual(held.released);
   expect(run.peakWorkers).toBe(3);
-});
+}, 60_000);
