@@ -1,6 +1,6 @@
 import { createBackgroundReader } from "../background-reader";
 import { engineTimeouts } from "../limits";
-import type { RestartDeps, restartDrafts } from "./restart";
+import type { IntegrationGap, RestartDeps, restartDrafts, restartReport } from "./restart";
 
 type Facts = Omit<RestartDeps, "run">;
 type Drafts = ReturnType<typeof restartDrafts>;
@@ -10,26 +10,32 @@ type Drafts = ReturnType<typeof restartDrafts>;
 export function createRestartScan(
   snapshot: () => Facts,
   publish: (result: Drafts) => void,
-  reader = createBackgroundReader<Facts, Drafts>(
+  reader = createBackgroundReader<Facts, ReturnType<typeof restartReport>>(
     new URL("./restart-scan-worker.ts", import.meta.url), { gitReadMs: engineTimeouts().gitReadMs },
   ),
 ) {
   let running = false;
   let closed = false;
+  let latest: IntegrationGap | undefined;
   return {
+    gap: () => latest,
     async tick() {
       if (running || closed) return;
       running = true;
       try {
         const result = await reader.read(snapshot());
-        if (!closed) publish(result);
+        if (closed) return;
+        latest = result === "error" ? undefined : result.gap;
+        publish(result === "error" ? result : result.drafts);
       } catch (error) {
+        latest = undefined;
         if (!closed) throw error;
       } finally { running = false; }
     },
     close() {
       if (closed) return;
       closed = true;
+      latest = undefined;
       reader.close();
     },
   };

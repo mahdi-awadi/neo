@@ -5,9 +5,10 @@ import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { spawnSync } from "node:child_process";
 import { openLedger, type BootRow } from "../src/engine/ledger";
-import { restartDrafts, gatedText, bootFacts, type RestartDeps } from "../src/engine/producers/restart";
+import { restartDrafts, gatedText, bootFacts, type RestartDeps, type restartReport } from "../src/engine/producers/restart";
 import { restartNeededSince } from "../src/engine/updater";
 import { createRestartScan } from "../src/engine/producers/restart-scan";
+import { git } from "../src/engine/git-read";
 
 const made: string[] = [];
 afterAll(() => made.forEach((d) => rmSync(d, { recursive: true, force: true })));
@@ -63,14 +64,14 @@ test("the heartbeat reads Git off-thread and refreshes the same restart facts as
 });
 
 test("restart scans never overlap, retry a failed read and discard a late result on shutdown", async () => {
-  const active = Promise.withResolvers<ReturnType<typeof restartDrafts>>();
+  const active = Promise.withResolvers<ReturnType<typeof restartReport>>();
   const seen: string[] = [];
   let count = 0;
   const scan = createRestartScan(() => deps("/sample", undefined), () => { seen.push("published"); }, {
     read: async () => {
       count++;
       if (count === 1) throw new Error("reader gone");
-      if (count === 2) return [];
+      if (count === 2) return { drafts: [] };
       return active.promise;
     },
     close: () => { seen.push("closed"); },
@@ -82,7 +83,7 @@ test("restart scans never overlap, retry a failed read and discard a late result
   expect(count).toBe(3);
   scan.close();
   scan.close();
-  active.resolve([]);
+  active.resolve({ drafts: [] });
   await Promise.all([delayed, overlapping, scan.tick()]);
   expect(count).toBe(3);
   expect(seen).toEqual(["published", "closed"]);
@@ -247,6 +248,52 @@ test("ADR-0054 D1: running ON the integration branch gives no integration item",
   sh(dir, "checkout", "-q", "-b", "dev");
   const boot = bootOf(dir);
   expect((restartDrafts(deps(dir, boot, { integrationBranch: "dev", now: Date.now() })) as Array<{ key: string }>).map((x) => x.key)).not.toContain("integration");
+});
+
+test("commits added to the running branch appear once in restart alerts and in the console gap", async () => {
+  const { integrationGap } = await import("../src/engine/producers/restart");
+  const dir = repo();
+  sh(dir, "checkout", "-q", "-b", "dev");
+  const boot = bootOf(dir);
+  const d = deps(dir, boot, { integrationBranch: "dev" });
+  expect(integrationGap(d)).toBeUndefined();
+  commit(dir, "new.txt", "change (ADR-0054)");
+  d.now = lastCommitAt(dir, "dev") + 4 * DAY;
+  expect(integrationGap(d)).toMatchObject({ running: boot.headSha.slice(0, 7), branch: "dev", integration: "dev",
+    commits: 1, high: true, days: 4, adrs: ["ADR-0054"] });
+  const calls: string[] = [];
+  const items = restartDrafts({ ...d, run: (folder, args) => { calls.push(args[0]!); return git(folder, args); } });
+  expect(items).toMatchObject([{ key: "live-code", severity: "high" }]);
+  expect(calls.filter(cmd => cmd === "log")).toHaveLength(1);
+});
+
+test("the console reads the last completed scan without Git and drops gaps on errors and shutdown", async () => {
+  const dir = repo();
+  const boot = bootOf(dir);
+  const d = deps(dir, boot, { integrationBranch: boot.branch });
+  let samples = 0;
+  const scan = createRestartScan(() => { samples++; return d; }, () => {});
+  try {
+    expect(scan.gap()).toBeUndefined();
+    commit(dir, "first.txt", "private subject for a restart alert only");
+    await scan.tick();
+    expect(scan.gap()).toMatchObject({ commits: 1 });
+    expect(scan.gap()).not.toHaveProperty("lines");
+    commit(dir, "next.txt", "next");
+    const reading = scan.tick();
+    expect(scan.gap()?.commits).toBe(1);
+    await reading;
+    for (let i = 0; i < 10; i++) expect(scan.gap()?.commits).toBe(2);
+    expect(samples).toBe(2);
+    d.folder = mkdtempSync(join(tmpdir(), "neo-missing-repo-"));
+    made.push(d.folder);
+    await scan.tick();
+    expect(scan.gap()).toBeUndefined();
+    d.folder = dir;
+    await scan.tick();
+    expect(scan.gap()?.commits).toBe(2);
+  } finally { scan.close(); }
+  expect(scan.gap()).toBeUndefined();
 });
 
 test("ADR-0054 D2: integrationGap is the one computation — the item, /list and the console read it", async () => {

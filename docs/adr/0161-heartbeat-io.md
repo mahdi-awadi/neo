@@ -40,3 +40,20 @@ The restart scan and the usage reader share the lifecycle code for isolated
 reads. Each gets its own thread, no inherited environment or command-line
 arguments, and no provider session. A thread starts on demand. A worker exit
 rejects the pending request, and the next refresh creates a fresh thread.
+
+## Show changes since boot on the same branch
+
+The daemon and checkout can both name `dev` while they point at different
+commits. A comparison against the recorded boot commit found 25 newer
+commits while the header logic reported none. Compare the integration tip
+with the boot SHA even when the branch names match. When the checkout
+already has that tip, use one history query for the alert and the header.
+Keep one alert for a change on the running integration branch, including
+its age threshold.
+
+Start the background check at boot and refresh on each heartbeat. The
+console, `/list`, `/status` and Neo handoffs read the latest completed
+comparison. No request waits for Git. Before the first result and after a
+failed read, omit the count. Pending alerts survive a failed scan. Commit
+subjects stay in the restart details. The count is informational and
+never authorizes a restart.

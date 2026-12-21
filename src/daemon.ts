@@ -32,7 +32,7 @@ import { DEFAULT_ATTENTION_CFG, readMeterFindings, runEngineProducer, usageAlert
 import { paceView } from "./engine/dashboard";
 import { USAGE_DEFAULTS } from "./engine/usage-cfg";
 import { paceLine } from "./engine/commands";
-import { bootFacts, DEFAULT_RESTART_CFG, gatedText, integrationGap, runningBuild, type IntegrationGap, type RestartDeps } from "./engine/producers/restart";
+import { bootFacts, DEFAULT_RESTART_CFG, gatedText, runningBuild, type RestartDeps } from "./engine/producers/restart";
 import { createRestartScan } from "./engine/producers/restart-scan";
 import { reconcileAll } from "./engine/attention";
 import { skillifyTick } from "./engine/producers/skillify";
@@ -344,17 +344,6 @@ async function main(): Promise<void> {
     configHash: configHashNow(),
   });
   const gated = (): string => gatedText(restartDeps());
-  // The deploy gap for /list and the console header (ADR-0054). It reads git, and the console polls
-  // every 15 s, so one read serves a minute.
-  let gapMemo: { at: number; gap: IntegrationGap | undefined } | undefined;
-  const deployGap = (): IntegrationGap | undefined => {
-    const now = Date.now();
-    if (!gapMemo || now - gapMemo.at > 60_000) {
-      const g = faults.guard("restart.integrationGap", () => integrationGap(restartDeps()));
-      gapMemo = { at: now, gap: g && g !== "error" ? g : undefined };
-    }
-    return gapMemo.gap;
-  };
   // The build label under the console logo (ADR-0056): this boot's commit and the package version read
   // now, at the same moment, so it names what runs even after a later checkout or pull.
   const build = faults.guard("boot.build", () => {
@@ -366,8 +355,6 @@ async function main(): Promise<void> {
     }
     return runningBuild(thisBoot, pkgVersion);
   });
-  // A handoff of the Neo repo says which finished work does not run (ADR-0054).
-  setDeployFacts({ neoFolder, gap: deployGap });
   // The daily attention digest (AC5.5): a high item → the Decisions group, else the operator's DM.
   const sendDigest = async (text: string, priority: "result" | "progress", buttons: Array<{ id: number; actions: AttentionAction[] }>): Promise<{ chatId: number; messageId: number } | void> => {
     const target = priority === "result" ? (cfg.decisionsChatId ?? admin.adminId()) : admin.adminId();
@@ -675,6 +662,9 @@ async function main(): Promise<void> {
     if (lifecycle.draining()) return;
     reconcileAll(ledger, "restart", drafts, Date.now(), { keepResolvedMs: (cfg.attention ?? DEFAULT_ATTENTION_CFG).keepResolvedDays * 86_400_000 });
   });
+  // The console, /list and Neo handoffs share the completed background observation (ADR-0054).
+  const deployGap = restartScan.gap;
+  setDeployFacts({ neoFolder, gap: deployGap });
   const stopHooks: Array<() => Promise<unknown>> = [async () => usage.reader.close(), async () => restartScan.close()];
   // Set once the operator Bot API and the notice store exist (below); a no-op before that.
   let clearCards: () => Promise<void> = async () => {};
@@ -1201,6 +1191,8 @@ async function main(): Promise<void> {
       ));
     }, delay);
   };
+  // Prime the header without awaiting Git or waiting for the first minute boundary.
+  faults.contain("boot.restartScan", () => restartScan.tick());
   scheduleHeartbeat();
   // Same computed value for both lines below — the tick is one shared clock, not two independent
   // ones, and this heartbeat derives from enabled loops' triggers regardless of loopSchedulerEnabled
