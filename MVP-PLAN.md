@@ -52,7 +52,7 @@ Run `bun --no-env-file tools/mvp-check.ts` from the repository root with depende
 | Phase | Local evidence |
 | --- | --- |
 | 0 | Configuration defaults and acceptance checks |
-| 1 | Orders, routing, governor, ledger migration, recovery, retention, durable replies, Telegram commands, daemon admission and Codex boundaries |
+| 1 | Orders, routing, governor, ledger migration, recovery, retention, durable replies, Git change measurement, Telegram commands, daemon admission and Codex boundaries |
 | 2 | Sessions, cross-SDK resume, queue waits, command delivery, worker input, activity, usage, headroom, context, indexing, telemetry, graceful reload and skill selection |
 | 3 | Admin authentication, sessions, streaming, history search, rendering and browser input while the console loads |
 | Loops | Goals, triggers, scheduling, heartbeat fault handling, memory alerts, authoring and persistence |

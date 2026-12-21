@@ -5,7 +5,7 @@ import { runChecks, suite, type Check } from "./solo/check";
 export const phases = [
   suite("P0", "configuration and test runner", "smoke daemon-data mvp-acceptance solo-acceptance"),
   suite("P1", "storage ownership and recovery", "sqlite migration-ownership history-daemon-wiring"),
-  suite("P1", "durable orders and replies", "ledger-retention ledger-workspace-consumers run-heads message-routes git-read"),
+  suite("P1", "durable orders, replies and change evidence", "ledger-retention ledger-workspace-consumers run-heads message-routes git-read commit-finish size-measure size-guard"),
   suite("P1", "orders and governed execution", "orders provider-router governor budget session-runner ledger pipeline telegram-commands daemon-launch-admission"),
   suite("P1", "Codex boundaries", "codex-workspace codex-session-conflict codex-mcp-bridge worker-network worker-profile"),
   suite("P2", "follow-ups, resume and headroom", "registry idle sdk-resume session-runner-spend budget-ledger budget-pace pipeline-spend usage usage-reader"),
