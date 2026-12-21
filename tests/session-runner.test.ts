@@ -8,6 +8,7 @@ import { DEFAULT_VERIFY_CFG } from "../src/engine/verify-cfg";
 import { existsSync, readFileSync } from "node:fs";
 import type { BookInput } from "../src/engine/spend-sink";
 import { spendDelta } from "../src/engine/spend";
+import { waitForObservation } from "./helpers/observe";
 
 function order(task = "do it", folder = "/tmp"): Order {
   return { id: "o1", source: "neo", folder, task, chatId: 1, createdAt: 1 };
@@ -1881,6 +1882,49 @@ test("onTurnEnd: a live Codex session ends a turn after each one", async () => {
   expect(timings).toEqual([{ provider: "codex", priority: "turn", waitMs: expect.any(Number) }]);
 });
 
+test("Claude can pull a steer without starting another activity interval", async () => {
+  const seen: string[] = [];
+  const q = ({ prompt }: { prompt: AsyncIterable<unknown> }) => {
+    const stream = (async function* () {
+      const inputs = prompt[Symbol.asyncIterator]();
+      await inputs.next();
+      await inputs.next();
+      yield { type: "result", subtype: "success", total_cost_usd: 0, result: "one" };
+      await inputs.next();
+      yield { type: "result", subtype: "success", total_cost_usd: 0, result: "two" };
+    })();
+    return Object.assign(stream, { interrupt: async () => {} });
+  };
+  const run = startOrder(order("x"), {
+    onMessage: () => {}, onEscalation: async () => "deny",
+    onTurnActive: () => { seen.push("active"); },
+    onActivity: label => { if (label === "waiting") seen.push(label); },
+  }, { query: q as never });
+  run.followUp("steer", "steer");
+  run.followUp("next", "after-turn");
+  try { await waitForObservation("second Claude result", () => seen.filter(x => x === "waiting").length === 2); }
+  finally { run.close(); await run.done; }
+  expect(seen).toEqual(["active", "waiting", "active", "waiting"]);
+});
+
+test("only an inactive to active change opens another Claude activity interval", async () => {
+  const state = (state: string) => ({ type: "system", subtype: "session_state_changed", state });
+  const { q } = scriptedQuery([
+    state("running"), state("requires_action"), state("running"),
+    { type: "result", subtype: "success", result: "done", total_cost_usd: 0 },
+    state("running"), state("idle"), state("running"), state("idle"),
+  ], Promise.resolve());
+  const seen: string[] = [];
+  const run = startOrder(order("x"), {
+    onMessage: () => {}, onEscalation: async () => "deny",
+    onTurnActive: () => { seen.push("active"); },
+    onActivity: label => { if (label === "waiting") seen.push(label); },
+  }, { query: q as never });
+  run.close();
+  await run.done;
+  expect(seen).toEqual(["active", "waiting", "active"]);
+});
+
 test("onTurnStart: a live Codex session reports one consumed input per turn; Claude never reports", async () => {
   const f = fakeCodexFactory({
     turns: (input) => [
@@ -1891,15 +1935,16 @@ test("onTurnStart: a live Codex session reports one consumed input per turn; Cla
   const seen: string[] = [];
   const run = startOrder(
     order("x"),
-    { onMessage: () => {}, onEscalation: async () => "deny", onTurnStart: (n) => void seen.push(`start:${n}`), onTurnEnd: () => void seen.push("end") },
+    { onMessage: () => {}, onEscalation: async () => "deny", onTurnActive: () => void seen.push("active"),
+      onTurnStart: (n) => void seen.push(`start:${n}`), onTurnEnd: () => void seen.push("end") },
     { provider: "codex", codexFactory: f.factory },
   );
-  while (seen.length < 2) await new Promise((r) => setTimeout(r, 1));
+  await waitForObservation("first Codex result", () => seen.includes("end"));
   run.followUp("y", "steer");
-  while (seen.length < 4) await new Promise((r) => setTimeout(r, 1));
+  await waitForObservation("second Codex result", () => seen.filter(x => x === "end").length === 2);
   run.close();
   await run.done;
-  expect(seen).toEqual(["start:1", "end", "start:1", "end"]);
+  expect(seen).toEqual(["active", "start:1", "end", "active", "start:1", "end"]);
 
   const { q } = scriptedQuery([{ type: "result", subtype: "success", result: "done", total_cost_usd: 0 }], Promise.resolve());
   let starts = 0;

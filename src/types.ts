@@ -143,6 +143,8 @@ export interface SessionInfo {
    *  SDK event, including partial generation deltas that produce no operator-visible line. Wedged /
    *  stall / idle-close decisions read this and nothing else (docs/adr/0003-…). */
   lastActivityAt: number;
+  /** Bounds silence for the current turn even when the previous turn's output is hours old. */
+  turnStartedAt?: number;
   /** Last time the worker produced operator-VISIBLE output. Reported, never judged — a worker can
    *  be busy for an hour without saying anything. Absent on entries that never emitted. */
   lastOutputAt?: number;

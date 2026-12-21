@@ -118,7 +118,8 @@ export function sessionState(
   if (sig.hasWorker === false) return "starting";
   if (!sig.inTurn) return "idle";
   if (now - s.lastActivityAt >= th.wedgedAfterMs) return sig.liveCommand ? "quiet" : "wedged";
-  if (now - outputAt(s) >= th.quietAfterMs) return "quiet";
+  // Idle time before this turn is not time spent generating without output.
+  if (now - Math.max(outputAt(s), s.turnStartedAt ?? s.startedAt) >= th.quietAfterMs) return "quiet";
   return "working";
 }
 

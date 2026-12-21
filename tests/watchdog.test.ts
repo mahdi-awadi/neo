@@ -18,6 +18,43 @@ const control = (over: Partial<SessionControl> = {}): SessionControl => ({
   ...over,
 });
 
+test("a resumed project cannot inherit a lost-idle warning from an earlier turn", () => {
+  const { r, s } = mk(0);
+  const now = 4_192_158;
+  r.noteOutput(s.id, 0);
+  r.noteActivity(s.id, "waiting", 100);
+  r.setStatus(s.id, "idle");
+  r.setStatus(s.id, "running", now - 8_362);
+  r.attachControl(s.id, control());
+  r.noteHeartbeat(s.id, now - 6_836);
+  const alerts: string[] = [];
+  const scan = (time: number) => sweepStuck(r, { ...OPTS, now: time, alert: (_, text) => alerts.push(text) });
+  expect(scan(now)).toEqual([]);
+  expect(s.activity).toBeUndefined();
+  expect(s.lastOutputAt).toBe(0);
+  expect(s.lastActivityAt).toBe(now - 6_836);
+  expect(stateOf(r, s, now)).toBe("working");
+  expect(scan(now - 6_836 + OPTS.stuckAfterMs)).toEqual([s]);
+  expect(alerts[0]).toContain("no activity");
+});
+
+test("a new turn starts its own label and warning clocks without clearing a decision", () => {
+  const { r, s } = mk(0);
+  const owed = { kind: "decision" as const, label: "question", since: 20 };
+  r.noteActivity(s.id, "waiting", 100);
+  r.noteSpinning(s.id, { label: "loop", since: 100 });
+  r.noteBlocked(s.id, owed);
+  r.noteAlert(s.id, 300_000);
+  r.noteTurnActive(s.id, 400_000);
+  expect(s.blockedOn).toEqual(owed);
+  expect(s.alertedAt).toBeUndefined();
+  expect(s.spinning).toEqual({ label: "loop", since: 100 }); // dispatch owns multi-turn digest evidence
+  r.noteActivity(s.id, "waiting", 400_100);
+  r.noteHeartbeat(s.id, 600_000);
+  expect(s.activity).toEqual({ label: "waiting", since: 400_100 });
+  expect(s.lastActivityAt).toBe(600_000);
+});
+
 test("alerts once when an in-turn session shows NO ACTIVITY past stuckAfterMs, with dedup + re-alert", () => {
   const { r, s } = mk(0);
   r.setStatus(s.id, "running");

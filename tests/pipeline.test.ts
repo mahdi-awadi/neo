@@ -299,6 +299,31 @@ test("a follow-up to a completed (idle) session resumes it carrying its sdk id",
   expect(h.registry.list().length).toBe(1); // still the same single project
 });
 
+test("an idle resume and a later wake on the same live control each clear the previous turn label", async () => {
+  const dir = scratch();
+  let clock = 1_000;
+  let handlers!: RunHandlers;
+  const f = fakeStart({ onStart: h => { handlers = h; } });
+  const h = harness({ start: f.start });
+  const base = { ...h.base, now: () => clock };
+  const s = h.registry.add({ id: "idle", createdAt: 0, source: "neo", chatId: 4, folder: dir, task: "prior" }, 0);
+  h.registry.noteActivity(s.id, "waiting", 10);
+  h.registry.setStatus(s.id, "idle");
+  h.registry.setFocus(4, s.id, "once");
+  clock = 4_192_158;
+  const run = await handleMessage("new work", 4, base);
+  expect(s.status).toBe("running");
+  expect(s.activity).toBeUndefined();
+  expect(s.lastActivityAt).toBe(clock);
+  handlers.onActivity!("waiting");
+  clock += 700_000;
+  handlers.onTurnActive!();
+  expect(s.activity).toBeUndefined();
+  expect(s.lastActivityAt).toBe(clock);
+  f.finish({ ok: true, sessionId: "sdk-42", summary: "done", costUsd: 0 });
+  await run!.done;
+});
+
 test("routes a plain-text message to the live session as a follow-up", async () => {
   const dir = scratch();
   const f = fakeStart();

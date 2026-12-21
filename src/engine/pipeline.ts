@@ -881,7 +881,7 @@ async function resumeSession(
     recordStartedOrder(ledger, resumed, cause ? { cause } : undefined);
     recordedAttempt = true;
     if(registry.get(live.id)!==live||deps.lifecycle?.draining())return null;
-    registry.setStatus(live.id, "running");
+    registry.setStatus(live.id, "running", now());
     marked=true;
     if(admitted&&!deps.admission!.bindCanonical(admitted,resumed.id,live.id))return null;
     registry.touch(live.id, now());
@@ -1296,6 +1296,9 @@ function startSession(
       },
       // The Claude input stream can fail before the SDK has pulled the first message.
       onFirstInput: () => { initialUndelivered = undefined; },
+      onTurnActive: () => {
+        if (!replaced()) faults.guard("pipeline.turnActive", () => registry.noteTurnActive(registryId, now()), ctx);
+      },
       // A turn took its inputs (Codex: one each); attribution follows what it consumed.
       onTurnStart: (n) => {
         if (n > 0) initialUndelivered = undefined;

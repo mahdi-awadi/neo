@@ -41,11 +41,13 @@ export interface Registry {
   findByFolder(folder: string): SessionInfo | undefined;
   /** The OPEN side-lane sessions of a project (all projects when no folder). */
   sideLanes(projectFolder?: string): SessionInfo[];
-  setStatus(id: string, status: SessionInfo["status"]): void;
+  setStatus(id: string, status: SessionInfo["status"], now?: number): void;
   /** Record the live SDK session id and (when known) WHICH SDK minted it, so a later resume never
    *  hands a Codex thread id to Claude or vice versa. */
   setSdkSessionId(id: string, sdkSessionId: string, provider?: Provider): void;
   touch(id: string, now?: number): void;
+  /** Begin a new interval when an idle SDK starts work. This never consumes an input or answers a decision. */
+  noteTurnActive(id: string, now?: number): void;
   /** Liveness pulse: ANY streamed worker event. Advances the authoritative activity clock and
    *  nothing else — the label is left alone, so "what is it doing" stays meaningful while
    *  "is it alive" stays fresh. This is the ONLY signal wedged/stall/idle decisions read. */
@@ -100,6 +102,13 @@ export interface Registry {
 
 export function createRegistry(): Registry {
   const sessions = new Map<string, SessionInfo>();
+  const noteTurnActive = (id: string, now = Date.now()) => {
+    const s = sessions.get(id);
+    if (!s || s.status !== "running") return;
+    s.turnStartedAt = s.lastActivityAt = now;
+    s.activity = undefined;
+    s.alertedAt = undefined;
+  };
   const controls = new Map<string, SessionControl>();
   const focus = new Map<number, { id: string; mode: FocusMode }>(); // chatId -> focused project
   // session id -> inputs delivered and not yet answered, in order; `consumed` = taken by the current turn
@@ -235,10 +244,13 @@ export function createRegistry(): Registry {
         .filter((s) => s.order.folder === folder && !s.lane && !s.mainWorkspace && OPEN.has(s.status))
         .sort((a, b) => b.lastActivityAt - a.lastActivityAt)[0],
     sideLanes: (projectFolder) => [...sessions.values()].filter((s) => s.lane && OPEN.has(s.status) && (!projectFolder || s.lane.projectFolder === projectFolder)),
-    setStatus(id, status) {
+    noteTurnActive,
+    setStatus(id, status, now) {
       const s = sessions.get(id);
       if (!s) return;
+      const resumed = status === "running" && s.status !== "running";
       s.status = status;
+      if (resumed) noteTurnActive(id, now);
       // Only a running session can wait on an approval; a decision block outlives the run (ADR-0038).
       if (status !== "running" && s.blockedOn?.kind === "approval") s.blockedOn = undefined;
     },

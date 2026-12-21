@@ -19,3 +19,23 @@ the turn does not prove a lost idle. Record informational notices as `session_lo
 keep the fault cooldown separate so a subsequent fault can be sent immediately. Historical
 `session_stuck` rows include informational messages. Read their recorded state when comparing
 time periods.
+
+## Separate activity across turns · 21 December 2026
+
+The watchdog saw `waiting` for 69 minutes when a resumed worker had been
+active for eight seconds. That label belonged to the previous result. A
+new pulse advances the activity clock but deliberately keeps the age of
+an unchanged label. The watchdog interpreted that combination as a result
+that never reached idle.
+
+Clear the old label and alert cooldown when a registry entry resumes or
+an SDK moves from idle to active. Start the new turn's silence interval
+there. Keep the actual last output timestamp, open decisions and the
+dispatcher's progress checks. Claude can enter a turn when it takes input
+or when a background task wakes it. Mid-turn inputs, permission changes
+and repeated running events do not begin another turn. Each Codex turn
+has its own interval. Input attribution is independent.
+
+Keep the original watchdog thresholds. A new turn with no subsequent
+activity can still be wedged. A result that never reaches idle can still
+raise the separate lost-idle warning.

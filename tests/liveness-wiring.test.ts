@@ -53,6 +53,21 @@ function capturingStart() {
   return { start, handlers: () => handlers };
 }
 
+test("a dispatched worker waking between turns cannot inherit the prior result label", async () => {
+  const root = projectRoot();
+  const { d } = makeDeps();
+  const cap = capturingStart();
+  let clock = 1_000;
+  await dispatchToProject("acme", "task", d, 1, { start: cap.start as never, now: () => clock, root });
+  const s = d.registry.findByFolder(join(root, "acme"))!;
+  cap.handlers().onActivity!("waiting");
+  clock = 4_192_158;
+  cap.handlers().onTurnActive!();
+  expect(s.activity).toBeUndefined();
+  expect(s.lastActivityAt).toBe(clock);
+  expect(stateOf(d.registry, s, clock)).toBe("working");
+});
+
 test("a dispatched worker's heartbeat advances the registry's activity clock", async () => {
   const root = projectRoot();
   const { d } = makeDeps();

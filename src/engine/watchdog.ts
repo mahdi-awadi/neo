@@ -94,7 +94,8 @@ export function sweepStuck(registry: Registry, opts: WatchdogOpts): SessionInfo[
       const kind = ev.stdinBlocked ? "stdin" : ev.liveCommand && ev.lastActivityMs >= stuckAfterMs ? "silent" : "long";
       // Silence alone is no new evidence. Report a newly observed input wait
       // promptly, and leave the fault cooldown independent of every notice.
-      if (last?.kind === kind && (now - last.at < alertRepeatMs || (kind !== "long" && last.activityAt === s.lastActivityAt))) continue;
+      if (last?.kind === kind && last.at >= (s.turnStartedAt ?? s.startedAt) &&
+          (now - last.at < alertRepeatMs || (kind !== "long" && last.activityAt === s.lastActivityAt))) continue;
       lastNotice.set(s, { at: now, activityAt: s.lastActivityAt, kind });
     } else if (!notice) registry.noteAlert(s.id, now);
     try {

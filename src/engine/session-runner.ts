@@ -205,6 +205,9 @@ export interface RunHandlers {
   /** The Claude SDK pulled the initial prompt. Independent of turn attribution
    *  because it may pull further messages while the first turn is still active. */
   onFirstInput?: () => void;
+  /** A worker changed from between turns to active. This carries no attribution.
+   * Eager input pulls and permission state changes during a turn do not fire it. */
+  onTurnActive?: () => void;
   /** A turn started and consumed `consumed` queued inputs — reported only where the runner knows it:
    *  the Codex loop takes exactly one input per turn. The Claude SDK pulls queued input eagerly, so
    *  a Claude turn consumes everything delivered before its end and this never fires (spec §4.2). */
@@ -2281,14 +2284,19 @@ function startClaudeOrder(
   // A turn the engine closed itself (idle grace, below): a late CLI `idle` for it must not settle twice.
   let inferredIdle = false;
   const followups = new WeakMap<SdkUserMessage, number>();
+  const activateTurn = () => {
+    inferredIdle = false;
+    if (inTurn) return;
+    inTurn = true;
+    observe(() => handlers.onTurnActive?.());
+  };
   let firstInput = true;
   const onDeliver = (msg: SdkUserMessage) => {
     if (firstInput) {
       firstInput = false;
       observe(() => handlers.onFirstInput?.());
     }
-    inTurn = true;
-    inferredIdle = false;
+    activateTurn();
     const queuedAt = followups.get(msg);
     if (queuedAt !== undefined && msg.priority) {
       followups.delete(msg); // a rejected resume may replay this same message
@@ -2394,8 +2402,7 @@ function startClaudeOrder(
         settleUnlessBackground();
       } else {
         clearBgWait(); // a woken turn: the task's notification arrived
-        inferredIdle = false;
-        inTurn = true; // running, or requires_action (mid-turn, waiting on a permission)
+        activateTurn(); // running, or requires_action (mid-turn, waiting on a permission)
       }
     },
   };
@@ -2582,6 +2589,7 @@ function startCodexOrder(
             currentAbort = new AbortController();
             turnSince = Date.now();
             turnActive = true;
+            observe(() => handlers.onTurnActive?.());
             observe(() => handlers.onTurnStart?.(1));
             if (next.queuedAt !== undefined) followupTiming(handlers, "turn", next.queuedAt);
             let aborted = false;

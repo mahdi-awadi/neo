@@ -1599,7 +1599,7 @@ export async function dispatchToProject(
     );
   }
   if (existing) {
-    deps.registry.setStatus(existing.id, "running");
+    deps.registry.setStatus(existing.id, "running", now());
     deps.registry.touch(existing.id, now());
   }
   // The entry is marked running here but its worker is attached only at the end of the background
@@ -2472,6 +2472,10 @@ export async function dispatchToProject(
         // the REGISTRY as well as the local clock — keeping the one true liveness signal private to
         // this function is what left `sessions`, the watchdog and the idle sweep judging a busy
         // worker from a coarser one (docs/adr/0003-…).
+        onTurnActive: () => {
+          lastActivityAt = now();
+          noteRegistry(() => deps.registry.noteTurnActive(session.id, lastActivityAt));
+        },
         onHeartbeat: () => {
           lastActivityAt = now();
           noteRegistry(() => deps.registry.noteHeartbeat(session.id, now()));
