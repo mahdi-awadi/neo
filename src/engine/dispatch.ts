@@ -2901,8 +2901,9 @@ export async function dispatchToProject(
     // adds one line, and a stall or failure inside the follow-up never turns the finished task bad.
     if (privateWarm) { privateWarmComplete=(await privateWarm.done).complete;if(privateWarmComplete && privateTaskEnd && !early.stop) result={...privateTaskEnd,sessionId:result.sessionId,costUsd:result.costUsd,...(result.tokens?{tokens:result.tokens}:{})}; }
     if (privateRuntime) { await privateRuntime.drain(result.ok ? 'complete' : 'abort'); await privateRuntime.runDeps.beforeInstructionEnd?.(); await privateRuntime.refresh(); }
-    const finished = commitFinish ? faults.guard("dispatch.commitFinish", () => commitFinish.end(), { folder }) : undefined;
-    const ownDirty = commitFinish ? faults.guard("dispatch.ownDirty", () => commitFinish.ownDirty(), { folder }) : undefined;
+    const finalStatus = commitFinish ? faults.guard("dispatch.commitFinish", () => commitFinish.endWithStatus(), { folder }) : undefined;
+    const finished = finalStatus?.outcome ?? (commitFinish?.nudged() ? { kind: "unverified" as const } : undefined);
+    const ownDirty = finalStatus?.ownDirty;
     // After a verify follow-up the run's end is the LAST turn's: a stall or reload in the fix turn is a cut, not a settle.
     const verifyFollowed = verifyBrief !== undefined;
     // The trailer finish is a follow-up of the same kind: the run's end stays its first end.
@@ -3150,8 +3151,7 @@ export async function dispatchToProject(
       faults.contain("dispatch.result", async () => {
         await say(operatorLine + verifyTail + (evidenceNow ? `\n📎 ${evidenceNow.line}${evidenceNow.path ? " (file sent)" : ""}` : ""), ok && !badVerdict ? "result" : "alert", { kind: "result", cause });
         if (evidenceNow) await sendEvidenceFile(deps, replyChat, evidenceNow, folder);
-        // Still uncommitted after the one follow-up: the operator must see it (the queue also raises it).
-        if (finished?.kind === "still") await say(`⚠️ ${name}: ${commitFinishLine(finished)}`, "alert", { cause });
+        if (finished?.kind === "still" || finished?.kind === "unverified") await say(`⚠️ ${name}: ${commitFinishLine(finished)}`, "alert", { cause });
       }, { orderId: order.id });
     } catch {
       // the operator line is best-effort; the dispatcher report below must still go out

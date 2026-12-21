@@ -60,6 +60,10 @@ adds one line:
 - `cleaned by resume (nothing committed)` — clean, HEAD did not move.
 - `still uncommitted after one resume: <files>` — the operator also gets an alert, and the queue's
   existing `dirty` attention item is raised.
+- When Git cannot establish the outcome, the operator gets an alert asking them
+  to check status and HEAD. A clean result requires a readable final inventory
+  and both commit observations. The queue and the result use the same final
+  inventory. No observation is reused from before the follow-up.
 
 A stall during the commit-finish turn does not turn the finished task into a transient end: the
 work was done; the result says it is still uncommitted.

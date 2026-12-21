@@ -1,6 +1,6 @@
 // ADR-0037: dispatch's commit finish — one follow-up into the same open run when it settles with its
 // own changes uncommitted; the result keeps the first end and adds what the follow-up achieved.
-import { test, expect } from "bun:test";
+import { test, expect, spyOn } from "bun:test";
 import { waitForObservation } from "./helpers/observe";
 import { mkdtempSync, mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -13,7 +13,7 @@ import { createMeter } from "../src/engine/budget";
 import { openTrustStore } from "../src/engine/trust";
 import type { Order } from "../src/types";
 import type { RunHandlers, RunResult } from "../src/engine/session-runner";
-import { DEFAULT_COMMIT_FINISH_CFG, commitFinishInFlight } from "../src/engine/commit-finish";
+import { DEFAULT_COMMIT_FINISH_CFG, commitFinishInFlight, realCommitFinishGit } from "../src/engine/commit-finish";
 import type { TodoEnd } from "../src/engine/dispatch";
 
 const sh = (cwd: string, ...args: string[]) => {
@@ -133,6 +133,33 @@ test("AC4: still uncommitted after the follow-up — said in the result, and an 
   expect(ends[0]!.summary).toContain("still uncommitted after one resume: b.ts");
   expect(replies.some((r) => r.priority === "alert" && r.text.includes("still uncommitted after one resume: b.ts"))).toBe(true);
 });
+
+for (const unreadable of [false, true]) {
+  test(`AC4: result and queue use one final status observation (unreadable=${unreadable})`, async () => {
+    const { root, dir } = project();
+    const ends: TodoEnd[] = [];
+    const { d, replies } = makeDeps();
+    const { ctl, start } = drivenStart();
+    await dispatchToProject("proj", "build it", d, 1, { start: start as never, root, hooks: { onEnd: (e) => void ends.push(e) } });
+    await waitForObservation("worker started", () => !!ctl.h);
+    writeFileSync(join(dir, "b.ts"), "built\n");
+    ctl.h!.onTurnComplete!(first);
+    ctl.h!.onSettled!();
+    expect(ctl.followUps).toHaveLength(1);
+    const status = spyOn(realCommitFinishGit, "status").mockReturnValueOnce(unreadable ? undefined : ["b.ts"]).mockReturnValue([]);
+    try {
+      ctl.resolve!(first);
+      await waitForObservation("commit follow-up delivered", () => ends.length > 0);
+      expect(status).toHaveBeenCalledTimes(1);
+      expect(ends[0]!.ownDirty).toEqual(unreadable ? undefined : ["b.ts"]);
+      if (unreadable) {
+        expect(ends[0]!.ok).toBe(true);
+        expect(ends[0]!.summary).toContain("could not verify");
+        expect(replies.some(r => r.priority === "alert" && r.text.includes("could not verify"))).toBe(true);
+      }
+    } finally { status.mockRestore(); }
+  });
+}
 
 test("AC2: a clean run closes at once; a pre-dirty untouched file is not the run's", async () => {
   const { root, dir } = project();

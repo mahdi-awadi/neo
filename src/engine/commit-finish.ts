@@ -56,12 +56,13 @@ export function commitFinishBrief(files: string[], trailers?: readonly string[])
 }
 
 /** What the commit finish achieved, read from git after the run. */
-export type CommitFinishOutcome = { kind: "committed"; head: string } | { kind: "clean" } | { kind: "still"; files: string[] };
+export type CommitFinishOutcome = { kind: "committed"; head: string } | { kind: "clean" } | { kind: "still"; files: string[] } | { kind: "unverified" };
 
 /** The one line the run's result gains (ADR-0037 §5). */
 export function commitFinishLine(o: CommitFinishOutcome): string {
   if (o.kind === "committed") return `committed by resume: ${o.head}`;
   if (o.kind === "clean") return "cleaned by resume (nothing committed)";
+  if (o.kind === "unverified") return "Neo could not verify the commit after one resume. Check git status and HEAD.";
   return `still uncommitted after one resume: ${fileList(o.files)}`;
 }
 
@@ -146,6 +147,8 @@ export interface CommitFinish {
   ownDirty(): string[] | undefined;
   /** After the run: the outcome (undefined when no follow-up was sent). Releases the repository hold. */
   end(): CommitFinishOutcome | undefined;
+  /** One final status read supplies both the result line and the queue's ownership evidence. */
+  endWithStatus(): { outcome?: CommitFinishOutcome; ownDirty?: string[] };
 }
 
 /** A run's baseline (ADR-0037 §2, ADR-0072): the folder's dirty paths at the run's start, so only the
@@ -228,6 +231,19 @@ export function createCommitFinish(
   };
   let headAtSend: string | undefined;
   let hold: { key: string; h: Hold } | undefined;
+  const outcome = (files: string[] | undefined): CommitFinishOutcome | undefined => {
+    if (!sent) return undefined;
+    if (!files) return { kind: "unverified" };
+    if (files.length) return { kind: "still", files };
+    const head = g.head(folder);
+    if (!head || !headAtSend) return { kind: "unverified" };
+    return head !== headAtSend ? { kind: "committed", head: g.headLine(folder) ?? head.slice(0, 7) } : { kind: "clean" };
+  };
+  const endWithStatus = () => {
+    drop();
+    const ownDirty = root ? own() : undefined;
+    return { outcome: outcome(ownDirty), ownDirty };
+  };
   return {
     atSettle() {
       if (!root || sent) return undefined;
@@ -249,13 +265,7 @@ export function createCommitFinish(
     },
     nudged: () => sent,
     ownDirty: () => (root ? own() : undefined),
-    end() {
-      drop();
-      if (!sent) return undefined;
-      const files = own() ?? [];
-      if (files.length) return { kind: "still", files };
-      const head = g.head(folder);
-      return head && head !== headAtSend ? { kind: "committed", head: g.headLine(folder) ?? head.slice(0, 7) } : { kind: "clean" };
-    },
+    endWithStatus,
+    end: () => sent ? endWithStatus().outcome : undefined,
   };
 }

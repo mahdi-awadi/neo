@@ -124,6 +124,24 @@ test("AC4: outcome cleaned — clean, HEAD did not move", () => {
   expect(commitFinishLine(o!)).toBe("cleaned by resume (nothing committed)");
 });
 
+for (const missing of ["status", "initial head", "final head"] as const) {
+  test(`AC4: a missing ${missing} cannot prove the commit follow-up succeeded`, () => {
+    let settled = false;
+    const cf = createCommitFinish("/project", cfg, {
+      ...realCommitFinishGit,
+      repoKey: () => "/project",
+      status: () => !settled ? ["b.ts"] : missing === "status" ? undefined : [],
+      head: () => (settled ? missing === "final head" : missing === "initial head") ? undefined : "a".repeat(40),
+      headLine: () => "aaaaaaa work",
+    }, { root: "/project", own: () => true });
+    expect(cf.atSettle()?.files).toEqual(["b.ts"]);
+    settled = true;
+    const outcome = cf.end();
+    expect(outcome).toMatchObject({ kind: "unverified" });
+    expect(commitFinishLine(outcome!)).toContain("could not verify");
+  });
+}
+
 test("AC4: outcome still uncommitted — lists the files", () => {
   const dir = repo();
   const cf = createCommitFinish(dir, cfg);
