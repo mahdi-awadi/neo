@@ -7,6 +7,7 @@ import { spawnSync } from "node:child_process";
 import { openLedger, type BootRow } from "../src/engine/ledger";
 import { restartDrafts, gatedText, bootFacts, type RestartDeps } from "../src/engine/producers/restart";
 import { restartNeededSince } from "../src/engine/updater";
+import { createRestartScan } from "../src/engine/producers/restart-scan";
 
 const made: string[] = [];
 afterAll(() => made.forEach((d) => rmSync(d, { recursive: true, force: true })));
@@ -38,6 +39,54 @@ function deps(dir: string, boot: BootRow | undefined, over: Partial<RestartDeps>
 }
 
 const bootOf = (dir: string, over: Partial<BootRow> = {}): BootRow => ({ at: 1000, ...bootFacts(dir)!, ...over });
+
+test("the heartbeat reads Git off-thread and refreshes the same restart facts as /gated", async () => {
+  const dir = repo();
+  const d = deps(dir, bootOf(dir));
+  const reports: ReturnType<typeof restartDrafts>[] = [];
+  const scan = createRestartScan(() => d, drafts => { reports.push(drafts); });
+  try {
+    const first = scan.tick();
+    expect(reports).toEqual([]);
+    await first;
+    expect(reports).toEqual([[]]);
+    commit(dir, "more.txt", "a newer revision");
+    const expected = restartDrafts(d);
+    expect(expected).toHaveLength(1);
+    await scan.tick();
+    expect(reports).toEqual([[], expected]);
+    d.folder = mkdtempSync(join(tmpdir(), "neo-missing-repo-"));
+    made.push(d.folder);
+    await scan.tick();
+    expect(reports.at(-1)).toBe("error");
+  } finally { scan.close(); }
+});
+
+test("restart scans never overlap, retry a failed read and discard a late result on shutdown", async () => {
+  const active = Promise.withResolvers<ReturnType<typeof restartDrafts>>();
+  const seen: string[] = [];
+  let count = 0;
+  const scan = createRestartScan(() => deps("/sample", undefined), () => { seen.push("published"); }, {
+    read: async () => {
+      count++;
+      if (count === 1) throw new Error("reader gone");
+      if (count === 2) return [];
+      return active.promise;
+    },
+    close: () => { seen.push("closed"); },
+  });
+  await expect(scan.tick()).rejects.toThrow("reader gone");
+  await scan.tick();
+  const delayed = scan.tick();
+  const overlapping = scan.tick();
+  expect(count).toBe(3);
+  scan.close();
+  scan.close();
+  active.resolve([]);
+  await Promise.all([delayed, overlapping, scan.tick()]);
+  expect(count).toBe(3);
+  expect(seen).toEqual(["published", "closed"]);
+});
 
 test("nothing differs: no items, and /gated says the running build is HEAD", () => {
   const dir = repo();

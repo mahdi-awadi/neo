@@ -1,4 +1,4 @@
-import { Worker } from "node:worker_threads";
+import { createBackgroundReader } from "./background-reader";
 import { createUsageMeter, type UsageMeter, type UsageSnapshot } from "./usage";
 
 type UsageOptions = Parameters<typeof createUsageMeter>[0];
@@ -46,37 +46,6 @@ export function createUsageReader(
  * aggregate counts and timestamps cross the boundary. No provider is started. */
 export function createDaemonUsageMeter(opts: UsageOptions) {
   const meter = createUsageMeter(opts);
-  let worker: Worker | undefined;
-  let pending: { resolve: (value: UsageSnapshot) => void; reject: () => void } | undefined;
-  const stop = () => {
-    const old = worker;
-    worker = undefined;
-    pending?.reject();
-    pending = undefined;
-    if (old) void old.terminate().catch(() => {});
-  };
-  const start = () => {
-    const w = new Worker(new URL("./usage-scan-worker.ts", import.meta.url), {
-      workerData: opts, env: {}, execArgv: [],
-    });
-    w.on("message", (snapshot: UsageSnapshot | null) => {
-      if (worker !== w) return;
-      if (snapshot) pending?.resolve(snapshot);
-      else pending?.reject();
-      pending = undefined;
-      w.unref();
-    });
-    w.on("error", () => { if (worker === w) stop(); });
-    w.on("exit", () => { if (worker === w) stop(); });
-    return w;
-  };
-  const scan = (now: number) => new Promise<UsageSnapshot>((resolve, reject) => {
-    pending = { resolve, reject };
-    try {
-      worker ??= start();
-      worker.ref();
-      worker.postMessage(now);
-    } catch { stop(); }
-  });
-  return { ...meter, reader: createUsageReader(scan, meter.rateLimits, stop) };
+  const io = createBackgroundReader<number, UsageSnapshot>(new URL("./usage-scan-worker.ts", import.meta.url), opts);
+  return { ...meter, reader: createUsageReader(io.read, meter.rateLimits, io.close) };
 }

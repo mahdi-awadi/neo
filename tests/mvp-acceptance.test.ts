@@ -27,7 +27,7 @@ test("the plan covers database recovery, scheduling, silent commands, history an
     P2: ["worker-stdin", "watchdog", "queue-timing", "todo-queue", "todo-lanes", "project-message", "command-timing", "resume-cache", "worker-transition",
       "usage-reader", "reload", "reload-when-idle", "session-runner-bg-settle", "dispatch-report", "dispatch-evidence", "dispatch-reload-after-finish"],
     P3: ["history-work", "history-search", "console-start.e2e", "console-page", "format", "feed-line"],
-    Loops: ["fault-injection", "heartbeat", "memory-health-items"],
+    Loops: ["fault-injection", "heartbeat", "memory-health-items", "attention", "background-reader", "producer-restart"],
   };
   for (const [phase, names] of Object.entries(expected)) {
     const files = phases.filter(group => group.ids.includes(phase)).flatMap(group => group.cmd.slice(5));

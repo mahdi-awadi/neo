@@ -32,7 +32,8 @@ import { DEFAULT_ATTENTION_CFG, readMeterFindings, runEngineProducer, usageAlert
 import { paceView } from "./engine/dashboard";
 import { USAGE_DEFAULTS } from "./engine/usage-cfg";
 import { paceLine } from "./engine/commands";
-import { bootFacts, DEFAULT_RESTART_CFG, gatedText, integrationGap, restartDrafts, runningBuild, type IntegrationGap, type RestartDeps } from "./engine/producers/restart";
+import { bootFacts, DEFAULT_RESTART_CFG, gatedText, integrationGap, runningBuild, type IntegrationGap, type RestartDeps } from "./engine/producers/restart";
+import { createRestartScan } from "./engine/producers/restart-scan";
 import { reconcileAll } from "./engine/attention";
 import { skillifyTick } from "./engine/producers/skillify";
 import { realSkillDrafter, skillProposalTick } from "./engine/skill-proposals";
@@ -669,7 +670,11 @@ async function main(): Promise<void> {
   // handler left that update unconfirmed — Telegram redelivered it on boot and the daemon reloaded
   // again, forever. Stopping the poller up front also means the offset is already committed if
   // systemd SIGKILLs us mid-drain, and messages sent during the drain simply wait for the restart.
-  const stopHooks: Array<() => Promise<unknown>> = [async () => usage.reader.close()];
+  const restartScan = createRestartScan(restartDeps, drafts => {
+    if (lifecycle.draining()) return;
+    reconcileAll(ledger, "restart", drafts, Date.now(), { keepResolvedMs: (cfg.attention ?? DEFAULT_ATTENTION_CFG).keepResolvedDays * 86_400_000 });
+  });
+  const stopHooks: Array<() => Promise<unknown>> = [async () => usage.reader.close(), async () => restartScan.close()];
   // Set once the operator Bot API and the notice store exist (below); a no-op before that.
   let clearCards: () => Promise<void> = async () => {};
   let drainStarted = false;
@@ -1140,7 +1145,7 @@ async function main(): Promise<void> {
           // Proposal folders older than autoMemory.tidy.keepDays go (an open item's folder stays).
           ["proposals.prune", () => { if (proposalDeps) pruneProposals(proposalDeps); }],
           ["notes.sweepQuestions", () => notes.sweepQuestions(Date.now())],
-          ["attention.restart", () => reconcileAll(ledger, "restart", restartDrafts(restartDeps()), Date.now(), { keepResolvedMs: (cfg.attention ?? DEFAULT_ATTENTION_CFG).keepResolvedDays * 86_400_000 })],
+          ["attention.restart", () => restartScan.tick()],
           ["attention.skillify", () => skillify?.(Date.now())],
           ["learn.skills", () => learnSkills()],
           // The weekly trace review (plan v2 L.6): off unless `learn.traceReview.enabled`; only on pace; one at a time.
