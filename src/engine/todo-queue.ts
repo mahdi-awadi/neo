@@ -865,7 +865,8 @@ export function createTodoQueue(q: TodoQueueDeps): TodoQueue {
     // A main-queue PR round runs in the project folder, which must be on the PR's branch NOW: the operator may have
     // switched it while the round waited (ADR-0097). Else the round is taken back (events new, round released) and
     // the todo fails with the branches named; nothing runs on the wrong branch.
-    if (t.prLinkId !== undefined && t.laneKind !== "pr") {
+    const checkPrBranch = () => {
+      if (t.prLinkId === undefined || t.laneKind === "pr") return;
       const link = ledger.prLinkById(t.prLinkId);
       const on = (q.branchOf ?? branchOf)(t.folder);
       if (link && on !== link.headBranch) {
@@ -873,9 +874,11 @@ export function createTodoQueue(q: TodoQueueDeps): TodoQueue {
         closeUnrun(t.id, "failed", text, { failure: "pr_branch" });
         if (t.prRound !== undefined) ledger.releasePrRound(t.prLinkId, t.prRound, now());
         ledger.recordEvent("todo_pr_round_failed", { folder: t.folder, data: { project: t.project, id: t.id, link: t.prLinkId, round: t.prRound, reason: text }, cause: t.cause });
-        return { kind: "refused", reason: "pr_branch", text };
+        return { kind: "refused" as const, reason: "pr_branch", text };
       }
-    }
+    };
+    const wrongBranch = checkPrBranch();
+    if (wrongBranch) return wrongBranch;
     // Durable private ancestry never falls through to the canonical serial launcher on reboot.
     if(t.lane==='main' && !q.mainWorkspace && ledger.mainWorkspaceForTodo(t.id))return {kind:'refused',reason:'main_workspace_unavailable',text:'Not started: the owned workspace adapter is unavailable.'};
     let claim: MainClaim | undefined = pre?.claim;
@@ -943,17 +946,18 @@ export function createTodoQueue(q: TodoQueueDeps): TodoQueue {
       acceptance: t.acceptance,
       hooks: {
         quietStart: quiet,
-        // A note for a large session can take minutes. A pause or cancellation
-        // during that wait must win before the new order enters the ledger.
+        // A checkout scan or handoff leaves time for another session, branch
+        // change or operator command. Subscribe to any new sibling commit hold.
         recheckLaunch: !prepared && t.lane === "main" && t.status === "queued" ? () => {
           const fresh = ledger.todoById(t.id);
           if (fresh?.status !== "queued" || fresh.folder !== t.folder || fresh.orderId !== t.orderId)
             return { reason: "stale_workspace_claim", text: "This task left the queue during preparation." };
-          const reason = ledger.todoPaused(t.folder) ? "paused"
+          const reason = ledger.todoPaused(t.folder) || (!claim && heldConflictTodo(t.folder) !== undefined) ? "paused"
+            : commitHeld(t.folder) ? "finishing a commit"
             : holdReason(l.deps, t.workClass, now()) ?? (claim && q.mainWorkspace?.recheck(claim)?.wait);
           if (reason) return { reason, text: waitWords(reason) };
           if (ci === "current" && ciAdmission(ledger, fresh, now()) !== "current") return cancelStaleCi();
-          return undefined;
+          return checkPrBranch();
         } : undefined,
         // A transfer can spend most of a minute writing its note before
         // admission. Explain that wait now without releasing the claim.

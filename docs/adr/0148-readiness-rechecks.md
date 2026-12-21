@@ -22,3 +22,11 @@ writes its handoff. Recheck the queued row, pause, active holds, placement
 and any CI assignment before recording an order for the project checkout.
 A pause leaves the task queued. Cancellation creates no order. A successful
 handoff stays saved so resuming the queue can use it without repeating work.
+
+The queued project checkout can also yield during its initial Git inspection
+([ADR 0156](0156-dispatch-git-reads.md)). Keep the claim while Git runs.
+Recheck the owner, active turn, SDK identity, branch of a pull request,
+queue holds and shutdown state before spending a handoff. Subscribe to
+the end of a new commit hold even if that hold began in a sibling worktree.
+Recheck again before creating an order if a handoff ran. Direct deliveries,
+replays, side lanes and private workspaces retain their existing readers.

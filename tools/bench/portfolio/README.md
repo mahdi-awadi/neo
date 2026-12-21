@@ -36,6 +36,9 @@ normal sizing and provenance. Admission is outside the timer. P01 receives rough
 half the jobs on the 10-project workload. Its first job waits on a decision until at
 least half the jobs have finished. Each project allows one writer, with at most ten
 workers in all. The driver releases each active wave in seeded order without sleeping.
+It waits for a real start in each eligible project before finishing the wave,
+including Git reads still in progress after a completion. Both arms use that
+same condition. A missed start fails the run at its timeout.
 The original runs first on odd seeds, the candidate on even seeds.
 
 ## Interpreting the report

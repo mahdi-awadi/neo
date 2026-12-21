@@ -1,5 +1,6 @@
 // ADR-0097 W3 T18: PR rounds through dispatch and the todo queue (W.1, W.2, W.5-W.7, F.7 at the dispatch level).
-import { test, expect, describe } from "bun:test";
+import { test, expect, describe, spyOn } from "bun:test";
+import * as baselineReader from "../src/engine/commit-finish";
 import { mkdtempSync, mkdirSync, writeFileSync, existsSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
@@ -189,6 +190,26 @@ describe("W.2 a main-queue round", () => {
 });
 
 describe("W.2b a main-queue round re-checks the branch at launch (final review 9)", () => {
+  test("a branch switch during Git inventory returns the PR round before any order starts", async () => {
+    const s = setup();
+    s.ledger.insertPrEvents(s.link.id, [{ key: "comment:c1", kind: "comment", state: "new" }], 5);
+    expect(s.ledger.queueRound(s.link.id, 6, 0)).toEqual({ round: 1 });
+    sh(s.project, "checkout", "-q", "-b", "feat/x", "origin/feat/x");
+    const read = spyOn(baselineReader, "readRunBaselineAsync").mockImplementationOnce(async folder => {
+      const state = baselineReader.readRunBaseline(folder);
+      sh(folder, "checkout", "-q", "dev");
+      return state;
+    });
+    try {
+      await s.queue.submit({ project: "eticket-v3", brief: "round 1", workClass: "background", prLinkId: s.link.id, prRound: 1 }, s.deps, 1);
+      expect(read).toHaveBeenCalledTimes(1);
+      expect(s.runs).toHaveLength(0);
+      expect(s.ledger.listTodos({})[0]?.status).toBe("failed");
+      expect(s.ledger.prEvents(s.link.id).map(e => e.state)).toEqual(["new"]);
+      expect(s.ledger.listEvents({ kind: "todo_pr_round_failed" })).toHaveLength(1);
+      expect(s.ledger.listEvents({ kind: "dispatch_start" })).toHaveLength(0);
+    } finally { read.mockRestore(); }
+  });
   test("the folder is on another branch: no run, the todo fails with the branch named, the round is released and its events are new again", async () => {
     const s = setup();
     s.ledger.insertPrEvents(s.link.id, [{ key: "comment:c1", kind: "comment", state: "new" }], 5);

@@ -158,7 +158,7 @@ import type { CorrectionsCfg } from "./learn-cfg";
 import { DEFAULT_GOVERNOR_CFG } from "./governor";
 import { canResumeWith } from "./sdk-choice";
 import { createPlanWatch } from "./plan-watch";
-import { commitFinishLine, createCommitFinish, readRunBaseline, realCommitFinishGit, type BaselineRead, type CommitFinishCfg, type RunBaseline } from "./commit-finish";
+import { commitFinishLine, createCommitFinish, readRunBaseline, readRunBaselineAsync, realCommitFinishGit, type BaselineRead, type CommitFinishCfg, type RunBaseline } from "./commit-finish";
 import { applyPlanAction, reviewHash, offerPlanFile, onRunEndPlans, changedPlanFiles, headSha, planDepsFrom, planState, DEFAULT_PLANS_CFG, type PlanDeps, type PlanRun, type PlansCfg, type PostPlan, type EditPlanCard } from "./plans";
 import { supportsRunConfigField } from "./model-resolver";
 import { formatToolsReply, type Catalogue } from "./tools-catalogue";
@@ -1106,9 +1106,46 @@ export async function dispatchToProject(
   const sharesFolder = !!sideKind && sideKind !== "code";
   const finishOn = !!deps.commitFinish?.enabled && !sideKind && !replay;
   const needsBaseline = !wasRunning && (finishOn || (verifyOn && !!verifyHub) || (guardOn && !sharesFolder));
-  const read: BaselineRead | undefined = !prepared && needsBaseline
-    ? faults.guard("dispatch.runBaseline", () => readRunBaseline(laneWt?.path ?? folder), { folder }) ?? { kind: "failed", error: "an engine fault, reported" }
-    : undefined;
+  // Only yield a canonical checkout while a queue claim can be revalidated.
+  // Registry entries are mutable. Remember the turn and SDK identity by value.
+  const queuedRead = !prepared && reservePreparation && needsBaseline && !!hooks.recheckLaunch;
+  const priorTurn = existing?.turnStartedAt, priorSdk = existing?.sdkSessionId, priorProvider = existing?.sdkProvider;
+  const recheckLaunch = (inventory = false): string | undefined => {
+    if (deps.lifecycle?.draining()) {
+      event("dispatch_refused", { data: { project, workClass, reason: "draining" } });
+      hooks.onRefused?.("draining");
+      return "Neo is reloading — dispatch refused; retry after the restart (open sessions are preserved).";
+    }
+    if (queuedRead) {
+      const owner = deps.registry.findByFolder(folder);
+      // Only a subsequent verified handoff can legitimately clear the old ID.
+      if (owner !== existing || owner?.status === "running" || owner?.turnStartedAt !== priorTurn ||
+          ((inventory || owner?.sdkSessionId) && (owner?.sdkSessionId !== priorSdk || owner?.sdkProvider !== priorProvider))) {
+        hooks.onRefused?.("worker_transition");
+        return "Not started: this project's session changed during preparation.";
+      }
+    }
+    if (hooks.recheckLaunch) {
+      const decision = faults.guard("dispatch.recheck", () => ({ hold: hooks.recheckLaunch!() }), { folder });
+      if (!decision || decision.hold) {
+        hooks.onRefused?.(decision?.hold?.reason ?? "worker_transition");
+        return decision?.hold?.text ?? "Neo could not confirm that the task is still ready.";
+      }
+    }
+  };
+  let read: BaselineRead | undefined;
+  if (!prepared && needsBaseline) {
+    try {
+      read = queuedRead ? await readRunBaselineAsync(folder) : readRunBaseline(laneWt?.path ?? folder);
+    } catch (error) {
+      faults.report("dispatch.runBaseline", error, { folder });
+      read = { kind: "failed", error: "an engine fault, reported" };
+    }
+    if (queuedRead) {
+      const hold = recheckLaunch(true);
+      if (hold) return hold;
+    }
+  }
   let baseline: RunBaseline | undefined = read?.kind === "ok" ? read.baseline : undefined;
   let setupForced: string | undefined;
   let guard: SizeGuard | undefined;
@@ -1162,7 +1199,11 @@ export async function dispatchToProject(
         hooks.onRefused?.("worker_transition");
         return "Not started: the previous worker handoff is still pending.";
       }
-      if (priorStart !== undefined) priorHandoffMs = elapsedMs(priorStart);
+      if (priorStart !== undefined) {
+        priorHandoffMs = elapsedMs(priorStart);
+        const hold = recheckLaunch();
+        if (hold) return hold;
+      }
       const resumeEntry = existing ? deps.registry.get(existing.id) : undefined;
       transitionResume = (canResumeWith(resumeEntry?.sdkProvider, ownWork) ? resumeEntry?.sdkSessionId : undefined) || deps.ledger.lastSessionFor(folder, SUB_CHAT, ownWork) || undefined;
       if (transitionResume) {
@@ -1251,18 +1292,8 @@ export async function dispatchToProject(
     }
   }
   // A controlled reload may have begun while the warm handoff was being awaited.
-  if (deps.lifecycle?.draining()) {
-    event("dispatch_refused", { data: { project, workClass, reason: "draining" } });
-    hooks.onRefused?.("draining");
-    return "Neo is reloading — dispatch refused; retry after the restart (open sessions are preserved).";
-  }
-  if (hooks.recheckLaunch) {
-    const decision = faults.guard("dispatch.recheck", () => ({ hold: hooks.recheckLaunch!() }), { folder });
-    if (!decision || decision.hold) {
-      hooks.onRefused?.(decision?.hold?.reason ?? "worker_transition");
-      return decision?.hold?.text ?? "Neo could not confirm that the task is still ready.";
-    }
-  }
+  const launchHold = recheckLaunch();
+  if (launchHold) return launchHold;
   // A replay is never the recorded todo: its order must not join that todo's orders, base or history.
   /** The start line's size tag: only when the caller sized the order, so an unsized dispatch reads as before. */
   const startTag = opts.size ? ` ${sizeTag({ size })}` : "";

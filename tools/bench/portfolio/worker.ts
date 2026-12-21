@@ -48,6 +48,7 @@ export async function exercise(input: ReturnType<typeof fixture>, mode = fixture
       ledger.setTodoPaused(folder, "fixture-preload");
     }
     let completed = 0, peakWorkers = 0;
+    let onStart: (() => void) | undefined;
     let t0 = 0;
     const elapsed = () => performance.now() - t0;
     const queue = createTodoQueue({
@@ -68,6 +69,7 @@ export async function exercise(input: ReturnType<typeof fixture>, mode = fixture
             resolve(probe?.script(id, row.project, input[id - 1]!.rank) ?? "fixture completed");
           } });
           peakWorkers = Math.max(peakWorkers, pending.length);
+          onStart?.();
           return {
             done: promise.then(summary => ({ ok: true, sessionId, summary, costUsd: 0 })),
             followUp() {}, interrupt: async () => {}, close() {}, active: () => true, closed: () => false, queued: () => 0,
@@ -111,6 +113,26 @@ export async function exercise(input: ReturnType<typeof fixture>, mode = fixture
         queue.decisionAnswered(held, "Proceed?", "Yes");
       }
       if (!pending.length) await queue.pump();
+      // A completion can already own the next launch while its Git read
+      // is in flight. One turn of the event loop does not drain that I/O.
+      // Keep the same wave for both arms: one worker per eligible project.
+      const eligible = new Set([...events.values()]
+        .filter(row => row.done === undefined && (row !== approval || row.released > 0))
+        .map(row => row.project)).size;
+      if (pending.length < eligible) {
+        await new Promise<void>((resolve, reject) => {
+          const timer = setTimeout(() => {
+            onStart = undefined;
+            reject(Error(`only ${pending.length} of ${eligible} eligible workers started`));
+          }, 120_000);
+          onStart = () => {
+            if (pending.length < eligible) return;
+            clearTimeout(timer);
+            onStart = undefined;
+            resolve();
+          };
+        });
+      }
       if (!pending.length) break;
       for (const job of pending.splice(0).sort((a, b) => a.rank - b.rank)) job.finish();
       await new Promise<void>(resolve => setImmediate(resolve));

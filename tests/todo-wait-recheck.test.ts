@@ -2,7 +2,9 @@
 // 1M -> 200k handoff) was never started once the tree was clean, and nobody was told why it waited.
 // Since 2026-11-18 a dirty but readable tree no longer holds the handoff (ADR-0021 amendment), so these tests
 // block the transition with an unreadable git folder instead; the wait machinery they check is the same.
-import { expect, test } from "bun:test";
+import { expect, spyOn, test } from "bun:test";
+import * as baselineReader from "../src/engine/commit-finish";
+import { waitForObservation } from "./helpers/observe";
 import { mkdtempSync, mkdirSync, writeFileSync, renameSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
@@ -76,6 +78,64 @@ test("the queue explains a large-session handoff before the worker writes the no
 });
 
 for (const withAdmission of [false, true]) {
+  test(`a commit hold acquired during Git inventory delays the handoff and releases once (placement=${withAdmission})`, async () => {
+    const { folder, ledger, queue, todo, state } = setup(withAdmission);
+    const finish = baselineReader.createCommitFinish(folder, baselineReader.DEFAULT_COMMIT_FINISH_CFG);
+    const read = spyOn(baselineReader, "readRunBaselineAsync").mockImplementationOnce(async folder => {
+      writeFileSync(join(folder, "other.txt"), "a sibling is committing");
+      finish.atSettle();
+      return baselineReader.readRunBaseline(folder);
+    });
+    try {
+      await queue.pump();
+      expect(finish.nudged()).toBe(true);
+      expect(state.handoffs).toBe(0);
+      expect(state.started).toBe(0);
+      expect(ledger.todoById(todo.id)?.status).toBe("queued");
+    } finally {
+      read.mockRestore();
+      finish.end();
+    }
+    await waitForObservation("automatic release after the sibling committed", () => state.started > 0);
+    expect(state.handoffs).toBe(1);
+    expect(state.started).toBe(1);
+  });
+
+  for (const action of ["cancel", "pause", "reload", "resume", "replace", "clear", "finished"] as const) {
+    test(`recheck ${action} during Git inventory before spending a handoff (placement=${withAdmission})`, async () => {
+      const { deps, ledger, registry, queue, todo, state } = setup(withAdmission);
+      const read = spyOn(baselineReader, "readRunBaselineAsync").mockImplementationOnce(async (folder) => {
+        await new Promise<void>(resolve => setImmediate(resolve));
+        if (action === "cancel") queue.cancel(todo.id);
+        if (action === "pause") queue.pause(todo.project);
+        if (action === "reload") deps.lifecycle = { draining: () => true };
+        if (action === "resume" || action === "finished") registry.setStatus("old-big", "running");
+        if (action === "finished") registry.setStatus("old-big", "idle");
+        if (action === "clear") registry.setSdkSessionId("old-big", "");
+        if (action === "replace") registry.setSdkSessionId("old-big", "different-session", "subscription");
+        return baselineReader.readRunBaseline(folder);
+      });
+      try {
+        await queue.pump();
+        expect(read).toHaveBeenCalledTimes(1);
+        expect(state.handoffs).toBe(0);
+        expect(state.started).toBe(0);
+        expect(ledger.todoById(todo.id)?.status).toBe(action === "cancel" ? "cancelled" : "queued");
+        expect(ledger.historyFolderOrders(todo.folder, 0, Number.MAX_SAFE_INTEGER, 10)).toEqual(["old-big"]);
+        expect(ledger.listEvents({ kind: "dispatch_start" })).toHaveLength(0);
+        if (action === "pause") {
+          expect(readTodoWait(ledger, todo.id)?.reason).toBe("paused");
+          ledger.setTodoPaused(todo.folder, null);
+          await queue.pump();
+          expect(state.handoffs).toBe(1);
+          expect(state.started).toBe(1);
+        }
+      } finally {
+        read.mockRestore();
+      }
+    });
+  }
+
   for (const action of ["cancel", "pause"] as const) {
     test(`recheck ${action} during handoff before creating a worker order (placement=${withAdmission})`, async () => {
       const { ledger, queue, todo, state } = setup(withAdmission, () => {

@@ -16,6 +16,7 @@ import type { RunHandlers, RunResult } from "../src/engine/session-runner";
 import { continuationBrief } from "../src/engine/context-policy";
 import { createTodoQueue, projectBusy, todoTitle } from "../src/engine/todo-queue";
 import { listOpen } from "../src/engine/attention";
+import { waitForObservation } from "./helpers/observe";
 
 const settle = () => new Promise((r) => setTimeout(r, 25));
 
@@ -763,7 +764,7 @@ test("a checkpoint continuation becomes the next todo at the head of the queue a
   ledger.updateAttention(item, { todoId: 1 });
   writeFileSync(neoNotePath(folder), "## Goal\nall phases\n## Next steps\n1. phase 3\n");
   runs[0].finish({ ok: true, sessionId: "s1", summary: "note written", costUsd: 0 });
-  await settle();
+  await waitForObservation("checkpoint continuation launch", () => runs.length >= 2);
   const all = ledger.listTodos({ folder });
   const [first, cont, later] = [all.find((t) => t.brief === "build all phases")!, all.find((t) => t.brief === continuationBrief("build all phases"))!, all.find((t) => t.brief === "later work")!];
   expect(first.status).toBe("done");
@@ -801,7 +802,7 @@ test("AC5: a todo for a sibling worktree waits while a commit finish runs, and s
   expect(s.queue.list("proj-wt")).toContain("1. #");
 
   cf.end();
-  await settle();
+  await waitForObservation("sibling worktree launch after commit", () => s.runs.length > 0);
   expect(s.runs).toHaveLength(1); // released as soon as the commit finish ended
   expect(s.runs[0]!.task).toContain("next job");
 });
