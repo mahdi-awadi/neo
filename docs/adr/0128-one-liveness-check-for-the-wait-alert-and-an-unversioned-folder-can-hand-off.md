@@ -40,3 +40,25 @@ Investigation (read-only ledger queries and code, 17 Dec) found three causes:
 The alert fires only for a todo that waits while no live run holds its folder. A todo in an ignored desk folder
 can start. Not changed: a wait keeps its first start time when the reason changes (`todo-queue.ts` ~1465, on
 purpose).
+
+## Direct sessions and background tasks · 21 December 2026
+
+One queued task waited behind a direct order. The order was awaiting
+permission when the task arrived. Later its foreground turn ended but
+a background command kept checking a workflow. The queue correctly held
+the slot. The status line said nothing was in flight and the long-wait
+card suggested retrying. The workflow was still making progress.
+
+Check for an attached active worker as well as a running queued task.
+A registry entry on its own remains insufficient. Distinguish tool
+approvals and background tasks from a generic slot wait in the receipt,
+queue and timing report. Recheck even if admission still returns the
+same reason. Keep the original queue time. Close an obsolete retry
+card while the hold is present. If the worker disappears and the task
+still cannot start, the wait can alert again immediately.
+
+Show how many background tasks the SDK still tracks between turns.
+This count cannot establish progress. After a long silence, send one
+informational notice with no command text or termination advice.
+The existing file-check warning takes precedence. Do not send queued
+work into a session while an approval or a background task holds it.

@@ -98,6 +98,16 @@ test("old data, a stale resume and timestamp ties never invent first activity or
   });
 });
 
+test("queue timing distinguishes a tool approval from an unfinished background task", () => {
+  for (const reason of ["tool_approval", "background_task", "private-message"]) {
+    const { id } = ledger.addTodo({ folder, project: "alpha", brief: "private", workClass: "interactive", createdBy: "operator" }, 121);
+    ledger.recordEvent("todo_wait", { at: 124, data: { id, reason, text: "private" } });
+  }
+  const report = commandTiming(path, span);
+  expect(report.queue.firstWait).toEqual({ tool_approval: 1, background_task: 1, other: 1 });
+  expect(JSON.stringify(report.queue)).not.toContain("private");
+});
+
 test("queue counts only the first start of in-window todos and shows pending and repeated claims", () => {
   const todo = (project: string, at: number) => ledger.addTodo({
     folder: "/private/" + project, project, brief: "private", workClass: "interactive", createdBy: "operator",

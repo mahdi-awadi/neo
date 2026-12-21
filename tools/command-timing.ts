@@ -102,7 +102,7 @@ function queue(db: Database, { since, until, project }: Window) {
   for (const task of tasks.iterate(since, until, project ?? null, project ?? null)) todos.set(task.id, { created: task.created });
   const starts: number[] = [], claims: number[] = [], preparations: number[] = [];
   let claimsBeforeStart = 0, repeatedClaimsBeforeStart = 0, additionalStarts = 0;
-  const reasons = new Set(["exclusive_run", "exclusive_drain", "host_capacity", "project_capacity", "worker_transition", "handing off", "paused", "plan_held", "busy"]);
+  const reasons = new Set(["exclusive_run", "exclusive_drain", "host_capacity", "project_capacity", "worker_transition", "handing off", "paused", "plan_held", "tool_approval", "background_task", "busy"]);
   const timings = db.query<{ kind: string; at: number; id: number; phase: string; reason: string }, [number, number]>(`
     SELECT kind,at,CASE WHEN kind='todo_wait' THEN j->>'id' ELSE j->>'todoId' END AS id,j->>'phase' AS phase,j->>'reason' AS reason FROM
       (SELECT kind,at,rowid AS seq,${safeData} AS j FROM events WHERE ${inWindow} AND kind IN ('queue_timing','todo_wait'))

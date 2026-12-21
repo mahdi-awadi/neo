@@ -481,6 +481,39 @@ test("an operator-opened session mid-turn is busy; once between turns the queue 
   expect(ledger.todoById(1)?.result).toContain("operator");
 });
 
+test("queue receipts identify approval and background waits even between turns", async () => {
+  for (const approval of [true, false]) {
+    const { queue, ledger, registry, deps, replies } = setup();
+    const folder = join(deps.workRoot!, "eticket-v3");
+    const s = registry.add({ id: "op", source: "neo", folder, task: "op work", chatId: 1, createdAt: 0 }, 0);
+    registry.setStatus(s.id, "running");
+    let active = true, delivered = 0;
+    registry.attachControl(s.id, {
+      followUp() { delivered++; }, interrupt: async () => {}, queued: () => 0, active: () => false, closed: () => false,
+      tools: {
+        provider: "claude", running: () => [],
+        liveBackground: () => active ? [{ toolUseId: "private-id", taskId: "private-task" }] : [],
+        stop: async () => ({ ok: false }), background: async () => ({ ok: false }),
+      },
+    });
+    if (approval) registry.noteBlocked(s.id, { kind: "approval", label: "private-command", since: 1 });
+    const out = await queue.submit({ project: "eticket-v3", brief: "build the mocks", workClass: "interactive" }, deps, 1);
+    const expected = approval ? "Allow or Deny" : "background task";
+    expect(out).toContain("queued as #1");
+    expect(out).toContain(expected);
+    expect(replies.some(r => r.text.includes(expected))).toBe(true);
+    expect(out + JSON.stringify(replies)).not.toContain("private-");
+    await queue.pump();
+    expect(queue.list()).toContain(expected);
+    expect(ledger.todoById(1)?.status).toBe("queued");
+    expect(delivered).toBe(0);
+    registry.noteBlocked(s.id, undefined);
+    active = false;
+    await queue.pump();
+    expect(delivered).toBe(1);
+  }
+});
+
 test("a session held at a big plan is busy: the todo waits queued (never `done`) and runs once the hold lifts", async () => {
   const { queue, ledger, registry, deps } = setup();
   const folder = join(deps.workRoot!, "eticket-v3");

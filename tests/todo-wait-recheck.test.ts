@@ -323,6 +323,82 @@ test("operator messages held by a transition keep their order across a restart a
 
 // waselni #1510 (26 Nov): the project's session sat parked at a big plan the operator had not answered. The slot it
 // holds read as "exclusive run", whose guide says to commit files; the wait must name the plan instead.
+test("a waiting queue follows an approval and its background task without exposing either command", async () => {
+  const { ledger, registry, queue, todo, state } = setup(true);
+  registry.setStatus("old-big", "running", state.now);
+  let active = true, background = false, closes = 0;
+  registry.attachControl("old-big", {
+    followUp() {}, close() { closes++; }, interrupt: async () => { throw new Error("never interrupt"); },
+    queued: () => 0, active: () => active, closed: () => false,
+    tools: {
+      provider: "claude", running: () => [],
+      liveBackground: () => background ? [{ toolUseId: "private-id", taskId: "private-task", log: "private-file" }] : [],
+      stop: async () => ({ ok: false }), background: async () => ({ ok: false }),
+    },
+  });
+  const pass = async () => { await queue.pump(); await tick(); };
+  await pass();
+  const initial = readTodoWait(ledger, todo.id)!;
+  expect(initial.reason).toBe("exclusive_run");
+  registry.noteBlocked("old-big", { kind: "approval", label: "private-command", since: state.now });
+  state.now += 610_000;
+  await pass();
+  await pass();
+  expect(readTodoWait(ledger, todo.id)).toMatchObject({ reason: "tool_approval", since: initial.since });
+  expect(queue.list("project")).toContain("Allow or Deny");
+  expect(queue.list("project")).not.toMatch(/private-|retry|kill/i);
+  expect(ledger.attentionRows("project", "verify").filter(a => a.kind === "todo_wait")).toHaveLength(0);
+  registry.noteBlocked("old-big", undefined, state.now);
+  active = false;
+  background = true;
+  state.now += 50_000;
+  await pass();
+  await pass();
+  const w = readTodoWait(ledger, todo.id)!;
+  expect(w).toMatchObject({ reason: "background_task", since: initial.since });
+  expect(w.text).toContain("background task");
+  const notices = ledger.attentionRows("project", "verify").filter(a => a.kind === "todo_wait");
+  // A retry card tells the operator to act even though the earlier work is still tracked.
+  expect(notices).toHaveLength(0);
+  expect([queue.list("project"), JSON.stringify(notices), JSON.stringify(ledger.listEvents({ kind: "todo_wait" }))].join("")).not.toMatch(/private-|tap retry|leftover|\/kill/i);
+  expect(ledger.listEvents({ kind: "todo_wait" })).toHaveLength(3);
+  expect(closes).toBe(0);
+  expect(state.started).toBe(0);
+  background = false;
+  await pass();
+  expect(closes).toBe(1);
+  expect(readTodoWait(ledger, todo.id)?.reason).toBe("exclusive_run");
+});
+
+test("a live background hold clears a misleading retry card and never hides an abandoned wait", async () => {
+  const { ledger, registry, queue, todo, state } = setup(true);
+  registry.setStatus("old-big", "running", state.now);
+  const open = () => ledger.attentionRows("project", "verify").filter(a => a.kind === "todo_wait" && a.resolvedAt === undefined);
+  // An entry without a worker has no evidence of activity.
+  await queue.pump();
+  state.now += 610_000;
+  await queue.pump();
+  expect(open()).toHaveLength(1);
+  let background = false;
+  registry.attachControl("old-big", {
+    followUp() {}, queued: () => 0, active: () => !background, interrupt: async () => {},
+    tools: {
+      provider: "claude", running: () => [],
+      liveBackground: () => background ? [{ toolUseId: "t", taskId: "background" }] : [],
+      stop: async () => ({ ok: false }), background: async () => ({ ok: false }),
+    },
+  });
+  await queue.pump();
+  expect(open()).toHaveLength(0);
+  background = true;
+  await queue.pump();
+  expect(open()).toHaveLength(0);
+  expect(readTodoWait(ledger, todo.id)?.reason).toBe("background_task");
+  registry.detachControl("old-big");
+  await queue.pump();
+  expect(open()).toHaveLength(1);
+});
+
 test("a project held at an unanswered big plan says plan_held, not exclusive_run", async () => {
   const { ledger, registry, queue, todo, state } = setup(true);
   registry.setStatus("old-big", "running", state.now);

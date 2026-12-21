@@ -239,6 +239,30 @@ test("a background command holding the turn open is visible to status and the wa
   expect(stateOf(r, s, 700_000, { wedgedAfterMs: 600_000, quietAfterMs: 30_000 })).toBe("quiet");
 });
 
+test("an idle turn with background work never claims there is nothing in flight", () => {
+  const { r, s } = mk();
+  r.setStatus(s.id, "running", 0);
+  let running = true;
+  r.attachControl(s.id, control({ active: () => false, tools: {
+    provider: "claude", running: () => [],
+    liveBackground: () => running ? [{ toolUseId: "private-id", taskId: "private-task", log: "private-log" }] : [],
+    stop: async () => ({ ok: false }), background: async () => ({ ok: false }),
+  } }));
+  const line = describeSession(r, s, 700_000);
+  expect(line).toContain("background task");
+  expect(line).not.toMatch(/private|nothing in flight|wedged/);
+  expect(sweepStuck(r, { ...OPTS, now: 700_000, alert: () => {} })).toHaveLength(0);
+  const notices: string[] = [], events: string[] = [];
+  for (const now of [1_200_000, 2_500_000, 6_000_000]) {
+    sweepStuck(r, { ...OPTS, now, alert: (_, text) => notices.push(text), record: kind => events.push(kind) });
+  }
+  expect(events).toEqual(["session_long_turn"]);
+  expect(notices[0]).toContain("background task");
+  expect(notices[0]).not.toMatch(/private|wedged|\/kill|\/stop/);
+  running = false;
+  expect(describeSession(r, s, 6_000_001)).toContain("nothing in flight");
+});
+
 test("an SDK pulse while waiting for a background tool does not mean a lost idle", () => {
   const { r, s } = mk();
   r.setStatus(s.id, "running");

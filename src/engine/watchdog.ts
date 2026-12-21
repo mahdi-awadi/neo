@@ -37,7 +37,7 @@ export interface WatchdogOpts {
 
 // An intermittent process read can switch between evidence and no evidence.
 // Remember each finding until fresh SDK activity, without retaining any command text.
-type Finding = "stdin" | "silent" | "unverified" | "long";
+type Finding = "stdin" | "silent" | "unverified" | "background" | "long";
 const lastNotice = new WeakMap<SessionInfo, { at: number; activityAt: number; kind: Finding; seen: Set<Finding> }>();
 const reportedFileWait = new WeakMap<SessionInfo, number>();
 
@@ -76,6 +76,10 @@ export function sweepStuck(registry: Registry, opts: WatchdogOpts): SessionInfo[
       reportedFileWait.set(s, since);
       finding = "file";
       reason = `${s.name} has a command with a file check running for ${humanAge(now - since)}. Check whether the original job is still running and whether the expected files match its output.`;
+    } else if (ev.state === "idle" && ev.backgroundTasks && ev.lastActivityMs >= longTurnAlertMs) {
+      finding = "background";
+      reason = `${s.name} is between turns. The SDK still tracks ${ev.backgroundTasks} background task${ev.backgroundTasks === 1 ? "" : "s"} ` +
+        `with no new activity for ${humanAge(ev.lastActivityMs)}. Progress is unknown. Check /list.`;
     } else if (ev.liveCommand && ev.lastActivityMs >= stuckAfterMs) {
       finding = "silent";
       reason = `${s.name} has a live command and no SDK activity for ${humanAge(ev.lastActivityMs)}. Progress is unknown${stdin}.`;
@@ -112,12 +116,13 @@ export function sweepStuck(registry: Registry, opts: WatchdogOpts): SessionInfo[
 
     if (finding === "fault") registry.noteAlert(s.id, now);
     else if (finding !== "file" && alreadyReported(s, finding, now, alertRepeatMs)) continue;
-    const info = finding === "silent" || finding === "long" || finding === "file";
+    const info = finding === "silent" || finding === "long" || finding === "file" || finding === "background";
     const event = finding === "stdin" ? "session_stdin_wait" : finding === "file" ? "session_file_wait" : info ? "session_long_turn" : "session_stuck";
     try {
       opts.record?.(event, {
         liveCommand: ev.liveCommand === true,
         ...(finding === "unverified" && { shellProcessUnconfirmed: true }),
+        ...(finding === "background" && { backgroundTasks: ev.backgroundTasks }),
         project: s.name,
         folder: s.order.folder,
         state: ev.state,
@@ -125,7 +130,7 @@ export function sweepStuck(registry: Registry, opts: WatchdogOpts): SessionInfo[
         queued: ev.queued,
         lastActivityMs: ev.lastActivityMs,
         lastOutputMs: ev.lastOutputMs,
-        activity: fileWait ? null : ev.activity ?? null,
+        activity: fileWait || finding === "background" ? null : ev.activity ?? null,
         ...(fileWait && { fileCheckMs: now - ev.fileWaitSince! }),
         activityForMs: ev.activityForMs ?? null,
         stdinWait: ev.stdinWait,

@@ -34,6 +34,7 @@ import { raise } from "./attention";
 import { nativeHold } from "./native-lock";
 import { nativeReverifyHold } from "./native-handoff";
 import { clearTodoWait, noteTodoWait, readTodoWait, waitAlertExempt, waitGuide, waitWords } from "./todo-wait";
+import { APPROVAL_WAIT } from "./session-status";
 import { msgRef } from "./trace";
 import { summarizeBrief, todoLabel, todoTitle } from "./todo-title";
 import { faults } from "./fault";
@@ -248,7 +249,8 @@ export function projectBusy(registry: Registry, folder: string): boolean {
   if (!s || s.status !== "running") return false;
   const c = registry.getControl(s.id);
   if (!c) return true;
-  return c.closed?.() === true || c.active?.() === true || (c.queued?.() ?? 0) > 0 || c.held?.() !== undefined;
+  return c.closed?.() === true || c.active?.() === true || (c.queued?.() ?? 0) > 0 || c.held?.() !== undefined ||
+    s.blockedOn?.kind === "approval" || (c.tools?.liveBackground?.().length ?? 0) > 0;
 }
 
 /** Wait reasons that come from a live session in the folder holding the project's slot. */
@@ -271,10 +273,19 @@ export function parkedSessionOf(registry: Registry, folder: string, at: number):
   return at - s.lastActivityAt >= PARKED_GRACE_MS ? { id: s.id } : undefined;
 }
 
-/** The big plan the folder's live session is held at (ADR-0052), else undefined. */
-function heldPlanOf(registry: Registry, folder: string): string | undefined {
+/** Only explain the main session's own hold. Never copy a permission reason,
+ * command, SDK identifier or output path to another task's receipt. */
+function sessionHoldOf(registry: Registry, folder: string) {
   const s = registry.findByFolder(folder);
-  return s?.status === "running" ? registry.getControl(s.id)?.held?.() : undefined;
+  if (s?.status !== "running") return;
+  const control = registry.getControl(s.id);
+  const plan = control?.held?.();
+  if (plan !== undefined) return { reason: "plan_held", plan } as const;
+  if (s.customerDriven || s.order.source === "customer" || control?.closed?.()) return;
+  if (s.blockedOn?.kind === "approval") return { reason: "tool_approval", text: APPROVAL_WAIT } as const;
+  if (control?.active?.() === false && (control.tools?.liveBackground?.().length ?? 0) > 0) {
+    return { reason: "background_task", text: "The SDK still tracks a background task for this project. Check /list for its status." } as const;
+  }
 }
 
 /** A dispatch hold that would refuse a release right now (checked first, so a held queue writes no
@@ -642,13 +653,16 @@ export function createTodoQueue(q: TodoQueueDeps): TodoQueue {
     // The project's session is parked at a big plan the operator has not answered (ADR-0036/0052). The slot it holds
     // reads as "exclusive run" / "session" to the admission code, but nothing is running and a commit changes nothing:
     // name the real hold, so the card tells the operator to answer the plan (waselni #1510, 26 Nov).
-    const heldAt = SESSION_HOLD_REASONS.has(reason) ? heldPlanOf(registry, t.folder) : undefined;
-    if (heldAt !== undefined) {
+    const hold = SESSION_HOLD_REASONS.has(reason) ? sessionHoldOf(registry, t.folder) : undefined;
+    if (hold?.reason === "plan_held") {
       reason = "plan_held";
-      text = `Waiting: ${t.project} is held at its big plan ${heldAt} until you tap Approve & build (or Changes / Drop) on its card. It starts by itself when the hold lifts.`;
+      text = `Waiting: ${t.project} is held at its big plan ${hold.plan} until you tap Approve & build (or Changes / Drop) on its card. It starts by itself when the hold lifts.`;
+    } else if (hold) {
+      reason = hold.reason;
+      text = `${hold.text} This task stays queued until the project is free.`;
     }
     // A session parked between turns holds the slot: end it (it stays resumable) so the next pass admits the todo.
-    if (heldAt === undefined) retireSettledHolder(t, reason);
+    if (!hold) retireSettledHolder(t, reason);
     writeWait(t, reason, text);
     return { kind: "refused", reason, text };
   };
@@ -664,13 +678,16 @@ export function createTodoQueue(q: TodoQueueDeps): TodoQueue {
       }
     }, { todo: t.id });
   };
+  const resolveWaitAlert = (t: TodoRow): void => {
+    for (const row of ledger.attentionRows(t.project, "verify")) {
+      if (row.kind === "todo_wait" && row.key === `todo:${t.id}` && row.resolvedAt === undefined) ledger.updateAttention(row.id, { resolvedAt: now() });
+    }
+  };
   /** The todo started, ended or was cancelled: forget its wait and close its long-wait alert. */
   const settleWait = (t: TodoRow): void => {
     faults.guard("todo.waitSettle", () => {
       clearTodoWait(ledger, t.id);
-      for (const row of ledger.attentionRows(t.project, "verify")) {
-        if (row.kind === "todo_wait" && row.key === `todo:${t.id}` && row.resolvedAt === undefined) ledger.updateAttention(row.id, { resolvedAt: now() });
-      }
+      resolveWaitAlert(t);
     }, { todo: t.id });
   };
 
@@ -1111,7 +1128,9 @@ export function createTodoQueue(q: TodoQueueDeps): TodoQueue {
       faults.guard("todo.waitNote", () => {
         const head = queueHead(folder);
         if (!head) return;
-        if (readTodoWait(ledger, head.id)?.reason === r.waits) {
+        // A permission or background task can appear during the same slot wait.
+        if (readTodoWait(ledger, head.id)?.reason === r.waits &&
+            !(SESSION_HOLD_REASONS.has(r.waits!) && sessionHoldOf(registry, folder))) {
           retireSettledHolder(head, r.waits!); // level-triggered: the reason is unchanged, but the holder may have settled since
           return;
         }
@@ -1621,7 +1640,12 @@ export function createTodoQueue(q: TodoQueueDeps): TodoQueue {
           // A head todo with no recorded reason is a silent wait (plan v2 R.3): it alerts too.
           const w = readTodoWait(ledger, t.id) ?? (t === list[0] && !runningIn(folder) ? { reason: "no_reason", text: "Waiting: the queue recorded no reason.", since: t.createdAt, at: t.createdAt } : undefined);
           if (!w || waitAlertExempt(w.reason) || t0 - w.since < limit) continue;
-          if (holderIsLive(folder, w.reason)) continue;
+          if (holderIsLive(folder, w.reason)) {
+            // A retry card from a previous observation is no longer actionable.
+            // Keep the original wait clock in case the holder disappears.
+            resolveWaitAlert(t);
+            continue;
+          }
           const mins = Math.round((t0 - w.since) / 60_000);
           const guide = waitGuide(w.reason);
           const held = waitHolder(t, w.reason);
@@ -1653,8 +1677,15 @@ export function createTodoQueue(q: TodoQueueDeps): TodoQueue {
    *  wait is live while a live run holds the folder, or, for a commit wait, while the commit finish holds the
    *  folder's repository (it holds every folder in the repo, in memory, capped at 30 min). */
   const holderIsLive = (folder: string, reason: string): boolean => {
+    if (reason === "tool_approval" || reason === "background_task") return sessionHoldOf(registry, folder)?.reason === reason;
     if (!HOLDER_WAITS.has(reason)) return false;
     if (reason === "finishing a commit" && commitFinishInFlight(folder)) return true;
+    // A direct order can hold a slot without having a running todo. Require
+    // an attached, active worker. A registry entry alone may be stale.
+    if (SESSION_HOLD_REASONS.has(reason)) {
+      const session = registry.findByFolder(folder);
+      if (session?.status === "running" && registry.getControl(session.id)?.active?.() === true) return true;
+    }
     return liveHolderIn(folder);
   };
   /** A running todo in the folder (main lane): the queue is busy, not stuck. */
@@ -1702,7 +1733,8 @@ export function createTodoQueue(q: TodoQueueDeps): TodoQueue {
     }
     all.filter((t) => t.status === "queued" && t.lane === "main").forEach((t, i) => {
       const w = readTodoWait(ledger, t.id); // why it has not started, in plain words (bug 2026-11-12)
-      lines.push(`  ${i + 1}. #${t.id} ${sizeTag(t)} ${label(t)}${w ? `\n     ⏳ ${w.text} (/todo retry ${t.id} re-checks now)` : ""}`);
+      const retry = w && w.reason !== "tool_approval" && w.reason !== "background_task" ? ` (/todo retry ${t.id} re-checks now)` : "";
+      lines.push(`  ${i + 1}. #${t.id} ${sizeTag(t)} ${label(t)}${w ? `\n     ⏳ ${w.text}${retry}` : ""}`);
     });
     // Parked continuations (ADR-0029): each waits on one decision.
     for (const t of ledger.listTodos({ folder, statuses: ["waiting"] })) {
@@ -1908,9 +1940,10 @@ export function createTodoQueue(q: TodoQueueDeps): TodoQueue {
         // gets here: it keeps its one direct launch below, and a release there would start the same todo twice.
         if((q.mainWorkspace && !paused) || lifted) void release(folder,{deps,replyChat},true).catch(e=>faults.report("todo.parallelSubmit",e));
         const position = describePosition(t);
-        const heldAt = heldPlanOf(registry, folder);
+        const hold = !paused && !lifted ? sessionHoldOf(registry, folder) : undefined;
+        const why = hold && hold.reason !== "plan_held" ? hold.text : undefined;
         ledger.recordEvent("todo_queued", { folder, data: { project, id: t.id, position, paused: !!paused }, cause: p.cause });
-        notice({ deps, replyChat }, t, `→ queued #${t.id} ${sizeTag(t)} for ${project} (position ${position}): ${todoLabel(t)}${lifted ? ` — ${liftNote.trim()}` : ""}`, "ack");
+        notice({ deps, replyChat }, t, `→ queued #${t.id} ${sizeTag(t)} for ${project} (position ${position}): ${todoLabel(t)}${lifted ? ` — ${liftNote.trim()}` : why ? ` — ${why}` : ""}`, "ack");
         return (
           `queued as #${t.id} for ${project}, position ${position}` +
           (paused && conflictShown
@@ -1919,8 +1952,10 @@ export function createTodoQueue(q: TodoQueueDeps): TodoQueue {
             ? ` — its queue is PAUSED (${paused.reason}); it starts after the queue is resumed. ${liftNote}`
             : lifted
               ? ` — ${liftNote}`
-            : heldAt !== undefined
-              ? ` — ${project} is held at its big plan ${heldAt} until the operator taps Approve & build (or Changes / Drop) on its card; this brief starts by itself once the hold lifts. `
+            : hold?.reason === "plan_held"
+              ? ` — ${project} is held at its big plan ${hold.plan} until the operator taps Approve & build (or Changes / Drop) on its card; this brief starts by itself once the hold lifts. `
+            : why
+              ? ` — ${why} This task starts when the work ahead of it finishes. `
               : ` — ${project} is busy, so this brief waits and starts by itself when the work ahead of it is done. `) +
           `Do NOT forward it again; you get its result like any dispatch. Tell the operator its number and position.` +
           sideNote +

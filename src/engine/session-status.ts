@@ -71,6 +71,7 @@ function observedSignals(registry: Registry, s: SessionInfo, now: number, th: Li
   if (tools) {
     try {
       const background = tools.liveBackground?.() ?? [];
+      if (background.length) signals.backgroundTasks = background.length;
       // An SDK task can outlive its turn. Its own start time is better
       // evidence than the session clock, which other calls keep refreshing.
       for (const task of background) {

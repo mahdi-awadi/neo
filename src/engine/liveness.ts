@@ -52,6 +52,8 @@ export interface LivenessSignals {
    *  not started/attached its worker yet (indexing, context gate, a lost handle after a reload).
    *  Undefined means "don't know, assume yes" so older callers/fakes keep their behaviour. */
   hasWorker?: boolean;
+  /** The SDK still tracks these background tasks between turns. */
+  backgroundTasks?: number;
   /** A verified command is still present. This cannot establish that it is making progress. */
   liveCommand?: boolean;
   /** The SDK lists a Bash call. This is not proof of a running process. */
@@ -137,6 +139,7 @@ export interface LivenessEvidence {
   /** What it was last seen doing, and how long it has carried that label. */
   activity?: string;
   activityForMs?: number;
+  backgroundTasks?: number;
   blockedOn?: BlockedOn;
   blockedForMs?: number;
   /** Best-effort: the last activity looks like a command that sits on an interactive prompt. */
@@ -164,6 +167,7 @@ export function livenessEvidence(
     activityForMs: s.activity ? Math.max(0, now - Math.max(s.activity.since, s.approvalEndedAt ?? 0)) : undefined,
     blockedOn: b,
     blockedForMs: b ? Math.max(0, now - b.since) : undefined,
+    ...(sig.backgroundTasks ? { backgroundTasks: sig.backgroundTasks } : {}),
     ...(sig.liveCommand ? { liveCommand: true } : {}),
     ...(sig.pendingBash ? { pendingBash: true } : {}),
     ...(sig.stdinBlocked ? { stdinBlocked: true } : {}),
@@ -197,7 +201,9 @@ export function describeLiveness(
   } else if (ev.fileWaitSince !== undefined && !ev.stdinBlocked) {
     parts.push(`command with a file check running for ${humanAge(Math.max(0, now - ev.fileWaitSince))}`);
   } else if (ev.state === "idle") {
-    parts.push("nothing in flight");
+    parts.push(ev.backgroundTasks
+      ? `between turns, SDK tracking ${ev.backgroundTasks} background task${ev.backgroundTasks === 1 ? "" : "s"}`
+      : "nothing in flight");
   } else if (ev.state === "starting") {
     parts.push(ev.activity ? `${ev.activity} (no worker attached yet)` : "no worker attached yet");
   } else if (ev.state === "wedged") {

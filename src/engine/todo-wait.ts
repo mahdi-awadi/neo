@@ -102,6 +102,8 @@ export const WAIT_REASONS: Readonly<Record<string, WaitGuide>> = {
   work_kind: g("never by itself: a kind beyond code needs kinds.enabled, Neo's verification and a code lane (ADR-0121)", "turn on kinds.enabled, or cancel the todo and add it again as code work"),
   worker_transition: g("the old session is handed off (a worker note, or Neo's own note after the failure limit)"),
   plan_held: g("you answer the plan card", "approve or drop the plan"),
+  tool_approval: g("the current run finishes after its approval request is resolved", "check the original approval request in Neo"),
+  background_task: g("the background task and the current run finish", "check the project's background work in /list"),
   customer_fence: g("never: the customer fence refused it", "cancel the todo; it cannot run as written"),
   customer_wait: g("the customer lane is free"),
   guard_mismatch: g("never on its own: the guard settings do not match", "cancel and dispatch it again"),
