@@ -3,7 +3,7 @@
 // the weekly cron), extracts each row (sources.ts, through the firewall), writes the changed ones to
 // `history.db` in slices of at most `sliceRows` rows per transaction, embeds the chunks that have no vector
 // (a query in flight goes first; a timed-out batch is halved and sent again, and grows back after
-// `indexer.embedGrowAfter` successes), uploads the points that wait, sends the queued point deletes, re-uploads
+// `indexer.embedGrowAfter` full successes), uploads the points that wait, sends the queued point deletes, re-uploads
 // on drift without embedding, and retires an old model tag. A pass is single-flight, stops when another
 // process holds the writer lock, catches the error of each step and goes on with the next, and always
 // returns an `IndexReport`. A pass may outlast `store.lockStaleMs`, so it renews the lock before each write
@@ -159,7 +159,7 @@ interface Lane {
   indexesReady: boolean;
   /** Texts per embed request now: `embedder.batch`, halved on each timeout, doubled back on a streak. */
   batch: number;
-  /** Embed requests in a row that succeeded at this `batch`. */
+  /** Consecutive successful requests that filled this `batch`. */
   streak: number;
 }
 
@@ -219,6 +219,7 @@ export function createIndexer(deps: IndexerDeps): Indexer {
   // ── Service states ──────────────────────────────────────────────────────────────────────────────────
 
   function setService(l: Lane, which: "emb" | "vec", next: { state: "up" } | { state: "down" | "off"; reason: MeaningOffReason }, now: number): void {
+    if (which === "emb" && next.state !== "up") l.streak = 0;
     const prev = l[which];
     const reason = next.state === "up" ? undefined : next.reason;
     if (prev.state === next.state && prev.reason === reason && prev.since !== 0) return;
@@ -747,6 +748,9 @@ export function createIndexer(deps: IndexerDeps): Indexer {
         await deps.gate.idle(); // a query goes first
         hold(); // the request may take up to the embed timeout
         const ended = deps.gate.batch(); // and a query that comes now does not queue behind this request
+        // A short final request or a failure tells us nothing about capacity at the full size.
+        const previous = l.streak;
+        l.streak = 0;
         let res: Awaited<ReturnType<Embedder["embed"]>>;
         try {
           res = await l.embedder.embed(texts.map((t) => t.text));
@@ -762,7 +766,10 @@ export function createIndexer(deps: IndexerDeps): Indexer {
           setService(l, "emb", { state: stateOf(res.reason), reason: res.reason }, now);
           break;
         }
-        if (++l.streak >= cfg.indexer.embedGrowAfter && l.batch < cfg.embedder.batch) resize(l, Math.min(cfg.embedder.batch, l.batch * 2));
+        if (texts.length === l.batch && l.batch < cfg.embedder.batch) {
+          l.streak = previous + 1;
+          if (l.streak >= cfg.indexer.embedGrowAfter) resize(l, Math.min(cfg.embedder.batch, l.batch * 2));
+        }
         hold(); // still ours after the wait
         store.putVectors(tag, texts.map((t, j) => ({ textHash: t.textHash, vec: res.vectors[j]! })));
         r.embedded += texts.length;

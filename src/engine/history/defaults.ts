@@ -116,7 +116,7 @@ export interface IndexerCfg {
   /** Embed requests one pass sends for each model tag (of at most `embedder.batch` texts each). */
   embedBatchesPerPass: number;
   /** A timed-out embed batch is halved (down to one text) and its first chunks sent again; after this many
-   *  successes in a row the batch doubles again, up to `embedder.batch`. */
+   *  consecutive successful full batches the batch doubles again, up to `embedder.batch`. */
   embedGrowAfter: number;
   /** Upsert requests (of `vectors.uploadBatch` points) one pass sends for each model tag. */
   uploadBatchesPerPass: number;

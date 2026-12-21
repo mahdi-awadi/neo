@@ -439,7 +439,9 @@ Two reviews of `feat/history-search` and the live verify found these; each has a
   (180 s); after a long wait it writes only if it still holds the lock, else it stops (`locked`).
 - **Verify fix: the embed batch adapts to a slow host.** A timed-out batch is halved (down to one chunk)
   and its first chunks sent again, never the same batch twice; after `indexer.embedGrowAfter` (4)
-  successes in a row it doubles back toward `embedder.batch`.
+  consecutive successful full batches it doubles back toward `embedder.batch`. A short final
+  request or a failed embedder request or probe resets the count. At a batch size of four,
+  successes with four, four, four and one text keep the size at four.
 
 ### Measured (filled by the verify step)
 

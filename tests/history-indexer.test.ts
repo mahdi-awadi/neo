@@ -703,8 +703,8 @@ describe("the adaptive embed batch", () => {
   const cfgOf = (growAfter: number, perPass = 50) => (c: HistoryCfg): HistoryCfg => ({
     ...c, embedder: { ...c.embedder, batch: 8 }, indexer: { ...c.indexer, embedBatchesPerPass: perPass, embedGrowAfter: growAfter },
   });
-  function orders(b: Bench, n: number): void {
-    for (let i = 1; i <= n; i++) b.led.recordOrder(order({ id: `batch${i}`, task: `Adaptive batch ${i}: a brief long enough to be indexed.` }));
+  function orders(b: Bench, n: number, from = 1): void {
+    for (let i = from; i < from + n; i++) b.led.recordOrder(order({ id: `batch${i}`, task: `Adaptive batch ${i}: a brief long enough to be indexed.` }));
   }
   const key = (texts: string[]) => texts.join("\u0000");
 
@@ -745,6 +745,47 @@ describe("the adaptive embed batch", () => {
     expect(Math.max(...next)).toBe(8);
     expect(b.store.countWithoutVector(TAG)).toBe(0);
   });
+
+  test("a short tail cannot justify a larger batch or carry the previous streak forward", async () => {
+    const b = setup({ cfg: cfgOf(4) });
+    const sent: string[][] = [];
+    let cap = 4;
+    const ix = indexer(b, { embedder: capped(b.embedder, () => cap, sent) });
+    orders(b, 13);
+    await ix.tick(T0);
+    expect(sent.map(t => t.length)).toEqual([8, 4, 4, 4, 1]);
+    expect(b.store.countWithoutVector(TAG)).toBe(0);
+    cap = 8;
+    orders(b, 24, 14);
+    await ix.tick(T0 + MIN);
+    expect(sent.slice(5).map(t => t.length)).toEqual([4, 4, 4, 4, 8]);
+    expect(b.store.countWithoutVector(TAG)).toBe(0);
+  });
+
+  for (const failed of ["request", "probe"] as const) {
+    test(`a failed embedder ${failed} interrupts the streak even when the size is unchanged`, async () => {
+      const b = setup({ cfg: cfgOf(2, 1) });
+      const sent: string[][] = [];
+      let interrupt = false;
+      const base = capped(b.embedder, () => 4, sent);
+      const ix = indexer(b, { embedder: {
+        ...base,
+        probe: () => interrupt && failed === "probe" ? Promise.resolve({ state: "down", reason: "embedder_down" }) : base.probe(),
+        embed: t => interrupt && failed === "request" ? Promise.resolve({ ok: false, reason: "embedder_down" }) : base.embed(t),
+      } });
+      orders(b, 16);
+      await ix.tick(T0); // 8 timed out, next size is 4
+      await ix.tick(T0 + MIN); // first successful four
+      interrupt = true;
+      expect((await ix.tick(T0 + 2 * MIN)).embedder.state).toBe("down");
+      interrupt = false;
+      await ix.tick(T0 + 3 * MIN);
+      expect(b.events.filter(e => e.kind === "history_embed_batch").map(e => e.data.size)).toEqual([4]);
+      await ix.tick(T0 + 4 * MIN);
+      expect(b.events.filter(e => e.kind === "history_embed_batch").map(e => e.data.size)).toEqual([4, 8]);
+      expect(sent.map(t => t.length)).toEqual([8, 4, 4, 4]);
+    });
+  }
 
   test("a timeout at one chunk ends the embedding of this pass as embedder_slow, without sending it again", async () => {
     const b = setup({ cfg: cfgOf(2) });
