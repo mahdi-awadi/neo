@@ -9,6 +9,7 @@
 import { engineTimeouts, startLimitTimer } from "./limits";
 import { discoverGit } from "./git-read";
 import { realpathSync } from "node:fs";
+import { constants, getPriority, setPriority } from "node:os";
 import { resolve } from "node:path";
 import type { NeoConfig } from "../config";
 
@@ -94,25 +95,62 @@ export function makeIndexer(
   const fingerprint = opts.fingerprint ?? gitHead;
   const inFlight = new Map<string, Promise<IndexResult>>();
   const nameOf = (projects: CmProject[], path: string) => projects.find((p) => canonical(p.root_path) === path)?.name;
+  // Share an overlapping read, never a completed result. Confirmation after a
+  // build always asks the server again, even if a warm lookup is in flight.
+  let listing: Promise<CmProject[]> | undefined;
+  const inspect = async (path: string, afterWait: boolean) => {
+    const read = afterWait ? client.listProjects() :
+      (listing ??= client.listProjects().finally(() => { listing = undefined; }));
+    const [projects, head] = await Promise.all([
+      read,
+      Promise.resolve().then(() => fingerprint(path)).catch(() => undefined),
+    ]);
+    return { name: nameOf(projects, path), head };
+  };
+  // Rebuilds can use several GiB each. Serialize only those operations. A
+  // ready project and its HEAD check stay independent of the rebuild queue.
+  let tail: Promise<void> | undefined;
+  const rebuild = async (build: (waited: boolean) => Promise<IndexResult>) => {
+    const previous = tail;
+    const slot = Promise.withResolvers<void>();
+    tail = slot.promise;
+    try {
+      if (previous) await previous;
+      return await build(!!previous);
+    } finally {
+      if (tail === slot.promise) tail = undefined;
+      slot.resolve();
+    }
+  };
 
   const run = async (path: string, onFirstIndex?: () => void | Promise<void>): Promise<IndexResult> => {
     let name: string | undefined;
     try {
       // Independent reads. Give a warm index a chance within the launch budget.
-      const [projects, head] = await Promise.all([
-        client.listProjects(),
-        Promise.resolve().then(() => fingerprint(path)).catch(() => undefined),
-      ]);
-      name = nameOf(projects, path);
-      if (name && (head === undefined || store.get(path) === head)) return { project: name }; // present and fresh
-      if (!name && onFirstIndex) await onFirstIndex();
-      log(`codebase-memory: ${name ? "refreshing" : "indexing"} ${path}${head ? ` at ${head.slice(0, 12)}` : ""}`);
-      await client.indexRepository(path);
-      const after = nameOf(await client.listProjects(), path);
-      if (!after) throw new Error("index_repository finished but the project is not listed");
-      if (head) store.set(path, head);
-      log(`codebase-memory: indexed ${path} as ${after}`);
-      return { project: after };
+      let head: string | undefined;
+      const fresh = async (afterWait = false) => {
+        ({name, head} = await inspect(path, afterWait));
+        return name && (head === undefined || store.get(path) === head);
+      };
+      if (await fresh()) return { project: name };
+      return await rebuild(async waited => {
+        // A checkout or an external index may have changed while waiting.
+        if (waited && await fresh(true)) return { project: name };
+        if (!name && onFirstIndex) {
+          // A lost chat receipt must never keep the rebuild slot or this
+          // folder's in-flight entry forever.
+          const notice = Promise.resolve().then(onFirstIndex).then(() => ({}));
+          await boundedWait(notice, waitMs > 0 ? Math.min(waitMs, CM_DISPATCH_WAIT_MS_DEFAULT) : CM_DISPATCH_WAIT_MS_DEFAULT,
+            () => log("codebase-memory: proceeding while the first-index notice is pending"));
+        }
+        log(`codebase-memory: ${name ? "refreshing" : "indexing"} ${path}${head ? ` at ${head.slice(0, 12)}` : ""}`);
+        await client.indexRepository(path);
+        const after = nameOf(await client.listProjects(), path);
+        if (!after) throw new Error("index_repository finished but the project is not listed");
+        if (head) store.set(path, head);
+        log(`codebase-memory: indexed ${path} as ${after}`);
+        return { project: after };
+      });
     } catch (e) {
       // Best-effort: indexing must never block a dispatch. Nothing is recorded, so the next dispatch
       // retries. A failed REFRESH still hands out the existing (stale) index — better than none.
@@ -145,6 +183,14 @@ async function callTool(
   timeoutMs: number,
 ): Promise<string> {
   const proc = Bun.spawn([bin], { stdin: "pipe", stdout: "pipe", stderr: "ignore" });
+  // Give interactive work precedence under CPU contention. Only the newly
+  // spawned rebuild gets a lower priority. List reads stay on the launch path.
+  if (name === "index_repository" && process.platform === "linux" && proc.pid > 0) {
+    try {
+      const { PRIORITY_LOW, PRIORITY_BELOW_NORMAL } = constants.priority;
+      setPriority(proc.pid, Math.min(PRIORITY_LOW, getPriority(proc.pid) + PRIORITY_BELOW_NORMAL));
+    } catch { /* The process may already be gone, or the host may restrict scheduling. */ }
+  }
   const reader = proc.stdout.getReader();
   const dec = new TextDecoder();
   let buf = "";
@@ -207,8 +253,7 @@ async function callTool(
   }
 }
 
-/** Real stdio MCP client for the codebase-memory binary. Thin IO adapter (not unit-tested; the
- *  orchestration in makeIndexer is). */
+/** Stdio MCP client for the configured codebase-memory binary. */
 export function stdioCodebaseMemoryClient(
   bin: string,
   opts: { listTimeoutMs?: number; indexTimeoutMs?: number } = {},

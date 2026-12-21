@@ -1,8 +1,8 @@
 import { test, expect } from "bun:test";
-import { mkdtempSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { tmpdir } from "node:os";
-import { makeIndexer, type CodebaseMemoryClient, type CmProject, type IndexStore } from "../src/engine/codebase-memory";
+import { constants, getPriority, tmpdir } from "node:os";
+import { makeIndexer, stdioCodebaseMemoryClient, type CodebaseMemoryClient, type CmProject, type IndexStore } from "../src/engine/codebase-memory";
 
 /** A fake codebase-memory: `index` adds the folder under a path-derived name, like the real binary. */
 function mockClient(initial: CmProject[], opts: { failList?: boolean; failIndex?: boolean; indexMs?: number } = {}) {
@@ -102,6 +102,128 @@ test("no freshness signal (not a git repo): indexed only when missing", async ()
   expect(await ix.ensureIndexed(d)).toEqual({ project: "home-x" });
   expect(calls.index).toEqual([]);
 });
+
+test("different projects share one rebuild slot while a fresh lookup bypasses the backlog", async () => {
+  const first = dir(), second = dir(), warm = dir();
+  const gate = Promise.withResolvers<void>(), entered = Promise.withResolvers<void>();
+  const {client, calls} = mockClient([{name:"warm", root_path:warm}]);
+  const index = client.indexRepository;
+  const starts: string[] = [];
+  let active = 0, peak = 0, head = "before";
+  client.indexRepository = async path => {
+    starts.push(path);
+    peak = Math.max(peak, ++active);
+    try {
+      if (path === first) { entered.resolve(); await gate.promise; }
+      await index(path);
+    } finally { active--; }
+  };
+  const store = memStore();
+  store.set(warm,"current");
+  const ix = makeIndexer(client, {store, waitMs:0, fingerprint:path => path === second ? head : "current"});
+  const one = ix.ensureIndexed(first);
+  await entered.promise;
+  const two = ix.ensureIndexed(second), shared = ix.ensureIndexed(second + "/");
+  try {
+    expect(await ix.ensureIndexed(warm)).toEqual({project:"warm"});
+    expect(starts).toEqual([first]);
+    head = "revised";
+  } finally { gate.resolve(); }
+  const responses = await Promise.all([one,two,shared]);
+  expect(responses[1]?.project).toBeTruthy();
+  expect(responses[2]).toEqual(responses[1]!);
+  expect(calls.index).toEqual([first,second]);
+  expect(peak).toBe(1);
+  expect(store.get(second)).toBe("revised");
+});
+
+test("a failed rebuild releases the next project which rechecks for an external index", async () => {
+  const first = dir(), second = dir(), third = dir();
+  const gate = Promise.withResolvers<void>(), entered = Promise.withResolvers<void>();
+  const {client, projects} = mockClient([]);
+  const index = client.indexRepository;
+  const starts: string[] = [];
+  client.indexRepository = async path => {
+    starts.push(path);
+    if (path === first) { entered.resolve(); await gate.promise; throw Error("index failed"); }
+    await index(path);
+  };
+  const notices: string[] = [];
+  const ix = makeIndexer(client, {fingerprint:() => undefined, waitMs:0});
+  const one = ix.ensureIndexed(first);
+  await entered.promise;
+  const two = ix.ensureIndexed(second, () => { notices.push(second); });
+  const three = ix.ensureIndexed(third, () => { notices.push(third); });
+  await Bun.sleep(0);
+  projects.push({name:"external", root_path:second});
+  gate.resolve();
+  expect(await one).toEqual({});
+  expect(await two).toEqual({project:"external"});
+  expect((await three).project).toBeTruthy();
+  expect(starts).toEqual([first,third]);
+  expect(notices).toEqual([third]);
+});
+
+test("queued rebuilds respect the dispatch deadline and a lost first-index notice cannot hold the slot", async () => {
+  const first = dir(), second = dir();
+  const {client, calls} = mockClient([]);
+  const stuck = Promise.withResolvers<void>();
+  const store = memStore();
+  const ix = makeIndexer(client, {store, fingerprint:() => "fresh", waitMs:30});
+  try {
+    expect(await ix.ensureIndexed(first, () => stuck.promise)).toEqual({});
+    await ix.ensureIndexed(second);
+    for (let i=0; i<30 && !store.get(second); i++) await Bun.sleep(10);
+    expect(calls.index).toEqual([first,second]);
+    expect(store.get(first)).toBe("fresh");
+    expect(store.get(second)).toBe("fresh");
+  } finally { stuck.resolve(); }
+});
+
+test("overlapping warm checks share only their in-flight list and still check each HEAD", async () => {
+  const dirs = [dir(),dir(),dir()];
+  const {client,calls} = mockClient(dirs.map((root_path,i)=>({name:"warm-"+i,root_path})));
+  const store = memStore();
+  for (const path of dirs) store.set(path,"old");
+  const heads: string[] = [];
+  const indexer = makeIndexer(client, {store, fingerprint:path=>{heads.push(path);return "old";}});
+  const result = await Promise.all(dirs.map(path=>indexer.ensureIndexed(path)));
+  expect(result.map(r=>r.project)).toEqual(["warm-0","warm-1","warm-2"]);
+  expect(heads).toEqual(dirs);
+  expect(calls.list).toBe(1);
+  await indexer.ensureIndexed(dirs[1]!);
+  expect(calls.list).toBe(2);
+});
+
+test("Linux lowers only the index subprocess priority and keeps interactive list reads unchanged", async () => {
+  if (process.platform !== "linux") return;
+  const root = dir();
+  const executable = join(root,"sample-indexer");
+  const sample = join(root,"priorities");
+  try {
+    writeFileSync(executable, `#!/usr/bin/env bun
+import { appendFileSync } from "node:fs";
+import { getPriority } from "node:os";
+for await (const line of console) {
+  const request = JSON.parse(line);
+  if (!request.id) continue;
+  let result = {};
+  if (request.method === "tools/call") {
+    appendFileSync(import.meta.dir + "/priorities", request.params.name + " " + getPriority() + "\\n");
+    result = { content:[{ text: JSON.stringify({projects:[]}) }] };
+  }
+  console.log(JSON.stringify({jsonrpc:"2.0",id:request.id,result}));
+}
+`, {mode:0o700});
+    const client = stdioCodebaseMemoryClient(executable, {listTimeoutMs:10_000,indexTimeoutMs:10_000});
+    const original = getPriority();
+    await client.listProjects();
+    await client.indexRepository(root);
+    expect(getPriority()).toBe(original);
+    const background = Math.min(constants.priority.PRIORITY_LOW, original + constants.priority.PRIORITY_BELOW_NORMAL);
+    expect(readFileSync(sample,"utf8").trim().split("\n")).toEqual(["list_projects " + original, "index_repository " + background]);
+  } finally { rmSync(root, {recursive:true,force:true}); }
+},25_000);
 
 test("two dispatches to one folder at once share one index run", async () => {
   const d = dir();
