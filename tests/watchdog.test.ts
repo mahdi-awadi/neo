@@ -364,6 +364,35 @@ test("a verified inherited stdin wait is actionable once, even late in a multili
   expect(alerts).toHaveLength(1);
 });
 
+test("a concurrent background task cannot mask a verified foreground stdin wait", () => {
+  const { r, s, run, events, alerts } = silentShell();
+  r.getControl(s.id)!.tools!.liveBackground = () => [{ taskId: "unrelated" }];
+  run(700_000);
+  run(1_700_000);
+  expect(events.map(e => e.kind)).toEqual(["session_stdin_wait"]);
+  expect(alerts[0]).toContain("/stop " + s.name);
+  expect(alerts[0]).not.toMatch(/unrelated|\/kill/);
+  expect(s.lastActivityAt).toBe(0);
+});
+
+test("a concurrent background task stays visible without a verified or unique foreground reader", () => {
+  for (const other of ["missing", "ambiguous", "unreadable"]) {
+    const { r, s, run, fs, events, alerts } = silentShell();
+    const tools = r.getControl(s.id)!.tools!;
+    tools.liveBackground = () => [{ taskId: "unrelated" }];
+    if (other !== "ambiguous") fs.children = () => [];
+    if (other === "missing") fs.list = () => [];
+    if (other === "unreadable") fs.list = () => { throw new Error("gone"); };
+    if (other === "ambiguous") {
+      const call = tools.running()[0]!;
+      tools.running = () => [call, { ...call, toolUseId: "another" }];
+    }
+    run(700_000);
+    expect(events.map(e => e.kind)).toEqual(["session_long_turn"]);
+    expect(alerts[0]).not.toMatch(/\/stop|\/kill/);
+  }
+});
+
 test("inherited waits require a marked reader, a verified shell parent, the same socket and a read on fd 0", () => {
   for (const mist of ["pipe", "another socket", "another tool", "another parent", "idle", "unreadable"]) {
     const { run, fs, events } = silentShell();

@@ -48,3 +48,12 @@ table that alternates between readable and unavailable cannot produce
 the same warning twice in the same silence. Keep only the finding kinds
 and timestamps on the in-memory session. Fresh activity and new turns
 are judged again. Other faults keep their configured repeat interval.
+
+## Concurrent background work · 21 December 2026
+
+A live background task can explain a quiet session while a separate
+foreground shell waits for input. When exactly one foreground Bash call is
+known, check its marked process and the inherited socket even if background
+work is present. The same reader and descriptor checks still apply. An
+unreadable process table leaves the independent evidence of background
+work intact. This check is observational and authorizes no interruption.

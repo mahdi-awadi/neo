@@ -150,13 +150,19 @@ function inheritedInputWait(call: RunningCall, pid: number, fs: ProcFs): boolean
 export function runningCallEvidence(calls: readonly RunningCall[], fs: ProcFs, background: readonly unknown[] = []): {
   liveCommand?: true; stdinBlocked?: true;
 } {
-  if (background.length) return { liveCommand: true };
-  const pid = runningCallPid(calls, fs);
-  if (pid === undefined) return {};
+  // An unrelated background job can explain silence but cannot rule out
+  // a blocked foreground reader. Only one foreground Bash call is actionable.
+  const checkInput = calls.length === 1 && calls[0]!.tool === "Bash" && fs.stdinSocket && fs.readingStdin;
+  if (background.length && !checkInput) return { liveCommand: true };
+  let live = background.length > 0;
   try {
-    if (calls.length === 1 && inheritedInputWait(calls[0]!, pid, fs)) return { liveCommand: true, stdinBlocked: true };
+    const pid = runningCallPid(calls, fs);
+    if (pid !== undefined) {
+      live = true;
+      if (checkInput && inheritedInputWait(calls[0]!, pid, fs)) return { liveCommand: true, stdinBlocked: true };
+    }
   } catch { /* Missing input evidence must not hide a verified live command. */ }
-  return { liveCommand: true };
+  return live ? { liveCommand: true } : {};
 }
 
 /** `root` and every descendant of it. */
