@@ -944,6 +944,23 @@ test("file inventories include unchanged tracked and new UTF-8 names and exclude
   } finally { f.close(); }
 });
 
+test("the sealed numstat keeps tabbed and non-ASCII names intact in creation facts", async () => {
+  const f = readOnlyGitFixture();
+  try {
+    const name = "تجربة\trow.ts";
+    writeFileSync(join(f.repo, name), "one\ntwo\n");
+    f.git(["add", "--", name]);
+    const diff = await f.execute({ kind: "numstat", base: f.initial });
+    expect(diff.status).toBe(0);
+    const measure = measureChangeSnapshot({
+      folder: f.repo, rules: compileSizeRules(DEFAULT_SIZES_CFG, "fixture", []), prefix: "",
+      diff: diff.stdout, untracked: [], files: realGuardFiles,
+    });
+    expect(measure.lines).toBe(2);
+    expect([...measure.created]).toEqual([name]);
+  } finally { f.close(); }
+});
+
 test("raw numstat feeds the existing run measure with baseline and line semantics", async () => {
   const f = readOnlyGitFixture();
   try {

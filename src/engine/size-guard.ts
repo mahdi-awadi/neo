@@ -85,16 +85,23 @@ export interface ChangeMeasure {
   ignored: Set<string>;
 }
 
-/** Parse `git diff --numstat --summary -z` output into path → changed lines, and the created paths. The
- *  numstat records are NUL-terminated (a rename: `a\td\t\0old\0new\0`); the summary lines follow the last
- *  record, newline-terminated, with repo-relative paths (`prefix` is the folder inside its repo). */
+/** Git emits raw changes before the numstat records. With -z both use the same
+ * literal, folder-relative names. Older snapshots can still carry a summary. */
 export function parseDiff(out: string, prefix: string): { lines: Map<string, number>; created: Set<string> } {
   const lines = new Map<string, number>();
   const created = new Set<string>();
   const tokens = out.split("\0");
   const summary = tokens.pop() ?? "";
   const num = (s: string | undefined) => (s && /^\d+$/.test(s) ? Number(s) : 0); // "-" = binary
-  for (let i = 0; i < tokens.length; i++) {
+  let i = 0;
+  while (tokens[i]?.startsWith(":")) {
+    const header = tokens[i++]!;
+    const status = header.slice(header.lastIndexOf(" ") + 1);
+    const path = tokens[i++];
+    if (status === "A" && path) created.add(path);
+    if (status.startsWith("R") || status.startsWith("C")) i++; // both old and new names
+  }
+  for (; i < tokens.length; i++) {
     // `added\tdeleted\tpath` — the path may itself hold a tab, so split at the first two only.
     const t = tokens[i]!;
     const a = t.indexOf("\t"), d = a < 0 ? -1 : t.indexOf("\t", a + 1);
@@ -137,11 +144,13 @@ export function measureRunChange(o: {
     const result = run(o.folder, args);
     return result.status === 0 ? result.stdout : undefined;
   };
-  const prefix = read(["rev-parse", "--show-prefix"])?.replace(/\n$/, "");
+  // Only a path that was already dirty can be excluded by ownership. A
+  // custom baseline can implement any rule and must get the full path.
+  const prefix = o.baseline?.cleanAtStart ? "" : read(["rev-parse", "--show-prefix"])?.replace(/\n$/, "");
   if (prefix === undefined || prefix.includes("\n")) return undefined;
   // Only exit 1 confirms the folder is visible. A timeout, signal or Git error leaves that unknown.
   if (run(o.folder, ["check-ignore", "-q", "."]).status !== 1) return undefined;
-  const diff = read(["diff", "--numstat", "--summary", "-z", "--relative", o.startSha ?? EMPTY_TREE]);
+  const diff = read(["diff", "--numstat", "--raw", "-z", "--relative", o.startSha ?? EMPTY_TREE]);
   if (diff === undefined) return undefined;
   const others = read(["ls-files", "--others", "--exclude-standard", "-z"]);
   if (others === undefined) return undefined;

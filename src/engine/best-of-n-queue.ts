@@ -24,8 +24,8 @@ export interface BestOfNQueueSeam {
   changedLines?(workspace: MainWorkspace): Promise<number | undefined>;
 }
 
-/** Lines added plus deleted in a `git diff --numstat --summary -z` output (the size guard's parser): a rename counts
- *  its lines once, a binary row (`-`) adds 0, the summary lines add nothing. Pure. */
+/** Lines added plus deleted in the size guard's Git output. A rename counts
+ * its lines once. Binary rows and raw status records add nothing. */
 export function changedLinesOf(numstat: string): number {
   let n = 0;
   for (const v of parseDiff(numstat, "").lines.values()) n += v;

@@ -155,6 +155,8 @@ export interface RunBaseline {
   root: string;
   /** HEAD sampled with this canonical baseline. Only for the immediately constructed size guard. */
   startSha?: string;
+  /** Only a canonical, empty status proves that ownership is independent of path prefixes. */
+  cleanAtStart?: true;
   /** Is this repo-relative path the run's own change: not dirty at the start, or changed since? */
   own(path: string): boolean;
 }
@@ -183,7 +185,11 @@ export function readRunBaseline(folder: string, g: CommitFinishGit = realCommitF
   const print = (p: string) => g.fingerprint(join(root, p));
   const before = new Map<string, string>(dirty.map((p) => [p, print(p)]));
   // Only previously dirty paths have a fingerprint to compare against.
-  return { kind: "ok", baseline: { root, startSha: snapshot?.head, own: (p) => !before.has(p) || before.get(p) !== print(p) } };
+  return { kind: "ok", baseline: {
+    root, startSha: snapshot?.head,
+    ...(snapshot && before.size === 0 ? { cleanAtStart: true } : {}),
+    own: (p) => !before.has(p) || before.get(p) !== print(p),
+  } };
 }
 
 /** Record `folder`'s baseline. Call at the run's start. Undefined when git cannot read the folder (not a

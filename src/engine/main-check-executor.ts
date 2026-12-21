@@ -599,7 +599,7 @@ function makeOwnedContainerController<Identity extends ExecutorContainerIdentity
       case "numstat":
         exactKeys(request, ["kind", "base", "treeKey"]);
         if (!sha(request.base)) throw new Error("invalid numstat revision");
-        return git(["diff", "--no-ext-diff", "--no-textconv", "--ignore-submodules=none", "--numstat", "--summary", "-z", "--relative", request.base]);
+        return git(["diff", "--no-ext-diff", "--no-textconv", "--ignore-submodules=none", "--numstat", "--raw", "-z", "--relative", request.base]);
       case "branch": exactKeys(request, ["kind", "treeKey"]); return git(["symbolic-ref", "--quiet", "--short", "HEAD"]);
       case "ancestor":
         exactKeys(request, ["kind", "base", "head", "treeKey"]);

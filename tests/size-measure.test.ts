@@ -122,6 +122,36 @@ test("a folder inside a repo measures its own paths, folder-relative", () => {
   expect([...m.files.keys()]).toEqual(["a.ts"]);
 });
 
+test("creation and rename facts keep literal control characters and Arabic names under a subfolder", () => {
+  const { dir, start } = repo();
+  const folder = join(dir, "src");
+  const baseline = runBaseline(folder);
+  const names = ["جدول.ts", "new\tpath.ts", "quote\".ts", "line\nbreak.ts", ":head.ts"];
+  for (const [i, name] of names.entries()) writeFileSync(join(folder, name), `new ${i}\n`);
+  sh(dir, "mv", "src/a.ts", "src/target\nfile.ts");
+  sh(dir, "add", ".");
+  sh(dir, "commit", "-qm", "record");
+  const calls: string[] = [];
+  const change = measureRunChange({ folder, startSha: start, baseline, rules: RULES(), git: (f, args) => {
+    calls.push(args[0]!);
+    return gitRun(f, args);
+  } })!;
+  expect([...change.created].sort()).toEqual([...names].sort());
+  expect(change.lines).toBe(names.length);
+  expect(change.files.get("a.ts")).toBe(0);
+  expect(change.files.get("target\nfile.ts")).toBe(0);
+  expect(calls).toEqual(["check-ignore", "diff", "ls-files"]);
+});
+
+test("a dirty baseline still needs the exact Git prefix and refuses to guess it", () => {
+  const { dir, start } = repo();
+  const folder = join(dir, "src");
+  writeFileSync(join(folder, "a.ts"), "before");
+  const got = measure(folder, start, { git: (f, args) => args[0] === "rev-parse"
+    ? { status: 128, stdout: "", stderr: "" } : gitRun(f, args) });
+  expect(got).toBeUndefined();
+});
+
 test("the size guard gets a fresh HEAD with each canonical baseline and never borrows it for an injected source", () => {
   const { dir, start } = repo();
   const sub = join(dir, "src");
@@ -174,6 +204,7 @@ test("a folder outside git → undefined; a git that fails → undefined", () =>
 
 test("a failed check-ignore cannot authorize a partial size measurement or further reads", () => {
   const { dir, start } = repo();
+  writeFileSync(join(dir, "src/a.ts"), "dirty before launch\n"); // needs the repo-relative ownership prefix
   for (const status of [null, 128, 0, 1]) {
     const calls: string[] = [];
     const change = measure(dir, start, { git: (folder, args) => {

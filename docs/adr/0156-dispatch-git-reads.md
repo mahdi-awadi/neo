@@ -30,3 +30,18 @@ Only paths already dirty at launch need a second fingerprint. Each newly
 dirty path belongs to the run by the existing ownership rule. Avoid an
 extra filesystem lookup per such path while retaining checks on previous
 changes.
+
+## Created paths and clean baselines · 21 December 2026
+
+Git quotes names in its human-readable creation summary even when line
+counts use NUL separators. A new Arabic filename or a literal tab could
+count toward changed lines and still escape the new-file rule. Include
+`--raw` with `--numstat -z --relative` in the same diff. Raw additions
+and line counts now use the same literal names. Consume both paths of a
+rename or copy. The sealed executor obtains these facts within its existing
+lease. Line totals still use only numstat records.
+
+When the initial canonical status was clean, the ownership check accepts
+every path. Omit the prefix lookup in that case. Keep it when any file was
+dirty or the baseline came from another reader. Continue checking visibility
+with Git and fail if either the diff or untracked inventory is unavailable.
