@@ -28,7 +28,7 @@ const latest = (p: Project) => p.activity.lastActivityAt ?? p.activity.startedAt
 const failed = (p: Project) => p.failed > 0 || p.health === "down" || p.verification?.result === "fail";
 const needs = (p: Project) => p.activity.needsInput || p.needs > 0 || !!p.decisions.length ||
   failed(p) || p.health === "attention" || p.verification?.result === "blocked";
-const attentionRank = (p: Project) => p.decisions.length ? 0 : p.activity.needsInput ? 1 : p.needs ? 2 : 3;
+const attentionRank = (p: Project) => p.decisions.length || p.consoleDecisionAt ? 0 : p.activity.needsInput ? 1 : p.needs ? 2 : 3;
 
 export function overview(projects: Project[], filter?: Filter) {
   const recent = [...projects].sort((x, y) => latest(y) - latest(x));
@@ -40,7 +40,12 @@ export function overview(projects: Project[], filter?: Filter) {
   };
   const category: Category = filter ?? (groups.active.length ? "active" : groups.needs.length ? "needs"
     : groups.queued.length ? "queued" : "recent");
-  return { category, groups, rows: groups[category] };
+  const rows = groups[category];
+  // When work has settled, a lone decision need not hide the last
+  // projects the operator used. Keep explicit filters exact.
+  const suggestions = filter || groups.active.length || category === "recent" || rows.length >= 3 ? []
+    : recent.filter(p => !rows.includes(p) && !groups.queued.includes(p) && p.recent.length > 0).slice(0, 3 - rows.length);
+  return { category, groups, rows, suggestions };
 }
 
 type Overview = ReturnType<typeof overview>;
@@ -89,7 +94,7 @@ export function State({ p, category }: { p: Project; category?: Category }) {
   } else if (p.activity.state === "wedged") tone = "failed";
   else if (category === "needs" || (!p.activity.active && needs(p))) {
     tone = "needs";
-    if (p.decisions.length) label = a.state["awaiting-operator"];
+    if (p.decisions.length || p.consoleDecisionAt) label = a.state["awaiting-operator"];
     else if (p.activity.needsInput) label = a.state["awaiting-operator"];
     else if (failed(p)) { label = t.failed; tone = "failed"; }
     else label = t.needs;
@@ -115,6 +120,7 @@ function Subtitle({ p, category, now }: { p: Project; category: Category; now: n
   }
   if (category === "needs") {
     if (p.decisions.length) return <>{t.waiting} · {age(p.decisions[0]!.createdAt, now)}</>;
+    if (p.consoleDecisionAt) return <>{t.waiting} · {age(p.consoleDecisionAt, now)}</>;
     if (p.activity.needsInput) return <>{a.review}</>;
     if (p.failed) return <>{a.checksFailed} · {count.format(p.failed)}</>;
     return <>{a.review}</>;
@@ -136,6 +142,14 @@ export function ProjectActivity({ model, now, project, select, busy, refresh, re
   const { category, rows } = model;
   const [showAll, setShowAll] = useState(false);
   const preview = 4;
+  const row = (p: Project, group: Category) => (
+    <button type="button" className="activity-row" key={p.name} data-activity-project={p.name}
+      aria-current={p.name === project ? "true" : undefined} onClick={() => select(p.name)}>
+      <Mark p={p}/>
+      <span className="row-label"><bdi title={p.name}>{p.name}</bdi><small><Subtitle p={p} category={group} now={now}/></small></span>
+      <State p={p} category={group}/><ChevronRight className="go"/>
+    </button>
+  );
   return <section className="activity-list" id="activity-list" aria-labelledby="activity-title">
     <div className="list-head">
       <h2 id="activity-title">{a.list[category]}</h2>
@@ -143,13 +157,11 @@ export function ProjectActivity({ model, now, project, select, busy, refresh, re
       <button className="refresh" disabled={busy} aria-label={t.refresh} title={t.refresh} onClick={refresh}><RefreshCw/></button>
     </div>
     {stale && <p className="sync-error" role="alert">{a.stale}</p>}
-    {rows.slice(0, showAll ? rows.length : preview).map(p =>
-      <button type="button" className="activity-row" key={p.name} data-activity-project={p.name}
-        aria-current={p.name === project ? "true" : undefined} onClick={() => select(p.name)}>
-        <Mark p={p}/>
-        <span className="row-label"><bdi title={p.name}>{p.name}</bdi><small><Subtitle p={p} category={category} now={now}/></small></span>
-        <State p={p} category={category}/><ChevronRight className="go"/>
-      </button>)}
+    {rows.slice(0, showAll ? rows.length : preview).map(p => row(p,category))}
+    {model.suggestions.length > 0 && <div className="recent-projects">
+      <h2><History/>{a.list.recent}</h2>
+      {model.suggestions.map(p => row(p,"recent"))}
+    </div>}
     {!rows.length && category !== "recent" && <>
       <p className="all-clear"><CircleCheck/>{a.empty[category]}</p>
       <button type="button" className="expand-list" data-reset-filter onClick={reset}>{a.reset}</button>
@@ -179,6 +191,11 @@ export function WorkDetails({ p, now }: { p: Project; now: number }) {
   const Icon = operation ? operations[operation.kind] : undefined;
   const target = encodeURIComponent(p.name);
   return <>
+    {p.consoleDecisionAt !== undefined && <a className="decision console-decision" data-review-project href={"/#project-review=" + target}>
+      <span><MessageCircleQuestion/>{t.waiting}<time title={stamp(p.consoleDecisionAt)}
+        dateTime={new Date(p.consoleDecisionAt).toISOString()}>{age(p.consoleDecisionAt, now)}</time></span>
+      <b>{a.review}<ArrowUpRight/></b>
+    </a>}
     {operation && Icon && <div className="operation" data-operation={operation.kind}>
       <Icon/><strong>{a.operation[operation.kind]}</strong>
       {worker && <bdi>{a.worker[worker]}</bdi>}

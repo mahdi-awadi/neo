@@ -12,8 +12,11 @@ Set `NEO_WORKSPACE=1` on the console process and restart it with operator approv
 
 The overview opens on **Active**, then **Needs you**, **Queued** or **Recent projects** as work changes. Each counter counts projects. A project can be active while another task waits for a slot or an answer.
 
+When nothing is running and only one or two projects need attention or have queued work, the overview can also show recently completed work in other projects. Tap a counter to focus on that group. Tap the same counter again to return to the automatic overview.
+
 - **Active** shows current worker sessions, background tasks and runs recorded in the queue. An open session between turns is idle. **Quiet** means the worker is in a turn with no recent visible output. The last activity time includes internal worker signals. **Consulting** means an agent is waiting for another agent's answer.
 - **Needs you** includes decisions, approvals, acceptance, failed checks and project alerts. Answer a supported decision here or open the project in Console for the original controls.
+- **Review in Console** takes you to the project's current **Needs you** section for a decision with a separate form. Workspace shows the age of the decision. The question and choices stay in Console and opening the link submits nothing.
 - **Queued** lists projects with pending work. Select one to see task numbers, categories and available wait reasons. A task waiting for a worker slot starts through the usual queue. Paused work stays paused. The preview includes at most five tasks and keeps a place for each outstanding status.
 - Use **Projects** on a phone or the sidebar on a desktop to search by project or product. Press Enter on a unique result. Select a client to see its own revision and checks.
 

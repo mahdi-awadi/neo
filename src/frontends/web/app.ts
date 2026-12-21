@@ -1685,10 +1685,19 @@ function deployAnswer(el: HTMLElement): void {
 function hostAck(el: HTMLElement): void {
   void act(el, "/api/hosts/acknowledge", { name: el.dataset.name ?? "" }).then(() => loadHosts());
 }
-function showProject(name: string): void {
+function showProject(name: string, review = false): void {
+  const initialFocus = document.activeElement;
   loadProjectDetail(name, `/api/projects/${encodeURIComponent(name)}`, (v) => {
     if (!v) $("pjbody").replaceChildren(consoleFragment(`<div class="empty">${tx("pj.unknown", { name: iso(name) })}</div>`));
-    else renderProjectPane(v);
+    else {
+      renderProjectPane(v);
+      if (!review || v.name !== name || document.activeElement !== initialFocus) return;
+      const needs = document.querySelector<HTMLElement>("#vprojects.on #pjatth");
+      if (!needs) return;
+      needs.tabIndex = -1;
+      needs.focus({ preventScroll: true });
+      needs.scrollIntoView({ block: "center" });
+    }
   });
 }
 /** A section of the dashboard: its heading and its rows, or "nothing here". */
@@ -1975,7 +1984,7 @@ async function prepareProjectTask(name: string) {
 
 /** A console link `#project=<name>` (the Telegram dashboard's "open console") opens that project. */
 function openFromHash(): void {
-  const m = /^#(project|history|task|project-history)=(.+)$/.exec(location.hash);
+  const m = /^#(project|history|task|project-history|project-review)=(.+)$/.exec(location.hash);
   if (!m) return;
   let name: string;
   try {
@@ -1994,9 +2003,10 @@ function openFromHash(): void {
     tab("history");
     return historyPanel.search(name);
   }
+  if (m[1] === "project-review" && !/^[\w.-]{1,100}$/.test(name)) return;
   tab("projects");
   enterDetail("vprojects");
-  showProject(name);
+  showProject(name, m[1] === "project-review");
 }
 /** Close a thread (ADR-0038): confirm, then the engine's one close action, then redraw the thread. */
 function closeThread(id: number, btn: Element | null): void {

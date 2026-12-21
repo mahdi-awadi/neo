@@ -429,6 +429,67 @@ for (const lang of ["en", "ar"] as const) {
   },60_000);
 }
 
+for (const lang of ["en","ar"] as const) {
+  check("idle overview includes recent projects and opens the pending form in Console " + lang, async () => {
+    const f = workspaceFixture(lang);
+    const labels = lang === "en" ? en : ar;
+    f.ledger.resolveDecision(f.id, "resolved");
+    for (const [i, name] of ["shop-api","shop-ios","calendar"].entries()) {
+      const id = "again-" + name;
+      f.ledger.recordOrder({id, folder:f.folder(name), source:"neo", task:"fixture", chatId:1, createdAt:f.now-9000+i*1000});
+      f.ledger.recordOutcome(id, "done", "finished", f.now-8000+i*1000);
+    }
+    const key = f.ledger.openDecision({ project:"atlas", folder:f.folder("atlas"), orderId:"atlas", kind:"decision",
+      question:"A private choice", spec:{questions:[{question:"Private topic",header:"Account",options:["Alpha","Bravo"],multiSelect:true}]} },
+      f.now-5400000);
+    const server = Bun.serve({hostname:"127.0.0.1",port:0,fetch:r => f.app.fetch(r)});
+    const url = "http://127.0.0.1:" + server.port;
+    const context = await browser.newContext({locale:lang,viewport:{width:360,height:800},serviceWorkers:"block", reducedMotion:"reduce"});
+    try {
+      await context.addCookies([{ name:"neo_session", value:f.token, url, httpOnly:true }]);
+      const page = await context.newPage();
+      const errors:string[] = [];
+      let writes = 0;
+      page.on("pageerror", e => errors.push(e.message));
+      page.setDefaultTimeout(7500);
+      await page.route("**/*",route => {
+        if (new URL(route.request().url()).origin !== url) return route.abort();
+        if (route.request().method() === "POST") { writes++; return route.abort(); }
+        return route.continue();
+      });
+      await page.goto(url + "/workspace");
+      await page.locator("[data-filter=active][data-count='0']").waitFor();
+      const recent = page.locator(".recent-projects [data-activity-project]");
+      expect(await page.locator("h1").innerText()).toBe("atlas");
+      expect(await page.locator("[data-activity-project=atlas] small").innerText()).toContain(labels.waiting);
+      expect(await recent.count()).toBe(2);
+      expect(await recent.first().getAttribute("data-activity-project")).toBe("calendar");
+      expect(await page.locator("[data-activity-project=atlas]").count()).toBe(1);
+      expect(await page.locator("body").innerText()).not.toContain("Private topic");
+      expect(await page.locator("body").innerText()).not.toContain("A private choice");
+      expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+      await recent.first().click();
+      await page.locator("h1:focus").filter({hasText:"calendar"}).waitFor();
+      await page.locator(".back").click();
+      await page.locator("[data-filter=needs]").click();
+      expect(await recent.count()).toBe(0);
+      await page.locator("[data-filter=needs]").click();
+      expect(await recent.count()).toBe(2);
+      await page.locator("[data-activity-project=atlas]").click();
+      const link = page.locator("[data-review-project]");
+      expect(await link.getAttribute("href")).toBe("/#project-review=atlas");
+      await link.click();
+      await page.locator("#pjatth:focus").waitFor();
+      expect(await page.locator("#pjatth").evaluate(el=>el.getBoundingClientRect().top >= 0 && el.getBoundingClientRect().bottom <= innerHeight)).toBe(true);
+      expect(await page.locator("#pjneeds").innerText()).toContain("A private choice");
+      expect(f.ledger.decisionById(key)?.status).toBe("open");
+      expect(f.workerStarts()).toBe(0);
+      expect(writes).toBe(0);
+      expect(errors).toEqual([]);
+    } finally { await context.close(); server.stop(true); f.stop(); }
+  }, 50_000);
+}
+
 check("workspace offers useful recent work when idle, quick search and a way back from empty filters", async () => {
   const f = workspaceFixture("en");
   const server = Bun.serve({hostname:"127.0.0.1",port:0,fetch:r => f.app.fetch(r)});

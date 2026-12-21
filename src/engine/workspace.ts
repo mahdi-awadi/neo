@@ -26,6 +26,7 @@ export interface WorkspaceProject extends MobileProject {
   goals: ReturnType<typeof goalView>[];
   mapped: boolean;
   needs: number;
+  consoleDecisionAt?: number;
   decisions: Array<{ id: string; question: string; options: string[]; createdAt: number }>;
   tests: Array<{ name: string; ok: boolean; durationMs?: number }>;
   verification?: { id: number; result: StoredVerification["result"]; endedAt: number };
@@ -67,7 +68,8 @@ function exactVerification(ledger: Ledger, p: WorkspaceSource, id?: number, head
   return v && v.project === p.name && v.folder === p.folder && v.headSha === head && v.orderId === order ? v : undefined;
 }
 
-function projectRead(ledger: Ledger, p: WorkspaceSource, facts: WorkspaceFacts, activity: WorkspaceActivity, queued: number): WorkspaceProject {
+function projectRead(ledger: Ledger, p: WorkspaceSource, facts: WorkspaceFacts, activity: WorkspaceActivity, queued: number,
+  hidden: ReadonlyMap<string, number>): WorkspaceProject {
   const order = facts.latest;
   const head = revision(order?.headSha);
   const v = exactVerification(ledger, p, order?.verificationId, head, order?.id);
@@ -77,9 +79,19 @@ function projectRead(ledger: Ledger, p: WorkspaceSource, facts: WorkspaceFacts, 
     ...(Number.isFinite(e.durationMs) ? { durationMs: e.durationMs } : {}),
   })).sort((a, b) => Number(a.ok) - Number(b.ok));
   const failed = tests.filter(t => !t.ok).length;
+  let consoleDecisionAt: number | undefined;
   const decisions = facts.decisions.flatMap(d => {
-    if (d.project !== p.name || (d.folder && d.folder !== p.folder) || d.tainted || d.spec || !d.orderId || d.orderId.startsWith("engine:") ||
-        !d.options?.length || d.options.length > 8 || !safeText(d.question, 600) || !d.options.every(x => safeText(x, 140)) ||
+    if (d.project !== p.name || (d.folder && d.folder !== p.folder) || d.tainted || !d.orderId || d.orderId.startsWith("engine:")) return [];
+    if (d.spec) {
+      // Only Console can present a structured form. Offer a project link,
+      // never its reference, contents or a generic answer control.
+      if (p.needs && d.kind === "decision" && !consoleDecisionAt && (hidden.get("dec:" + d.id) ?? -1) < d.createdAt) {
+        const o = ledger.orderById(d.orderId);
+        if (o?.source === "neo" && o.folder === p.folder) consoleDecisionAt = d.createdAt;
+      }
+      return [];
+    }
+    if (!d.options?.length || d.options.length > 8 || !safeText(d.question, 600) || !d.options.every(x => safeText(x, 140)) ||
         hasOwnCardEditor(d.question) || textAnswerRefusal(d, ledger)) return [];
     const o = ledger.orderById(d.orderId);
     if (o?.source !== "neo" || o.folder !== p.folder) return [];
@@ -92,7 +104,8 @@ function projectRead(ledger: Ledger, p: WorkspaceSource, facts: WorkspaceFacts, 
   });
   return {
     name: p.name, needs: p.needs, health: p.health, activity, queued, recent: facts.recent, lastOrderAt: order?.createdAt,
-    decisions, impacts: [], clients: [], changes, services: [], goals: [], mapped: false,
+    decisions, ...(consoleDecisionAt !== undefined ? { consoleDecisionAt } : {}),
+    impacts: [], clients: [], changes, services: [], goals: [], mapped: false,
     revision: head, tests: tests.slice(0, 40), passed: tests.length - failed, failed,
     ...(v ? { verification: { id: v.id, result: v.result, endedAt: v.endedAt } } : {}),
   };
@@ -139,7 +152,11 @@ export function workspaceView(d: WorkspaceDeps, environment: Environment = "dev"
   const selected = visible.sort((a, b) => a.priority - b.priority).slice(0, PAGE_MAX);
   const rows = selected.map(r => r.p);
   const facts = d.ledger.workspaceFacts(rows, 20, 5);
-  const projects = selected.map(({p, activity, queued}, i) => projectRead(d.ledger, p, facts[i]!, activity, queued));
+  const hidden = new Map<string, number>();
+  if (facts.some(row => row.decisions.some(item => item.spec))) {
+    for (const pin of d.ledger.listPins()) if (pin.state === "unpinned") hidden.set(pin.ref, pin.at);
+  }
+  const projects = selected.map(({p, activity, queued}, i) => projectRead(d.ledger, p, facts[i]!, activity, queued, hidden));
   for (const [i, p] of projects.entries()) {
     const folder = rows[i]!.folder;
     if (d.composeFolders?.has(folder) && !/\s/.test(folder)) p.canCompose = true;

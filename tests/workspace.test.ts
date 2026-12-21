@@ -346,6 +346,38 @@ test("latest exact revision, accepted API consumers and safe decision options ar
   } finally { f.stop(); }
 });
 
+test("an operator form can identify a pending decision without disclosing its content or a hidden card", async () => {
+  const f = workspaceFixture();
+  try {
+    const project = "atlas", folder = f.folder(project);
+    const form = {
+      project, folder, orderId:project, kind:"decision" as const, question:"Private prompt",
+      spec:{questions:[{question:"Private topic",header:"Account",options:["Alpha","Bravo"],multiSelect:true}]},
+    };
+    const read = async () => {
+      const result = await (await f.request("/api/workspace")).json() as WorkspaceView;
+      const row = result.projects.find(p => p.name === project)!;
+      expect(row.decisions).toEqual([]);
+      expect(JSON.stringify(row)).not.toMatch(/Private prompt|Private topic|Alpha|Bravo/);
+      return row.consoleDecisionAt;
+    };
+    f.ledger.openDecision({...form, tainted:true}, f.now-5000);
+    f.ledger.openDecision({...form, orderId:"shop-web"}, f.now-4000);
+    f.ledger.openDecision({...form, folder:f.folder("shop-web")}, f.now-3000);
+    f.ledger.openDecision({...form, orderId:"engine:internal"}, f.now-2500);
+    expect(await read()).toBeUndefined();
+    const id = f.ledger.openDecision(form, f.now-2000);
+    expect(await read()).toBe(f.now-2000);
+    f.ledger.setPin("dec:" + id, "unpinned", f.now-1000);
+    expect(await read()).toBeUndefined();
+    f.ledger.setPin("dec:" + id, null, f.now);
+    expect(await read()).toBe(f.now-2000);
+    f.ledger.resolveDecision(id, "settled");
+    expect(await read()).toBeUndefined();
+    expect(f.workerStarts()).toBe(0);
+  } finally { f.stop(); }
+});
+
 test("the project page reads revision, decisions and recent changes for the visible projects together", async () => {
   const f = workspaceFixture();
   try {

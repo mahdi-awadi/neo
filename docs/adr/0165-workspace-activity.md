@@ -56,6 +56,21 @@ counts. Provide a recent list when all work is idle. Leave empty check and
 impact sections out. Preserve explicit warnings about invalid mappings and
 actual evidence, including deployments and release reports.
 
+When nothing is active, a single open decision or queued project can
+otherwise occupy the whole list. Fill up to three places with the current
+group and a separately labelled selection of recent projects. Exclude
+duplicates and queued projects from these suggestions. Choosing a filter
+limits the list to its members. Choosing it again restores automatic
+selection.
+
+Some decisions require Console's existing multi-question form. For a
+visible operator decision on the same checkout, the only additional
+field is the time of the earliest pending form. Omit hidden occurrences,
+customer input and engine requests. Use the same scoped Console project
+link with the `project-review` fragment. Focus the current **Needs you**
+section after the fresh project read if the user has not moved on.
+The link contains no decision reference and cannot submit an answer.
+
 Show at most three recent outcomes drawn from the latest eight orders
 per checkout. Use the existing folder and creation time index. Include
 only recognized terminal states and safe work categories. Check an

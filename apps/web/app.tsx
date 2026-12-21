@@ -128,6 +128,7 @@ function Workspace() {
   };
   const choose = (key: Filter) => {
     if (lock.current) return;
+    if (filter === key) { setFilter(undefined); select("", false); return; }
     setFilter(key);
     const rows = model.groups[key];
     select(rows.find(row => row === p)?.name ?? rows[0]?.name ?? p?.name ?? "", false);
@@ -235,7 +236,7 @@ function Workspace() {
             <div className="answers">{d.options.map((option, i) => <button key={i} data-option={i} disabled={busy || stale}
               onClick={() => void act("card-action", { kind: "decision", id: d.id, answer: { option: i } })}><bdi>{option}</bdi></button>)}</div>
           </section>)}
-          {(p.needs > decisions.length || (p.activity.needsInput && !decisions.length)) &&
+          {p.consoleDecisionAt === undefined && (p.needs > decisions.length || (p.activity.needsInput && !decisions.length)) &&
             <a className="more" href={"/#project=" + encodeURIComponent(p.name)}>{t.more}<ArrowUpRight/></a>}
           {p.revision && <div className="revision"><GitCommitHorizontal/>{t.revision} {revision(p.revision)}
             {p.verification && <>

@@ -174,6 +174,14 @@ h2{font-weight:640;font-size:1.02rem}
 .activity-row[aria-current]{background:#e5f5ee;box-shadow:inset 0 0 0 1px #acdccc}
 .activity-row+.activity-row:not([aria-current]):before{content:"";position:absolute;inset:0 11px auto;height:1px;background:#edf1ef}
 .activity-row[aria-current]+.activity-row:before{display:none}
+.recent-projects h2{padding:14px 10px 6px;border-top:1px solid var(--line);margin-top:7px;gap:7px}
+.recent-projects h2 svg{width:17px}
+.console-decision{display:flex;color:#754407;padding:12px 14px;gap:8px 14px;min-height:54px}
+.console-decision span,.console-decision b{display:flex;align-items:center;gap:6px;flex-wrap:wrap;font-size:.9rem;font-weight:625}
+.console-decision time{font-weight:470;font-size:.82rem}
+.console-decision b{color:#075b44}
+.console-decision svg{width:17px;height:17px}
+.console-decision:hover b{text-decoration:underline}
 .mark{width:40px;height:40px;flex-shrink:0;border-radius:12px;display:grid;place-items:center;font-size:.86rem;
   font-weight:690;letter-spacing:.01em;box-shadow:inset 0 0 0 1px #102d230a}
 .tone-0{color:#235842;background:#cdefdf}
