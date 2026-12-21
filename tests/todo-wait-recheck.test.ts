@@ -25,7 +25,7 @@ import type { RunDeps, SessionRun } from "../src/engine/session-runner";
 const note = HANDOFF_SECTIONS.map((section) => `## ${section}\nowned progress and next step`).join("\n\n");
 const tick = () => new Promise((resolve) => setTimeout(resolve, 25));
 
-function setup(withAdmission = false) {
+function setup(withAdmission = false, onHandoffStart?: () => void) {
   const root = mkdtempSync(join(tmpdir(), "neo-wait-recheck-"));
   const folder = join(root, "project"); mkdirSync(folder);
   const git = (...args: string[]) => Bun.spawnSync(["git", "-C", folder, "-c", "user.name=test", "-c", "user.email=test@example.invalid", ...args]);
@@ -51,6 +51,7 @@ function setup(withAdmission = false) {
     },
     handoff: async (session, policy, handoffDeps) => {
       state.handoffs++;
+      onHandoffStart?.();
       await runHandoff(session, policy, { ...handoffDeps, run: async () => ({ ok: true, sessionId: "big-original", summary: note, costUsd: 0 }) });
     },
   } });
@@ -60,6 +61,19 @@ function setup(withAdmission = false) {
   const unblock = () => renameSync(join(folder, ".git-paused"), join(folder, ".git"));
   return { root, folder, ledger, registry, deps, queue, makeQueue, todo, state, replies, admission, block, unblock };
 }
+
+test("the queue explains a large-session handoff before the worker writes the note, without another pump", async () => {
+  for (const withAdmission of [false, true]) {
+    let wait: ReturnType<typeof readTodoWait>;
+    const { ledger, queue, todo, state } = setup(withAdmission, () => { wait = readTodoWait(ledger, todo.id); });
+    await queue.pump();
+    expect(wait).toMatchObject({ reason: "handing off", since: state.now });
+    expect(ledger.listEvents({ kind: "todo_wait" }).map(e => e.data?.reason)).toEqual(["handing off"]);
+    expect(readTodoWait(ledger, todo.id)).toBeUndefined();
+    expect(state.handoffs).toBe(1);
+    expect(ledger.todoById(todo.id)?.status).toBe("running");
+  }
+});
 
 test("a todo that waited on a blocked transition starts from the pump alone once it clears", async () => {
   const { folder, ledger, queue, todo, state, block, unblock } = setup();

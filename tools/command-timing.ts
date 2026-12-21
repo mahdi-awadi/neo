@@ -9,12 +9,14 @@ type Window = { since: number; until: number; project?: string };
 type Launch = {
   created: number; lane: "queued" | "direct";
   dispatch?: number; preparation?: number; indexWait?: number; contextGate?: number; contextPack?: number;
+  priorHandoff?: number; transitionHandoff?: number;
   start?: number; sdk?: "claude" | "codex"; mode?: "fresh" | "resume";
   context?: number; ready?: number; tool?: number; text?: number; activity?: number; repeated?: boolean;
 };
 type StartEvent = {
   kind: string; at: number; orderId: string; phase: string | null; provider: string | null; resume: number | null;
   preparation: unknown; indexWait: unknown; contextGate: unknown; contextPack: unknown;
+  priorHandoff: unknown; transitionHandoff: unknown;
 };
 
 const validMs = (ms: unknown): ms is number => typeof ms === "number" && Number.isSafeInteger(ms) && ms >= 0;
@@ -33,7 +35,8 @@ function launches(db: Database, span: Window, suffix: string | null) {
   let additionalStarts = 0;
   const events = db.query<StartEvent, [number, number]>(`
     SELECT kind,at,order_id AS orderId,j->>'phase' AS phase,j->>'provider' AS provider,j->>'resume' AS resume,
-           j->>'preparationMs' AS preparation,j->>'indexWaitMs' AS indexWait,j->>'contextGateMs' AS contextGate,j->>'contextPackMs' AS contextPack
+           j->>'preparationMs' AS preparation,j->>'indexWaitMs' AS indexWait,j->>'contextGateMs' AS contextGate,j->>'contextPackMs' AS contextPack,
+           j->>'priorHandoffMs' AS priorHandoff,j->>'transitionHandoffMs' AS transitionHandoff
     FROM (SELECT kind,at,rowid AS seq,order_id,${safeData} AS j FROM events
           WHERE ${inWindow} AND order_id IS NOT NULL AND kind IN ('dispatch_start','session_start','worker_context_launch','worker_startup'))
     ORDER BY at,seq`);
@@ -51,7 +54,7 @@ function launches(db: Database, span: Window, suffix: string | null) {
       }
     } else if (e.kind === "dispatch_start" && run.start === undefined && run.dispatch === undefined) {
       run.dispatch = e.at;
-      for (const field of ["preparation", "indexWait", "contextGate", "contextPack"] as const) {
+      for (const field of ["preparation", "indexWait", "contextGate", "contextPack", "priorHandoff", "transitionHandoff"] as const) {
         if (validMs(e[field])) run[field] = e[field];
       }
     } else if (run.start !== undefined && !run.repeated) {
@@ -83,6 +86,7 @@ function launches(db: Database, span: Window, suffix: string | null) {
       lane, sdk, mode, starts: rows.length, orderToSession: sample(r => r.start! - r.created),
       dispatchToSession: sample(r => r.dispatch === undefined ? undefined : r.start! - r.dispatch),
       preparation: sample(r => r.preparation), indexWait: sample(r => r.indexWait),
+      priorHandoff: sample(r => r.priorHandoff), transitionHandoff: sample(r => r.transitionHandoff),
       contextGate: sample(r => r.contextGate), contextPack: sample(r => r.contextPack),
       sessionToContext: after("context"), sessionToReady: after("ready"), sessionToText: after("text"),
       sessionToTool: after("tool"), sessionToActivity: after("activity"),

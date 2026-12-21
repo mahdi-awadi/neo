@@ -649,6 +649,10 @@ export function createTodoQueue(q: TodoQueueDeps): TodoQueue {
     }
     // A session parked between turns holds the slot: end it (it stays resumable) so the next pass admits the todo.
     if (heldAt === undefined) retireSettledHolder(t, reason);
+    writeWait(t, reason, text);
+    return { kind: "refused", reason, text };
+  };
+  const writeWait = (t: TodoRow, reason: string, text: string): void => {
     faults.guard("todo.waitNote", () => {
       // A launch can end after the todo was cancelled (it waited on a handoff): only a still-queued todo waits.
       if (ledger.todoById(t.id)?.status !== "queued") return;
@@ -659,7 +663,6 @@ export function createTodoQueue(q: TodoQueueDeps): TodoQueue {
         console.log(`  todo-wait -> ${t.project} #${t.id} ${reason}: ${r.wait.text.slice(0, 240)}`);
       }
     }, { todo: t.id });
-    return { kind: "refused", reason, text };
   };
   /** The todo started, ended or was cancelled: forget its wait and close its long-wait alert. */
   const settleWait = (t: TodoRow): void => {
@@ -940,6 +943,9 @@ export function createTodoQueue(q: TodoQueueDeps): TodoQueue {
       acceptance: t.acceptance,
       hooks: {
         quietStart: quiet,
+        // A transfer can spend most of a minute writing its note before
+        // admission. Explain that wait now without releasing the claim.
+        onPreparingHandoff: () => writeWait(t, "handing off", waitWords("handing off")),
         onQueuePhase: (phase) => {
           if (!captured || q.queueTiming === false) return;
           if (!live.has(captured.orderId)) {

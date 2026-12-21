@@ -22,3 +22,17 @@ Never join individual user messages to tool activity by row proximity. A queue
 claim is a readiness check, a tool request can be refused, and a Claude input can
 be pulled while another tool is still running. These observations cannot establish
 time to completed work, first token or human time saved.
+
+## Preparation before an order exists
+
+A 58.7 s preparation recorded a zero-duration context gate. The ledger also
+showed a context downgrade before the order and the first visible wait
+appeared 48 s after the claim. The late gate does not include that work.
+
+When a previous handoff already owns the session, time the wait separately.
+When changing workers or passing an absolute checkpoint requires another
+note before launch, time its creation too. Include each duration only when
+that operation occurs. Keep both within total preparation. Show the existing
+handoff wait on the queued task as soon as the transfer starts, even if the
+next heartbeat is a minute away. A new status does not release the claim,
+start the order, skip the note or change the session's context policy.

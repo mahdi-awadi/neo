@@ -22,7 +22,12 @@ share a report. Output omits names, identifiers, text, paths and tool arguments.
   mode. An order can be created well after the todo. `orderToSession` measures
   from that point to the runner's first session start. `dispatchToSession` starts
   at the dispatch event. Preparation includes the index wait, context gate and
-  context pack. These timings overlap. A repeated session start closes the first
+  context pack. Before creating an order Neo may wait for an earlier session to
+  finish writing its note (`priorHandoff`) or require a new continuity note to
+  change workers or context sizes (`transitionHandoff`). Only launches that
+  take these paths contribute samples. A zero in the later context gate can
+  still follow a long handoff. These intervals are included in preparation.
+  A repeated session start closes the first
   sample and cannot supply its missing observations.
 * **SDK observations** start at session start. Ready means Claude initialization or
   Codex thread start. Activity is the earlier of a main assistant text block and a

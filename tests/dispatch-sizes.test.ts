@@ -548,6 +548,7 @@ test("dirty idle 250k warm 1M session still hands off once and the new todo star
     handoff: async (prior, _cfg, hd) => {
       handoffs++;
       allowed = hd.allowUncommitted;
+      await settle(20);
       d.registry.setSdkSessionId(prior.id, "");
       d.ledger.clearSessionsFor(dir);
       d.ledger.recordContextEvent(dir, "handoff", .25, 1000, { boundary: "resume", reason: "context-downgrade" });
@@ -558,6 +559,10 @@ test("dirty idle 250k warm 1M session still hands off once and the new todo star
   expect(allowed).toBe(true);
   expect(ctl.deps?.resume).toBeUndefined();
   expect(ctl.deps?.contextTokens).toBe(200000);
+  const timing = d.ledger.listEvents({ kind: "dispatch_start" })[0]!.data!;
+  expect(timing.transitionHandoffMs).toBeGreaterThanOrEqual(10);
+  expect(timing.priorHandoffMs).toBeUndefined();
+  expect(timing.preparationMs).toBeGreaterThanOrEqual(timing.transitionHandoffMs as number);
   ctl.resolve!(good());
   await settle();
 });
@@ -641,6 +646,9 @@ test("a tracked warm handoff completes before transition measurement or a second
   await settle();
   expect(handoffs).toBe(0);
   expect(launched).toBe(1);
+  const timing = d.ledger.listEvents({ kind: "dispatch_start" })[0]!.data!;
+  expect(timing.priorHandoffMs).toBeGreaterThanOrEqual(10);
+  expect(timing.transitionHandoffMs).toBeUndefined();
   expect(ctl.deps?.resume).toBeUndefined();
   ctl.resolve!(good());
   await settle();

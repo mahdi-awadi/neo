@@ -58,6 +58,21 @@ test("the first launch separates preparation, SDK init, first text and tool with
   expect(commandTiming(path, span).orders.created).toBe(3);
 });
 
+test("separate an old handoff wait and a required transition from the later context gate", () => {
+  for (const id of ["waiting", "transfer", "legacy", "broken"]) {
+    order(id);
+    const data = id === "transfer" ? { transitionHandoffMs: 54_821 }
+      : id === "waiting" ? { priorHandoffMs: 1_230 }
+      : id === "broken" ? { priorHandoffMs: "123", transitionHandoffMs: -1 } : {};
+    event(id, "dispatch_start", 111, { contextGateMs: 0, ...data });
+    event(id, "session_start", 112);
+  }
+  expect(commandTiming(path, span).launches[0]).toMatchObject({
+    starts: 4, priorHandoff: { count: 1, p50Ms: 1_230 },
+    transitionHandoff: { count: 1, p50Ms: 54_821 }, contextGate: { count: 4, p50Ms: 0 },
+  });
+});
+
 test("old data, a stale resume and timestamp ties never invent first activity or mix starts", () => {
   for (const [i, offset] of [1, 2, 4, 20].entries()) {
     order(String(i));

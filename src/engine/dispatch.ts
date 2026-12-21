@@ -125,6 +125,7 @@ import {
   CACHE_OBS_WINDOW,
   windowTokensFor,
   awaitHandoff,
+  handoffInFlight,
   trackHandoff,
   handoffHoldMs,
   handoffFailureBlock,
@@ -654,6 +655,8 @@ export function briefForSize(size: OrderSize, task: string): string {
 
 /** How the todo queue (ADR-0008) follows one dispatch. All optional; absent → today's behaviour. */
 export interface DispatchHooks {
+  /** A pre-launch continuity note is in progress. No order has started yet. */
+  onPreparingHandoff?: () => void;
   /** Bounded state labels only. The queue owns the clock and the attempt identity. */
   onQueuePhase?: (phase: "started" | "held" | "resumed" | "verifying" | "retry" | "verified" | "closed") => void;
   /** The brief was accepted: `run` = a fresh dispatch run started (its end calls `onEnd`), `delivered`
@@ -1146,14 +1149,18 @@ export async function dispatchToProject(
   // Plan v2 M.1: a customer brief never gets the engine's advisor (its own settings layer stays as today).
   if (customer) { delete selectedRunDeps.advisorModel; delete selectedRunDeps.advisorMaxCalls; }
   let transitionResume: string | undefined;
+  let priorHandoffMs: number | undefined, transitionHandoffMs: number | undefined;
   if (!prepared && !sideKind && !replay && ownWork !== "codex" && (!wasRunning || (opts.size !== undefined && opts.trustedSize !== false))) {
     try {
       // An earlier end-of-run handoff still owns the old SDK session. Wait before measuring
       // or starting another handoff, then reread the ID that its durable note cleared.
+      const priorStart = handoffInFlight(folder) ? performance.now() : undefined;
+      if (priorStart !== undefined && hooks.onPreparingHandoff) faults.guard("dispatch.handoffWait", hooks.onPreparingHandoff);
       if (await awaitHandoff(folder) === "timed-out") {
         hooks.onRefused?.("worker_transition");
         return "Not started: the previous worker handoff is still pending.";
       }
+      if (priorStart !== undefined) priorHandoffMs = elapsedMs(priorStart);
       const resumeEntry = existing ? deps.registry.get(existing.id) : undefined;
       transitionResume = (canResumeWith(resumeEntry?.sdkProvider, ownWork) ? resumeEntry?.sdkSessionId : undefined) || deps.ledger.lastSessionFor(folder, SUB_CHAT, ownWork) || undefined;
       if (transitionResume) {
@@ -1197,6 +1204,8 @@ export async function dispatchToProject(
           return "Not started: the absolute context checkpoint is waiting for a safe continuity note.";
         }
         if (transition.kind === "handoff" || absolute) {
+          if (hooks.onPreparingHandoff) faults.guard("dispatch.handoffWait", hooks.onPreparingHandoff);
+          const transferStart = performance.now();
           const target: SessionInfo = existing ?? { id: "", name: basename(folder), sdkSessionId: transitionResume,
             status: "idle", startedAt: now(), lastActivityAt: now(), order: { id: "", source: "neo", folder, task: "", chatId: replyChat, createdAt: now() } };
           const handoffDeps = {
@@ -1220,6 +1229,7 @@ export async function dispatchToProject(
           } else {
             await (opts.handoff ?? runHandoff)(target, deps.contextPolicy!, handoffDeps);
           }
+          transitionHandoffMs = elapsedMs(transferStart);
           const remains = existing ? deps.registry.get(existing.id)?.sdkSessionId : deps.ledger.lastSessionFor(folder, SUB_CHAT, ownWork);
           if (remains || !deps.ledger.pendingHandoff(folder)) {
             hooks.onRefused?.("worker_transition");
@@ -2265,6 +2275,8 @@ export async function dispatchToProject(
     const startedAt = now();
     event("dispatch_start", { orderId: order.id, folder, data: { project: name, workClass, resume: !!gatedResume,
       preparationMs: elapsedMs(preparationStart), indexWaitMs, contextGateMs, contextPackMs,
+      ...(priorHandoffMs !== undefined ? { priorHandoffMs } : {}),
+      ...(transitionHandoffMs !== undefined ? { transitionHandoffMs } : {}),
       stallMs, progressMs, carrier, rulesHash: rulesHash(ruleOpts), ...(replay ? { replay: replay.batch } : {}), ...(customer ? { customer: true } : {}) } });
     // Every registry write below is pure observation: a failure in it must never surface into the
     // worker's own path (the same contract the activity tracker has always had).
