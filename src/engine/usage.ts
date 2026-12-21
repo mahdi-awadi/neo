@@ -7,9 +7,9 @@
 // Source of truth: ~/.claude/projects/<encoded-cwd>/<session-id>.jsonl, where each assistant
 // turn carries message.usage = {input_tokens, cache_creation_input_tokens,
 // cache_read_input_tokens, output_tokens}.
-import { closeSync, constants, fstatSync, lstatSync, openSync, readSync, readdirSync, readFileSync, existsSync } from "node:fs";
+import { lstatSync, readdirSync, readFileSync, existsSync } from "node:fs";
 import { join } from "node:path";
-import { transcriptBoundary } from "./resume-cache";
+import { readTranscript, type TranscriptState } from "./transcript-reader";
 
 export type UsageTurn = {
   ts: number; // epoch ms (from the line's ISO timestamp)
@@ -228,55 +228,6 @@ export interface UsageMeter {
   seed(samples: RateLimitInfo[]): void;
 }
 
-interface TranscriptUsage {
-  dev: number; ino: number; size: number; mtimeMs: number; ctimeMs: number;
-  stamp: ReturnType<typeof Bun.hash>;
-  /** The next read begins immediately after the last complete newline. */
-  offset: number;
-  complete: UsageRows;
-  /** Includes a valid last record without a newline, replaced on the next append. */
-  current: UsageRows;
-}
-
-function readTranscript(file: string, previous?: TranscriptUsage): TranscriptUsage | undefined {
-  const stat = lstatSync(file);
-  if (!stat.isFile()) return undefined;
-  if (previous && stat.dev === previous.dev && stat.ino === previous.ino && stat.size === previous.size &&
-    stat.mtimeMs === previous.mtimeMs && stat.ctimeMs === previous.ctimeMs) return previous;
-  const fd = openSync(file, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
-  try {
-    const opened = fstatSync(fd);
-    if (!opened.isFile()) return undefined;
-    const { dev, ino, size, mtimeMs, ctimeMs } = opened;
-    const mark = transcriptBoundary(fd, size);
-    if (!mark) return undefined;
-    const append = previous && previous.dev === dev && previous.ino === ino && size > previous.size &&
-      transcriptBoundary(fd, previous.size)?.stamp === previous.stamp;
-    const complete: UsageRows = new Map(append ? previous.complete : undefined);
-    let offset = append ? previous.offset : 0;
-    let pos = offset;
-    const buffer = Buffer.alloc(Math.min(256 * 1024, size - pos));
-    const pending: Buffer[] = [];
-    while (pos < size) {
-      const n = readSync(fd, buffer, 0, Math.min(buffer.length, size - pos), pos);
-      if (!n) return undefined;
-      const chunk = buffer.subarray(0, n);
-      const boundary = chunk.lastIndexOf(10) + 1;
-      if (boundary) {
-        const lines = chunk.subarray(0, boundary);
-        addUsage(complete, (pending.length ? Buffer.concat([...pending, lines]) : lines).toString("utf8"));
-        pending.length = 0;
-        offset = pos + boundary;
-      }
-      if (boundary < n) pending.push(Buffer.from(chunk.subarray(boundary)));
-      pos += n;
-    }
-    const current = pending.length ? new Map(complete) : complete;
-    if (pending.length) addUsage(current, Buffer.concat(pending).toString("utf8"));
-    return { dev, ino, size, mtimeMs, ctimeMs, stamp: mark.stamp, offset, complete, current };
-  } finally { closeSync(fd); }
-}
-
 /** Walks ~/.claude/projects, tails each transcript incrementally (cached byte offset),
  * prunes turns older than a week, and produces the snapshot /usage renders. */
 export function createUsageMeter(opts: {
@@ -285,7 +236,7 @@ export function createUsageMeter(opts: {
   claudeJsonPath?: string;
   caps?: UsageCaps;
 }): UsageMeter {
-  const files = new Map<string, TranscriptUsage>();
+  const files = new Map<string, TranscriptState<UsageRows>>();
   const rateLimits = new Map<string, RateLimitInfo>(); // latest per rateLimitType
   let accountRisk: RateLimitInfo | undefined;
 
@@ -316,7 +267,7 @@ export function createUsageMeter(opts: {
     for (const file of files.keys()) if (!paths.has(file)) files.delete(file);
     for (const file of paths) {
       try {
-        const state = readTranscript(file, files.get(file));
+        const state = readTranscript(file, files.get(file), { copy: rows => new Map(rows), add: addUsage });
         if (!state) continue;
         for (const [id, turn] of state.current) {
           if (turn.ts >= cutoff) all.push(turn);

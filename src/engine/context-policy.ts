@@ -5,9 +5,10 @@
 import { startLimitTimer, timerMs } from "./limits";
 import { encodeCwd } from "./encode-cwd";
 import { assistantCacheRead } from "./resume-cache";
+import { readTranscript, type TranscriptState } from "./transcript-reader";
 import { CLAUDE_TIER_MODELS } from "./model-resolver";
 import type { IntegrationGap } from "./producers/restart";
-import { lstatSync, existsSync, readFileSync, writeFileSync, statSync, openSync, readSync, closeSync, mkdirSync, renameSync, rmSync } from "node:fs";
+import { lstatSync, existsSync, readFileSync, writeFileSync, statSync, mkdirSync, renameSync, rmSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { homedir } from "node:os";
 import type { Order, SessionInfo, Provider } from "../types";
@@ -415,9 +416,8 @@ export function decideContext(
   return { verdict: "keep", band };
 }
 
-/** Running totals of one transcript, up to `offset` (the byte after its last complete line). */
+/** Running context totals. No transcript text is retained. */
 interface TranscriptTally {
-  offset: number;
   turns: number;
   firstTs: number;
   lastInputSide: number;
@@ -427,10 +427,14 @@ interface TranscriptTally {
   lastId?: string;
 }
 
-// Transcripts are append-only and grow to tens of MB, and every live session is measured on each
-// console poll and gate check. So each path keeps its tally and a call parses only the appended
-// bytes. A file smaller than the tally's offset was rewritten: it is read again from the start.
-const tallies = new Map<string, TranscriptTally>();
+// Keep only the tally and cursor. The shared reader detects replacements
+// and keeps an unterminated record separate until its newline arrives.
+const tallies = new Map<string, TranscriptState<TranscriptTally>>();
+
+function copyTally(prior?: TranscriptTally): TranscriptTally {
+  if (!prior) return { turns: 0, firstTs: 0, lastInputSide: 0 };
+  return { ...prior, ...(prior.seen ? { seen: new Set(prior.seen) } : {}) };
+}
 
 function foldLines(t: TranscriptTally, text: string): void {
   for (const line of text.split("\n")) {
@@ -473,37 +477,18 @@ export function sessionContext(
   opts: { projectsDir?: string; now?: () => number; windowTokensByModel?: Record<string, number> } = {},
 ): ContextSignals {
   const none: ContextSignals = { occupancy: 0, turns: 0, ageMs: 0, idleMs: 0 };
-  if (!folder || !sdkSessionId) return none;
+  if (!folder || !sdkSessionId || sdkSessionId.includes("/")) return none;
   const projectsDir = opts.projectsDir ?? join(homedir(), ".claude", "projects");
   const now = opts.now ?? (() => Date.now());
   const path = join(projectsDir, encodeCwd(folder), `${sdkSessionId}.jsonl`);
   try {
-    if (!existsSync(path)) {
+    const state = readTranscript(path, tallies.get(path), { copy: copyTally, add: foldLines });
+    if (!state) {
       tallies.delete(path);
       return none;
     }
-    const st = statSync(path);
-    let t = tallies.get(path);
-    if (!t || st.size < t.offset) t = { offset: 0, turns: 0, firstTs: 0, lastInputSide: 0 };
-    let tail = "";
-    if (st.size > t.offset) {
-      const buf = Buffer.alloc(st.size - t.offset);
-      const fd = openSync(path, "r");
-      try {
-        readSync(fd, buf, 0, buf.length, t.offset);
-      } finally {
-        closeSync(fd);
-      }
-      // Commit only complete lines (split on the byte, so a multi-byte character is never cut).
-      const cut = buf.lastIndexOf(0x0a) + 1;
-      foldLines(t, buf.subarray(0, cut).toString("utf8"));
-      t.offset += cut;
-      tail = buf.subarray(cut).toString("utf8");
-    }
-    tallies.set(path, t);
-    // A last line with no newline yet still counts now, but is not committed: it is re-read when completed.
-    const view = tail ? { ...t, ...(t.seen ? { seen: new Set(t.seen) } : {}) } : t;
-    if (tail) foldLines(view, tail);
+    tallies.set(path, state);
+    const view = state.current;
     const windowTokens = windowTokensFor(view.lastModel, opts.windowTokensByModel);
     return {
       occupancy: view.lastInputSide / windowTokens,
@@ -512,9 +497,10 @@ export function sessionContext(
       ...(view.turns > 0 ? { windowTokens, ...(view.lastModel ? { model: view.lastModel } : {}) } : {}),
       turns: view.turns,
       ageMs: view.firstTs ? Math.max(0, now() - view.firstTs) : 0,
-      idleMs: Math.max(0, now() - st.mtimeMs),
+      idleMs: Math.max(0, now() - state.mtimeMs),
     };
   } catch {
+    tallies.delete(path);
     return none; // fail OPEN
   }
 }

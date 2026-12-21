@@ -26,3 +26,17 @@ Replacement and detected truncation require a fresh read. Skip links and
 non-regular files. A read failure cannot advance a cursor. The short end marker
 detects common truncate-and-rewrite cases. It cannot detect every edit to the
 middle of a growing file. The SDK transcript format is append-oriented.
+
+## Context fallback on 21 December 2026
+
+The context meter falls back to transcripts when a session has no journal
+reading. Use the same file cursor for both consumers. Previously the context
+meter allocated the whole new tail, assumed a single read would fill the
+buffer, and treated a replacement as an append if the new file was long
+enough. That could preserve old turns in the next context policy decision.
+
+Each consumer keeps separate totals. Context windows, per-response maxima
+and usage counters retain their existing rules. A replacement restarts the
+fold, and a real append parses only bytes after the previous complete line.
+The tests measure which bytes the shared reader passes to its consumer.
+They also check a changed prefix, rotated files, links and partial UTF-8.

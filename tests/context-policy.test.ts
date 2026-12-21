@@ -1,6 +1,6 @@
 import { test, expect } from "bun:test";
 import { neoNotePath } from "../src/engine/context-policy";
-import { mkdtempSync, mkdirSync, writeFileSync, appendFileSync, rmSync, readFileSync, statSync } from "node:fs";
+import { mkdtempSync, mkdirSync, writeFileSync, appendFileSync, rmSync, readFileSync, statSync, renameSync, symlinkSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import {
@@ -284,20 +284,54 @@ function growing(name: string) {
   const file = join(dir, "s.jsonl");
   const turn = (input: number) => JSON.stringify({ type: "assistant", timestamp: "2026-07-08T00:00:00.000Z", message: { usage: { input_tokens: input } } });
   const read = () => sessionContext(`/p/${name}`, "s", { projectsDir });
-  return { file, turn, read };
+  return { file, turn, read, projectsDir };
 }
 
-test("sessionContext parses only the bytes appended since its last read", () => {
+test("sessionContext detects a changed boundary even when a rewritten transcript is longer", () => {
   const g = growing("grow");
   writeFileSync(g.file, g.turn(10) + "\n" + g.turn(20) + "\n");
   expect(g.read().turns).toBe(2);
-  // Blank out the already-read prefix in place (same size): a full re-read would now see 0 turns there.
+  // This is a replacement, not an append. Keep no turns from the old prefix.
   const size = Bun.file(g.file).size;
   writeFileSync(g.file, " ".repeat(size - 1) + "\n");
   appendFileSync(g.file, g.turn(30) + "\n");
   const sig = g.read();
-  expect(sig.turns).toBe(3);
+  expect(sig.turns).toBe(1);
   expect(sig.occupancy).toBeCloseTo(30 / windowTokensFor(undefined), 8);
+});
+
+test("a replacement of the same size, a rotated file and a link never retain stale context", () => {
+  const g = growing("replaced");
+  try {
+    writeFileSync(g.file, g.turn(10) + "\n");
+    expect(g.read().contextTokens).toBe(10);
+    writeFileSync(g.file, g.turn(55) + "\n");
+    expect(g.read().contextTokens).toBe(55);
+    const next = g.file + ".next";
+    writeFileSync(next, g.turn(40) + "\n" + g.turn(82) + "\n");
+    renameSync(next, g.file);
+    expect(g.read()).toMatchObject({ turns: 2, contextTokens: 82 });
+    renameSync(g.file, next);
+    symlinkSync(next, g.file);
+    expect(g.read().turns).toBe(0);
+    expect(g.read().contextTokens).toBeUndefined();
+  } finally { rmSync(g.projectsDir, { recursive: true, force: true }); }
+});
+
+test("a partial multibyte record is counted once when completed across several chunks", () => {
+  const g = growing("chunked");
+  try {
+    const text = JSON.stringify({ ...JSON.parse(g.turn(48)), text: "أ".repeat(280_000) });
+    const buf = Buffer.from(text);
+    const cut = buf.lastIndexOf(Buffer.from("أ")) + 1;
+    writeFileSync(g.file, g.turn(45) + "\n");
+    appendFileSync(g.file, buf.subarray(0, cut));
+    expect(g.read()).toMatchObject({ turns: 1, contextTokens: 45 });
+    appendFileSync(g.file, buf.subarray(cut));
+    expect(g.read()).toMatchObject({ turns: 2, contextTokens: 48 });
+    appendFileSync(g.file, "\n" + g.turn(51) + "\n");
+    expect(g.read()).toMatchObject({ turns: 3, contextTokens: 51 });
+  } finally { rmSync(g.projectsDir, { recursive: true, force: true }); }
 });
 
 test("sessionContext re-reads from the start when the transcript shrank (rewritten)", () => {
