@@ -24,6 +24,7 @@ import { ENVIRONMENTS, type Environment } from "../engine/deploy-types";
 import type { AdminStore } from "../engine/admin";
 import type { SessionStore } from "../engine/web-session";
 import type { UsageMeter } from "../engine/usage";
+import type { createDashboardJournal } from "../engine/dashboard-journal";
 import { verifyTelegramLogin } from "../engine/telegram-auth";
 import { createWebChannel, type EngineDeps, type WebChannel } from "../engine/web-channel";
 import { applyMemoryForget, type CommandDeps } from "../engine/commands";
@@ -88,6 +89,7 @@ export interface WebAppDeps {
   cards?: import("../engine/card-actions").CardActions;
   engine: EngineDeps; // cfg, ledger, registry, meter, start? — shared with Telegram
   usage?: UsageMeter; // measured subscription usage (for /usage)
+  readSpend?: ReturnType<typeof createDashboardJournal>["read"];
   botToken: string;
   botUsername: string; // for the Login Widget (resolved via getMe at startup)
   sessions: SessionStore;
@@ -708,7 +710,15 @@ export function createWebApp(deps: WebAppDeps): WebApp {
       // dashboard a stale, empty snapshot — projects never appeared even while live. The client
       // also appends a cache-buster query. (Telegram /list was unaffected — it bypasses the web.)
       const reservePercent = Math.round(deps.engine.cfg.subscriptionInteractiveReservePct * 100);
-      return Response.json({ ...channel.state(), reservePercent }, { headers: { "cache-control": "no-store, must-revalidate" } });
+      const at = Date.now();
+      const state = channel.state({ now: at, separateSpend: !!deps.readSpend });
+      if (deps.readSpend) {
+        try {
+          const spend = await deps.readSpend(at, state.usage?.rateLimits ?? []);
+          if (spend) state.spend = spend;
+        } catch { /* Spend is optional. Never retry a failed journal on the command thread. */ }
+      }
+      return Response.json({ ...state, reservePercent }, { headers: { "cache-control": "no-store, must-revalidate" } });
     }
 
     if (req.method === "POST" && path === "/api/usage/reserve") {

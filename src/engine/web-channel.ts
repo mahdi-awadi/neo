@@ -159,7 +159,7 @@ export interface WebChannel {
   /** Switch the worker SDK used for new own-work sessions. */
   setSdk(provider: string): { ok: boolean; error?: string; sdk: WorkerSdkState };
   /** Structured snapshot for the dashboard (projects · usage · loops · recent · repos · todos). */
-  state(): DashState & { loopsObserveDefault: boolean };
+  state(options?: { now?: number; separateSpend?: boolean }): DashState & { loopsObserveDefault: boolean };
   /** A Queue-tab action (`cancel 12`, `up 12`, `pause eticket-v3`, `resume eticket-v3`, or "" to
    *  list) — runs the shared /todo command, so the console and Telegram share one set of rules. */
   todo(args: string): { ok: boolean; text: string };
@@ -572,7 +572,7 @@ export function createWebChannel(opts: { desk?: EscalationDesk; cards?: CardActi
       if (result.ok) emit({ type: "sdk", sdk: result.sdk });
       return result.ok ? { ok: true, sdk: result.sdk } : { ok: false, error: result.error, sdk: result.sdk };
     },
-    state() {
+    state(options) {
       const deploy = opts.deployGap?.();
       return {
         loopsObserveDefault: loopsObserveDefault(),
@@ -582,7 +582,8 @@ export function createWebChannel(opts: { desk?: EscalationDesk; cards?: CardActi
         registry: opts.engine.registry,
         ledger: opts.engine.ledger,
         usage: opts.usage,
-        ...(opts.efficiency?.spendBook ? { spendBook: opts.efficiency.spendBook, windowGuard: opts.engine.cfg.spend?.windowGuard, spendViewDays: opts.engine.cfg.spend?.viewDays, usageCfg: opts.engine.cfg.usage } : {}),
+        now: options?.now,
+        ...(!options?.separateSpend && opts.efficiency?.spendBook ? { spendBook: opts.efficiency.spendBook, windowGuard: opts.engine.cfg.spend?.windowGuard, spendViewDays: opts.engine.cfg.spend?.viewDays, usageCfg: opts.engine.cfg.usage } : {}),
         ...(opts.efficiency?.spendSince !== undefined ? { spendSince: opts.efficiency.spendSince } : {}),
         chatId: opts.chatId,
         reposRoot: opts.engine.cfg.workRoot, // scan the operator's configured project root

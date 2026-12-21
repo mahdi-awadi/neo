@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { createEscalationDesk } from "../src/engine/escalation";
 import { createWebChannel, type WebEvent } from "../src/engine/web-channel";
+import { createSpendBook } from "../src/engine/spend-book";
 import { createOperatorBus, type BusLine, type OperatorSink } from "../src/engine/operator-bus";
 import { openLedger } from "../src/engine/ledger";
 import { createRegistry } from "../src/engine/registry";
@@ -108,6 +109,19 @@ function engine(start: ReturnType<typeof fakeStart>["start"]) {
     start,
   };
 }
+
+test("the daemon state path skips the synchronous spend scan while a direct state still uses it", () => {
+  const eng = engine(fakeStart(() => {}).start);
+  const spendBook = createSpendBook({ ledger: eng.ledger, limits: () => [], now: () => 1000 });
+  let windows = 0;
+  const read = spendBook.inLimitWindow;
+  spendBook.inLimitWindow = (...args) => { windows++; return read(...args); };
+  const ch = createWebChannel({ engine: eng, chatId: 42, efficiency: { spendBook } });
+  expect(ch.state({ separateSpend: true, now: 1000 }).spend).toBeUndefined();
+  expect(windows).toBe(0);
+  expect(ch.state({ now: 1000 }).spend?.observed?.until).toBe(1000);
+  expect(windows).toBe(1);
+});
 
 test("send drives the pipeline and emits worker messages as events", async () => {
   const dir = scratch();

@@ -13,7 +13,7 @@ export const phases = [
   suite("P2", "context and skill selection", "context-meter context-policy session-runner-context codebase-memory dispatch-telemetry skill-set"),
   suite("P2", "queue and command delivery", "todo-queue todo-lanes todo-wait-recheck project-message trace-pipeline worker-transition resume-cache queue-timing command-timing"),
   suite("P2", "worker activity and input", "worker-stdin tool-control tool-calls tool-calls-runner session-runner-tool-output watchdog"),
-  suite("P3", "operator authentication and console", "admin telegram-auth web-session web-channel web console-history console-rich-feed"),
+  suite("P3", "operator authentication and console", "admin telegram-auth web-session web-channel web dashboard-journal console-history console-rich-feed"),
   suite("P3", "history and input", "history-work history-search console-page console-compose console-attachments console-paste format feed-line telegram-format"),
   suite("P3", "early command entry", "console-start.e2e"),
   suite("P3", "console browser", "console-hardening.e2e"),

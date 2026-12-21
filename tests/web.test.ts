@@ -6,7 +6,7 @@ import { withAttachments } from "../src/engine/files";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { createHash, createHmac } from "node:crypto";
-import { consoleAppJs, consoleAppJsVersion, createWebApp } from "../src/frontends/web";
+import { consoleAppJs, consoleAppJsVersion, createWebApp, type WebAppDeps } from "../src/frontends/web";
 import { openLedger } from "../src/engine/ledger";
 import { openInbox } from "../src/engine/inbox";
 import { openAdminStore } from "../src/engine/admin";
@@ -101,7 +101,7 @@ const decisionBody = (b: { id?: unknown; answer?: unknown; acknowledge?: boolean
   answer: b.picks !== undefined ? { picks: b.picks } : b.acknowledge ? { acknowledge: true } : b.answer !== undefined ? { text: b.answer } : undefined,
 });
 
-function app(over: { admin?: ReturnType<typeof openAdminStore>; start?: ReturnType<typeof fakeStart>; traced?: boolean; inbox?: ReturnType<typeof openInbox> } = {}) {
+function app(over: { admin?: ReturnType<typeof openAdminStore>; start?: ReturnType<typeof fakeStart>; traced?: boolean; inbox?: ReturnType<typeof openInbox>; readSpend?: WebAppDeps["readSpend"] } = {}) {
   const registry = createRegistry();
   const admin = over.admin ?? openAdminStore(":memory:");
   const config = cfg();
@@ -118,6 +118,7 @@ function app(over: { admin?: ReturnType<typeof openAdminStore>; start?: ReturnTy
     trace,
     cfg: config,
     instance: createWebApp({
+      readSpend: over.readSpend,
       engine: { cfg: config, ledger, registry, meter: createMeter({ windowBudgetUsd: 100, reservePct: 0.2 }), trust: openTrustStore(":memory:"), start: over.start, ...(trace ? { trace } : {}) },
       ...(over.inbox ? { inbox: over.inbox } : {}),
       botToken: TOKEN,
@@ -128,6 +129,40 @@ function app(over: { admin?: ReturnType<typeof openAdminStore>; start?: ReturnTy
     }),
   };
 }
+
+test("only authenticated state waits for the journal, and a message can be accepted while it is reading", async () => {
+  const pending = Promise.withResolvers<{ windows: []; since: number }>();
+  let reads = 0;
+  const a = app({ readSpend: async () => { reads++; return pending.promise; } });
+  const url = "http://neo.test/api/state";
+  expect((await a.instance.fetch(new Request(url))).status).toBe(401);
+  expect(reads).toBe(0);
+  const cookie = cookieFrom(await a.instance.fetch(new Request(loginUrl(555))));
+  const state = a.instance.fetch(new Request(url, { headers: { cookie } }));
+  try {
+    const sent = await a.instance.fetch(new Request("http://neo.test/msg", {
+      method: "POST", headers: a.h(cookie), body: JSON.stringify({ text: "/help" }),
+    }));
+    expect(await sent.json()).toEqual({ ok: true });
+    expect(reads).toBe(1);
+  } finally { pending.resolve({ windows: [], since: 345 }); }
+  const response = await state;
+  expect(response.headers.get("cache-control")).toContain("no-store");
+  expect(await response.json()).toMatchObject({ spend: { since: 345 } });
+});
+
+test("a failed journal never blanks state or invents a spending balance", async () => {
+  let calls = 0;
+  const a = app({ readSpend: async () => { calls++; throw new Error("private journal error"); } });
+  const cookie = cookieFrom(await a.instance.fetch(new Request(loginUrl(555))));
+  const state = await a.instance.fetch(new Request("http://neo.test/api/state", { headers: { cookie } }));
+  expect(calls).toBe(1);
+  expect(state.status).toBe(200);
+  const body = await state.json();
+  expect(body).toHaveProperty("projects");
+  expect(body).not.toHaveProperty("spend");
+  expect(JSON.stringify(body)).not.toContain("private journal error");
+});
 
 test("a valid Telegram login enrolls the admin, sets a cookie, and redirects", async () => {
   const a = app();

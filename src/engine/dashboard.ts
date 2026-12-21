@@ -325,6 +325,23 @@ export function spendView(d: {
   }
 }
 
+export interface DashboardSpendOptions {
+  days?: number;
+  since?: number;
+  windowGuard?: WindowGuardMode;
+  pace?: UsageCfg["pace"];
+}
+
+/** The same calculation for a direct snapshot and the daemon's read-only worker. */
+export function dashboardSpend(ledger: Ledger, book: SpendViewBook, now: number, limits: readonly RateLimitInfo[], opts: DashboardSpendOptions) {
+  const cfg = opts.pace ? { ...USAGE_DEFAULTS, pace: opts.pace } : undefined;
+  return spendView({
+    book, ledger, limits, now, windowGuard: opts.windowGuard, since: opts.since,
+    days: opts.days ?? SPEND_DEFAULTS.viewDays, maxAgeMs: opts.pace?.maxSampleAgeMs,
+    pace: paceView({ ledger, limits, cfg, now }),
+  });
+}
+
 export interface DashState {
   projects: DashProject[];
   sdk: WorkerSdkState;
@@ -775,7 +792,9 @@ export function dashboardSnapshot(opts: {
     }
     : opts.usage?.snapshot(now) ?? null;
   const spend = opts.spendBook
-    ? spendView({ book: opts.spendBook, days: opts.spendViewDays ?? SPEND_DEFAULTS.viewDays, maxAgeMs: opts.usageCfg?.pace.maxSampleAgeMs, limits: usageSnap?.rateLimits ?? [], now, ledger: opts.ledger, windowGuard: opts.windowGuard, since: opts.spendSince, pace: paceView({ ledger: opts.ledger, limits: usageSnap?.rateLimits ?? [], cfg: opts.usageCfg, now }) })
+    ? dashboardSpend(opts.ledger, opts.spendBook, now, usageSnap?.rateLimits ?? [], {
+      days: opts.spendViewDays, pace: opts.usageCfg?.pace, windowGuard: opts.windowGuard, since: opts.spendSince,
+    })
     : undefined;
   return {
     todos,
