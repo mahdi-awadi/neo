@@ -351,6 +351,16 @@ test("the console stylesheet is versioned, authenticated and compressed separate
   expect(html).toContain("<style data-input>");
   expect(html).toContain(".compose textarea");
   expect(html).not.toContain(".ctx.healthy");
+  const firstPaint = html.match(/<style data-input>([\s\S]*?)<\/style>/)?.[1];
+  expect(firstPaint).toContain(".compose button");
+  expect(firstPaint).toContain("min-height:44px");
+  expect(firstPaint).toContain(".anote");
+  expect(firstPaint).not.toContain("#vthreads");
+  expect(firstPaint).not.toContain(".att .abar");
+  expect(firstPaint).not.toContain(".ver-latest");
+  // The browser can start the full script while it is parsing the smaller frame.
+  const preview = html.indexOf('rel="modulepreload"');
+  expect(preview).toBeLessThan(html.indexOf("</head>"));
   expect((await a.instance.fetch(new Request(`http://neo.test${path}`))).status).toBe(401);
   const response = await get(path!, "br, gzip");
   expect(response.status).toBe(200);
@@ -361,6 +371,7 @@ test("the console stylesheet is versioned, authenticated and compressed separate
   const bytes = new Uint8Array(await response.arrayBuffer());
   const css = new TextDecoder().decode(Bun.gunzipSync(bytes));
   expect(css).toContain("--splash-ms");
+  for (const rule of ["#vthreads", ".att .abar", ".ver-latest"]) expect(css).toContain(rule);
   for (const band of ["healthy", "above", "heavy", "emergency"]) expect(css).toContain(`.ctx.${band}`);
   expect(css).not.toContain(token!);
   expect(path).toBe("/console.css?v=" + createHash("sha256").update(css).digest("hex").slice(0, 16));

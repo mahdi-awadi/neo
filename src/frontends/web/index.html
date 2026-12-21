@@ -27,10 +27,10 @@ aside{width:300px;min-width:300px;background:linear-gradient(180deg,var(--panel)
 /* The Core logo (ADR-0056): ink follows the theme (currentColor), the engine dot keeps the logo's orange. */
 .logo{display:block;height:24px;width:auto;color:var(--fg);--accent:var(--logo-accent);overflow:visible}
 .vh{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0);clip-path:inset(50%);white-space:nowrap}
+/* input:end */
 /* The build label (ADR-0056): the running build, small and muted, always left-to-right. */
 .ver{font-family:var(--code);font-size:10px;line-height:1.3;color:var(--muted);margin-top:6px;unicode-bidi:isolate;width:fit-content;opacity:.85}
 .ver-latest{font-size:11px;font-weight:600;margin-inline-start:6px;unicode-bidi:isolate}.ver-latest::before{content:"";display:inline-block;width:6px;height:6px;border-radius:50%;background:currentColor;margin-inline-end:5px;vertical-align:middle}.ver-current{color:var(--accent)}.ver-behind{color:var(--warn)}
-/* input:end */
 .pulse{width:8px;height:8px;border-radius:50%;background:var(--accent);box-shadow:0 0 12px var(--glow);animation:pulse 2.4s infinite}
 .sub{font-family:var(--mono);font-size:9.5px;letter-spacing:.24em;text-transform:uppercase;color:var(--muted);margin-top:7px}
 .sec{font-family:var(--mono);font-size:9.5px;letter-spacing:.2em;text-transform:uppercase;color:var(--faint);padding:15px 18px 7px;display:flex;justify-content:space-between}
@@ -67,10 +67,12 @@ aside{width:300px;min-width:300px;background:linear-gradient(180deg,var(--panel)
 main{flex:1;display:flex;flex-direction:column;min-width:0}
 .top{height:calc(56px + env(safe-area-inset-top));padding-block-start:env(safe-area-inset-top);display:flex;align-items:center;gap:2px;padding-inline:max(14px,env(safe-area-inset-left),env(safe-area-inset-right));border-block-end:1px solid var(--border);background:var(--topbar);backdrop-filter:blur(7px);min-width:0}
 .tabs{display:flex;align-items:center;gap:2px;min-width:0}
+/* input:end */
 .tab{flex-shrink:0;scroll-snap-align:start}
 .tab{height:36px;padding:0 15px;background:transparent;border:0;border-bottom:2px solid transparent;color:var(--muted);cursor:pointer;font-family:var(--mono);font-size:11px;letter-spacing:.05em;transition:color .12s,border-color .12s}
 .tab:hover{color:var(--fg)}.tab.on{color:var(--accent);border-bottom-color:var(--accent)}
 .spacer{flex:1}.who{font-family:var(--mono);font-size:10.5px;color:var(--muted);padding-inline-end:10px}
+/* input:start */
 .view{flex:1;min-width:0;min-height:0;overflow-y:auto;padding:20px 22px;flex-direction:column;display:none}
 .view.on{display:flex}
 #vactivity{padding:0}
@@ -160,6 +162,7 @@ textarea[data-compose]{resize:none;overflow-y:hidden;max-height:min(40vh,240px)}
 .compose button:disabled{opacity:.45;cursor:not-allowed}
 .matt{display:block;margin-block-start:3px;font-family:var(--mono);font-size:11.5px;color:var(--muted)}
 .anote{flex:1 0 100%;margin:0;font-size:12.5px;line-height:1.4;color:var(--danger)}.anote[hidden]{display:none}
+/* input:end */
 .atts{flex:1 0 100%;display:flex;gap:8px;overflow-x:auto;scroll-snap-type:x proximity;padding-block-end:2px}.atts[hidden]{display:none}
 .att{position:relative;flex:none;scroll-snap-align:start;display:flex;align-items:center;gap:8px;max-width:min(260px,78vw);padding-block:6px;padding-inline:11px 4px;border-radius:9px;border:1px solid var(--border);background:var(--panel2);overflow:hidden}
 .att .an{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;direction:ltr;unicode-bidi:isolate;font-family:var(--mono);font-size:11.5px;color:var(--fg)}
@@ -171,7 +174,6 @@ textarea[data-compose]{resize:none;overflow-y:hidden;max-height:min(40vh,240px)}
 .att.ok .abar{display:none}
 .att.err{border-color:color-mix(in srgb,var(--danger) 55%,var(--border))}.att.err .ast{color:var(--danger)}.att.err .abar{display:none}
 .compose .att button.aretry{color:var(--accent);font-family:var(--mono);font-size:10.5px}
-/* input:end */
 .card{background:var(--panel);border:1px solid var(--border);border-radius:14px;padding:16px 18px;margin-bottom:14px}
 .card h3{margin:0 0 13px;font-family:var(--mono);font-size:10.5px;letter-spacing:.16em;text-transform:uppercase;color:var(--muted);font-weight:500}
 .lrow{display:flex;flex-wrap:wrap;align-items:center;gap:12px;padding:10px 0;border-top:1px solid var(--border)}.lrow:first-of-type{border-top:0}
@@ -289,10 +291,15 @@ a.mdl{color:var(--accent);text-decoration:underline;text-underline-offset:2px;un
 /* Phone and tablet (spec 2026-10-07, AC1–AC9). Logical properties only, so Arabic mirrors itself. */
 #menu{display:none;align-items:center;justify-content:center;flex-shrink:0;margin-inline-end:6px;font-size:15px;line-height:1}
 .scrim{display:none}
+/* input:end */
 .back{display:none;align-items:center;gap:6px;align-self:flex-start;margin-block:10px 0;margin-inline:14px;padding:6px 13px;border-radius:999px;border:1px solid var(--border);background:var(--panel2);color:var(--fg);font-family:var(--mono);font-size:11px;cursor:pointer}
 .back .arr{display:inline-block;font-size:15px;line-height:1}:root[dir=rtl] .back .arr{transform:scaleX(-1)}
+/* input:start */
 @media (max-width:1024px){
 aside{position:fixed;inset-block:0;inset-inline-start:0;z-index:30;width:min(86vw,320px);min-width:0;padding-block:env(safe-area-inset-top) env(safe-area-inset-bottom);padding-inline-start:max(env(safe-area-inset-left),env(safe-area-inset-right));animation:none;transform:translateX(var(--drawer-x));transition:transform .26s cubic-bezier(.2,.8,.2,1)}
+}
+/* input:end */
+@media (max-width:1024px){
 .drawer-open aside{transform:none;box-shadow:0 0 40px var(--scrim)}
 .drawer-open .scrim{display:block;position:fixed;inset:0;z-index:20;border:0;padding:0;margin:0;background:var(--scrim);cursor:pointer}
 #menu{display:inline-flex}
@@ -307,6 +314,7 @@ aside{position:fixed;inset-block:0;inset-inline-start:0;z-index:30;width:min(86v
 #vthreads .tpane{grid-column:2;grid-row:1/3}
 #vprojects .tlist{width:clamp(260px,38%,400px);min-width:0}
 }
+/* input:start */
 @media (max-width:768px){
 /* Two rows: menu · active project · install · language, then every tab on its own full-width scroller. */
 .top{height:auto;flex-wrap:wrap;gap:4px;padding-block-end:0}
@@ -319,6 +327,9 @@ aside{position:fixed;inset-block:0;inset-inline-start:0;z-index:30;width:min(86v
 #fbar,.hint{padding-inline:14px}
 .compose{gap:8px;padding-inline:max(12px,env(safe-area-inset-left),env(safe-area-inset-right))}
 .compose textarea,.tfilters input,.tfilters select,.np select,.np textarea,.iinp,.itx,.lci{font-size:16px}
+}
+/* input:end */
+@media (max-width:768px){
 .iinp{min-width:0;flex-basis:100%}
 #vthreads.on{grid-template-columns:minmax(0,1fr)}
 #vthreads .tlist,#vprojects .tlist{width:100%;border-inline-end:0}
@@ -329,9 +340,13 @@ aside{position:fixed;inset-block:0;inset-inline-start:0;z-index:30;width:min(86v
 .detail .back{display:inline-flex}
 .ttitle{overflow-wrap:anywhere}
 }
+/* input:start */
 @media (pointer:coarse),(max-width:768px){
 .tab,.chip,.run,.btn,.seg button,.compose button,.idel,.kbtn,#menu,.back,.tp,.copy{min-height:44px;min-width:44px}.compose .att button,.att button{min-height:44px;min-width:44px;height:auto}.att{padding-block:0}
 .tab{height:44px}.seg button{height:44px}
+}
+/* input:end */
+@media (pointer:coarse),(max-width:768px){
 .cbw pre.code{min-height:56px}
 .chip,.run,.idel{display:inline-flex;align-items:center;justify-content:center}
 .kbtn{opacity:1}
@@ -339,7 +354,6 @@ aside{position:fixed;inset-block:0;inset-inline-start:0;z-index:30;width:min(86v
 .tart,.iact,.acts{gap:8px}
 }
 /* Reduced motion (AC9): no entry slide/fade, no pulse, no drawer slide, instant scrolling. */
-/* input:end */
 /* "Running now" (ADR-0058): each running tool call with Stop / Background — only that command. */
 .runstrip{padding:6px 14px 8px;border-block-end:1px solid var(--border);background:var(--panel);flex-shrink:0}
 .runstrip .pinh .n{color:var(--muted)}

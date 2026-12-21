@@ -20,6 +20,13 @@ parsing every view before it could enable Send. The rest of the console still
 loads as a module. It reuses the form's input handler, attachments, pending
 requests and draft. Share targets and deep links still wait for routing.
 
+Keep the initial stylesheet focused on the frame and input. The private
+versioned stylesheet still includes every rule, including other views,
+progress indicators and the build label. Deferring the script preload until
+after the form improved early input on a slow link but delayed the reply
+on a faster link. Retain the hint in the head with the smaller styles and
+language-specific script. See the [phone checks](../benchmarks/2026-12-20.md#first-command-on-a-phone-sized-screen).
+
 Ledger v36 adds descending creation-time indexes for recent orders and folder history. The
 folder index also serves project activity and resume lookup. An equal timestamp retains rowid
 order. Migrate only through the usual engine startup with a v35 backup. Tools requiring v36
