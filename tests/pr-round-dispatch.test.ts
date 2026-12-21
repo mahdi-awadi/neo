@@ -1,5 +1,6 @@
 // ADR-0097 W3 T18: PR rounds through dispatch and the todo queue (W.1, W.2, W.5-W.7, F.7 at the dispatch level).
 import { test, expect, describe, spyOn } from "bun:test";
+import { waitForObservation } from "./helpers/observe";
 import * as baselineReader from "../src/engine/commit-finish";
 import { mkdtempSync, mkdirSync, writeFileSync, existsSync } from "node:fs";
 import { join } from "node:path";
@@ -157,24 +158,24 @@ describe("W.1b a PR lane that asks the operator (final review 2)", () => {
   test("the parked continuation carries the link and round; the answer resumes the PR lane, not a refusal", async () => {
     const s = setup();
     await s.round(1);
-    await settle();
+    await waitForObservation("first PR worker", () => s.runs.length > 0);
     const t = s.ledger.listTodos({})[0]!;
     const dec = s.ledger.openDecision({ kind: "decision", question: "Keep the flag?", folder: t.folder, orderId: t.orderId! }, 1);
     s.runs[0]!.finish(ok());
-    await settle(80);
+    await waitForObservation("parked PR continuation", () => s.ledger.listTodos({ statuses: ["waiting"] }).length > 0);
     const parked = s.ledger.listTodos({ statuses: ["waiting"] })[0]!;
     expect(parked).toMatchObject({ laneKind: "pr", prLinkId: s.link.id, prRound: 1, waitingOn: dec });
     // the round stays open while its continuation waits: a second round is not queued
     expect(s.ledger.openRoundTodo(s.link.id)?.id).toBe(parked.id);
     expect(s.queue.decisionAnswered(dec, "Keep the flag?", "yes keep it")?.id).toBe(parked.id);
     await s.queue.pump();
-    await settle(80);
+    await waitForObservation("resumed PR worker", () => s.runs.length > 1);
     expect(s.ledger.todoById(parked.id)?.status).toBe("running");
     expect(s.runs).toHaveLength(2);
     expect(s.runs[1]!.task).toContain("yes keep it");
     expect(s.runs[1]!.deps.lane).toMatchObject({ kind: "pr", pr: { branch: "feat/x", linkId: s.link.id } });
     expect(s.ledger.todoForRound(s.link.id, 1)?.id).toBe(t.id);
-  });
+  }, 30_000); // Two real Git worktrees and the transition between them.
 });
 
 describe("W.2 a main-queue round", () => {
@@ -335,18 +336,18 @@ describe("W.7 the owner's session", () => {
   test("a fork that fails with 'No conversation found' is retried cold, once", async () => {
     const s = setup({ pr: fork, deps: { providers: { ownWork: "subscription", customerWork: "gemini" } as never } });
     await s.round(1);
-    await settle();
+    await waitForObservation("PR fork", () => s.runs.length > 0);
     s.runs[0]!.finish({ ok: false, sessionId: "", summary: "No conversation found with session ID: owner-sess", costUsd: 0, resumeMissing: true });
-    await settle(120);
+    await waitForObservation("missing session queued for retry", () => s.ledger.todoForRound(s.link.id, 1)?.status === "retry");
     const t = s.ledger.todoForRound(s.link.id, 1)!;
     expect(t).toMatchObject({ status: "retry", failure: "resume_missing" });
     s.queue.retry(t.id);
     await s.queue.pump();
-    await settle(120);
+    await waitForObservation("cold PR retry", () => s.runs.length > 1);
     expect(s.runs).toHaveLength(2);
     expect(s.runs[1]!.deps.resume).toBeUndefined();
     expect(s.runs[1]!.deps.forkSession).toBeFalsy();
-  });
+  }, 30_000); // Both attempts create real Git worktrees.
   for (const evidence of ["tool", "approval", "cold restart"] as const) {
     test(`a missing fork with evidence of prior work (${evidence}) is held for review`, async () => {
       const s = setup({ pr: fork, deps: { providers: { ownWork: "subscription", customerWork: "gemini" } as never } });
