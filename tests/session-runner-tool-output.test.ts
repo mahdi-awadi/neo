@@ -95,6 +95,17 @@ test("a Bun test with a Bash timeout reaches canUseTool without a reporter rewri
   expect(await options.canUseTool("Bash", marked)).toEqual({ behavior: "deny", message: BASH_TIMEOUT_DENY });
 });
 
+test("an unsafe report poll is refused through both SDK callbacks, including the marked command", async () => {
+  const { folder, options } = await capture();
+  const command = "until ls ./reports/{old,new}* >/dev/null 2>&1; do sleep 5; done";
+  const output = await pre(options, folder, command, { run_in_background: true });
+  const marked = { command: `exec </dev/null; export NEO_TOOL_USE_ID=tool-output-id; ${command}`, run_in_background: true };
+  expect(output).toMatchObject({ hookSpecificOutput: {
+    permissionDecision: "ask", permissionDecisionReason: expect.stringContaining("every pattern"), updatedInput: marked,
+  } });
+  expect(await options.canUseTool("Bash", marked)).toMatchObject({ behavior: "deny", message: expect.stringContaining("counter") });
+});
+
 test("risky commands still ask, and armed checkpoint still denies without a reporter rewrite", async () => {
   const { folder, options } = await capture();
   const risky = await pre(options, folder, "bun test && git push");
