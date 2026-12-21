@@ -245,23 +245,26 @@ function engineScan(deps: EngineProducerDeps, now: number): { drafts: AttentionD
   // The task history's services (ADR-0067): `off` needs the operator at once, and the item names the step;
   // `down` (or slow) becomes an item only after `degradedAlertMinutes`. One item per service.
   const neo = at(deps.neoFolder);
-  const services = deps.history ? faults.guard("attention.engine.history", () => deps.history!.services()) : undefined;
-  if (deps.history && services === undefined) failed.add("history_off").add("history_degraded");
+  const history = deps.history;
+  const services = history ? faults.guard("attention.engine.history", () => history.services()) : undefined;
+  if (history && services === undefined) failed.add("history_off").add("history_degraded");
   const serviceList: Array<[HistoryService, ServiceReport]> = services
     ? [["embedder", services.embedder], ["vectors", services.vectors], ...(services.upload ? [["upload", services.upload] as [HistoryService, ServiceReport]] : [])]
     : [];
   kind("history_off", () => {
+    if (!history) return;
     for (const [service, s] of serviceList) {
       if (s.state !== "off" || !s.reason) continue;
-      const step = operatorStep(service, s.reason, deps.history!.cfg);
+      const step = operatorStep(service, s.reason, history.cfg);
       draft({ ...neo, kind: "history_off", key: service, severity: "high", title: `history search off (${service}): ${s.reason}`, facts: { service, reason: s.reason, step, since: s.since } });
     }
   });
   kind("history_degraded", () => {
-    const limit = deps.history!.cfg.degradedAlertMinutes * 60_000;
+    if (!history) return;
+    const limit = history.cfg.degradedAlertMinutes * 60_000;
     for (const [service, s] of serviceList) {
       if (s.state !== "down" || !s.reason || now - s.since < limit) continue;
-      const step = operatorStep(service, s.reason, deps.history!.cfg);
+      const step = operatorStep(service, s.reason, history.cfg);
       draft({ ...neo, kind: "history_degraded", key: service, title: `history ${service} down ${age(now - s.since)}: ${s.reason}`, facts: { service, reason: s.reason, step, since: s.since } });
     }
   });

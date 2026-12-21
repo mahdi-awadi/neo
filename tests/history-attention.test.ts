@@ -126,12 +126,15 @@ test("history items resolve themselves on recovery; no report yet keeps them; hi
   const r = runEngineProducer(h.deps, T0 + 4 * 60 * MIN);
   expect(r.resolved.length).toBe(2);
   expect(listOpen(h.ledger, { now: T0 + 4 * 60 * MIN })).toEqual([]);
-  // History turned off in the config: no seam, so an old item resolves too.
-  h.set({ embedder: { state: "off", since: T0, reason: "not_configured" }, vectors: UP });
+  // Both kinds survive a failed poll. Explicitly disabling history clears both.
+  h.set({ embedder: { state: "off", since: T0, reason: "not_configured" }, vectors: { state: "down", since: T0, reason: "vectors_down" } });
   runEngineProducer(h.deps, T0 + 5 * 60 * MIN);
-  expect(listOpen(h.ledger, { now: T0 + 5 * 60 * MIN }).length).toBe(1);
+  expect(listOpen(h.ledger, { now: T0 + 5 * 60 * MIN }).length).toBe(2);
+  h.deps.history!.services = () => { throw new Error("service report unavailable"); };
+  expect(runEngineProducer(h.deps, T0 + 5 * 60 * MIN + 1).resolved).toEqual([]);
+  expect(listOpen(h.ledger, { now: T0 + 5 * 60 * MIN + 1 }).length).toBe(2);
   delete h.deps.history;
-  runEngineProducer(h.deps, T0 + 6 * 60 * MIN);
+  expect(runEngineProducer(h.deps, T0 + 6 * 60 * MIN).resolved.length).toBe(2);
   expect(listOpen(h.ledger, { now: T0 + 6 * 60 * MIN })).toEqual([]);
 });
 

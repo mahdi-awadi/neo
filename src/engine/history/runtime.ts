@@ -12,7 +12,7 @@ import { fileStamp } from "../backup/rotate";
 import type { GitRead } from "../git-read";
 import type { Ledger } from "../ledger";
 import type { HistoryCfg } from "./defaults";
-import { openTaskHistory, type IndexReport, type ServiceReport, type TaskHistory, type TaskHistoryDeps } from "./index";
+import { openTaskHistory, type IndexReport, type TaskHistory, type TaskHistoryDeps } from "./index";
 import { emptyIndexReport } from "./indexer";
 import { isHistoryStoreError } from "./store";
 
@@ -71,9 +71,9 @@ export interface HistoryRuntime {
   close(): void;
 }
 
-/** The two service states of a pass report (what the attention producer reads), or undefined before the first pass. */
-export function servicesOf(r: IndexReport | undefined): { embedder: ServiceReport; vectors: ServiceReport } | undefined {
-  return r ? { embedder: r.embedder, vectors: r.vectors } : undefined;
+/** Only service states cross into the attention producer. Before the first pass the state is unknown. */
+export function servicesOf(r: IndexReport | undefined): Pick<IndexReport, "embedder" | "vectors" | "upload"> | undefined {
+  return r ? { embedder: r.embedder, vectors: r.vectors, ...(r.upload ? { upload: r.upload } : {}) } : undefined;
 }
 
 const NODE_TIMERS: HistoryTimers = {

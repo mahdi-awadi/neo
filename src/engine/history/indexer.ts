@@ -44,6 +44,8 @@ export interface IndexReport {
   reconcile?: { reason: ReconcileReason; done: boolean; position: string };
   embedder: ServiceReport;
   vectors: ServiceReport;
+  /** Present while writes to the vector store are failing independently of reads. */
+  upload?: ServiceReport;
   backlog: { feed: number; toEmbed: number; toUpload: number; pendingDeletes: number };
   coverage: number;
   /** Another process holds the writer lock: this pass did nothing, or stopped where it lost the lock. */
@@ -888,6 +890,7 @@ export function createIndexer(deps: IndexerDeps): Indexer {
     const tag = active.embedder.tag;
     r.embedder = { ...active.emb };
     r.vectors = { ...active.vec };
+    if (uploadDown) r.upload = { ...uploadDown };
     try {
       const bounds = ledger.historyFeedBounds();
       r.backlog.feed = Math.max(0, bounds.newest - Number(store.getState(K.cursor) ?? "0"));

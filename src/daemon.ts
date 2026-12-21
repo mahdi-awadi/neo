@@ -286,7 +286,8 @@ async function main(): Promise<void> {
         measure: (s) => measureContext(s.order.folder, s.sdkSessionId, { windowTokensByModel: contextWindows(ledger, cfg.contextPolicy.windowTokensByModel, s.sdkSessionId), facts: (id) => spend.book.sessionFacts(id) }),
         // ADR-0067: Neo's own items — the task history's service states (newest pass) and the backup state.
         neoFolder,
-        ...(historyRuntime.available ? { history: { cfg: historyCfg, services: () => servicesOf(historyRuntime.latest()) } } : {}),
+        // A configured store that failed to open has no report. Keep its existing alerts.
+        ...(historyCfg.enabled ? { history: { cfg: historyCfg, services: () => servicesOf(historyRuntime.latest()) } } : {}),
         backups: () => backups.state(),
         // W7 §9.6: memory health over the repo feed's newest target list (kept by the scan tick below).
         ...(cfg.autoMemory ? { memory: { cfg: cfg.autoMemory, targets: targetList.get } } : {}),

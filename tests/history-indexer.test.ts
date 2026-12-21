@@ -11,6 +11,7 @@ import { safeFtsQuery } from "../src/engine/fts-query";
 import type { HistoryCfg } from "../src/engine/history/defaults";
 import { modelTag, openEmbedder, type Embedder } from "../src/engine/history/embedder";
 import { createIndexer, type IndexerDeps } from "../src/engine/history/indexer";
+import { servicesOf } from "../src/engine/history/runtime";
 import { normalize } from "../src/engine/history/normalize";
 import { createQueryGate } from "../src/engine/history/services";
 import { openHistoryStore, pointIdOf, type HistoryStore } from "../src/engine/history/store";
@@ -507,9 +508,13 @@ describe("upload health", () => {
     await ix.tick(T0 + 2 * MIN);
     await ix.tick(T0 + 3 * MIN);
     expect(ix.services().upload).toEqual({ state: "down", since: T0 + 2 * MIN, reason: "upload_failed" });
+    const down = ix.latest();
+    expect(servicesOf(down)?.upload).toEqual(ix.services().upload);
     broken = false;
     expect((await ix.tick(T0 + 4 * MIN)).uploaded).toBe(2);
     expect(ix.services().upload).toBeUndefined();
+    expect(servicesOf(ix.latest())?.upload).toBeUndefined();
+    expect(servicesOf(down)?.upload?.since).toBe(T0 + 2 * MIN);
   });
 });
 

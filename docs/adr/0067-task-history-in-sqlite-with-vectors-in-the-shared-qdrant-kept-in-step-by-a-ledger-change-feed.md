@@ -422,8 +422,10 @@ Two reviews of `feat/history-search` and the live verify found these; each has a
 - **Bounds.** The `remember` window drops ended sessions; a project name over 128 characters (or with a
   slash or control character) is refused by the seam; worker `history_search` is limited per session
   (`search.perSessionMinute`, 30).
-- **Explicit services.** The daemon hands the attention producer the two service states, not the pass
-  report.
+- **Explicit services.** The daemon passes the embedder and vector service states and any current
+  upload failure to the attention producer. Each completed pass captures its own states. Disabling
+  history resolves both kinds of history alert. If history is enabled and no report is available,
+  even after a store failure, the previous alerts stay open until a pass establishes recovery.
 - **A search never waits behind an embed batch.** The query is embedded only when the meaning list is used
   (not with meaning weight 0, not for lines only, not with the shared index off). While the indexer has an
   embed request in flight, a search answers at once without meaning search (`off: embedder_busy`).
