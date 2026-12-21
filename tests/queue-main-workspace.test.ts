@@ -1,5 +1,6 @@
 import { expect, test } from 'bun:test';
 import { openLedger } from '../src/engine/ledger';
+import { waitForObservation } from './helpers/observe';
 
 test('admission counts pending canonical finalization after todo ended and excludes duplicate running order', () => {
   const l = openLedger(':memory:');
@@ -170,6 +171,40 @@ test('real queue canonical lifecycle holds its next row until onEnd returns and 
  expect(q.finalized()).toBe(1);expect(q.runs).toHaveLength(2);expect(f.ledger.listPendingTodoFinalizations(10)).toHaveLength(1);
  q.runs[1]!.done({ok:true,sessionId:'two',summary:'done',costUsd:0});for(let i=0;i<30&&q.finalized()<2;i++)await turn();expect(q.finalized()).toBe(2);
  }finally{gate.resolve();q.cleanup();}
+});
+
+test("a resumed main run leaves the other slot available and completion opens it for the next project", async () => {
+  const f = controllerFixture();
+  f.slots(1);
+  f.hostCap(2);
+  const q = queueFixture(f);
+  const submit = (project: string) => q.queue.submit({ project, brief: "work", workClass: "background" }, q.deps, 1);
+  const finish = (i: number) => q.runs[i]!.done({ ok: true, sessionId: `session-${i}`, summary: "done", costUsd: 0 });
+  try {
+    for (const project of ["q", "r"]) mkdirSync(join(q.root, project));
+    await submit("p");
+    await submit("p");
+    expect(q.runs).toHaveLength(1);
+    finish(0);
+    await waitForObservation("second order on the p session", () => q.runs.length >= 2);
+    expect(f.registry.findByFolder(join(q.root, "p"))?.id).toBe(q.runs[0]!.orderId);
+    expect(q.runs[1]!.orderId).not.toBe(q.runs[0]!.orderId);
+    await submit("q");
+    expect(q.runs).toHaveLength(3);
+    await submit("r");
+    expect(q.runs).toHaveLength(3);
+    expect(f.controller.hostRuns()).toBe(2);
+    finish(2);
+    await waitForObservation("r after the q slot frees", () => q.runs.length >= 4);
+    expect(f.controller.hostRuns()).toBe(2);
+    expect(f.ledger.todoByOrder(q.runs[3]!.orderId)?.project).toBe("r");
+    finish(1);
+    finish(3);
+    await waitForObservation("all four finalizations", () => q.finalized() === 4);
+    expect(f.controller.hostRuns()).toBe(0);
+    expect(f.ledger.listTodos({ statuses: ["done"] })).toHaveLength(4);
+    expect(q.runs).toHaveLength(4);
+  } finally { q.cleanup(); }
 });
 
 test('real queue: an order finalized by recovery first still releases its claim and starts the next row (#1427)',async()=>{

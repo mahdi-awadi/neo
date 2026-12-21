@@ -64,6 +64,35 @@ function setup(withAdmission = false, onHandoffStart?: () => void) {
   return { root, folder, ledger, registry, deps, queue, makeQueue, todo, state, replies, admission, block, unblock };
 }
 
+test("a resumed order takes exactly one host slot and preserves the cap for another project", async () => {
+  const { queue, ledger, registry, todo, state, admission, root } = setup(true);
+  await queue.pump();
+  await waitForObservation("resumed worker", () => state.started === 1);
+  const orderId = ledger.todoById(todo.id)!.orderId!;
+  expect(orderId).not.toBe("old-big");
+  expect(registry.get("old-big")?.status).toBe("running");
+  expect(ledger.mainAdmissionOwners().map(o => o.key)).toEqual([`order:${orderId}`]);
+  expect(admission!.hostRuns()).toBe(1);
+  const next = admission!.claimHost(join(root, "other"), { lane: "side", hostCap: 2, projectCap: 1 });
+  if ("wait" in next) throw new Error(next.wait);
+  expect(admission!.hostRuns()).toBe(2);
+  expect(admission!.claimHost(join(root, "third"), { lane: "side", hostCap: 2, projectCap: 1 })).toEqual({ wait: "host_capacity" });
+  expect(admission!.releaseHost(next)).toBe(true);
+  expect(admission!.hostRuns()).toBe(1);
+});
+
+test("a claim that cannot bind its exact session fails before SDK startup and releases its slot", async () => {
+  const { queue, ledger, todo, state, admission } = setup(true);
+  let rejected = 0;
+  admission!.adopt = () => { rejected++; return false; };
+  await queue.pump();
+  expect(rejected).toBe(1);
+  await waitForObservation("failed session binding finalized", () => ledger.todoById(todo.id)?.status !== "running" && admission!.hostRuns() === 0);
+  expect(state.started).toBe(0);
+  expect(ledger.todoById(todo.id)).toMatchObject({ status: "retry", failure: "launch" });
+  expect(admission!.preparing(todo.id)).toBe(false);
+});
+
 test("the queue explains a large-session handoff before the worker writes the note, without another pump", async () => {
   for (const withAdmission of [false, true]) {
     let wait: ReturnType<typeof readTodoWait>;

@@ -663,8 +663,9 @@ export interface DispatchHooks {
   onQueuePhase?: (phase: "started" | "held" | "resumed" | "verifying" | "retry" | "verified" | "closed") => void;
   /** The brief was accepted: `run` = a fresh dispatch run started (its end calls `onEnd`), `delivered`
    *  = pushed into an already-live session (no end the engine can observe). Called synchronously,
-   *  after any required worker-transition preflight, so held orders stay queued. */
-  onLaunched?: (orderId: string, mode: "run" | "delivered") => void;
+   *  after any required worker-transition preflight, so held orders stay queued. The
+   *  registry id survives a resume and can differ from this order and the SDK id. */
+  onLaunched?: (orderId: string, mode: "run" | "delivered", registryId: string) => void;
   /** The brief was NOT accepted (the same reason recorded on `dispatch_refused`). */
   onRefused?: (reason: string) => void;
   /** Extra line for the dispatcher's final result (e.g. what the queue does next). `ok` is false
@@ -1607,7 +1608,7 @@ export async function dispatchToProject(
         return error.message;
       }
       if (forcedWhy) forceBig(forcedWhy, name);
-      hooks.onLaunched?.(order.id, "delivered");
+      hooks.onLaunched?.(order.id, "delivered", existing.id);
       deps.registry.touch(existing.id, now());
       // A brief arriving answers (or supersedes) a raised DECISION; a pending approval is left
       // alone, since that one is still suspending the worker mid-tool.
@@ -1667,7 +1668,7 @@ export async function dispatchToProject(
   }
   let launchHookError: unknown;
   let launchHookFailed=false;
-  try { hooks.onLaunched?.(order.id, "run"); } catch(error) { if (!dispatchAttempt) throw error;launchHookFailed=true;launchHookError=error; }
+  try { hooks.onLaunched?.(order.id, "run", session.id); } catch(error) { if (!dispatchAttempt) throw error;launchHookFailed=true;launchHookError=error; }
   refreshThread(deps, cause?.threadId);
   if (!hooks.quietStart) acknowledge(`→ dispatching to ${name}${startTag}: ${task}`);
 

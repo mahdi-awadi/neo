@@ -972,7 +972,7 @@ export function createTodoQueue(q: TodoQueueDeps): TodoQueue {
           }
           timing(t.id, phase, now(), captured.orderId);
         },
-        onLaunched: (orderId, mode) => {
+        onLaunched: (orderId, mode, registryId) => {
           outcome = mode;
           if (mode === "run") {
             live.add(orderId);
@@ -980,6 +980,9 @@ export function createTodoQueue(q: TodoQueueDeps): TodoQueue {
             if(claim) q.mainWorkspace!.launched(claim,captured);
             else if(requiresFinalization && !ledger.requireTodoFinalization(captured,now()))throw Error('todo_finalization_unavailable');
             if(requiresFinalization)attempts.set(orderId,captured);
+            // Dispatch already recorded the running todo. Bind its exact registry
+            // entry before another claim counts the two identities as two workers.
+            if (claim && !q.mainWorkspace!.adopt(claim, orderId, registryId)) throw Error("stale_workspace_claim");
           }
           ledger.updateTodo(
             t.id,
