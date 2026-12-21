@@ -58,6 +58,9 @@ const enhanceCode = (root: HTMLElement): void => {
 };
 
 const FEED_WINDOW = Number(root.dataset.feedWindow) || 500;
+// Enough recent events for the initial view. Earlier text loads without holding up live replies.
+const FIRST_FEED_ROWS = 12;
+const HISTORY_FRAME_MS = 6; // On fast links, leave time for layout and input within each frame.
 const POLL_MS = 15000;
 /** How long a toast stays (ADR-0065). */
 const TOAST_MS = 4000;
@@ -1049,7 +1052,7 @@ function clearFilter(): void {
   filterProject = null;
   refreshFeed(true);
 }
-// O(1) per event (ADR-0014): style only the new row, keep at most FEED_WINDOW rows (a pending
+// O(1) for an in-order append (ADR-0014): style only the new row, keep at most FEED_WINDOW rows (a pending
 // escalation card is never dropped), and scroll at most once per animation frame (scheduleTail).
 let tailQueued = false;
 let tailAdded = 0;
@@ -1086,7 +1089,7 @@ function pushFeed(node: FeedNode, kind: string, project: string | null | undefin
       if (nodeVisible(o!) && !feedNodes.some(nodeVisible)) ph.style.display = "";
     }
   }
-  if (v) scheduleTail();
+  if (v && node === feedNodes.at(-1)) scheduleTail();
 }
 /** A feed row. `html` is safe markup (escaped here, or rendered by the server); `tone` colours it. */
 function feedMsg(html: string, kind: string, project: string | null | undefined, tone?: string, at: number = Date.now(), id?: number): HTMLElement {
@@ -2720,7 +2723,7 @@ function onCardChange(change: Any): void {
   }
 }
 
-const es = new EventSource("/stream");
+const es = new EventSource(`/stream?recent=${FIRST_FEED_ROWS}`);
 // Thread events are live only (never replayed): after a reconnect, re-read the list so changes made
 // during the gap show.
 let streamOpened = false;
@@ -2728,16 +2731,50 @@ es.onopen = () => {
   if (streamOpened && TH.started) loadThreads(true);
   streamOpened = true;
 };
-es.onmessage = (ev) => {
-  const e = JSON.parse(ev.data);
-  const id = Number(ev.lastEventId) || undefined;
+es.onmessage = ev => receiveFeed(JSON.parse(ev.data), Number(ev.lastEventId) || undefined);
+type ReplayRow = { id: number; e: Any };
+es.addEventListener("recent", ev => {
+  const { before, rows } = JSON.parse((ev as MessageEvent).data) as { before: number; rows: ReplayRow[] };
+  for (const { id, e } of rows) receiveFeed(e, id);
+  earlierFeed(before);
+});
+
+function earlierFeed(before: number): void {
+  // A finite response on its own connection. A gap here must never reconnect the live stream.
+  const earlier = new EventSource(`/api/feed?before=${before}`);
+  const rows: ReplayRow[] = [];
+  function draw() {
+    feedScroll.preserve(() => {
+      const until = performance.now() + HISTORY_FRAME_MS;
+      let n = 0;
+      do {
+        const { id, e } = rows[n++]!;
+        receiveFeed(e, id, true);
+      } while (n < rows.length && performance.now() < until);
+      rows.splice(0, n);
+    });
+    if (rows.length) requestAnimationFrame(draw);
+  }
+  earlier.onmessage = event => {
+    rows.push({ id: Number(event.lastEventId), e: JSON.parse(event.data) });
+    if (rows.length === 1) requestAnimationFrame(draw);
+  };
+  earlier.addEventListener("end", () => earlier.close());
+  earlier.onerror = () => {
+    earlier.close();
+    toast(tx("feed.earlierFailed"), false);
+  };
+}
+
+function receiveFeed(e: Any, id?: number, earlier = false): void {
+  // Open threads read their own history. Only live arrivals may extend the current thread.
   if (e.type === "message") {
     // The body takes its direction from its own text (an English line in the Arabic UI stays LTR).
     feedMsg((e.project ? `<span class="ptag">${esc(e.project)}</span>` : "") + `<div class="tx" dir="auto">${formattedMessage(e.text)}</div>`, "out", e.project, e.tone, e.at, id);
-    if (e.threadId !== undefined && e.threadId === TH.open) appendThreadLine({ role: "assistant", project: e.project, at: e.at ?? Date.now(), tone: e.tone }, e.text);
+    if (!earlier && e.threadId !== undefined && e.threadId === TH.open) appendThreadLine({ role: "assistant", project: e.project, at: e.at ?? Date.now(), tone: e.tone }, e.text);
   } else if (e.type === "echo") {
     feedMsg(ownRow(ownLine(e.text, [])), "me", filterProject, undefined, e.at, id);
-    if (e.threadId !== undefined && e.threadId === TH.open) appendThreadLine({ role: "user", content: e.text, at: e.at ?? Date.now() });
+    if (!earlier && e.threadId !== undefined && e.threadId === TH.open) appendThreadLine({ role: "user", content: e.text, at: e.at ?? Date.now() });
   } else if (e.type === "notice") feedMsg("⋯ " + esc(e.text), "me", filterProject, undefined, e.at, id);
   else if (e.type === "projects") void loadState();
   else if (e.type === "attention") renderAttention(e, id);
@@ -2780,7 +2817,7 @@ es.onmessage = (ev) => {
     }
     pushFeed(d, "out", e.project, id);
   }
-};
+}
 
 applyStatic();
 renderSdk();

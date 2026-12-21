@@ -134,6 +134,8 @@ export interface WebChannel {
   discard(token: string): boolean;
   /** Reserve a position for a local command. Its text stays on the sending page. */
   reserveFeedId(): number;
+  /** The same bounded entries a fresh subscription would receive, including open approvals. */
+  feedSnapshot(): ReadonlyArray<{ id: number; e: WebEvent }>;
   /** Subscribe an SSE listener. The replay window is replayed first, then events go live; each
    *  event carries an increasing id. With `after` (a resume point), only later events replay. A
    *  pending escalation older than the window is replayed too (ADR-0014). */
@@ -211,6 +213,18 @@ export function createWebChannel(opts: { desk?: EscalationDesk; cards?: CardActi
   let lastId = Date.now() * 1000;
   const listeners = new Set<(e: WebEvent, id: number) => void>();
   const pendingEvents = new Map<string, { id: number; e: WebEvent }>(); // escalation id -> its feed event
+
+  function feedSnapshot(after = 0): Array<{ id: number; e: WebEvent }> {
+    if (after >= lastId) return [];
+    const oldest = replay[0]?.id ?? lastId + 1;
+    // An unanswered escalation stays available even after it falls out of the replay window.
+    const rows = [...pendingEvents.values()].filter(p => p.id > after && p.id < oldest);
+    for (const row of replay) {
+      if (row.id <= after || (row.e.type === "escalation" && !pendingEvents.has(row.e.id))) continue;
+      rows.push(row);
+    }
+    return rows;
+  }
 
   function emit(e: WebEvent): number {
     const id = ++lastId;
@@ -491,16 +505,9 @@ export function createWebChannel(opts: { desk?: EscalationDesk; cards?: CardActi
       return true;
     },
     reserveFeedId: () => ++lastId,
+    feedSnapshot,
     subscribe(listener, sub) {
-      const after = sub?.after ?? 0;
-      const oldest = replay[0]?.id ?? lastId + 1;
-      // A pending escalation that fell out of the window must still be answerable on this console.
-      for (const p of pendingEvents.values()) if (p.id > after && p.id < oldest) listener(p.e, p.id);
-      for (const { id, e } of replay) {
-        if (id <= after) continue;
-        if (e.type === "escalation" && !pendingEvents.has(e.id)) continue; // answered: nothing to click
-        listener(e, id);
-      }
+      for (const { id, e } of feedSnapshot(sub?.after)) listener(e, id);
       listeners.add(listener);
       return () => void listeners.delete(listener);
     },

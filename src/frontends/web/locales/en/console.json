@@ -78,6 +78,7 @@
     "inbox": "Inbox"
   },
   "feed": {
+    "earlierFailed": "Earlier messages could not load. Reload to try again.",
     "placeholder": "Open a project, or select one on the left — its activity streams here.",
     "emptyFor": "No activity yet for {{project}}.",
     "showing": "Showing",

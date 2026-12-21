@@ -417,6 +417,48 @@ async function readStream(res: Response, want: number): Promise<string> {
   return text;
 }
 
+test("a fresh stream can show the latest replies while older rows load separately, and resumes normally", async () => {
+  const a = app({ start: fakeStart() });
+  const cookie = cookieFrom(await a.instance.fetch(new Request(loginUrl(555))));
+  const help = async () => Number((await a.instance.fetch(new Request("http://neo.test/msg", {
+    method: "POST", headers: a.h(cookie), body: JSON.stringify({ text: "/help" }),
+  }))).headers.get("x-neo-feed-id"));
+  const commands = [];
+  for (let i = 0; i < 5; i++) commands.push(await help());
+  const ac = new AbortController();
+  const url = "http://neo.test/stream?recent=2";
+  const stream = await a.instance.fetch(new Request(url, { headers: { cookie }, signal: ac.signal }));
+  const initial = await readStream(stream, 1);
+  ac.abort();
+  expect(initial).toContain("event: recent\n");
+  const payload = JSON.parse(initial.match(/^data: (.*)$/m)![1]!);
+  const last = Number(initial.match(/^id: (\d+)/m)![1]);
+  expect(payload.rows).toHaveLength(2);
+  expect(payload.rows[0].id).toBe(payload.before);
+  expect(payload.rows[1].id).toBe(last);
+  expect(last).toBeGreaterThan(commands[4]!);
+  const history = "http://neo.test/api/feed?before=" + payload.before;
+  expect((await a.instance.fetch(new Request(history))).status).toBe(401);
+  expect((await a.instance.fetch(new Request(history + ".5", { headers: { cookie } }))).status).toBe(400);
+  const earlier = await a.instance.fetch(new Request(history, { headers: { cookie } }));
+  expect(earlier.headers.get("cache-control")).toContain("no-store");
+  expect(earlier.headers.get("content-type")).toContain("text/event-stream");
+  const historyBody = await earlier.text();
+  expect(historyBody.endsWith("event: end\ndata: {}\n\n")).toBe(true);
+  const old = [...historyBody.matchAll(/^id: (\d+)\ndata: (.+)$/gm)].map(m => ({ id: Number(m[1]), e: JSON.parse(m[2]!) }));
+  expect(old).toHaveLength(3);
+  expect(old.every(r => r.e.type === "message" && r.id < payload.before)).toBe(true);
+  expect(new Set([...old, ...payload.rows].map(r => r.id)).size).toBe(5);
+  await help();
+  const resumed = new AbortController();
+  const next = await readStream(await a.instance.fetch(new Request(url, {
+    headers: { cookie, "last-event-id": String(last) }, signal: resumed.signal,
+  })), 1);
+  resumed.abort();
+  expect(next).not.toContain("event: recent");
+  expect(Number(next.match(/^id: (\d+)/m)![1])).toBeGreaterThan(last);
+});
+
 test("GET /stream sends an SSE id per event and resumes after Last-Event-ID", async () => {
   const a = app({ start: fakeStart() });
   const cookie = cookieFrom(await a.instance.fetch(new Request(loginUrl(555))));

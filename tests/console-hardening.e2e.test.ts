@@ -52,10 +52,56 @@ check("an approval from any session leaves the operator on their tab, and its li
   await page.close();
 }, 60_000);
 
+check("an older approval stays actionable and cannot reopen when delayed history arrives", async () => {
+  const page = await open();
+  const release = Promise.withResolvers<void>();
+  try {
+    const { id, verdict } = await demo.escalate("pending before the newest replies");
+    const card = page.locator(`#feed .escc[data-subject="dec:${id}"]`);
+    await card.locator("button").first().waitFor();
+    const total = 16;
+    await page.evaluate(async count => {
+      const csrf = document.querySelector<HTMLMetaElement>('meta[name="neo-csrf"]')!.content;
+      for (let i = 0; i < count; i++) {
+        const res = await fetch("/msg", { method: "POST", headers: { "content-type": "application/json", "x-neo-csrf": csrf },
+          body: JSON.stringify({ text: "/help" }) });
+        if (!res.ok) throw new Error("seed command failed");
+      }
+    }, total);
+    const earlier = Promise.withResolvers<number>();
+    await page.route("**/api/feed?before=*", async route => {
+      const response = await route.fetch();
+      earlier.resolve((await response.text()).match(/^id: /gm)?.length ?? 0);
+      await release.promise;
+      await route.fulfill({ response });
+    });
+    await page.reload({ waitUntil: "domcontentloaded" });
+    await card.locator("button").first().waitFor();
+    const delayed = await earlier.promise;
+    expect(delayed).toBeGreaterThan(0);
+    const replies = page.locator("#feed .out", { hasText: "/list" });
+    expect(await replies.count()).toBe(total - delayed);
+    // Both surfaces are local fixtures. Change the card while the old response is in flight.
+    await expect(demo.answerOnTelegram({ kind: "escalation", id, verdict: "deny" })).resolves.toMatchObject({ ok: true });
+    expect(await verdict).toBe("deny");
+    await card.locator("button").first().waitFor({ state: "detached" });
+    await page.locator("#msg").fill("/help");
+    await page.locator("#msg").press("Enter");
+    await replies.nth(total - delayed).waitFor();
+    release.resolve();
+    await replies.nth(total).waitFor({ state: "attached" });
+    expect(await replies.count()).toBe(total + 1);
+    expect(await card.count()).toBe(1);
+    expect(await card.locator("button").count()).toBe(0);
+    expect(await page.locator("#feed .me", { hasText: "/help" }).count()).toBe(1);
+    expect(demo.workerStarts()).toBe(0);
+  } finally { release.resolve(); await page.close(); }
+}, 60_000);
+
 check("file events link only UUID download paths and display names as text", async () => {
   const page = await browser.newPage();
   const valid = "/file?token=" + crypto.randomUUID();
-  await page.route("**/stream", route => route.fulfill({
+  await page.route(/\/stream(?:\?.*)?$/, route => route.fulfill({
     contentType: "text/event-stream",
     body: "retry: 60000\n\n" + [valid, "https://example.invalid/file", valid + "&other=1", "/file?token=bad"]
       .map((url, i) => "data: " + JSON.stringify({ type: "file", name: "<b>report</b>" + i, url }) + "\n\n").join(""),
@@ -220,7 +266,7 @@ check("formatted messages keep prose and links without creating console controls
     '<span id="foreign" style="color:red" class="pinact" data-act="other">detail</span><button>control</button><a href="#history=other">local</a></p>' +
     '<ul><li class="task"><input type="checkbox" checked>task</li></ul>' +
     '<pre class="code" data-lang="ts"><code>const item = 1;</code></pre>';
-  await page.route("**/stream", route => route.fulfill({
+  await page.route(/\/stream(?:\?.*)?$/, route => route.fulfill({
     contentType: "text/event-stream",
     body: "retry: 60000\n\ndata: " + JSON.stringify({ type: "message", text }) + "\n\n",
   }));
@@ -254,7 +300,7 @@ for (const fail of [false, true]) {
       const value = 'const item = "<safe>";';
       const text = '<pre class="code" data-lang="ts"><code>const item = "&lt;safe&gt;";</code></pre>' +
         '<pre class="code" data-lang="js"><code>const prior = 1;</code></pre>';
-      await page.route("**/stream", route => route.fulfill({
+      await page.route(/\/stream(?:\?.*)?$/, route => route.fulfill({
         contentType: "text/event-stream",
         body: "retry: 60000\n\ndata: " + JSON.stringify({ type: "message", text }) + "\n\n",
       }));

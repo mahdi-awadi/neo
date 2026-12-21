@@ -28,7 +28,7 @@ import type { SessionStore } from "../engine/web-session";
 import type { UsageMeter } from "../engine/usage";
 import type { createDashboardJournal } from "../engine/dashboard-journal";
 import { verifyTelegramLogin } from "../engine/telegram-auth";
-import { createWebChannel, type EngineDeps, type WebChannel } from "../engine/web-channel";
+import { createWebChannel, type EngineDeps, type WebChannel, type WebEvent } from "../engine/web-channel";
 import { applyMemoryForget, type CommandDeps } from "../engine/commands";
 import type { MemoryViewDeps } from "../engine/memory-dir";
 import { isNoteName, listMemoryNotes, nodeNoteFs } from "../engine/memory-dir";
@@ -140,6 +140,15 @@ export interface WebAppDeps {
 
 export interface WebApp {
   fetch(req: Request): Promise<Response>;
+}
+
+/** Only display rows can be filled in later. Decisions, files and all state changes stay on the stream. */
+function canDefer(e: WebEvent): boolean {
+  return e.type === "message" || e.type === "echo" || e.type === "notice";
+}
+
+function feedFrame(e: WebEvent, id: number): string {
+  return `id: ${id}\ndata: ${JSON.stringify(e)}\n\n`;
 }
 
 export function createWebApp(deps: WebAppDeps): WebApp {
@@ -813,14 +822,35 @@ export function createWebApp(deps: WebAppDeps): WebApp {
       return Response.json(channel.setLoopObserve(body.name, body.on), { headers: { "cache-control": "no-store" } });
     }
 
+    if (req.method === "GET" && path === "/api/feed") {
+      const before = Number(url.searchParams.get("before"));
+      if (!Number.isSafeInteger(before) || before <= 0) return new Response("bad feed id", { status: 400, ...NO_STORE });
+      const rows = channel.feedSnapshot().filter(r => r.id < before && canDefer(r.e));
+      // A finite response. Let the browser render earlier rows as they arrive.
+      const body = rows.map(r => feedFrame(r.e, r.id)).join("");
+      return new Response(body + "event: end\ndata: {}\n\n", {
+        headers: { "content-type": "text/event-stream", "cache-control": "no-store" },
+      });
+    }
     if (req.method === "GET" && path === "/stream") {
       const stream = new ReadableStream({
         start(controller) {
           const enc = new TextEncoder();
           // Each event carries its feed id; a reconnecting EventSource sends it back as Last-Event-ID
           // and gets only the later events — never the whole history again (ADR-0014).
-          const after = Number(req.headers.get("last-event-id")) || 0;
-          const unsub = channel.subscribe((e, id) => controller.enqueue(enc.encode(`id: ${id}\ndata: ${JSON.stringify(e)}\n\n`)), { after });
+          let after = Number(req.headers.get("last-event-id")) || 0;
+          const recent = Number(url.searchParams.get("recent"));
+          if (!after && Number.isSafeInteger(recent) && recent > 0) {
+            const snapshot = channel.feedSnapshot();
+            const before = snapshot[snapshot.length - recent]?.id;
+            if (before && snapshot.some(r => r.id < before && canDefer(r.e))) {
+              const rows = snapshot.filter(r => r.id >= before || !canDefer(r.e));
+              // One atomic SSE event gives a reconnect the correct cursor. No await before subscribe.
+              after = rows.at(-1)!.id;
+              controller.enqueue(enc.encode(`id: ${after}\nevent: recent\ndata: ${JSON.stringify({ before, rows })}\n\n`));
+            }
+          }
+          const unsub = channel.subscribe((e, id) => controller.enqueue(enc.encode(feedFrame(e, id))), { after });
           // Keepalive comment every 15s so Bun's idleTimeout never closes this long-lived
           // SSE connection (the default 10s drop was killing live dashboard updates).
           const ping = setInterval(() => {

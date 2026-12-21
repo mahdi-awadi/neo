@@ -219,7 +219,7 @@ for (const delayed of [false, true]) {
       await duringBoot(delayed ? "ar" : "en", async (page, finish) => {
         const event = (id: number, text: string) => `id: ${id}\ndata: ${JSON.stringify({ type: "message", text })}\n\n`;
         const older = Array.from({ length: 499 }, (_, i) => event(i + 1, `older-${i}`)).join("");
-        await page.route("**/stream", route => route.fulfill({
+        await page.route(/\/stream(?:\?.*)?$/, route => route.fulfill({
           contentType: "text/event-stream", body: "retry: 60000\n\n" + older + event(501, "latest-reply"),
         }));
         let sends = 0;
@@ -252,6 +252,74 @@ for (const delayed of [false, true]) {
     } finally { receipt.resolve(); }
   }, 40_000);
 }
+
+check("new commands and replies continue while the earlier feed is held", async () => {
+  const release = Promise.withResolvers<void>();
+  const requested = Promise.withResolvers<void>();
+  try {
+    await duringBoot("en", async (page, finish) => {
+      const row = (id: number, text: string) => ({ id, e: { type: "message", text } });
+      await page.route(/\/stream(?:\?.*)?$/, route => route.fulfill({
+        contentType: "text/event-stream",
+        body: "retry: 60000\n\nid: 12\nevent: recent\ndata: " + JSON.stringify({
+          before: 12, rows: [row(12, "first-reply")],
+        }) + "\n\nid: 13\ndata: " + JSON.stringify(row(13, "live-reply").e) + "\n\n",
+      }));
+      await page.route("**/api/feed?before=12", async route => {
+        requested.resolve();
+        await release.promise;
+        await route.fulfill({ contentType: "text/event-stream",
+          body: "id: 11\ndata: " + JSON.stringify(row(11, "prior-message").e) + "\n\nevent: end\ndata: {}\n\n" });
+      });
+      let sends = 0;
+      await page.route("**/msg", route => {
+        sends++;
+        return route.fulfill({ json: { ok: true }, headers: { "x-neo-feed-id": "14" } });
+      });
+      await finish();
+      const rows = page.locator("#feed .row");
+      await rows.filter({ hasText: "live-reply" }).waitFor();
+      expect(await rows.first().textContent()).toContain("first-reply");
+      await requested.promise;
+      await page.locator("#msg").fill("new-command");
+      await page.locator("#msg").press("Enter");
+      await rows.filter({ hasText: "new-command" }).waitFor();
+      expect(await rows.count()).toBe(3);
+      release.resolve();
+      await rows.filter({ hasText: "prior-message" }).waitFor();
+      expect(await rows.count()).toBe(4);
+      for (const [i, text] of ["prior-message", "first-reply", "live-reply", "new-command"].entries()) {
+        expect(await rows.nth(i).textContent()).toContain(text);
+      }
+      expect(sends).toBe(1);
+    });
+  } finally { release.resolve(); }
+}, 40_000);
+
+check("a truncated history response warns once without replacing live rows or the draft", async () => {
+  await duringBoot("ar", async (page, finish) => {
+    let attempts = 0;
+    await page.route(/\/stream(?:\?.*)?$/, route => route.fulfill({
+      contentType: "text/event-stream",
+      body: "retry: 60000\n\nid: 22\nevent: recent\ndata: " + JSON.stringify({
+        before: 22, rows: [{ id: 22, e: { type: "message", text: "live-message" } }],
+      }) + "\n\n",
+    }));
+    await page.route("**/api/feed?before=22", route => {
+      attempts++;
+      return route.fulfill({ contentType: "text/event-stream",
+        body: "retry: 1\n\nid: 21\ndata: " + JSON.stringify({ type: "message", text: "earlier-message" }) + "\n\n" });
+    });
+    await page.locator("#msg").fill("draft");
+    await finish();
+    await page.locator(".toast.bad", { hasText: ar.feed.earlierFailed }).waitFor();
+    await page.locator("#feed .out", { hasText: "earlier-message" }).waitFor();
+    expect(await page.locator("#feed .out").count()).toBe(2);
+    expect(await page.locator("#feed .out").last().textContent()).toContain("live-message");
+    expect(await page.locator("#msg").inputValue()).toBe("draft");
+    expect(attempts).toBe(1);
+  });
+}, 40_000);
 
 check("Arabic refusal preserves the draft and a successful retry appears in the feed once", async () => {
   await duringBoot("ar", async (page, finish) => {
