@@ -66,6 +66,20 @@ The route still authenticates the request before serving the bytes.
 original source. Keep per-session HTML and all API responses outside this
 cache. A compression failure still leaves the original script available.
 
+## Send one language per visit (2026-12-21)
+
+The English and Arabic catalogues have the same keys. Each signed-in page
+selects the script containing its own catalogue, packaged with the common
+browser code. The server and browser initialize i18next with the same
+settings. The browser has its strings synchronously with no extra request.
+
+The hash covers both the selected catalogue and the application code.
+Look up a version by its hash alone, even if a different tab changed the
+language cookie after the page loaded. Keep a bilingual script for bare
+and outdated URLs, served with private revalidation. A language switch
+can now require a second transfer. The browser may privately cache each
+current version. No script contains session data.
+
 ## Consequences
 
 - An open tab keeps its bundle until it reloads the page; the next page load always gets the new one.

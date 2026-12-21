@@ -145,7 +145,7 @@ test("refs, paths, ids and times render as isolated LTR runs (<bdi dir=\"ltr\">)
   expect(APP).toContain("-u-nu-latn");
 });
 
-test("the language: the operator's cookie wins, else config consoleLang; /app.js is served behind the session", async () => {
+async function signedInConsole() {
   const TOKEN = "123456:TESTTOKEN";
   const login = (): string => {
     const data: Record<string, string> = { id: "555", auth_date: "1000" };
@@ -165,6 +165,11 @@ test("the language: the operator's cookie wins, else config consoleLang; /app.js
   const a = app("ar");
   const cookie = (await a.fetch(new Request(login()))).headers.get("set-cookie")!.split(";")[0]!;
   const page = (c: string) => a.fetch(new Request("http://neo.test/", { headers: { cookie: c } })).then((r) => r.text());
+  return { a, cookie, page };
+}
+
+test("the language: the operator's cookie wins, else config consoleLang; /app.js is served behind the session", async () => {
+  const { a, cookie, page } = await signedInConsole();
   expect(await page(cookie)).toContain('dir="rtl"');
   expect(await page(`${cookie}; neo_lang=en`)).toContain('dir="ltr"');
   expect(await page(`${cookie}; neo_lang=xx`)).toContain('dir="rtl"');
@@ -174,6 +179,42 @@ test("the language: the operator's cookie wins, else config consoleLang; /app.js
   expect(js.status).toBe(200);
   expect(js.headers.get("content-type")).toContain("javascript");
   expect(loadConfig(mkdtempSync(join(tmpdir(), "neo-i18n-"))).consoleLang).toBe("en");
+});
+
+test("the console downloads just its own language, even if another tab changes the cookie", async () => {
+  const { a, cookie, page } = await signedInConsole();
+  const paths = await Promise.all(["en", "ar"].map(async lang => {
+    const html = await page(`${cookie}; neo_lang=${lang}`);
+    const path = html.match(/<script type="module" src="(\/app\.js\?v=[0-9a-f]{16})"/)?.[1];
+    expect(path).toBeTruthy();
+    expect(html).toContain(`rel="modulepreload" href="${path}"`);
+    return path!;
+  }));
+  expect(paths[0]).not.toBe(paths[1]);
+  // The URL and bytes belong to one another, regardless of the current cookie.
+  const get = (path: string, lang: string) => a.fetch(new Request("http://neo.test" + path, {
+    headers: { cookie: `${cookie}; neo_lang=${lang}`, "accept-encoding": "identity" },
+  }));
+  for (const [i, path] of paths.entries()) {
+    const [active, other] = i === 0 ? [en, ar] : [ar, en];
+    const res = await get(path, i === 0 ? "ar" : "en");
+    expect(res.headers.get("cache-control")).toBe("private, max-age=31536000, immutable");
+    const js = await res.text();
+    expect(path).toBe("/app.js?v=" + createHash("sha256").update(js).digest("hex").slice(0, 16));
+    expect(js.includes(active.login.sub)).toBe(true);
+    expect(js.includes(other.login.sub)).toBe(false);
+    // Check the served module's syntax without evaluating it.
+    expect(() => new Bun.Transpiler({ loader: "js" }).transformSync(js)).not.toThrow();
+    expect((await a.fetch(new Request("http://neo.test" + path))).status).toBe(401);
+  }
+  // An old page's script URL can outlive a restart. The browser cookie may
+  // already reflect a second tab's language.
+  for (const path of ["/app.js", "/app.js?v=stale"]) {
+    const res = await get(path, "en");
+    expect(res.headers.get("cache-control")).toBe("private, no-cache");
+    const js = await res.text();
+    expect(js.includes(ar.login.sub) && js.includes(en.login.sub)).toBe(true);
+  }
 });
 
 test("a missing key (an enum value the catalogue lacks) comes back HTML-escaped, never as raw markup", () => {

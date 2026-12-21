@@ -8,7 +8,8 @@ import { consoleFragment, formattedMessage } from "./console-fragment";
 import { inboxView } from "./inbox-view";
 import { element, fileLabel, ltrNode, snippetNode } from "./console-nodes";
 import { formatStamp, stampHtml, stampParts } from "./time-format";
-import { createConsoleI18n, isLang } from "./i18n";
+import { initConsoleI18n } from "./i18n-core";
+import { isLang } from "./langs";
 import { scorecardHtml } from "./scorecard-render";
 import { takeShare } from "./share";
 import { CSRF, post, mainInput, attachComposer, type ComposerView } from "./composer";
@@ -38,8 +39,10 @@ import { CODED_FACTS } from "../../engine/attention-facts";
 /** The project kill button's icon: an inline SVG, so it never depends on a font having "✕". */
 const KILL_ICON = '<svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"><path d="M4 4l8 8M12 4l-8 8" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>';
 
+// Included in this module before the common browser code (ADR-0023).
+declare const NEO_CONSOLE_RESOURCES: Parameters<typeof initConsoleI18n>[1];
 const root = document.documentElement;
-const i18n = createConsoleI18n(isLang(root.lang) ? root.lang : "en");
+const i18n = initConsoleI18n(isLang(root.lang) ? root.lang : "en", NEO_CONSOLE_RESOURCES);
 type Vars = Record<string, string | number>;
 /** Markup text: interpolated values are HTML-escaped. */
 const t = (key: string, vars?: Vars): string => i18n.t(key, vars ?? {});

@@ -49,7 +49,7 @@ import { checkQuery, PROJECT_MAX, rawFromParams } from "../engine/history/operat
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { basename, join } from "node:path";
-import { createConsoleI18n, isLang, LANGS, type Lang } from "./web/i18n";
+import { createConsoleI18n, isLang, LANGS, RESOURCES, type Lang } from "./web/i18n";
 import { BRAND, ICONS, iconType } from "./web/brand";
 import type { ThreadFilter, ThreadOrigin, ThreadState } from "../engine/ledger";
 import { THREAD_ORIGINS as ORIGIN_LIST } from "../engine/thread-origins";
@@ -502,8 +502,9 @@ export function createWebApp(deps: WebAppDeps): WebApp {
     if (req.method === "GET" && path === "/app.js") {
       // Only the current versioned URL may be kept, and only by the browser (`private`: never a CDN,
       // the bundle is behind the session). A CDN rewrote plain `no-cache` to hours (ADR-0023).
-      const js = await consoleAppJs();
-      return staticAsset(req, js, assetPolicy(url, await consoleAppJsVersion()));
+      const { current, fallback } = await consoleScripts();
+      const script = current.find(s => s.version === url.searchParams.get("v"));
+      return staticAsset(req, script?.js ?? fallback, assetPolicy(url, script?.version));
     }
 
     // Inbox list for the dashboard (operator-only).
@@ -1021,8 +1022,8 @@ function workspaceLabel(lang: Lang): string {
 }
 
 const WORKSPACE_ENTRY = "../../../apps/web/app.tsx";
-function assetPolicy(url: URL, version: string) {
-  const current = url.searchParams.get("v") === version;
+function assetPolicy(url: URL, version: string | undefined) {
+  const current = version !== undefined && url.searchParams.get("v") === version;
   return { "cache-control": current ? "private, max-age=31536000, immutable" : "private, no-cache" };
 }
 
@@ -1147,7 +1148,7 @@ interface ConsolePageOptions { workspace?: boolean; feedWindow?: number; lang?: 
  * fails to build or a browser blocks inline scripts. */
 async function signedInPage(opts: ConsolePageOptions): Promise<string> {
   const [appJs, entry] = await Promise.all([
-    consoleAppJsVersion().then(v => `/app.js?v=${v}`, () => "/app.js"),
+    consoleAppJsVersion(opts.lang).then(v => `/app.js?v=${v}`, () => "/app.js"),
     bundle("compose-entry.ts").catch(() => ""),
   ]);
   return renderConsolePage({ ...opts, appJs }, /<\/script|<!--/i.test(entry) ? "" : entry);
@@ -1231,18 +1232,36 @@ async function codeVersion(): Promise<string> {
   return codeHash ??= createHash("sha256").update(await bundle("code-highlighter.ts")).digest("hex").slice(0, 16);
 }
 
-/** Embed the optional module's URL in the main bundle. If it failed to build,
- * the first code block can retry without preventing the console from loading. */
-export async function consoleAppJs(): Promise<string> {
+/** Compile the application once. Prefix it only with static, checked-in
+ * translations, never with request data. The hash selects the language,
+ * so a second tab changing its cookie cannot change an immutable response.
+ * An old or bare URL still needs both languages after a daemon restart. */
+function localizedScripts(app: string) {
+  const script = (resources: Partial<typeof RESOURCES>) =>
+    `const NEO_CONSOLE_RESOURCES=${JSON.stringify(resources)};\n${app}`;
+  const current = LANGS.map(lang => {
+    const js = script({ [lang]: RESOURCES[lang] });
+    const version = createHash("sha256").update(js).digest("hex").slice(0, 16);
+    return { lang, js, version };
+  });
+  return { current, fallback: script(RESOURCES) };
+}
+let scripts: ReturnType<typeof localizedScripts> | undefined;
+async function consoleScripts() {
+  if (scripts) return scripts;
+  // The optional highlighter can retry when a code block first appears.
   const path = await codeVersion().then(v => `${CODE_PATH}?v=${v}`, () => CODE_PATH);
-  return bundle("app.ts", { NEO_HIGHLIGHTER_URL: JSON.stringify(path) });
+  const app = await bundle("app.ts", { NEO_HIGHLIGHTER_URL: JSON.stringify(path) });
+  return scripts ??= localizedScripts(app);
 }
 
-/** The bundle's content version (ADR-0023): the page asks for `/app.js?v=<version>`, so a changed
- *  bundle is a new URL that no browser or CDN copy of the old one can answer. */
-let appVersion: string | undefined;
-export async function consoleAppJsVersion(): Promise<string> {
-  return appVersion ??= createHash("sha256").update(await consoleAppJs()).digest("hex").slice(0, 16);
+export async function consoleAppJs(lang: Lang = "en"): Promise<string> {
+  return (await consoleScripts()).current.find(s => s.lang === lang)!.js;
+}
+
+/** The content version includes this language's catalogue (ADR-0023). */
+export async function consoleAppJsVersion(lang: Lang = "en"): Promise<string> {
+  return (await consoleScripts()).current.find(s => s.lang === lang)!.version;
 }
 
 /** The service worker (/sw.js, public — ADR-0022). */
