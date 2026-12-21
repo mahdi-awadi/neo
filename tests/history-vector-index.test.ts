@@ -6,6 +6,7 @@
 // error, a result or a log line.
 import { afterEach, describe, expect, spyOn, test } from "bun:test";
 import { VECTORS_DEFAULTS, type VectorsCfg } from "../src/engine/history/defaults";
+import { slowBody } from "./fixtures/slow-body";
 import { NoVectorIndex, openVectorIndex, type Point } from "../src/engine/history/vector-index";
 import { startFakeQdrant, type FakeQdrant } from "./fixtures/fake-qdrant";
 
@@ -96,7 +97,7 @@ describe("probe", () => {
   });
 
   test("a missing collection (404, or a 401/403 info while the list lacks it) gives collection_missing", async () => {
-    const { fake, cfg, env } = setup({ timeoutMs: 150, queryTimeoutMs: 150 });
+    const { fake, cfg, env } = setup();
     const v = open(cfg, env);
     fake.collections.delete("neo_history");
     expect(await v.probe(TAG)).toEqual({ state: "off", reason: "collection_missing" });
@@ -108,7 +109,7 @@ describe("probe", () => {
   });
 
   test("a rejected key (a bad signature, a 401/403 the list repeats, or no access to a listed collection) gives vectors_key_rejected", async () => {
-    const { fake, cfg, env } = setup({ timeoutMs: 150, queryTimeoutMs: 150 });
+    const { fake, cfg, env } = setup();
     // A rotated key: the same claims, another signature. Qdrant answers 403 InvalidSignature to every call.
     const rotated = `${KEY.slice(0, KEY.lastIndexOf("."))}.OTHERsig${"y".repeat(20)}`;
     expect(await open(cfg, { ...env, SHARED_QDRANT_API_KEY: rotated }).probe(TAG)).toEqual({ state: "off", reason: "vectors_key_rejected" });
@@ -122,11 +123,18 @@ describe("probe", () => {
     fake.fail.set("GET info", 403); // the list names the collection, yet the key may not read it
     expect(await v.probe(TAG)).toEqual({ state: "off", reason: "vectors_key_rejected" });
     fake.fail.set("GET list", "hang");
+    expect(await open({ ...cfg, timeoutMs: 150 }, env).probe(TAG)).toEqual({ state: "down", reason: "vectors_slow" });
+  });
+
+  test("the vector deadline also applies to reading the body after the headers", async () => {
+    const { cfg, env } = setup({ timeoutMs: 20 });
+    const fetch = (async (_url: unknown, init?: RequestInit) => slowBody(init?.signal)) as unknown as typeof globalThis.fetch;
+    const v = openVectorIndex(cfg, env, { dims: 4, fetch });
     expect(await v.probe(TAG)).toEqual({ state: "down", reason: "vectors_slow" });
   });
 
-  test("401 or 403 on other calls gives vectors_refused; a timeout vectors_slow", async () => {
-    const { fake, cfg, env } = setup({ timeoutMs: 150, queryTimeoutMs: 150 });
+  test("401 or 403 on other calls gives vectors_refused and a server error gives vectors_down", async () => {
+    const { fake, cfg, env } = setup();
     const v = open(cfg, env);
     fake.fail.set("POST count", 403);
     expect(await v.probe(TAG)).toEqual({ state: "off", reason: "vectors_refused" });
@@ -140,14 +148,18 @@ describe("probe", () => {
     expect(await v.scrollIds(TAG, undefined, 10)).toEqual({ ok: false, reason: "vectors_refused" });
     expect(await v.ensureIndexes()).toEqual({ ok: false, reason: "vectors_refused" });
     fake.fail.clear();
+    fake.fail.set("GET info", 500);
+    expect(await v.probe(TAG)).toEqual({ state: "down", reason: "vectors_down" });
+  });
+
+  test("requests that hang at the server give vectors_slow", async () => {
+    const { fake, cfg, env } = setup({ timeoutMs: 150, queryTimeoutMs: 150 });
+    const v = open(cfg, env);
     fake.fail.set("GET info", "hang");
     expect(await v.probe(TAG)).toEqual({ state: "down", reason: "vectors_slow" });
     fake.fail.clear();
     fake.fail.set("POST query", "hang");
     expect(await v.search(vec(1, 0, 0, 0), { tag: TAG }, { limit: 5 })).toEqual({ ok: false, reason: "vectors_slow" });
-    fake.fail.clear();
-    fake.fail.set("GET info", 500);
-    expect(await v.probe(TAG)).toEqual({ state: "down", reason: "vectors_down" });
   });
 
   test("a collection with another vector size is refused; a stopped server is down", async () => {

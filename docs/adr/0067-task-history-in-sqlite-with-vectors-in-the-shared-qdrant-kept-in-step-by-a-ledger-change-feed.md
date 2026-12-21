@@ -472,3 +472,13 @@ key".
   forget,empty}-2026-10-30.png`.
 - Points in `neo_history`: none uploaded (the key was refused); a `verify-clean` proof of 0 waits for the
   key.
+
+## Request deadlines · 21 December 2026
+
+The embedder and vector index use the same request deadline while
+receiving headers and reading the response body. An interrupted read
+can surface a generic stream error. If the request's own deadline
+expired, report the service as slow. Keep other connection and JSON
+failures separate. A timed-out embedding batch remains eligible for the
+existing smaller-batch retry. An incomplete result never enters the
+query cache. No timeout or access setting changes.

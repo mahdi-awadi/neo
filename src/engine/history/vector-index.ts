@@ -195,17 +195,19 @@ export function openVectorIndex(
 
   async function call(method: "GET" | "POST" | "PUT", path: string, body: unknown, timeoutMs: number, info = false, at = base): Promise<Reply> {
     let res: Response;
+    let deadline: AbortSignal | undefined;
     try {
+      deadline = AbortSignal.timeout(timeoutMs);
       res = await doFetch(`${at}${path}`, {
         method,
         headers: { "api-key": key, ...(body === undefined ? {} : { "content-type": "application/json" }) },
         ...(body === undefined ? {} : { body: JSON.stringify(body) }),
-        signal: AbortSignal.timeout(timeoutMs),
+        signal: deadline,
         redirect: "error",
       });
     } catch (e) {
       // The error text is never kept: a transport error may quote the request.
-      return { ok: false, reason: isTimeout(e) ? "vectors_slow" : "vectors_down" };
+      return { ok: false, reason: isTimeout(e, deadline) ? "vectors_slow" : "vectors_down" };
     }
     if (res.status === 401 || res.status === 403) return { ok: false, reason: info ? await refusedInfo(timeoutMs) : "vectors_refused" };
     if (info && res.status === 404) return { ok: false, reason: "collection_missing" };
@@ -213,7 +215,7 @@ export function openVectorIndex(
     try {
       return { ok: true, result: ((await res.json()) as { result?: unknown }).result };
     } catch (e) {
-      return { ok: false, reason: isTimeout(e) ? "vectors_slow" : "vectors_down" };
+      return { ok: false, reason: isTimeout(e, deadline) ? "vectors_slow" : "vectors_down" };
     }
   }
   /** The collection info refused the key: a rejected key is refused by the list too (or the list names the

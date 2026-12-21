@@ -71,9 +71,10 @@ export function isLoopbackUrl(raw: string): boolean {
   return (u.protocol === "http:" || u.protocol === "https:") && LOOPBACK_HOSTS.has(u.hostname) && u.username === "" && u.password === "";
 }
 
-/** True when a fetch failed because its time ran out (an abort signal's timeout). */
-export function isTimeout(e: unknown): boolean {
-  return e instanceof Error && (e.name === "TimeoutError" || e.name === "AbortError");
+/** The request's own timeout signal also covers the response body. A reader
+ * can report an interrupted stream as a generic error after the timer fires. */
+export function isTimeout(e: unknown, deadline?: AbortSignal): boolean {
+  return deadline?.aborted === true || (e instanceof Error && (e.name === "TimeoutError" || e.name === "AbortError"));
 }
 
 /** Queries go first (spec "The indexer", step 4). The gate covers query embedding and vector lookup.
