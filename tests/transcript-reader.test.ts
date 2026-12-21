@@ -2,7 +2,27 @@ import { expect, test } from "bun:test";
 import { appendFileSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { decodeUsageLines, readTranscript, type TranscriptState } from "../src/engine/transcript-reader";
+import { decodeUsageLines, readTranscript, transcriptTail, type TranscriptState } from "../src/engine/transcript-reader";
+
+test("the reverse reader stops selecting records once the requested tail is complete", () => {
+  const dir = mkdtempSync(join(tmpdir(), "neo-last-text-"));
+  const path = join(dir, "a.jsonl");
+  try {
+    const seen: string[] = [];
+    writeFileSync(path, ["prefix".repeat(90000), "one", "", "ignore", "two", ""].join("\n"));
+    const values = transcriptTail(path, 2, line => {
+      seen.push(line.slice(0, 7));
+      return line === "ignore" ? undefined : line;
+    });
+    expect(values).toEqual(["one", "two"]);
+    expect(seen).toEqual(["two", "ignore", "one"]);
+    for (const n of [65535, 65536, 65537, 131072, 196608]) {
+      const payload = "ز".repeat(n);
+      writeFileSync(path, "first\n" + payload + "\nlast");
+      expect(transcriptTail(path, 3, line => line)).toEqual(["first", payload, "last"]);
+    }
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
 
 test("byte filtering keeps each possible usage line once and ignores unrelated tool output", () => {
   const first = '{"usage":{"usage":1},"text":"\\u0645"}';

@@ -39,6 +39,14 @@ non-regular files. A read failure cannot advance a cursor. The short end marker
 detects common truncate-and-rewrite cases. It cannot detect every edit to the
 middle of a growing file. The SDK transcript format is append-oriented.
 
+The engine can write a fallback handoff after repeated failures. Read
+backwards until three assistant messages are found, preserving record
+boundaries and joining split UTF-8 before parsing. No earlier text needs
+to be retained. Inspect the opened file and refuse redirected session
+paths, links and special files. In particular a pipe must never block the
+queue while the engine tries to read a transcript. The line-based offline
+helpers and the resume cache now use the same checks.
+
 ## Context fallback on 21 December 2026
 
 The context meter falls back to transcripts when a session has no journal

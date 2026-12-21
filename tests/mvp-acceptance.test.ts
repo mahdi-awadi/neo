@@ -27,7 +27,7 @@ test("the plan covers database recovery, scheduling, silent commands, history an
       "git-read", "commit-finish", "size-measure", "size-guard"],
     P2: ["worker-stdin", "watchdog", "queue-timing", "todo-queue", "todo-lanes", "project-message", "command-timing", "resume-cache", "worker-transition",
       "usage-reader", "transcript-reader", "reload", "reload-when-idle", "session-runner-bg-settle", "dispatch-report", "dispatch-evidence", "dispatch-reload-after-finish",
-      "session-status", "liveness", "liveness-wiring"],
+      "session-status", "liveness", "liveness-wiring", "handoff-failure-loop"],
     P3: ["history-work", "history-search", "console-start.e2e", "console-page", "format", "feed-line", "dashboard-journal"],
     Loops: ["fault-injection", "heartbeat", "memory-health-items", "memory-dir", "attention", "background-reader", "producer-restart"],
     P4: ["project-view", "needs-you", "workspace", "workspace-browser"],

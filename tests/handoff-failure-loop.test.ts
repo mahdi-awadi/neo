@@ -3,7 +3,7 @@
 // next attempt at once: another 3-minute handoff on the same fat session, for ever, while every todo read
 // "the project's session is writing its handoff note" with no session shown.
 import { afterAll, afterEach, expect, test } from "bun:test";
-import { mkdtempSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdtempSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { tmpdir } from "node:os";
 import { loadConfig } from "../src/config";
@@ -119,6 +119,60 @@ test("the engine note keeps a complete saved note and builds one from the transc
   expect(kept).toContain("real worker state");
   expect(kept).toContain("written by Neo");
   expect(missingSections(kept)).toEqual([]);
+});
+
+test("the fallback handoff cannot import a redirected transcript or traverse out of its project", () => {
+  const projectsDir = mkdtempSync(join(tmpdir(), "neo-note-redirect-"));
+  const folder = "/sample";
+  const home = join(projectsDir, encodeCwd(folder));
+  try {
+    mkdirSync(home);
+    const other = join(projectsDir, "other.jsonl");
+    writeFileSync(other, JSON.stringify({ type: "assistant", message: { content: [{ type: "text", text: "not from here" }] } }));
+    symlinkSync(other, join(home, "linked.jsonl"));
+    for (const sid of ["linked", "../other"]) {
+      const built = engineHandoffNote(folder, sid, { task: "this project", failures: 2, projectsDir, saved: undefined });
+      expect(built).not.toContain("not from here");
+      expect(missingSections(built)).toEqual([]);
+    }
+  } finally { rmSync(projectsDir, { recursive: true, force: true }); }
+});
+
+test("a named pipe cannot block a fallback handoff for a queued project", async () => {
+  const projectsDir = mkdtempSync(join(tmpdir(), "neo-note-fifo-"));
+  try {
+    const home = join(projectsDir, encodeCwd("/sample"));
+    mkdirSync(home);
+    expect(Bun.spawnSync(["mkfifo", join(home, "pipe.jsonl")]).exitCode).toBe(0);
+    const code = `import { engineHandoffNote, missingSections } from ${JSON.stringify(join(import.meta.dir, "../src/engine/context-policy"))};
+      const note = engineHandoffNote("/sample", "pipe", {projectsDir:${JSON.stringify(projectsDir)},failures:2,task:"queued"});
+      if (missingSections(note).length || !note.includes("queued")) process.exit(1);`;
+    const child = Bun.spawn([process.execPath, "--no-env-file", "-e", code], { stdout: "ignore", stderr: "pipe" });
+    const limit = setTimeout(() => child.kill(), 8_000);
+    try { expect(await child.exited).toBe(0); }
+    finally { clearTimeout(limit); }
+  } finally { rmSync(projectsDir, { recursive: true, force: true }); }
+}, 15_000);
+
+test("the fallback keeps the latest three texts across large records, damaged lines and a missing final newline", () => {
+  const projectsDir = mkdtempSync(join(tmpdir(), "neo-note-text-"));
+  const home = join(projectsDir, encodeCwd("/sample"));
+  const line = (text: string) => JSON.stringify({ type: "assistant", message: { content: [{ type: "text", text }] } });
+  try {
+    mkdirSync(home);
+    writeFileSync(join(home, "s.jsonl"), [
+      line("omit-old"), line("first-text"), line("مرحبا ".repeat(60000)), "invalid",
+      JSON.stringify({ type: "user", message: { content: "x".repeat(300000) } }), line("last-text"),
+    ].join("\r\n"));
+    const built = engineHandoffNote("/sample", "s", { projectsDir, failures: 3, saved: undefined });
+    expect(built).not.toContain("omit-old");
+    expect(built).toContain("first-text");
+    expect(built).toContain("مرحبا");
+    expect(built).toContain("last-text");
+    expect(built.indexOf("first-text")).toBeLessThan(built.indexOf("مرحبا"));
+    expect(built.indexOf("مرحبا")).toBeLessThan(built.indexOf("last-text"));
+    expect(built.length).toBeLessThan(4000);
+  } finally { rmSync(projectsDir, { recursive: true, force: true }); }
 });
 
 // Bug (17-18 Nov, waselni #1402/#1403, prod-ops #1420): a todo cancelled while its launch waited on a handoff got a

@@ -5,7 +5,7 @@
 import { startLimitTimer, timerMs } from "./limits";
 import { encodeCwd } from "./encode-cwd";
 import { assistantCacheRead } from "./resume-cache";
-import { decodeUsageLines, mayContainUsage, readTranscript, type TranscriptState } from "./transcript-reader";
+import { decodeUsageLines, inspectTranscript, mayContainUsage, readTranscript, sessionTranscriptPath, transcriptTail, type TranscriptState } from "./transcript-reader";
 import { CLAUDE_TIER_MODELS } from "./model-resolver";
 import type { IntegrationGap } from "./producers/restart";
 import { lstatSync, existsSync, readFileSync, writeFileSync, statSync, mkdirSync, renameSync, rmSync } from "node:fs";
@@ -480,10 +480,9 @@ export function sessionContext(
   opts: { projectsDir?: string; now?: () => number; windowTokensByModel?: Record<string, number> } = {},
 ): ContextSignals {
   const none: ContextSignals = { occupancy: 0, turns: 0, ageMs: 0, idleMs: 0 };
-  if (!folder || !sdkSessionId || sdkSessionId.includes("/")) return none;
-  const projectsDir = opts.projectsDir ?? join(homedir(), ".claude", "projects");
+  const path = sessionTranscriptPath(folder, sdkSessionId, opts.projectsDir);
+  if (!path) return none;
   const now = opts.now ?? (() => Date.now());
-  const path = join(projectsDir, encodeCwd(folder), `${sdkSessionId}.jsonl`);
   try {
     const state = readTranscript(path, tallies.get(path), {
       copy: copyTally, add: foldLines,
@@ -511,30 +510,20 @@ export function sessionContext(
   }
 }
 
-/** Total line count of a session's transcript file right now (same path sessionContext reads).
- *  Captured at the context-policy gate, BEFORE a resume, so the caller can later scan only the
- *  lines appended AFTER that point (see firstAssistantCacheReadAfter) — scanning the whole
- *  transcript would pick up a LATER turn, which reflects a cache the resume's own first turn just
- *  rewarmed, not the idle gap being measured. `undefined` when unreadable; fail-open, never throws. */
+// Legacy offline comparisons use line offsets. Remove one trailing newline
+// in both reads, otherwise the appended turn's index would be one too high.
+function transcriptLines(folder: string, sid: string, projectsDir?: string): string[] | undefined {
+  const path = sessionTranscriptPath(folder, sid, projectsDir);
+  return path ? inspectTranscript(path, fd => readFileSync(fd, "utf8").replace(/\n$/, "").split("\n")) : undefined;
+}
+
+/** Count lines before an offline resume comparison. Interactive callers use captureResumeCache. */
 export function transcriptLineCount(
   folder: string,
   sdkSessionId: string,
   opts: { projectsDir?: string } = {},
 ): number | undefined {
-  if (!folder || !sdkSessionId) return undefined;
-  const projectsDir = opts.projectsDir ?? join(homedir(), ".claude", "projects");
-  const path = join(projectsDir, encodeCwd(folder), `${sdkSessionId}.jsonl`);
-  try {
-    if (!existsSync(path)) return undefined;
-    // Every real transcript line (including the last) is newline-terminated, so a naive
-    // `.split("\n")` counts a phantom trailing "" element (a 1-record file would count as 2).
-    // Strip exactly one trailing newline first so this count lines up with the SAME strip
-    // firstAssistantCacheReadAfter applies before indexing — otherwise `afterLine` would land one
-    // index too far once the resume's own newline-terminated lines are appended.
-    return readFileSync(path, "utf8").replace(/\n$/, "").split("\n").length;
-  } catch {
-    return undefined; // fail OPEN
-  }
+  return transcriptLines(folder, sdkSessionId, opts.projectsDir)?.length;
 }
 
 /** The FIRST assistant turn strictly after line index `afterLine` that carries usage — i.e. the
@@ -551,22 +540,13 @@ export function firstAssistantCacheReadAfter(
   afterLine: number,
   opts: { projectsDir?: string } = {},
 ): number | undefined {
-  if (!folder || !sdkSessionId) return undefined;
-  const projectsDir = opts.projectsDir ?? join(homedir(), ".claude", "projects");
-  const path = join(projectsDir, encodeCwd(folder), `${sdkSessionId}.jsonl`);
-  try {
-    if (!existsSync(path)) return undefined;
-    // Same trailing-newline strip as transcriptLineCount, so an `afterLine` captured from that
-    // count indexes into the SAME (phantom-element-free) split here.
-    const lines = readFileSync(path, "utf8").replace(/\n$/, "").split("\n");
-    for (let i = Math.max(0, afterLine); i < lines.length; i++) {
-      const tokens = assistantCacheRead(lines[i]);
-      if (tokens !== undefined) return tokens;
-    }
-    return undefined; // no post-resume assistant turn found (yet) — skip, don't misrecord
-  } catch {
-    return undefined; // fail OPEN
+  const lines = transcriptLines(folder, sdkSessionId, opts.projectsDir);
+  if (!lines) return undefined;
+  for (let i = Math.max(0, afterLine); i < lines.length; i++) {
+    const tokens = assistantCacheRead(lines[i]);
+    if (tokens !== undefined) return tokens;
   }
+  return undefined;
 }
 
 /** The sections every handoff note carries (CONTEXT.md "Handoff note"). */
@@ -1113,21 +1093,19 @@ const ENGINE_NOTE_MSG_CHARS = 1500;
 
 /** The last assistant texts of a session transcript, oldest first. Empty when unreadable. */
 function lastAssistantTexts(folder: string, sessionId: string, n: number, projectsDir: string): string[] {
-  try {
-    const lines = readFileSync(join(projectsDir, encodeCwd(folder), `${sessionId}.jsonl`), "utf8").trim().split("\n");
-    const out: string[] = [];
-    for (let i = lines.length - 1; i >= 0 && out.length < n; i--) {
-      try {
-        const j = JSON.parse(lines[i]!) as { type?: string; message?: { content?: unknown } };
-        if (j.type !== "assistant" || !Array.isArray(j.message?.content)) continue;
-        const text = (j.message!.content as Array<{ type?: string; text?: string }>).filter((c) => c.type === "text" && c.text).map((c) => c.text!).join("\n").trim();
-        if (text) out.unshift(text.length > ENGINE_NOTE_MSG_CHARS ? `${text.slice(0, ENGINE_NOTE_MSG_CHARS)} …` : text);
-      } catch {}
-    }
-    return out;
-  } catch {
-    return [];
-  }
+  const path = sessionTranscriptPath(folder, sessionId, projectsDir);
+  if (!path) return [];
+  return transcriptTail(path, n, line => {
+    if (!line.includes('"assistant"') && !line.includes("\\u")) return undefined;
+    try {
+      const j = JSON.parse(line) as { type?: string; message?: { content?: unknown } };
+      if (j?.type !== "assistant" || !Array.isArray(j.message?.content)) return undefined;
+      const text = j.message.content.filter(c => c?.type === "text" && typeof c.text === "string" && c.text)
+        .map(c => c.text).join("\n").trim();
+      if (text) return text.length > ENGINE_NOTE_MSG_CHARS ? `${text.slice(0, ENGINE_NOTE_MSG_CHARS)} …` : text;
+    } catch { /* skip a malformed record and look for the preceding message */ }
+    return undefined;
+  });
 }
 
 /** D9 (operator, 2026-11-19): the handoff note Neo writes itself after the old session failed to write one

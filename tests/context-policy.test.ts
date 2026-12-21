@@ -317,6 +317,24 @@ test("sessionContext detects a changed boundary even when a rewritten transcript
   expect(sig.occupancy).toBeCloseTo(30 / windowTokensFor(undefined), 8);
 });
 
+test("the context and line readers ignore redirected project directories and session paths", () => {
+  const g = growing("ordinary");
+  try {
+    const opts = { projectsDir: g.projectsDir };
+    const turn = JSON.parse(g.turn(100));
+    turn.message.usage.cache_read_input_tokens = 20;
+    writeFileSync(g.file, JSON.stringify(turn) + "\n");
+    const source = encodeCwd("/p/ordinary");
+    symlinkSync(join(g.projectsDir, source), join(g.projectsDir, encodeCwd("/p/link")));
+    symlinkSync(g.file, join(g.projectsDir, source, "file-link.jsonl"));
+    for (const [folder, sid] of [["/p/link", "s"], ["/p/ordinary", "file-link"], ["/p/ordinary", "../" + source + "/s"]]) {
+      expect(sessionContext(folder, sid, opts).turns).toBe(0);
+      expect(transcriptLineCount(folder, sid, opts)).toBeUndefined();
+      expect(firstAssistantCacheReadAfter(folder, sid, 0, opts)).toBeUndefined();
+    }
+  } finally { rmSync(g.projectsDir, { recursive: true, force: true }); }
+});
+
 test("a replacement of the same size, a rotated file and a link never retain stale context", () => {
   const g = growing("replaced");
   try {

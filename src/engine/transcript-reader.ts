@@ -1,5 +1,68 @@
-import { closeSync, constants, fstatSync, lstatSync, openSync, readSync } from "node:fs";
-import { transcriptBoundary } from "./resume-cache";
+import { closeSync, constants, fstatSync, lstatSync, openSync, readSync, type Stats } from "node:fs";
+import { homedir } from "node:os";
+import { join } from "node:path";
+import { encodeCwd } from "./encode-cwd";
+
+/** Match the usage inventory's directory rules when reading a named session. */
+export function sessionTranscriptPath(folder: string, sessionId: string, projectsDir = join(homedir(), ".claude", "projects")): string | undefined {
+  if (!folder || !sessionId || sessionId.includes("/")) return undefined;
+  const project = join(projectsDir, encodeCwd(folder));
+  try {
+    return lstatSync(project).isDirectory() ? join(project, `${sessionId}.jsonl`) : undefined;
+  } catch { return undefined; }
+}
+
+/** Recheck the opened descriptor. A pipe must not hold up the engine and a
+ * symlink must not substitute a different transcript. */
+export function inspectTranscript<T>(path: string, read: (fd: number, file: Stats) => T): T | undefined {
+  try {
+    const fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+    try {
+      const file = fstatSync(fd);
+      return file.isFile() ? read(fd, file) : undefined;
+    } finally { closeSync(fd); }
+  } catch { return undefined; }
+}
+
+// Identity alone cannot detect an in-place truncate followed by regrowth.
+export function transcriptBoundary(fd: number, offset: number) {
+  const end = Buffer.alloc(Math.min(128, offset));
+  if (end.length && readSync(fd, end, 0, end.length, offset - end.length) !== end.length) return undefined;
+  return { stamp: Bun.hash(end), partial: offset > 0 && end.at(-1) !== 10 };
+}
+
+/** Choose the newest matching lines and return them in chronological order.
+ * Join a split record as bytes before decoding any of its UTF-8. */
+export function transcriptTail<T>(path: string, limit: number, select: (line: string) => T | undefined): T[] {
+  if (limit <= 0) return [];
+  return inspectTranscript(path, (fd, { size }) => {
+    const buffer = Buffer.alloc(Math.min(size, 64 * 1024));
+    const pending: Buffer[] = [];
+    const values: T[] = [];
+    let offset = size;
+    while (offset > 0) {
+      const n = Math.min(offset, buffer.length);
+      offset -= n;
+      if (readSync(fd, buffer, 0, n, offset) !== n) return [];
+      let end = n;
+      while (end > 0) {
+        const newline = buffer.lastIndexOf(10, end - 1);
+        const part = buffer.subarray(newline + 1, end);
+        if (newline < 0 && offset > 0) {
+          pending.push(Buffer.from(part));
+          break;
+        }
+        const line = pending.length ? Buffer.concat([part, ...pending.reverse()]) : part;
+        pending.length = 0;
+        const value = line.length ? select(line.toString("utf8")) : undefined;
+        if (value !== undefined) values.push(value);
+        if (values.length >= limit) return values.reverse();
+        end = newline;
+      }
+    }
+    return values.reverse();
+  }) ?? [];
+}
 
 /** A JSON key for usage is either literal or contains a Unicode escape.
  * This only rules out unrelated lines. Always parse and validate candidates. */
@@ -51,10 +114,7 @@ export function readTranscript<T>(file: string, previous: TranscriptState<T> | u
   if (!stat.isFile()) return undefined;
   if (previous && stat.dev === previous.dev && stat.ino === previous.ino && stat.size === previous.size &&
     stat.mtimeMs === previous.mtimeMs && stat.ctimeMs === previous.ctimeMs) return previous;
-  const fd = openSync(file, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
-  try {
-    const opened = fstatSync(fd);
-    if (!opened.isFile()) return undefined;
+  return inspectTranscript(file, (fd, opened) => {
     const { dev, ino, size, mtimeMs, ctimeMs } = opened;
     const mark = transcriptBoundary(fd, size);
     if (!mark) return undefined;
@@ -83,5 +143,5 @@ export function readTranscript<T>(file: string, previous: TranscriptState<T> | u
     const current = pending.length ? fold.copy(complete) : complete;
     if (pending.length) add(current, Buffer.concat(pending));
     return { dev, ino, size, mtimeMs, ctimeMs, stamp: mark.stamp, offset, complete, current };
-  } finally { closeSync(fd); }
+  });
 }

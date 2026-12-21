@@ -9,7 +9,7 @@ export const phases = [
   suite("P1", "orders and governed execution", "orders provider-router governor budget session-runner ledger pipeline telegram-commands daemon-launch-admission"),
   suite("P1", "Codex boundaries", "codex-workspace codex-session-conflict codex-mcp-bridge worker-network worker-profile"),
   suite("P2", "follow-ups, resume and headroom", "registry idle sdk-resume session-runner-spend budget-ledger budget-pace pipeline-spend usage usage-reader"),
-  suite("P2", "dispatch completion and graceful reload", "reload reload-when-idle session-runner-bg-settle dispatch-report dispatch-evidence dispatch-reload-after-finish"),
+  suite("P2", "dispatch completion and graceful reload", "reload reload-when-idle session-runner-bg-settle dispatch-report dispatch-evidence dispatch-reload-after-finish handoff-failure-loop"),
   suite("P2", "context and skill selection", "context-meter context-policy transcript-reader session-runner-context codebase-memory dispatch-telemetry skill-set"),
   suite("P2", "queue and command delivery", "todo-queue todo-lanes todo-wait-recheck project-message trace-pipeline worker-transition resume-cache queue-timing command-timing"),
   suite("P2", "worker activity and input", "worker-stdin tool-control tool-calls tool-calls-runner session-runner-tool-output session-status liveness liveness-wiring watchdog"),
