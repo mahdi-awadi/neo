@@ -1012,7 +1012,7 @@ function tab(name: string): void {
 }
 
 // ── Activity feed (ADR-0014: a bounded live window) ─────────────────────────────────────────────
-type FeedNode = HTMLElement & { _kind?: string; _project?: string | null };
+type FeedNode = HTMLElement & { _kind?: string; _project?: string | null; _feedId?: number };
 const feed = $("feed");
 const ph = $("ph");
 const fbar = $("fbar");
@@ -1064,14 +1064,19 @@ function scheduleTail(): void {
     feedScroll.contentAdded(n);
   });
 }
-function pushFeed(node: FeedNode, kind: string, project: string | null | undefined): void {
+function pushFeed(node: FeedNode, kind: string, project: string | null | undefined, id?: number): void {
   node._kind = kind;
   node._project = project || null;
   const v = nodeVisible(node);
   node.style.display = v ? "" : "none";
   if (v) ph.style.display = "none";
-  feedNodes.push(node);
-  feed.appendChild(node);
+  // The replay, live replies and POST receipts can arrive out of order. An ordinary
+  // append checks just the tail. Only cross rows that belong after the incoming one.
+  node._feedId = id ?? feedNodes.at(-1)?._feedId ?? 0;
+  let at = feedNodes.length;
+  while (at && feedNodes[at - 1]!._feedId! > node._feedId) at--;
+  feed.insertBefore(node, feedNodes[at] ?? null);
+  feedNodes.splice(at, 0, node);
   if (feedNodes.length > FEED_WINDOW) {
     const i = feedNodes.findIndex((o) => o._kind !== "esc");
     if (i >= 0) {
@@ -1084,12 +1089,12 @@ function pushFeed(node: FeedNode, kind: string, project: string | null | undefin
   if (v) scheduleTail();
 }
 /** A feed row. `html` is safe markup (escaped here, or rendered by the server); `tone` colours it. */
-function feedMsg(html: string, kind: string, project: string | null | undefined, tone?: string, at: number = Date.now()): HTMLElement {
+function feedMsg(html: string, kind: string, project: string | null | undefined, tone?: string, at: number = Date.now(), id?: number): HTMLElement {
   const d = document.createElement("div") as FeedNode;
   d.className = "row " + (kind === "me" ? "me" : "out") + (tone ? ` tone-${tone}` : "");
   d.replaceChildren(consoleFragment(html + stampOf(at)));
   enhanceCode(d);
-  pushFeed(d, kind, project);
+  pushFeed(d, kind, project, id);
   return d;
 }
 // Uploads begin when the operator can see and manage the attached files.
@@ -1498,8 +1503,8 @@ function attentionButtons(it: Any, snoozeHours: number, box: HTMLElement, row: H
 }
 /** `/attention` (ADR-0018): the list, then one row of buttons per item — → todo, snooze, dismiss. A
  *  snoozed or dismissed item's row goes; → todo stays (a second tap shows the todo). */
-function renderAttention(e: Any): void {
-  const d = feedMsg(`<div dir="auto" style="white-space:pre-wrap">${esc(e.text)}</div>`, "out", null, undefined, e.at);
+function renderAttention(e: Any, id?: number): void {
+  const d = feedMsg(`<div dir="auto" style="white-space:pre-wrap">${esc(e.text)}</div>`, "out", null, undefined, e.at, id);
   for (const it of e.items as Any[]) {
     const row = document.createElement("div");
     row.className = "acts";
@@ -2725,21 +2730,22 @@ es.onopen = () => {
 };
 es.onmessage = (ev) => {
   const e = JSON.parse(ev.data);
+  const id = Number(ev.lastEventId) || undefined;
   if (e.type === "message") {
     // The body takes its direction from its own text (an English line in the Arabic UI stays LTR).
-    feedMsg((e.project ? `<span class="ptag">${esc(e.project)}</span>` : "") + `<div class="tx" dir="auto">${formattedMessage(e.text)}</div>`, "out", e.project, e.tone, e.at);
+    feedMsg((e.project ? `<span class="ptag">${esc(e.project)}</span>` : "") + `<div class="tx" dir="auto">${formattedMessage(e.text)}</div>`, "out", e.project, e.tone, e.at, id);
     if (e.threadId !== undefined && e.threadId === TH.open) appendThreadLine({ role: "assistant", project: e.project, at: e.at ?? Date.now(), tone: e.tone }, e.text);
   } else if (e.type === "echo") {
-    feedMsg(ownRow(ownLine(e.text, [])), "me", filterProject, undefined, e.at);
+    feedMsg(ownRow(ownLine(e.text, [])), "me", filterProject, undefined, e.at, id);
     if (e.threadId !== undefined && e.threadId === TH.open) appendThreadLine({ role: "user", content: e.text, at: e.at ?? Date.now() });
-  } else if (e.type === "notice") feedMsg("⋯ " + esc(e.text), "me", filterProject, undefined, e.at);
+  } else if (e.type === "notice") feedMsg("⋯ " + esc(e.text), "me", filterProject, undefined, e.at, id);
   else if (e.type === "projects") void loadState();
-  else if (e.type === "attention") renderAttention(e);
+  else if (e.type === "attention") renderAttention(e, id);
   else if (e.type === "card") onCardChange(e.change);
   else if (e.type === "history_forget") {
     // `/forget` typed here (ADR-0067): the entry, then a link to it in the History tab, whose Forget button
     // asks for the reason and confirms.
-    feedMsg(`<div class="tx" dir="auto">${formattedMessage(e.text)}</div><div class="rfo">${esc(tx("history.forgetInTab"))} <a href="#history=${encodeURIComponent(e.ref)}">${ltr(e.ref)}</a></div>`, "out", null, undefined, e.at);
+    feedMsg(`<div class="tx" dir="auto">${formattedMessage(e.text)}</div><div class="rfo">${esc(tx("history.forgetInTab"))} <a href="#history=${encodeURIComponent(e.ref)}">${ltr(e.ref)}</a></div>`, "out", null, undefined, e.at, id);
   }
   else if (e.type === "sdk") {
     S.sdk = e.sdk;
@@ -2759,7 +2765,7 @@ es.onmessage = (ev) => {
       settleCard(c, d.answer);
       if (!d.answer) c.append(Object.assign(element("div", "rfo who", r.text), { dir: "auto" }));
     }));
-    pushFeed(c, "esc", null); // no tab switch: an approval from any session must not move the operator off their tab
+    pushFeed(c, "esc", null, id); // no tab switch: an approval from any session must not move the operator off their tab
   } else if (e.type === "file") {
     const d = document.createElement("div") as FeedNode;
     d.className = "row out";
@@ -2772,7 +2778,7 @@ es.onmessage = (ev) => {
       node.append(ltrNode(time.stamp));
       d.append(node);
     }
-    pushFeed(d, "out", e.project);
+    pushFeed(d, "out", e.project, id);
   }
 };
 
@@ -2781,7 +2787,7 @@ renderSdk();
 $("who").textContent = tx("pj.loading");
 const composeView = composerView();
 threadComposer.connect(composeView);
-main.connect(composeView, sent => feedMsg(ownRow(ownLine(sent.body.text, sent.names)), "me", filterProject));
+main.connect(composeView, sent => feedMsg(ownRow(ownLine(sent.body.text, sent.names)), "me", filterProject, undefined, undefined, sent.feedId));
 const fontSheet = document.getElementById("console-fonts") as HTMLLinkElement | null;
 if (fontSheet) {
   const fonts = () => { if (fontSheet.dataset.href) fontSheet.href = fontSheet.dataset.href; };

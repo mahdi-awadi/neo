@@ -17,6 +17,13 @@ bounded stream replay provides command replies. Early file selection or paste di
 until the upload controls are visible and the files are ready. Share and deep-link launches wait
 for their routing code.
 
+An accepted POST reserves a position in the existing event sequence before dispatch.
+The response carries it in `X-Neo-Feed-Id`. Only the sending page draws that command.
+The command consumes no replay storage. A receipt can precede replay or follow the
+reply. Insert rows in event order before trimming the oldest ordinary row. Live events
+in order still append after one tail check. Older servers without a receipt id keep
+the previous arrival order. Reconnection still uses the last actual stream event.
+
 The thread view reuses one form across projects. Keep drafts and pending requests
 in memory by thread. A response can update only its own thread, and may clear
 only the draft that was sent. Editing the same words again creates a new draft.

@@ -476,6 +476,6 @@ test("ADR-0102: the card families exist in EN and AR; the removed keys are gone;
 
 test("every feed row ends with a stamp: feedMsg appends stampOf(at), the stream passes the event's own time", () => {
   expect(APP).toContain("d.replaceChildren(consoleFragment(html + stampOf(at)));");
-  expect(APP).toContain('"me", filterProject, undefined, e.at)');
+  expect(APP).toContain('"me", filterProject, undefined, e.at, id)');
   expect(APP).toContain('tx("time.at", { when })');
 });

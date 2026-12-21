@@ -212,6 +212,47 @@ check("a real command handled before EventSource connects keeps its reply", asyn
   });
 }, 40_000);
 
+for (const delayed of [false, true]) {
+  check(`a full replay keeps the new command before its reply (delayed receipt: ${delayed})`, async () => {
+    const receipt = Promise.withResolvers<void>();
+    try {
+      await duringBoot(delayed ? "ar" : "en", async (page, finish) => {
+        const event = (id: number, text: string) => `id: ${id}\ndata: ${JSON.stringify({ type: "message", text })}\n\n`;
+        const older = Array.from({ length: 499 }, (_, i) => event(i + 1, `older-${i}`)).join("");
+        await page.route("**/stream", route => route.fulfill({
+          contentType: "text/event-stream", body: "retry: 60000\n\n" + older + event(501, "latest-reply"),
+        }));
+        let sends = 0;
+        await page.route("**/msg", async route => {
+          sends++;
+          await receipt.promise;
+          await route.fulfill({ json: { ok: true }, headers: { "x-neo-feed-id": "500" } });
+        });
+        const input = page.locator("#msg");
+        const posted = page.waitForRequest("**/msg");
+        await input.fill("latest-command");
+        await input.press("Enter");
+        await posted;
+        if (!delayed) {
+          receipt.resolve();
+          await page.waitForFunction(() => (document.querySelector("#msg") as HTMLTextAreaElement).value === "");
+        }
+        await finish();
+        await page.locator("#feed .out", { hasText: "latest-reply" }).waitFor();
+        receipt.resolve();
+        await page.waitForFunction(() => (document.querySelector("#msg") as HTMLTextAreaElement).value === "");
+        const rows = page.locator("#feed .row");
+        expect(await rows.count()).toBe(500);
+        expect(await rows.nth(497).textContent()).toContain("older-498");
+        expect(await rows.nth(498).textContent()).toContain("latest-command");
+        expect(await rows.last().textContent()).toContain("latest-reply");
+        expect(await page.locator("#feed .me").count()).toBe(1);
+        expect(sends).toBe(1);
+      });
+    } finally { receipt.resolve(); }
+  }, 40_000);
+}
+
 check("Arabic refusal preserves the draft and a successful retry appears in the feed once", async () => {
   await duringBoot("ar", async (page, finish) => {
     const input = page.locator("#msg");

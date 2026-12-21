@@ -132,6 +132,8 @@ export interface WebChannel {
   stage(file: { name: string; bytes: Uint8Array }, opts?: { threadId?: number }): StagedFile | { error: string };
   /** The operator took a staged file out of the composer: forget it and delete it. False: unknown token. */
   discard(token: string): boolean;
+  /** Reserve a position for a local command. Its text stays on the sending page. */
+  reserveFeedId(): number;
   /** Subscribe an SSE listener. The replay window is replayed first, then events go live; each
    *  event carries an increasing id. With `after` (a resume point), only later events replay. A
    *  pending escalation older than the window is replayed too (ADR-0014). */
@@ -488,6 +490,7 @@ export function createWebChannel(opts: { desk?: EscalationDesk; cards?: CardActi
       rmSync(f.path, { force: true });
       return true;
     },
+    reserveFeedId: () => ++lastId,
     subscribe(listener, sub) {
       const after = sub?.after ?? 0;
       const oldest = replay[0]?.id ?? lastId + 1;

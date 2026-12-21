@@ -422,14 +422,19 @@ test("GET /stream sends an SSE id per event and resumes after Last-Event-ID", as
   const cookie = cookieFrom(await a.instance.fetch(new Request(loginUrl(555))));
   const msg = (text: string) =>
     a.instance.fetch(new Request("http://neo.test/msg", { method: "POST", headers: a.h(cookie), body: JSON.stringify({ text }) }));
-  await msg("/help");
-  await msg("/help");
+  const first = Number((await msg("/help")).headers.get("x-neo-feed-id"));
+  const second = Number((await msg("/help")).headers.get("x-neo-feed-id"));
 
   const ac = new AbortController();
   const full = await readStream(await a.instance.fetch(new Request("http://neo.test/stream", { headers: { cookie }, signal: ac.signal })), 2);
   ac.abort();
   const ids = [...full.matchAll(/^id: (\d+)$/gm)].map((m) => Number(m[1]));
   expect(ids.length).toBe(2);
+  // Each command has a place before its reply, but its private text is never replayed as a new event.
+  expect(Number.isSafeInteger(first) && first > 0).toBe(true);
+  expect(first).toBeLessThan(ids[0]!);
+  expect(ids[0]!).toBeLessThan(second);
+  expect(second).toBeLessThan(ids[1]!);
 
   const ac2 = new AbortController();
   const resumed = await readStream(

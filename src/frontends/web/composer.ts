@@ -19,6 +19,7 @@ export function post(p: string, b: unknown): Promise<Response> {
 export interface SentMessage {
   body: SendBody;
   names: string[];
+  feedId?: number;
 }
 
 export interface ComposerView {
@@ -170,7 +171,7 @@ export function attachComposer(o: { form: string; box: string; note: string; inp
       const target = o.threadId();
       if (busy.has(target) || !s.canSend(text)) return null;
       const sent = s.list();
-      const out = { body: s.body(text, target), names: sent.map((a) => a.name) };
+      const out: SentMessage = { body: s.body(text, target), names: sent.map((a) => a.name) };
       busy.add(target);
       failures.delete(target);
       for (const a of sent) posting.add(a.id);
@@ -179,6 +180,8 @@ export function attachComposer(o: { form: string; box: string; note: string; inp
       let error: string | undefined;
       try {
         const r = await post("/msg", out.body);
+        const id = Number(r.headers.get("x-neo-feed-id"));
+        if (Number.isSafeInteger(id) && id > 0) out.feedId = id;
         if (!r.ok) error = ((await r.json().catch(() => ({}))) as { error?: string }).error ?? "failed";
       } catch {
         error = "failed";

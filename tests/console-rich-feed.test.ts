@@ -70,7 +70,7 @@ test("copy button: catalogue labels in EN and AR, clipboard with feedback, one d
 
 test("rows carry their tone; thread history and escalations use the server's HTML", () => {
   expect(APP).toContain('(tone ? ` tone-${tone}` : "")'); // feed rows
-  expect(APP).toContain('"out", e.project, e.tone, e.at)');
+  expect(APP).toContain('"out", e.project, e.tone, e.at, id)');
   expect(APP).toContain("formattedMessage(html ?? m.html ?? linesHtml(m.content))"); // thread history (own text line by line, ADR-0033)
   expect(APP).toContain("e.html == null ? esc(e.reason) : formattedMessage(e.html)"); // escalation card
 });

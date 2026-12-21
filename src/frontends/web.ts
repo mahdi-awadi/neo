@@ -626,7 +626,10 @@ export function createWebApp(deps: WebAppDeps): WebApp {
         // Refused before anything is sent, so the composer keeps its text and chips (ADR-0026).
         const checked = channel.check(text, { attachments });
         if ("error" in checked) return Response.json({ ok: false, error: checked.error }, { status: 409 });
+        // A synchronous reply may reach the stream before the browser gets this receipt.
+        const feedId = channel.reserveFeedId();
         faults.contain("web.send", () => channel.send(text, { ...(threadId === undefined ? {} : { threadId }), ...(attachments.length ? { attachments } : {}) }));
+        return Response.json({ ok: true }, { headers: { "x-neo-feed-id": String(feedId) } });
       }
       return Response.json({ ok: true });
     }
