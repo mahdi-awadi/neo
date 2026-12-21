@@ -37,7 +37,16 @@ share a report. Output omits names, identifiers, text, paths and tool arguments.
   tool request. A first tool request can still require approval. Context is the
   earlier instrumentation for Claude session IDs and can arrive as late as a result.
 * **Forwarding** measures accepted `project_message` calls through delivery to
-  a live session, join or resume. **Followups** measures time from enqueue until
+  a live session, join or resume. `heldForApproval` counts accepted messages
+  explicitly tagged as waiting for tool approval. Older builds did not record
+  this tag, so zero does not rule out a wait.
+* **Approval timeouts** include unanswered tool requests that timed out
+  during the window. `approvalTimeouts.waited` measures the entire wait,
+  even if it began before the window. A missing or invalid duration
+  contributes to `missingTiming`. Open and manually answered requests are
+  outside this count. A timeout and a message to the same worker can occur
+  hours apart.
+* **Follow-ups** measure time from enqueue until
   Claude pulls the input or Codex is about to start its next turn, including
   setup. These include other engine inputs. Claude can pull a message before it
   can act on it. No one-to-one correlation between these groups is implied.
