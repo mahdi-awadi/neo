@@ -200,7 +200,7 @@ test("operator messages held by a transition keep their order across a restart a
 // holds read as "exclusive run", whose guide says to commit files; the wait must name the plan instead.
 test("a project held at an unanswered big plan says plan_held, not exclusive_run", async () => {
   const { ledger, registry, queue, todo, state } = setup(true);
-  registry.setStatus("old-big", "running");
+  registry.setStatus("old-big", "running", state.now);
   let held: string | undefined = "docs/plans/p.md";
   registry.attachControl("old-big", { followUp() {}, interrupt: async () => {}, queued: () => 0, active: () => false, closed: () => false, held: () => held } as never);
   await queue.pump(); await tick();
@@ -216,9 +216,14 @@ test("a project held at an unanswered big plan says plan_held, not exclusive_run
 test("a session parked between turns is retired when a todo waits on its slot; one mid-turn is not", async () => {
   for (const active of [false, true]) {
     const { ledger, registry, queue, todo, state } = setup(true);
-    registry.setStatus("old-big", "running");
+    // The session has been idle for longer than the grace, but its new turn has just started.
+    state.now = 100_000;
+    registry.setStatus("old-big", "running", state.now);
     let interrupted = 0;
     registry.attachControl("old-big", { followUp() {}, close() { interrupted++; }, interrupt: async () => { throw new Error("a parked session is closed, not interrupted"); }, queued: () => 0, active: () => active, closed: () => false, held: () => undefined } as never);
+    state.now += 29_999;
+    await queue.pump();
+    expect(interrupted).toBe(0);
     state.now = 200_000; // well past the quiet grace
     await queue.pump(); await tick();
     expect(interrupted).toBe(active ? 0 : 1);
@@ -233,7 +238,7 @@ test("a session parked between turns is retired when a todo waits on its slot; o
 // Every pass must retire a settled holder (level-triggered), not only the pass where the reason changes.
 test("a session that finishes its turn after the todo began waiting is retired on a later pass with the same reason", async () => {
   const { ledger, registry, queue, todo, state } = setup(true);
-  registry.setStatus("old-big", "running");
+  registry.setStatus("old-big", "running", state.now);
   let active = true, closed = 0, bg = 0;
   registry.attachControl("old-big", { followUp() {}, close() { closed++; }, interrupt: async () => { throw new Error("close, not interrupt"); }, queued: () => 0, active: () => active, closed: () => false, held: () => undefined, tools: { liveBackground: () => new Array(bg).fill({ toolUseId: "t", taskId: "k" }) } } as never);
   state.now = 200_000;

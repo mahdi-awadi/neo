@@ -1,6 +1,7 @@
 // ADR-0037: dispatch's commit finish — one follow-up into the same open run when it settles with its
 // own changes uncommitted; the result keeps the first end and adds what the follow-up achieved.
 import { test, expect } from "bun:test";
+import { waitForObservation } from "./helpers/observe";
 import { mkdtempSync, mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
@@ -195,13 +196,16 @@ test("edge: a stall inside the follow-up keeps the finished task good; the resul
   const ends: TodoEnd[] = [];
   const { d } = makeDeps({ dispatchStallMs: 40, dispatchGraceMs: 20, dispatchProgressMs: 0 });
   const { ctl, start } = drivenStart();
-  await dispatchToProject("proj", "build it", d, 1, { start: start as never, root, hooks: { onEnd: (e) => void ends.push(e) } });
-  await settle();
+  // Only the follow-up goes silent. Host scheduling during setup must not time out the original task.
+  let now = Date.now();
+  await dispatchToProject("proj", "build it", d, 1, { start: start as never, root, now: () => now, hooks: { onEnd: (e) => void ends.push(e) } });
+  await waitForObservation("the original task to start", () => !!ctl.h);
   writeFileSync(join(dir, "b.ts"), "built\n");
   ctl.h!.onTurnComplete!(first);
   ctl.h!.onSettled!();
-  // The follow-up hangs: no activity until the stall limit, the wrap-up and the grace run out.
-  for (let i = 0; i < 300 && ends.length === 0; i++) await settle(10); // up to ~3s: generous on a loaded host
+  await waitForObservation("the commit request", () => ctl.followUps.some(f => f.includes("uncommitted")));
+  now += 40;
+  await waitForObservation("the stalled follow-up to finish", () => ends.length > 0);
   expect(ctl.followUps.some((f) => f.includes("stall limit"))).toBe(true);
   expect(ends[0]).toMatchObject({ ok: true });
   expect(ends[0]!.failure).toBeUndefined();
