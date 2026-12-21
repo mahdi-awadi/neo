@@ -8,10 +8,10 @@ import { createMessageRoutes } from "../src/engine/message-routes";
 
 const target = { sessionId: "s", project: "p", folder: "/p" };
 
-function fixture(check: (ledger: Ledger, db: Database) => void) {
+function fixture(check: (ledger: Ledger, db: Database) => void, busyTimeoutMs?: number) {
   const dir = mkdtempSync(join(tmpdir(), "neo-retention-"));
   const path = join(dir, "ledger.db");
-  const ledger = openLedger(path, { routeKeep: 2 });
+  const ledger = openLedger(path, { routeKeep: 2, busyTimeoutMs });
   const db = new Database(path);
   try { check(ledger, db); }
   finally {
@@ -19,6 +19,41 @@ function fixture(check: (ledger: Ledger, db: Database) => void) {
     rmSync(dir, { recursive: true, force: true });
   }
 }
+
+test("a heartbeat with no expired attention items does not compete for the SQLite writer", () => {
+  fixture((ledger, db) => {
+    const draft = { project: "p", folder: "/p", source: "note" as const, kind: "k", title: "t", severity: "normal" as const };
+    const id = ledger.insertAttention({ ...draft, key: "recent" }, 5);
+    ledger.updateAttention(id, { resolvedAt: 10 });
+    const dismissed = ledger.insertAttention({ ...draft, key: "dismissed" }, 1);
+    ledger.updateAttention(dismissed, { resolvedAt: 2, dismissed: true });
+    db.run("BEGIN IMMEDIATE");
+    try {
+      ledger.pruneAttention("note", 10);
+      ledger.pruneAttention("engine", 11);
+      expect(() => ledger.pruneAttention("note", 11)).toThrow(/locked|busy/i);
+    } finally { db.run("ROLLBACK"); }
+    ledger.pruneAttention("note", 11);
+    expect(ledger.attentionById(id)).toBeUndefined();
+    expect(ledger.attentionById(dismissed)).toBeDefined();
+  }, 1);
+});
+
+test("history pruning skips the write when all rows fit, even with holes in the feed", () => {
+  fixture((ledger, db) => {
+    for (let i = 1; i <= 5; i++)
+      ledger.recordOrder({ id: String(i), source: "neo", folder: "/p", task: "t", chatId: 1, createdAt: i });
+    db.run("DELETE FROM history_feed WHERE id = 2");
+    db.run("BEGIN IMMEDIATE");
+    try {
+      expect(ledger.pruneHistoryFeed(200_000)).toBe(0);
+      expect(ledger.pruneHistoryFeed(4)).toBe(0);
+      expect(() => ledger.pruneHistoryFeed(3)).toThrow(/locked|busy/i);
+    } finally { db.run("ROLLBACK"); }
+    expect(ledger.pruneHistoryFeed(3)).toBe(1);
+    expect(ledger.historyFeed(0, 10).map(r => r.key)).toEqual(["3", "4", "5"]);
+  }, 1);
+});
 
 test("the route and its eviction commit together, including a binding in another chat", () => {
   fixture((ledger, db) => {

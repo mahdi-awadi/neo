@@ -3828,6 +3828,9 @@ export function openLedger(
       ).map(mapAttentionRow);
     },
     pruneAttention(source, before) {
+      // Even a DELETE that affects zero rows has to acquire SQLite's writer
+      // lock. A heartbeat can usually finish this check as a reader.
+      if (!db.query(`SELECT 1 FROM attention_items WHERE source = ? AND resolved_at < ? AND dismissed = 0 LIMIT 1`).get(source, before)) return;
       db.query(`DELETE FROM attention_items WHERE source = ? AND resolved_at < ? AND dismissed = 0`).run(source, before);
     },
     listOpenAttention(f) {
@@ -3907,6 +3910,13 @@ export function openLedger(
     },
     pruneHistoryFeed(keep) {
       if (!Number.isInteger(keep) || keep < 0) return 0;
+      // The ID range is an inexpensive upper bound. Account for gaps before
+      // seeking a writer lock. Select the actual cutoff inside the DELETE so
+      // a concurrent prune or append cannot invalidate a saved row boundary.
+      const { oldest, newest } = ledger.historyFeedBounds();
+      if (oldest === undefined || newest - oldest < keep) return 0;
+      const { n } = db.query(`SELECT count(*) AS n FROM history_feed`).get() as { n: number };
+      if (n <= keep) return 0;
       return db.query(`DELETE FROM history_feed WHERE id <= (SELECT id FROM history_feed ORDER BY id DESC LIMIT 1 OFFSET ?)`).run(keep).changes;
     },
     historyRows(table, keys) {

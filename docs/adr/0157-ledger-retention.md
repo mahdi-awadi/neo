@@ -21,3 +21,14 @@ Queue a report and trim its history in one commit.
 Only launching work or changing its order binding can conflict with a workspace consumer during
 a task update. Within the transaction, check for an open consumer before walking a continuation
 chain. With a matching hold, the same launch and order restrictions still apply.
+
+## Cleanup on a busy ledger · 21 December 2026
+
+SQLite acquires a write lock even for a deletion that affects zero rows.
+On the heartbeat, first check whether an eligible attention item exists.
+For the history feed, the difference between the oldest ID and the
+sequence watermark gives an upper bound on the number of rows. Check the
+actual count if that bound leaves room for expired entries. This also
+handles gaps after earlier cleanup. The deletion still computes the
+cutoff itself. A concurrent change can delay cleanup until a later pass
+without making the current pass delete a protected row.
