@@ -6,6 +6,14 @@ eticket-v3; local edits/tests/commits only in this task. See `docs/release-polic
 Do not push, trigger/retry workflows, publish artifacts, deploy or alter remote CI configuration on the
 strength of an old handoff or automatic main-release workflow. Preserve work and safe migration handling.
 
+## Build label confirms "latest" · 2026-12-21
+
+Local commits `0f1913cd` (UI) and `26b4be61` (state), ADR-0056 amendment. Built on `dev`, not live until
+the next restart (ADR-0054). No push, no CI/CD. The console label under the logo now adds `latest`
+(current), `behind +N` or nothing (unknown: not checked yet, or git unreadable). One git computation
+(`restartReport`), no second read. On a phone the label sits inside the menu drawer. Evidence:
+`.neo/evidence/b4457cfe/` (`bun tools/console-demo/capture-build.ts`).
+
 ## Interactive startup · 2026-12-19
 
 Local commit `276f7f09`, ADR 0145. No restart or publication. The running ledger remains v35.

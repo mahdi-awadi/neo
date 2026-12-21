@@ -13,7 +13,7 @@
     "version": "v{{version}} · {{sha}}",
     "versionTitle": "النسخة العاملة: الإصدار {{version}}، الالتزام {{sha}} على الفرع {{branch}}",
     "versionTitleNoVersion": "النسخة العاملة: الالتزام {{sha}} على الفرع {{branch}}",
-    "latest": "✓ الأحدث",
+    "latest": "الأحدث",
     "behind": "متأخرة {{n}}",
     "latestTitle": "أحدث نسخة من {{integration}} حتى {{time}}",
     "latestTitleNoTime": "أحدث نسخة من {{integration}}",

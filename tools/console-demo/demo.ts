@@ -5,7 +5,7 @@ import { readFileSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "nod
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { createHash, createHmac, randomBytes } from "node:crypto";
-import { createWebApp } from "../../src/frontends/web";
+import { createWebApp, type WebAppDeps } from "../../src/frontends/web";
 import { loadConfig } from "../../src/config";
 import { reviewHash } from "../../src/engine/plans";
 import { openLedger } from "../../src/engine/ledger";
@@ -50,8 +50,16 @@ export interface ConsoleDemo<Ids = DemoIds> {
 }
 
 /** Start the demo console on `port` (0 = any free port). */
-export function startConsoleDemo(port = 0): ConsoleDemo {
-  return startDemo(port, seedCards);
+export function startConsoleDemo(port = 0, opts: DemoOptions = {}): ConsoleDemo {
+  return startDemo(port, seedCards, undefined, opts);
+}
+
+/** Optional header facts for a demo console: the running build and what the last git check found
+ *  (ADR-0056), so the build label and its "latest" status can be seen and tested. */
+export interface DemoOptions {
+  build?: WebAppDeps["build"];
+  buildCheck?: WebAppDeps["buildCheck"];
+  deployGap?: WebAppDeps["deployGap"];
 }
 
 /** Ten synthetic projects on the normal console. No account, daemon or worker required. */
@@ -123,7 +131,7 @@ function seedCards(ledger: ConsoleDemo["ledger"], work: string, now: number): De
   return { hidden, options, card, planId: plan.id, todos: { running: running.id, moved: moved.id, quick: quick.id } };
 }
 
-function startDemo<Ids>(port: number, seed: (ledger: ConsoleDemo["ledger"], work: string, now: number) => Ids, lang?: "en" | "ar"): ConsoleDemo<Ids> {
+function startDemo<Ids>(port: number, seed: (ledger: ConsoleDemo["ledger"], work: string, now: number) => Ids, lang?: "en" | "ar", opts: DemoOptions = {}): ConsoleDemo<Ids> {
   const token = `0:${randomBytes(16).toString("hex")}`; // throwaway: it signs only this demo's login
   const work = mkdtempSync(join(tmpdir(), "neo-console-demo-"));
   const configDir = mkdtempSync(join(tmpdir(), "neo-console-demo-cfg-"));
@@ -181,6 +189,9 @@ function startDemo<Ids>(port: number, seed: (ledger: ConsoleDemo["ledger"], work
     bus,
     botToken: token,
     botUsername: "neo_demo_bot",
+    ...(opts.build ? { build: opts.build } : {}),
+    ...(opts.buildCheck ? { buildCheck: opts.buildCheck } : {}),
+    ...(opts.deployGap ? { deployGap: opts.deployGap } : {}),
     sessions: createSessionStore({ secret: randomBytes(32).toString("hex"), ttlSec: 3600 }),
     admin,
   });

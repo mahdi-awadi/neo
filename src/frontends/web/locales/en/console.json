@@ -13,7 +13,7 @@
     "version": "v{{version}} · {{sha}}",
     "versionTitle": "Running build: version {{version}}, commit {{sha}} on {{branch}}",
     "versionTitleNoVersion": "Running build: commit {{sha}} on {{branch}}",
-    "latest": "✓ latest",
+    "latest": "latest",
     "behind": "behind {{n}}",
     "latestTitle": "Latest {{integration}} as of {{time}}",
     "latestTitleNoTime": "Latest {{integration}}",
