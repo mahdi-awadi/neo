@@ -21,7 +21,7 @@ export const phases = [
   suite("Loops", "triggers, goals and scheduling", "goal trigger loop-runner project-loop scheduler loops loop-context-gate heartbeat disk-guard disk-guard-runtime fault-injection memory-health-items memory-dir attention history-attention instruction-snapshot-safety producer-engine background-reader producer-restart backup-schedule backup-run backup-rotate"),
   suite("Loops", "authoring and persistence", "create-loop-tool loop-validate loop-defs loop-state"),
   suite("P3b", "isolated email drafting", "gemini-email inbox-actions card-actions-kinds history-firewall"),
-  suite("P4", "dashboard and planner", "dashboard project-dashboard project-view needs-you workspace planner workspace-operations"),
+  suite("P4", "dashboard and planner", "dashboard project-dashboard project-view needs-you workspace workspace-journal planner workspace-operations"),
   suite("P4", "desktop and phone browser", "workspace-browser planner-browser"),
 ];
 

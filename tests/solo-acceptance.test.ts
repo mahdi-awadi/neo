@@ -6,6 +6,7 @@ import { checks, bunPassed, parked, selectChecks, localResults } from "../tools/
 
 test("the local plan covers every ticket once and explicitly parks the Go migration", () => {
   expect(parked).toEqual(["N18", "N19", "N20", "N21", "N22"]);
+  expect(checks.find(c => c.ids.includes("N28"))?.cmd).toContain("./tests/workspace-journal.test.ts");
   expect([...checks.flatMap(c => c.ids), ...parked].sort()).toEqual(tickets.map(t => t.id));
   for (const check of checks) {
     for (const arg of check.cmd.filter(arg => arg.startsWith("./tests/"))) {

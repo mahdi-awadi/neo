@@ -77,7 +77,7 @@ export const checks: Check[] = [
   suite("N25", "repository rehearsal", "product-rehearsal changeset-machine changeset-runner compat-loop changeset-harness.e2e"),
   suite("N26", "promotion", "promotion-rehearsal deploy-evidence deploy-machine deploy-health deploy-taps"),
   suite("N27", "recurring responsibilities", "workspace-goals workspace-specialist triggers loop-gate loop-state skill-set"),
-  suite("N28", "workspace", "workspace dashboard project-dashboard planner"),
+  suite("N28", "workspace", "workspace workspace-journal dashboard project-dashboard planner"),
   suite("", "workspace browser", "workspace-browser planner-browser"),
   suite("N29", "sources", "source-record source-record-cli codebase-memory"),
   suite("N30", "corrections", "correction-trial correction-trial-cli skill-gate skill-proposals golden-proof"),
