@@ -51,6 +51,21 @@ source files and translated link labels once on first use. Fill the page
 language, direction and CSRF token separately for every request. An
 English and Arabic session test checks that these values stay separate.
 
+## Script transfer on slow connections (2026-12-21)
+
+For static JavaScript, prepare Brotli on the first request that accepts
+it at least as readily as gzip. During preparation, send gzip if the
+browser also accepts it. A browser that requests only Brotli can await
+the shared result. Use asynchronous compression for both encodings and
+keep one copy of each result per static source. The quality setting of
+10 trades a one-time background cost for smaller downloads. CSS keeps
+gzip because its additional savings were small.
+
+The route still authenticates the request before serving the bytes.
+`Vary: Accept-Encoding` separates variants. A version always identifies the
+original source. Keep per-session HTML and all API responses outside this
+cache. A compression failure still leaves the original script available.
+
 ## Consequences
 
 - An open tab keeps its bundle until it reloads the page; the next page load always gets the new one.

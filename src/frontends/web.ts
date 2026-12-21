@@ -3,6 +3,8 @@
 // cookie; messages drive the same source:"neo" SDK pipeline via the web-channel adapter, and
 // worker output streams back over SSE. createWebApp() is a pure Request->Response handler
 // (unit-tested); startWeb() is the Bun.serve bind (e2e).
+import { promisify } from "node:util";
+import { brotliCompress, constants, gzip } from "node:zlib";
 import { bearerOk } from "../engine/bearer";
 import { handleTrigger, type TriggerDeps } from "../engine/triggers";
 import { resolveProject } from "../engine/project-folder";
@@ -1026,21 +1028,50 @@ function assetPolicy(url: URL, version: string) {
 
 // Compress only static sources. HTML contains a per-session CSRF token
 // and the JSON endpoints contain operator data.
-const compressedAssets = new Map<string, Uint8Array<ArrayBuffer>>();
-function staticAsset(req: Request, body: string, policy: Record<string, string>, type: "text/javascript" | "text/css" = "text/javascript") {
-  const headers = new Headers({ ...policy, "content-type": `${type}; charset=utf-8`, vary: "Accept-Encoding" });
-  const gzip = req.headers.get("accept-encoding")?.split(",").some(raw => {
-    const m = /^gzip(?:\s*;\s*q=(0(?:\.\d{0,3})?|1(?:\.0{0,3})?))?$/i.exec(raw.trim());
-    return m && Number(m[1] ?? 1) > 0;
-  });
-  if (!gzip) return new Response(body, { headers });
-  let data = compressedAssets.get(body);
-  if (!data) {
-    data = Bun.gzipSync(Buffer.from(body), { level: 6 });
-    compressedAssets.set(body, data);
+const gzipBytes = promisify(gzip);
+const brotliBytes = promisify(brotliCompress);
+type Encoded = Uint8Array<ArrayBuffer> | undefined;
+interface StaticEncodings {
+  gzip?: Promise<Encoded>;
+  br?: Promise<Encoded>;
+  ready?: Encoded;
+}
+const compressedAssets = new Map<string, StaticEncodings>();
+
+function acceptedEncodings(req: Request) {
+  const weights = { br: 0, gzip: 0 };
+  for (const raw of req.headers.get("accept-encoding")?.split(",") ?? []) {
+    const m = /^(br|gzip)(?:\s*;\s*q=(0(?:\.\d{0,3})?|1(?:\.0{0,3})?))?$/i.exec(raw.trim());
+    if (m) weights[m[1]!.toLowerCase() as keyof typeof weights] = Number(m[2] ?? 1);
   }
-  headers.set("content-encoding", "gzip");
-  return new Response(data, { headers });
+  return weights;
+}
+
+async function staticAsset(req: Request, body: string, policy: Record<string, string>, type: "text/javascript" | "text/css" = "text/javascript") {
+  const headers = new Headers({ ...policy, "content-type": `${type}; charset=utf-8`, vary: "Accept-Encoding" });
+  const accept = acceptedEncodings(req);
+  let asset = compressedAssets.get(body);
+  if (!asset) compressedAssets.set(body, asset = {});
+  if (type === "text/javascript" && accept.br > 0 && accept.br >= accept.gzip) {
+    // Prepare each script once, off the request thread. A cold browser that
+    // accepts both can take gzip while Brotli finishes in the background.
+    asset.br ??= brotliBytes(body, { params: { [constants.BROTLI_PARAM_QUALITY]: 10 } })
+      .then(bytes => asset.ready = bytes, () => undefined);
+    const data = accept.gzip ? asset.ready : await asset.br;
+    if (data) {
+      headers.set("content-encoding", "br");
+      return new Response(data, { headers });
+    }
+  }
+  if (accept.gzip) {
+    asset.gzip ??= gzipBytes(body).catch(() => undefined);
+    const data = await asset.gzip;
+    if (data) {
+      headers.set("content-encoding", "gzip");
+      return new Response(data, { headers });
+    }
+  }
+  return new Response(body, { headers });
 }
 
 /** All three assets are behind the same admin gate. No reflected paths or inline script. */

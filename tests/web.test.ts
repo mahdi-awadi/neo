@@ -6,6 +6,7 @@ import { withAttachments } from "../src/engine/files";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { createHash, createHmac } from "node:crypto";
+import { brotliDecompressSync } from "node:zlib";
 import { consoleAppJs, consoleAppJsVersion, createWebApp, type WebAppDeps } from "../src/frontends/web";
 import { openLedger } from "../src/engine/ledger";
 import { openInbox } from "../src/engine/inbox";
@@ -299,6 +300,36 @@ test("the optional syntax module is behind the same login and versioned by its o
   expect((await get(path!, "gzip")).headers.get("content-encoding")).toBe("gzip");
   expect((await get("/console-code.js?v=stale")).headers.get("cache-control")).toBe("private, no-cache");
   expect((await (await get("/")).text()).includes("/console-code.js")).toBe(false);
+});
+
+test("the signed-in script uses Brotli when available and preserves cache, session and encoding preferences", async () => {
+  const a = app();
+  const cookie = cookieFrom(await a.instance.fetch(new Request(loginUrl(555))));
+  const path = `/app.js?v=${await consoleAppJsVersion()}`;
+  const get = (encoding: string, url = path, session = cookie) => a.instance.fetch(new Request(`http://neo.test${url}`, {
+    headers: { cookie: session, "accept-encoding": encoding },
+  }));
+  const original = Buffer.from(await (await get("identity")).bytes());
+  const gzip = await get("gzip");
+  const [first, second] = await Promise.all([get("br"), get("BR, gzip;q=0")]);
+  expect(first.headers.get("content-encoding")).toBe("br");
+  const bytes = await first.bytes();
+  expect(bytes.length).toBeLessThan((await gzip.bytes()).length);
+  expect(brotliDecompressSync(bytes).equals(original)).toBe(true);
+  expect(Buffer.from(await second.bytes()).equals(bytes)).toBe(true);
+  const warm = await get("gzip, deflate, br");
+  expect(warm.headers.get("content-encoding")).toBe("br");
+  expect(warm.headers.get("cache-control")).toBe("private, max-age=31536000, immutable");
+  expect(warm.headers.get("vary")).toContain("Accept-Encoding");
+  expect((await get("gzip;q=1.0, br;q=0.1")).headers.get("content-encoding")).toBe("gzip");
+  expect((await get("br;q=0, gzip")).headers.get("content-encoding")).toBe("gzip");
+  for (const header of ["br;q=0.000", "br;q=2", "br;q=unknown", "broken", "identity"]) {
+    expect((await get(header)).headers.has("content-encoding")).toBe(false);
+  }
+  expect((await get("br", "/app.js?v=stale")).headers.get("cache-control")).toBe("private, no-cache");
+  expect((await get("br", path, "")).status).toBe(401);
+  expect((await get("br", "/")).headers.has("content-encoding")).toBe(false);
+  expect((await get("br", "/api/state")).headers.has("content-encoding")).toBe(false);
 });
 
 test("the console stylesheet is versioned, authenticated and compressed separately from the token-bearing shell", async () => {

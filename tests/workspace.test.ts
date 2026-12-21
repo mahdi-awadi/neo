@@ -1,4 +1,5 @@
 import { expect, test } from "bun:test";
+import { brotliDecompressSync } from "node:zlib";
 import { manifestHash } from "../src/engine/deploy-manifest";
 import type { DeployManifest } from "../src/engine/deploy-types";
 import { revision, workspaceFixture } from "./workspace-fixture";
@@ -172,7 +173,7 @@ test("equally named checkouts cannot share service reports, decisions or compani
 test("static scripts and styles transfer fewer bytes with gzip, without compressing private pages", async () => {
   const f = workspaceFixture("en", true);
   try {
-    const headers = { "accept-encoding": "br, gzip, deflate" };
+    const headers = { "accept-encoding": "br;q=0, gzip, deflate" };
     for (const path of ["/workspace/app.js", "/app.js", "/workspace/style.css", "/console.css"]) {
       const plain = await (await f.request(path)).bytes();
       const res = await f.request(path, headers);
@@ -183,7 +184,13 @@ test("static scripts and styles transfer fewer bytes with gzip, without compress
       const encoded = await res.bytes();
       expect(encoded.length).toBeLessThan(plain.length / 2);
       expect(Buffer.from(Bun.gunzipSync(encoded)).equals(Buffer.from(plain))).toBe(true);
-      expect((await f.request(path, { "accept-encoding": "br, gzip;q=0" })).headers.has("content-encoding")).toBe(false);
+      expect((await f.request(path, { "accept-encoding": "br;q=0, gzip;q=0" })).headers.has("content-encoding")).toBe(false);
+      if (path.endsWith(".js")) {
+        const brotli = await f.request(path, { "accept-encoding": "br, gzip;q=0" });
+        expect(brotli.headers.get("content-encoding")).toBe("br");
+        expect(brotliDecompressSync(await brotli.bytes()).equals(Buffer.from(plain))).toBe(true);
+        if (path.startsWith("/workspace/")) expect(brotli.headers.get("cache-control")).toBe("private, no-store");
+      }
       expect((await f.request(path, { ...headers, cookie:"" })).status).toBe(401);
     }
     for (const path of ["/workspace", "/", "/api/workspace"]) expect((await f.request(path, headers)).headers.has("content-encoding")).toBe(false);
