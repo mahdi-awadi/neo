@@ -102,3 +102,29 @@ smaller settings showed no consistent reduction in peak resident memory.
 The concurrency limit covers rebuilds launched by the engine's shared
 indexer. A single large build, a worker's own MCP calls and other software
 on the host can still consume significant resources.
+
+## Finish or release a rebuild after a stop request · 21 December 2026
+
+The original client sent one termination request when the configured
+deadline elapsed, then kept reading stdout indefinitely. An unresponsive
+process could retain the shared rebuild slot for every project. Even a
+successful, single-use server could outlive its request. Forcing a stop
+at the first deadline would also interrupt useful work. On 21 December,
+a large repository finished successfully after roughly 10 minutes and
+43 seconds with the default five-minute deadline.
+
+Keep the first stop request. Allow an already submitted rebuild two
+more intervals to finish writing the index. The default total is 15
+minutes. This covers the measured completion with room for variation.
+On a complete reply, confirm the project through a fresh list read
+before saving its HEAD. At the final deadline, reject the outstanding
+read, close both pipes and end that one subprocess. Release the slot
+even if another process still holds a pipe. A failed refresh leaves
+the previous HEAD in place. The normal worker launch budget is still
+150 ms. A zero operation timeout disables both deadlines.
+
+Initialization and list reads do not write an index. Reject those
+requests at their first deadline. Use the existing command shutdown
+grace for a server that stays alive after its request ends. Use the
+subprocess handle owned by this invocation, without searching by
+process name or signalling an SDK worker.

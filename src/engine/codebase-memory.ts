@@ -6,7 +6,8 @@
 // refreshes when the repo's HEAD moved, because the binary rebuilds a project's DB on any change and
 // can lose it in a crash; it hands dispatch the exact project name (ADR-0028).
 // Spec: docs/superpowers/specs/2026-07-21-dispatch-mandatory-codebase-memory-design.md
-import { engineTimeouts, startLimitTimer } from "./limits";
+import { engineTimeouts, limitMs, startLimitTimer } from "./limits";
+import { DEFAULT_RUN_COMMAND_CFG } from "./run-command";
 import { discoverGit } from "./git-read";
 import { realpathSync } from "node:fs";
 import { constants, getPriority, setPriority } from "node:os";
@@ -181,6 +182,7 @@ async function callTool(
   name: string,
   args: Record<string, unknown>,
   timeoutMs: number,
+  killGraceMs: number,
 ): Promise<string> {
   const proc = Bun.spawn([bin], { stdin: "pipe", stdout: "pipe", stderr: "ignore" });
   // Give interactive work precedence under CPU contention. Only the newly
@@ -194,15 +196,32 @@ async function callTool(
   const reader = proc.stdout.getReader();
   const dec = new TextDecoder();
   let buf = "";
-  let timedOut = false;
+  const deadline = Promise.withResolvers<never>();
+  let stopping = false, rebuilding = false, forced = false;
+  const timeoutError = () => new Error(`timed out after ${timeoutMs}ms${forced ? " plus the rebuild grace period" : ""}`);
+  let drain: ReturnType<typeof setTimeout> | undefined;
+  // Only signal this client's subprocess handle. Never target a PID by
+  // name, a worker's MCP server or a process group.
+  const stop = () => {
+    if (stopping) return;
+    stopping = true;
+    try { proc.kill("SIGTERM"); } catch { /* already gone */ }
+  };
+  const force = () => {
+    forced = true;
+    try { proc.kill("SIGKILL"); } catch { /* already gone */ }
+  };
   const timer = startLimitTimer(timeoutMs, () => {
-    timedOut = true;
-    try {
-      proc.kill();
-    } catch {
-      /* already gone */
-    }
-  }); // 0 = no limit, no timer
+    stop();
+    if (!rebuilding) return deadline.reject(timeoutError());
+    // A rebuild can finish writing its index after TERM. Allow two more
+    // intervals to drain, then release the shared slot even if stdout
+    // never closes. Zero disables the operation deadline altogether.
+    drain = startLimitTimer(2 * timeoutMs, () => {
+      force();
+      deadline.reject(timeoutError());
+    });
+  });
   const send = (obj: unknown) => {
     proc.stdin.write(JSON.stringify(obj) + "\n");
     proc.stdin.flush();
@@ -225,7 +244,7 @@ async function callTool(
         nl = buf.indexOf("\n");
       }
       const { value, done } = await reader.read();
-      if (done) throw new Error(timedOut ? `timed out after ${timeoutMs}ms` : "stream closed before response");
+      if (done) throw stopping ? timeoutError() : new Error("stream closed before response");
       buf += dec.decode(value, { stream: true });
     }
   };
@@ -236,19 +255,27 @@ async function callTool(
       method: "initialize",
       params: { protocolVersion: "2024-11-05", capabilities: {}, clientInfo: { name: "neo-engine", version: "1.0.0" } },
     });
-    await waitFor(1);
+    await Promise.race([waitFor(1), deadline.promise]);
     send({ jsonrpc: "2.0", method: "notifications/initialized" });
     send({ jsonrpc: "2.0", id: 2, method: "tools/call", params: { name, arguments: args } });
-    const res = await waitFor(2);
+    rebuilding = name === "index_repository";
+    const res = await Promise.race([waitFor(2), deadline.promise]);
     if (res.error) throw new Error(res.error?.message ?? "mcp error");
     if (res.result?.isError) throw new Error(res.result?.content?.[0]?.text ?? "tool error");
     return res.result?.content?.[0]?.text ?? "";
   } finally {
     if (timer) clearTimeout(timer);
-    try {
-      proc.kill();
-    } catch {
-      /* already gone */
+    if (drain) clearTimeout(drain);
+    void reader.cancel().catch(() => {});
+    try { void Promise.resolve(proc.stdin.end()).catch(() => {}); } catch { /* pipe closed */ }
+    if (!forced) {
+      stop();
+      // Do not delay a completed request while a one-shot server exits.
+      const cleanup = startLimitTimer(killGraceMs, force);
+      if (cleanup) {
+        const clear = () => clearTimeout(cleanup);
+        void proc.exited.then(clear, clear);
+      }
     }
   }
 }
@@ -256,18 +283,19 @@ async function callTool(
 /** Stdio MCP client for the configured codebase-memory binary. */
 export function stdioCodebaseMemoryClient(
   bin: string,
-  opts: { listTimeoutMs?: number; indexTimeoutMs?: number } = {},
+  opts: { listTimeoutMs?: number; indexTimeoutMs?: number; killGraceMs?: number } = {},
 ): CodebaseMemoryClient {
   const listTimeoutMs = opts.listTimeoutMs ?? CM_LIST_TIMEOUT_MS_DEFAULT;
   const indexTimeoutMs = opts.indexTimeoutMs ?? CM_INDEX_TIMEOUT_MS_DEFAULT;
+  const killGraceMs = limitMs(opts.killGraceMs) ?? DEFAULT_RUN_COMMAND_CFG.killGraceMs;
   return {
     async listProjects() {
-      const text = await callTool(bin, "list_projects", {}, listTimeoutMs);
+      const text = await callTool(bin, "list_projects", {}, listTimeoutMs, killGraceMs);
       const parsed = JSON.parse(text) as { projects?: CmProject[] };
       return parsed.projects ?? [];
     },
     async indexRepository(repoPath) {
-      await callTool(bin, "index_repository", { repo_path: repoPath }, indexTimeoutMs);
+      await callTool(bin, "index_repository", { repo_path: repoPath }, indexTimeoutMs, killGraceMs);
     },
   };
 }
@@ -294,7 +322,10 @@ export function sharedCodebaseMemoryIndexer(cfg: NeoConfig, store?: IndexStore):
   if (!bin) return undefined;
   let ix = sharedByBin.get(bin);
   if (!ix) {
-    ix = makeIndexer(stdioCodebaseMemoryClient(bin, { indexTimeoutMs: cfg.codebaseMemoryIndexTimeoutMs, listTimeoutMs: cfg.codebaseMemoryListTimeoutMs }), {
+    ix = makeIndexer(stdioCodebaseMemoryClient(bin, {
+      indexTimeoutMs: cfg.codebaseMemoryIndexTimeoutMs, listTimeoutMs: cfg.codebaseMemoryListTimeoutMs,
+      killGraceMs: cfg.runCommand?.killGraceMs,
+    }), {
       log: (m) => console.log(`  ${m}`),
       ...(store ? { store } : {}),
     });

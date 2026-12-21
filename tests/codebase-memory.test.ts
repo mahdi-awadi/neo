@@ -1,5 +1,5 @@
 import { test, expect } from "bun:test";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { constants, getPriority, tmpdir } from "node:os";
 import { makeIndexer, stdioCodebaseMemoryClient, type CodebaseMemoryClient, type CmProject, type IndexStore } from "../src/engine/codebase-memory";
@@ -224,6 +224,110 @@ for await (const line of console) {
     expect(readFileSync(sample,"utf8").trim().split("\n")).toEqual(["list_projects " + original, "index_repository " + background]);
   } finally { rmSync(root, {recursive:true,force:true}); }
 },25_000);
+
+// A cooperative MCP server can finish after TERM. A broken one can keep
+// stdout open and send a stale success long after the rebuild should have ended.
+// Each fixture has its own finite exit even when the parent does nothing.
+function slowServer(root: string) {
+  const executable = join(root, "slow-indexer");
+  writeFileSync(executable, `#!/usr/bin/env bun
+import { writeFileSync } from "node:fs";
+const mark = (s) => writeFileSync(import.meta.dir + "/" + s, String(process.pid));
+const reply = id => console.log(JSON.stringify({ jsonrpc:"2.0", id, result:{ content:[{ text:'{"projects":[]}' }] } }));
+setTimeout(() => process.exit(1), 9000);
+for await (const line of console) {
+  const request = JSON.parse(line);
+  if (request.id === 1) reply(1);
+  if (request.id === 2) {
+    const mode = request.params.arguments.repo_path;
+    const finish = () => { mark("replied"); reply(2); setTimeout(() => process.exit(0), 30); };
+    let signalled = false;
+    process.on("SIGTERM", () => {
+      if (signalled) return;
+      signalled = true;
+      mark("stopping");
+      if (mode === "cooperative") finish();
+      else setTimeout(finish, 3400);
+    });
+    mark("working");
+    if (mode === "complete") reply(2);
+    await new Promise(() => {});
+  }
+}
+`, { mode:0o700 });
+  return stdioCodebaseMemoryClient(executable, { indexTimeoutMs:1_000, listTimeoutMs:1_000, killGraceMs:600 });
+}
+
+async function expectServerGone(root: string) {
+  const pid = readFileSync(join(root, "working"), "utf8");
+  const alive = () => existsSync("/proc/" + pid);
+  for (let i=0; i<150 && alive(); ++i) await Bun.sleep(10);
+  expect(alive()).toBe(false);
+  expect(readFileSync(join(root, "stopping"), "utf8")).toBe(pid);
+}
+
+test("a repository finishing on the first stop request can still confirm its index", async () => {
+  if (process.platform !== "linux") return;
+  const root = dir();
+  try {
+    await slowServer(root).indexRepository("cooperative");
+    await expectServerGone(root);
+    expect(readFileSync(join(root, "stopping"), "utf8")).toBe(readFileSync(join(root, "replied"), "utf8"));
+  } finally { rmSync(root, {recursive:true, force:true}); }
+}, 15_000);
+
+test("a rebuild ignoring TERM cannot occupy the shared slot forever or save a late success", async () => {
+  if (process.platform !== "linux") return;
+  const root = dir();
+  const next = dir();
+  try {
+    const server = slowServer(root), store = memStore();
+    const started = Promise.withResolvers<void>();
+    const notices: string[] = [];
+    const indexer = makeIndexer({
+      async listProjects() { return [{name:"slow",root_path:root},{name:"next",root_path:next}]; },
+      async indexRepository(path) {
+        if (path === root) {
+          started.resolve();
+          await server.indexRepository(path);
+        }
+      },
+    }, {waitMs:0, store, fingerprint:() => "fresh", log:m => notices.push(m)});
+    store.set(root, "previous");
+    const a = indexer.ensureIndexed(root);
+    await started.promise;
+    const b = indexer.ensureIndexed(next);
+    await Promise.all([a, b]);
+    await expectServerGone(root);
+    expect(store.get(next)).toBe("fresh");
+    expect(store.get(root)).toBe("previous");
+    expect(notices.some(m => m.includes("timed out"))).toBe(true);
+    expect(existsSync(join(root, "replied"))).toBe(false);
+  } finally {
+    rmSync(root, {recursive:true, force:true});
+    rmSync(next, {recursive:true, force:true});
+  }
+}, 15_000);
+
+test("an unresponsive list call cannot supply projects after its deadline", async () => {
+  if (process.platform !== "linux") return;
+  const root = dir();
+  try {
+    await expect(slowServer(root).listProjects()).rejects.toThrow("timed out");
+    await expectServerGone(root);
+    expect(existsSync(join(root, "replied"))).toBe(false);
+  } finally { rmSync(root, {recursive:true, force:true}); }
+}, 15_000);
+
+test("a successful one-shot server ignoring the close request is still reaped", async () => {
+  if (process.platform !== "linux") return;
+  const root = dir();
+  try {
+    await slowServer(root).indexRepository("complete");
+    await expectServerGone(root);
+    expect(existsSync(join(root, "replied"))).toBe(false);
+  } finally { rmSync(root, {recursive:true, force:true}); }
+}, 15_000);
 
 test("two dispatches to one folder at once share one index run", async () => {
   const d = dir();
