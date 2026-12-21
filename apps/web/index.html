@@ -4,11 +4,27 @@
 <meta charset="utf-8">
 <meta name="neo-csrf" content="%CSRF%">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
-<meta name="theme-color" content="#10171c">
-<title>Neo</title>
+<meta name="theme-color" content="#10241f">
+<title>%WORKSPACE% · Neo</title>
 <link rel="icon" href="/icons/favicon.svg">
 <link rel="stylesheet" href="/workspace/style.css">
+<link rel="preload" href="/api/workspace?environment=dev" as="fetch" crossorigin="anonymous">
 <script type="module" src="/workspace/app.js"></script>
 </head>
-<body><div id="workspace"></div></body>
+<body>
+<div id="workspace"></div>
+<div id="workspace-loading">
+  <header><div class="logo">
+    <svg aria-hidden="true" viewBox="2 8 100 42"><g fill="none" stroke="currentColor" stroke-width="7">
+      <path d="M10 42V29A11 11 0 0 1 32 29V42"/><path d="M41 29H63A11 11 0 1 0 59.8 36.8"/><circle cx="83" cy="29" r="11"/>
+    </g><circle cx="83" cy="29" r="3.6" fill="#3fe0a2"/></svg>
+    <strong>%WORKSPACE%</strong><a href="/">%CONSOLE%</a>
+  </div></header>
+  <main class="pending">
+    <p role="status">%LOADING%</p>
+    <div aria-hidden="true"><i></i><i></i><i></i></div>
+    <div aria-hidden="true" class="pending-list"><i></i><i></i><i></i></div>
+  </main>
+</div>
+</body>
 </html>

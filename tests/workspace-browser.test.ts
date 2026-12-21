@@ -27,6 +27,46 @@ test("workspace language keys match", () => {
   }
 });
 
+for (const lang of ["en", "ar"] as const) {
+  check("workspace starts one read and shows progress before the application finishes downloading " + lang, async () => {
+    const f = workspaceFixture(lang);
+    const server = Bun.serve({hostname:"127.0.0.1",port:0,fetch:r => f.app.fetch(r)});
+    const url = "http://127.0.0.1:" + server.port;
+    const context = await browser.newContext({locale:lang,viewport:{width:360,height:800},serviceWorkers:"block"});
+    let release!: () => void;
+    const gate = new Promise<void>(resolve => { release = resolve; });
+    try {
+      await context.addCookies([{ name:"neo_session", value:f.token, url, httpOnly:true }]);
+      const page = await context.newPage();
+      page.setDefaultTimeout(7500);
+      let reads = 0;
+      page.on("request", r => { if (r.url().includes("/api/workspace?environment=dev")) reads++; });
+      await page.route("**/workspace/app.js", async route => { await gate; await route.continue(); });
+      const [style] = await Promise.all([
+        page.waitForResponse("**/workspace/style.css"),
+        page.waitForRequest("**/workspace/app.js"),
+        page.goto(url + "/workspace", {waitUntil:"commit"}),
+      ]);
+      await style.finished();
+      await page.waitForFunction(() => !!document.body);
+      const loading = page.locator("#workspace-loading");
+      expect(await loading.isVisible()).toBe(true);
+      expect(await loading.innerText()).toContain((lang === "ar" ? ar : en).loading);
+      expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+      await page.waitForFunction(() => performance.getEntriesByType("resource")
+        .some(entry => entry.name.includes("/api/workspace?environment=dev")));
+      expect(reads).toBe(1);
+      if (out) await page.screenshot({path:join(out, "loading-" + lang + ".png"), animations:"disabled"});
+      release();
+      await page.locator("h1").waitFor();
+      expect(await loading.count()).toBe(0);
+      expect(await page.locator("main").count()).toBe(1);
+      expect(reads).toBe(1);
+      expect(f.workerStarts()).toBe(0);
+    } finally { release(); await context.close(); server.stop(true); f.stop(); }
+  },60_000);
+}
+
 for (const lang of ["en", "ar"] as const) for (const phone of [false, true]) {
   const label = lang + "-" + (phone ? "phone" : "desktop");
   check("workspace ten projects to a failed check and a stale action " + label, async () => {

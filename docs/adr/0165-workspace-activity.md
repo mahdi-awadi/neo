@@ -55,6 +55,12 @@ An explicit selection, keyboard focus or touch in the details pane keeps
 the target stable when a different project becomes the most recently active.
 Manual refresh and an environment switch lock actions until the read finishes.
 
+The authenticated HTML includes translated loading text and a Console
+link. Preload the same development snapshot that the application requests.
+This lets the read overlap the script download. Keep the existing session
+checks and no-store policy. The application still fetches normally on
+browsers without preload support. No project data goes into the HTML.
+
 **New task** opens the existing Console form. Offer it for an exact checkout
 in the Console picker. The link carries only the project name in a fragment.
 A fresh repository list must have exactly one match. Allow typing while

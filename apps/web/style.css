@@ -27,6 +27,19 @@ header{background:#10241f;color:white}
 .logo a{border:1px solid #486059;padding:0 14px;border-radius:8px;gap:4px}
 .logo :is(button,a):hover{color:#72edbc}
 .logo :focus-visible{outline-color:#72edbc}
+#workspace-loading a{margin-inline-start:auto}
+.pending{display:block;margin:auto;max-width:920px;padding:clamp(13px,3vw,24px) 4%}
+.pending p{font-size:1rem;font-weight:600;min-height:44px;display:flex;align-items:center;color:var(--ink)}
+.pending p:before{content:"";width:15px;height:15px;border:2px solid #b1dbcf;border-block-start-color:var(--green);
+  border-radius:50%;margin-inline-end:10px}
+@media(prefers-reduced-motion:no-preference){.pending p:before{animation:loading 1s linear infinite}}
+@keyframes loading{to{transform:rotate(360deg)}}
+.pending>div{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px;margin-top:14px}
+.pending i{background:#e8eeeb;border-radius:13px;min-height:86px}
+.pending .pending-list{grid-template-columns:1fr;padding:20px;background:#fff;border:1px solid var(--line);border-radius:16px;gap:20px}
+.pending-list i{min-height:36px;width:36px;position:relative}
+.pending-list i:after{content:"";position:absolute;inset-inline-start:50px;inset-block-start:5px;border-radius:4px;
+  width:min(43vw,240px);height:9px;background:#e8eeeb;box-shadow:0 17px #f1f4f2}
 .layout{position:relative;display:grid;grid-template-columns:268px minmax(0,1fr);padding:0 3%;min-height:calc(100svh - 66px)}
 #show-projects{display:none}
 aside{padding:30px 24px 30px 0;border-inline-end:1px solid var(--line)}

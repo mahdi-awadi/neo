@@ -1046,14 +1046,16 @@ const WORKSPACE_DIR = join(import.meta.dir, "../../apps/web");
 // rendered page or anything derived from a session.
 let workspaceTemplate: string | undefined;
 let workspaceStyle: string | undefined;
-const workspaceLabels = new Map<Lang, string>();
-function workspaceLabel(lang: Lang): string {
-  let label = workspaceLabels.get(lang);
-  if (label === undefined) {
-    label = escHtml(JSON.parse(readFileSync(join(WORKSPACE_DIR, `${lang}.json`), "utf8")).workspace);
-    workspaceLabels.set(lang, label);
+type WorkspaceLabels = { WORKSPACE:string; CONSOLE:string; LOADING:string };
+const workspaceLabels = new Map<Lang, WorkspaceLabels>();
+function workspaceText(lang: Lang): WorkspaceLabels {
+  let labels = workspaceLabels.get(lang);
+  if (!labels) {
+    const text = JSON.parse(readFileSync(join(WORKSPACE_DIR, `${lang}.json`), "utf8"));
+    labels = { WORKSPACE:escHtml(text.workspace), CONSOLE:escHtml(text.console), LOADING:escHtml(text.loading) };
+    workspaceLabels.set(lang, labels);
   }
-  return label;
+  return labels;
 }
 
 const WORKSPACE_ENTRY = "../../../apps/web/app.tsx";
@@ -1126,7 +1128,7 @@ async function workspacePage(req: Request, path: string, lang: Lang, csrf: strin
   }
   workspaceTemplate ??= readFileSync(join(WORKSPACE_DIR, "index.html"), "utf8");
   const html = fill(workspaceTemplate, {
-    LANG: lang, DIR: createConsoleI18n(lang).dir(lang), CSRF: escHtml(csrf),
+    LANG: lang, DIR: createConsoleI18n(lang).dir(lang), CSRF: escHtml(csrf), ...workspaceText(lang),
   });
   return new Response(html, { headers: { ...headers, "content-type": "text/html; charset=utf-8" } });
 }
@@ -1198,7 +1200,7 @@ function renderConsolePage(opts: ConsolePageOptions, entry: string): string {
   const i18n = createConsoleI18n(lang);
   const label = (key: string) => escHtml(i18n.t(key));
   const link = opts.workspace
-    ? `<a class="workspace-link" href="/workspace">${workspaceLabel(lang)}</a>`
+    ? `<a class="workspace-link" href="/workspace">${workspaceText(lang).WORKSPACE}</a>`
     : "";
   return fill(CONSOLE_HTML, {
     ...THEME_SLOTS, WORKSPACE_LINK: link, LANG: lang, DIR: i18n.dir(lang),

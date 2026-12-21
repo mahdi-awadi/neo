@@ -1,4 +1,4 @@
-import { useEffect, useEffectEvent, useRef, useState } from "react";
+import { useEffect, useEffectEvent, useLayoutEffect, useRef, useState } from "react";
 import { PlannerPanel } from "./planner";
 import { OperationsPanel } from "./operations";
 import { createRoot } from "react-dom/client";
@@ -37,6 +37,7 @@ function Verification({ p }: { p: WorkspaceProject }) {
 type Notice = "saved" | "stale" | "blocked" | "revoked";
 type Pair = { code: string; expiresAt: number };
 function Workspace() {
+  const [starting, setStarting] = useState(true);
   const [view, setView] = useState<WorkspaceView>();
   const [failedTarget, setFailedTarget] = useState<WorkspaceView["environment"]>();
   const [query, setQuery] = useState("");
@@ -83,9 +84,12 @@ function Workspace() {
       if (background && !unavailable) setStale(true);
       else { setView(undefined); setFailedTarget(environment); setExpanded(false); }
     } finally {
-      if (seq === current.current) { refreshing.current = false; setLoading(false); }
+      if (seq === current.current) { refreshing.current = false; setLoading(false); setStarting(false); }
     }
   };
+  useLayoutEffect(() => {
+    if (!starting) document.getElementById("workspace-loading")?.remove();
+  }, [starting]);
   const refreshVisible = useEffectEvent(() => {
     if (!view || document.hidden || refreshing.current || lock.current || pair || document.querySelector("dialog[open]")) return;
     void load(view.environment, true);
@@ -166,6 +170,8 @@ function Workspace() {
     groups.get(product)!.push(row);
   }
   const decisions = p?.decisions ?? [];
+  // Keep the translated initial page intact until the first read settles.
+  if (starting) return null;
   return <>
     <header><div className="logo">
       <svg aria-hidden="true" viewBox="2 8 100 42"><g fill="none" stroke="currentColor" strokeWidth="7">
