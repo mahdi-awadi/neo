@@ -66,6 +66,15 @@ test("restartReport: never current with a gap, no integration branch or no boot"
   expect(restartReport({ ...d, boot: undefined })).toBe("error");
 });
 
+test("restartReport: never current when the running build is no longer in the repo", () => {
+  const dir = repo();
+  const d = deps(dir);
+  const gone = { ...d, boot: { ...d.boot!, headSha: "d".repeat(40) } };
+  const r = restartReport(gone) as { drafts: { key: string }[]; current?: true };
+  expect(r.drafts.some((x) => x.key === "live-code")).toBe(true);
+  expect(r.current).toBeUndefined();
+});
+
 test("restart scan check(): undefined before a tick, set after a good one, cleared by an error", async () => {
   const dir = repo();
   const d = deps(dir);

@@ -136,8 +136,8 @@ export function restartReport(d: RestartDeps): { drafts: AttentionDraft[]; gap?:
   if (d.configHash && boot.configHash && d.configHash !== boot.configHash) {
     out.push({ ...at, key: "config", title: "config.json changed since boot — keys read at boot apply after a restart" });
   }
-  // No gap AND the integration tip was read: it is already inside the running build.
-  if (!gap) return d.integrationBranch && integTip ? { drafts: out, current: true } : { drafts: out };
+  // No gap AND the integration tip was read AND the running build is in the repo: the tip is inside the build.
+  if (!gap) return known && d.integrationBranch && integTip ? { drafts: out, current: true } : { drafts: out };
   const { lines: _detail, ...summary } = gap;
   return { drafts: out, gap: summary };
 }
