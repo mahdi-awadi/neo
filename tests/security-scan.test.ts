@@ -290,7 +290,7 @@ describe("security scan: no fixed limit on tests, locks or the write-time hook (
   test("NEO_SCAN_LOCK_WAIT_S bounds the warm-container lock; the default waits for it", async () => {
     const kit = join(import.meta.dir, "..", "tools", "security");
     const id = Bun.spawnSync(["bash", "-c", `printf '%s' "${kit}" | sha1sum | cut -c1-8`]).stdout.toString().trim();
-    const lock = `/tmp/neo-sec-semgrep-${id}.lock`;
+    const lock = `/tmp/neo-sec-semgrep-${id}-init.lock`;
     const started = (s: ReturnType<typeof setup>) => s.log().includes("run -d --name neo-sec-semgrep");
     const bounded = setup(["src/a.ts"], {}, { NEO_SCAN_LOCK_WAIT_S: "1" });
     let holder = Bun.spawn(["flock", lock, "sleep", "4"]);
@@ -646,8 +646,17 @@ test("both reusable scanners start with a child reaper while retaining isolation
   const warm = fixture.log().split("\n").filter(line => line.startsWith("run ") && line.includes("--entrypoint sleep"));
   expect(warm).toHaveLength(2);
   for (const command of warm) {
+    expect(command).toMatch(/ --name neo-sec-(semgrep|gitleaks)-[0-9a-f]{8}-init /);
     expect(command).toContain(" --init ");
     expect(command).toContain(" --network none ");
     expect(command).toContain(" --read-only ");
   }
+});
+
+test("upgrading a kit never executes in or removes a legacy scanner", () => {
+  const fixture = setup(["src/a.ts"]);
+  fixture.run("file", fixture.repo, join(fixture.repo, "src", "a.ts"));
+  const names = fixture.log().match(/neo-sec-(?:semgrep|gitleaks)-[a-f0-9]{8}(?:-init)?\b/g) ?? [];
+  expect(new Set(names).size).toBe(2);
+  expect(names.every(name => name.endsWith("-init"))).toBe(true);
 });

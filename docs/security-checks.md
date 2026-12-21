@@ -146,16 +146,18 @@ Reports go to `.security/reports/<layer>-<time>.json` (30 kept per layer, gitign
 ## Speed (write-time)
 
 A write-time scan loads per-language merged rule files (`rules.ts build`, run by
-`update-rules.sh`), runs osemgrep in a warm `neo-sec-semgrep-<kit hash>` container, and runs gitleaks at
-the same time in `neo-sec-gitleaks-<kit hash>` (one pair per kit copy). Both containers have no network, a read-only root and only the rules
+`update-rules.sh`), runs osemgrep in a warm `neo-sec-semgrep-<kit hash>-init` container, and runs gitleaks at
+the same time in `neo-sec-gitleaks-<kit hash>-init` (one pair per kit copy). Both containers have no network, a read-only root and only the rules
 mounted. The files to scan are streamed in and removed after. For `src/frontends/web.ts` the semgrep
 CPU time fell from 37.2 s to 5.9 s. No fixed limit cuts a scan (#1194). Set `NEO_SCAN_TIMEOUT_S` (whole seconds, `0` or unset = none) to bound each semgrep part, gitleaks and the Go analysis; a run inside a container then stops itself at that limit, so a hook that times out
 leaves nothing running. Other bounds, all configurable: `NEO_POST_EDIT_SCAN_TIMEOUT_S` (the write-time hook's scan, default 60 s, `0` = none; on the bound the hook warns and the edit goes on), `NEO_POST_EDIT_TIMEOUT_S` (Claude Code's timeout for that hook, written by `install.ts`, default 90 s), `NEO_SCAN_TESTCMD_TIMEOUT_S` (the project's `testCmd` in the push scan, default none) and `NEO_SCAN_LOCK_WAIT_S` (the wait for the warm-container lock, default `0` = wait). Two safety bounds keep their old values and are configurable: `NEO_SEMGREP_RULE_TIMEOUT_S` (semgrep's per-rule, per-file bound, default 20, `0` = none) and `NEO_RULES_FETCH_TIMEOUT_S` (rule-pack download, default 30).
 
-New scanner containers start with Docker's `--init` so exited children are reaped even
-after an interrupted scan. Installing an updated kit leaves matching running containers in place.
-For legacy containers, wait for an approved idle maintenance window to recreate them.
-The next scan starts missing containers. Check `HostConfig.Init` on both after creation.
+Scanner containers start with Docker's `--init` to collect exited child processes
+even after an interrupted scan. The first scan after a kit upgrade starts a new
+pair with the `-init` suffix. Its names and locks are independent of any previous
+pair still serving an older kit. Verify `HostConfig.Init` on both new containers.
+Old containers and their exited children remain until the old pair is retired.
+Wait for approved idle maintenance before retiring them.
 
 ## osv-scanner and Go call analysis (ADR-0066)
 
