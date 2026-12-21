@@ -57,6 +57,8 @@ export function startConsoleDemo(port = 0, opts: DemoOptions = {}): ConsoleDemo 
 /** Optional header facts for a demo console: the running build and what the last git check found
  *  (ADR-0056), so the build label and its "latest" status can be seen and tested. */
 export interface DemoOptions {
+  /** Synthetic worker replies to put in the bounded feed before the browser connects. */
+  activity?: readonly { text: string; project: string }[];
   build?: WebAppDeps["build"];
   buildCheck?: WebAppDeps["buildCheck"];
   deployGap?: WebAppDeps["deployGap"];
@@ -198,6 +200,8 @@ function startDemo<Ids>(port: number, seed: (ledger: ConsoleDemo["ledger"], work
     sessions: createSessionStore({ secret: randomBytes(32).toString("hex"), ttlSec: 3600 }),
     admin,
   });
+
+  for (const line of opts.activity ?? []) bus.mirror("telegram", { kind: "reply", ...line });
 
   // The production shell links to remote fonts. No demo page should contact a third party.
   const server = Bun.serve({ hostname: "127.0.0.1", port, idleTimeout: 0, async fetch(req) {

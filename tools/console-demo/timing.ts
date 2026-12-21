@@ -3,19 +3,21 @@
 import { chromium, type Browser, type Page } from "playwright-core";
 import { percentiles } from "../bench/portfolio/trace";
 import { startConsoleDemo } from "./demo";
+import { DEFAULT_WEB_FEED_WINDOW } from "../../src/config";
 
 const links = {
   fresh: { kbps: 1600, latencyMs: 80 },
   slow: { kbps: 512, latencyMs: 120 },
+  busy: { kbps: 512, latencyMs: 120 },
   return: null,
 };
 type Profile = keyof typeof links;
-const usage = "usage: bun --no-env-file tools/console-demo/timing.ts [fresh|slow|return] [1-30]";
+const usage = "usage: bun --no-env-file tools/console-demo/timing.ts [fresh|slow|busy|return] [1-30]";
 class TimingError extends Error {}
 
 export function consoleTimingArgs(args: string[]): { profile: Profile; count: number } {
   const [profile = "fresh", amount = "7"] = args;
-  if (args.length > 2 || (profile !== "fresh" && profile !== "slow" && profile !== "return")
+  if (args.length > 2 || (profile !== "fresh" && profile !== "slow" && profile !== "busy" && profile !== "return")
       || !/^(?:[1-9]|[12]\d|30)$/.test(amount)) throw new TimingError(usage);
   return { profile, count: Number(amount) };
 }
@@ -31,7 +33,7 @@ interface PageTiming {
 }
 interface Visit extends PageTiming {
   controlled: boolean; scriptBytes: number; posts: number; successes: number;
-  starts: number; errors: number;
+  starts: number; errors: number; filled?: number;
 }
 
 export function summarizeVisits(profile: Profile, visits: Visit[]) {
@@ -45,6 +47,8 @@ export function summarizeVisits(profile: Profile, visits: Visit[]) {
     // The stream can beat the response to the POST.
     if (![v.ready, v.acknowledged, v.reply, v.dashboard].every(ms => Number.isFinite(ms) && ms > 0)
         || v.acknowledged < v.ready || v.reply < v.ready) throw new TimingError("Invalid navigation timing");
+    if (profile === "busy" && (!Number.isFinite(v.filled) || v.filled! < v.reply))
+      throw new TimingError("Expected the complete feed in order");
   }
   return {
     profile, link: links[profile], samples: visits.length,
@@ -52,6 +56,7 @@ export function summarizeVisits(profile: Profile, visits: Visit[]) {
     acknowledgedMs: percentiles(visits.map(v => v.acknowledged)),
     replyMs: percentiles(visits.map(v => v.reply)),
     dashboardMs: percentiles(visits.map(v => v.dashboard)),
+    ...(profile === "busy" ? { fullFeedMs: percentiles(visits.map(v => v.filled!)) } : {}),
   };
 }
 
@@ -116,8 +121,22 @@ async function prepare(page: Page, profile: Profile, loginUrl: string) {
   });
 }
 
+/** Repeatable reports roughly the length of recent replies. Never read a real transcript. */
+function activity() {
+  const words = "load time user reply waiting sample strict guard fresh data dummy state engine restore measure history routing priority new session result code input action alert journal pending web merge queue phase test success message running step workspace report coverage tooling services start command thread finished reading parse login".split(" ");
+  let seed = 3337;
+  const word = () => {
+    seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
+    return words[seed % words.length];
+  };
+  return Array.from({ length: DEFAULT_WEB_FEED_WINDOW }, (_, n) => ({
+    project: "P0" + (n + 1) % 10,
+    text: `**Report ${n + 1}**: ${Array.from({ length: 42 }, word).join(" ")} ${seed.toString(16)}`,
+  }));
+}
+
 async function visit(browser: Browser, profile: Profile, lang: "en" | "ar"): Promise<Visit> {
-  const demo = startConsoleDemo();
+  const demo = startConsoleDemo(0, profile === "busy" ? { activity: activity() } : {});
   try {
     const url = new URL(demo.loginUrl);
     if (url.protocol !== "http:" || url.hostname !== "127.0.0.1") throw new TimingError("Expected the loopback demo");
@@ -139,12 +158,29 @@ async function visit(browser: Browser, profile: Profile, lang: "en" | "ar"): Pro
         const t = (window as Window & { neoTiming?: PageTiming }).neoTiming;
         return t?.acknowledged && t.reply && t.dashboard;
       });
-      const timing = await page.evaluate(() => {
+      if (profile === "busy") {
+        // The two local rows can fill the window before the last historical row arrives.
+        // Wait for the expected boundary, then audit every row in the measurement.
+        await page.waitForFunction(count => {
+          const rows = document.querySelectorAll("#feed .row");
+          return rows.length === count && rows[0]?.textContent?.includes("Report 3:");
+        }, DEFAULT_WEB_FEED_WINDOW);
+      }
+      const timing = await page.evaluate(busy => {
+        let filled: number | undefined;
+        if (busy) {
+          filled = Math.round(performance.now());
+          const rows = [...document.querySelectorAll("#feed .row")];
+          // The local command and the reply replace the first two synthetic reports.
+          const inOrder = rows.slice(0, -2).every((r, i) => Number(r.textContent?.match(/Report (\d+)/)?.[1]) === i + 3);
+          if (!inOrder || !rows.at(-2)?.matches(".me") || !rows.at(-2)?.textContent?.includes("/help")
+              || !rows.at(-1)?.matches(".out") || !rows.at(-1)?.textContent?.includes("/list")) filled = undefined;
+        }
         const script = performance.getEntriesByType("resource").find(r => new URL(r.name).pathname === "/app.js");
         const t = (window as Window & { neoTiming?: PageTiming }).neoTiming!;
-        return { ...t, lang: document.documentElement.lang, controlled: !!navigator.serviceWorker.controller,
+        return { ...t, filled, lang: document.documentElement.lang, controlled: !!navigator.serviceWorker.controller,
           scriptBytes: (script as PerformanceResourceTiming | undefined)?.transferSize ?? -1 };
-      });
+      }, profile === "busy");
       if (timing.lang !== lang) throw new TimingError("Unexpected language");
       return { ...timing, posts, successes, errors, starts: demo.workerStarts() };
     } finally { await context.close(); }
