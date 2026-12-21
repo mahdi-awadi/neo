@@ -7,6 +7,7 @@ import { existsSync } from "node:fs";
 import { chromium, type Browser, type Page } from "playwright-core";
 import { startConsoleDemo, type ConsoleDemo } from "../tools/console-demo/demo";
 import { inBrowserProcess, runBrowserProcess } from "./browser-process";
+import { switchToArabic } from "./helpers/console-language";
 
 const exe = chromium.executablePath();
 const run = existsSync(exe);
@@ -60,10 +61,7 @@ async function phone(lang: "en" | "ar" = "en"): Promise<Page> {
     }) as typeof window.fetch;
   }, calls(7));
   await page.goto(demo.loginUrl);
-  if (lang === "ar") {
-    await page.evaluate(() => (document.cookie = "neo_lang=ar; path=/"));
-    await page.reload();
-  }
+  if (lang === "ar") await switchToArabic(page);
   await page.locator("#pins .pinr").first().waitFor();
   await page.locator("#runstrip .runrow").first().waitFor();
   // The splash covers the app until it fades.

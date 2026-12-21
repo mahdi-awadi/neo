@@ -3,6 +3,7 @@
 // actions and a fake Telegram surface that records the card edits — and is skipped when that browser is missing.
 // NEO_SHOTS_DIR=<dir> also saves the screenshots.
 import { browserTests } from "./browser-process";
+import { switchToArabic } from "./helpers/console-language";
 import { expect, beforeAll, afterAll, beforeEach, afterEach } from "bun:test";
 import { existsSync, mkdirSync } from "node:fs";
 import { join } from "node:path";
@@ -36,7 +37,6 @@ type Size = typeof PHONE | typeof DESKTOP;
 async function open(lang: "en" | "ar", size: Size, blankCsrf = false): Promise<Page> {
   const page = await browser.newPage({ ...size, locale: lang });
   await page.goto(demo.loginUrl);
-  if (lang === "ar") await page.evaluate(() => (document.cookie = "neo_lang=ar; path=/"));
   if (blankCsrf) {
     // A tab that holds no token (the console may be served from a cache, so the page is not rewritten): the page's
     // script reads an empty CSRF meta, as a tab left open across an upgrade or a new login would send.
@@ -47,7 +47,8 @@ async function open(lang: "en" | "ar", size: Size, blankCsrf = false): Promise<P
       };
     });
   }
-  if (lang === "ar" || blankCsrf) await page.reload();
+  if (lang === "ar") await switchToArabic(page);
+  else if (blankCsrf) await page.reload();
   await page.locator("#pins .pinr").first().waitFor();
   return page;
 }

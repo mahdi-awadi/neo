@@ -3,6 +3,7 @@
 // Runs the real console (tools/console-demo) on 127.0.0.1 with Chromium from the local Playwright cache;
 // skipped when that browser is not installed. NEO_SHOTS_DIR=<dir> also saves the screenshots.
 import { browserTests } from "./browser-process";
+import { switchToArabic } from "./helpers/console-language";
 import { expect, beforeAll, afterAll, beforeEach, afterEach } from "bun:test";
 import { existsSync, mkdirSync } from "node:fs";
 import { join } from "node:path";
@@ -32,12 +33,7 @@ afterEach(() => demo?.stop());
 async function phone(lang: "en" | "ar" = "en"): Promise<Page> {
   const page = await browser.newPage({ ...PHONE, locale: lang });
   await page.goto(demo.loginUrl);
-  if (lang === "ar") {
-    // Exercise the real switch and wait for the translated document, so a
-    // pending English render cannot satisfy the pin selector below.
-    await page.locator("#lang").click();
-    await page.locator('html[lang="ar"]').waitFor({ timeout: 10_000 });
-  }
+  if (lang === "ar") await switchToArabic(page);
   await page.locator("#pins .pinr").first().waitFor();
   return page;
 }

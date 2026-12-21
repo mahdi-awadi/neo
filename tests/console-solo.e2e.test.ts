@@ -1,5 +1,6 @@
 // N06–07. Use two real tabs, the normal web endpoints and a fresh in-memory ledger per case.
 import { browserTests } from "./browser-process";
+import { switchToArabic } from "./helpers/console-language";
 import { afterAll, beforeAll, expect, spyOn, test } from "bun:test";
 import { existsSync, mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -204,8 +205,7 @@ check("Usage defaults to English and saves the interactive reserve across langua
     const saved = page.waitForResponse(r => r.url().endsWith("/api/usage/reserve"));
     await page.locator("#reserve-save").click();
     expect((await saved).ok()).toBe(true);
-    await page.evaluate(() => { document.cookie = "neo_lang=ar; path=/"; });
-    await page.reload();
+    await switchToArabic(page);
     await usage.click();
     await input.waitFor();
     expect(await page.locator("html").getAttribute("lang")).toBe("ar");
