@@ -12,7 +12,13 @@
     "langSwitchTitle": "Switch the console to Arabic",
     "version": "v{{version}} · {{sha}}",
     "versionTitle": "Running build: version {{version}}, commit {{sha}} on {{branch}}",
-    "versionTitleNoVersion": "Running build: commit {{sha}} on {{branch}}"
+    "versionTitleNoVersion": "Running build: commit {{sha}} on {{branch}}",
+    "latest": "✓ latest",
+    "behind": "behind {{n}}",
+    "latestTitle": "Latest {{integration}} as of {{time}}",
+    "latestTitleNoTime": "Latest {{integration}}",
+    "behindTitle": "{{n}} newer commits on {{integration}} are not running",
+    "notChecked": "Not checked yet"
   },
   "newProject": {
     "section": "New project",

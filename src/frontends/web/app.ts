@@ -481,9 +481,16 @@ function renderBuild(): void {
   const el = $("ver");
   el.hidden = !S.build;
   if (!S.build) return;
-  const { text, title } = buildLabel(tx, S.build);
+  const { text, title, status } = buildLabel(tx, S.build, stamp);
   el.textContent = text;
   el.title = title;
+  if (!status) return;
+  // The version stays LTR (the element's dir); the status is its own span, read in the page's language.
+  const mark = document.createElement("span");
+  mark.className = "ver-latest ver-" + status.kind;
+  mark.dir = "auto";
+  mark.textContent = status.text;
+  el.append(" ", mark);
 }
 /** Finished work that does not run (ADR-0054): a header chip, loud once it is older than the limit. */
 function renderDeploy(): void {

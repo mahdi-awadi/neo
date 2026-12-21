@@ -12,7 +12,13 @@
     "langSwitchTitle": "تحويل اللوحة إلى الإنجليزية",
     "version": "v{{version}} · {{sha}}",
     "versionTitle": "النسخة العاملة: الإصدار {{version}}، الالتزام {{sha}} على الفرع {{branch}}",
-    "versionTitleNoVersion": "النسخة العاملة: الالتزام {{sha}} على الفرع {{branch}}"
+    "versionTitleNoVersion": "النسخة العاملة: الالتزام {{sha}} على الفرع {{branch}}",
+    "latest": "✓ الأحدث",
+    "behind": "متأخرة {{n}}",
+    "latestTitle": "أحدث نسخة من {{integration}} حتى {{time}}",
+    "latestTitleNoTime": "أحدث نسخة من {{integration}}",
+    "behindTitle": "{{n}} التزامات أحدث على {{integration}} لا تعمل",
+    "notChecked": "لم يُفحص بعد"
   },
   "newProject": {
     "section": "مشروع جديد",
