@@ -11,7 +11,7 @@ import { basename, join } from "node:path";
 import { DEFAULT_TRACE, type NeoConfig, type WorkerPathName, type WorkerProfile } from "../config";
 import type { FollowUpTiming, Order, OrderSource, SessionInfo } from "../types";
 import type { Cause, Ledger, MessageKind } from "./ledger";
-import type { Registry } from "./registry";
+import { trackApprovals, type Registry } from "./registry";
 import { DEFAULT_SIZES_CFG, SIZE_USAGE, parseSizeOverride } from "./order-size";
 import type { Meter, WorkClass } from "./budget";
 import type { UsageMeter } from "./usage";
@@ -1283,6 +1283,7 @@ function startSession(
       throw error;
     }
   };
+  const holdApproval = trackApprovals(registry, registryId);
   const run = launch(
     order,
     {
@@ -1329,11 +1330,7 @@ function startSession(
       // An escalation suspends the worker mid-tool with no SDK events: mark it so it reads as
       // awaiting-operator rather than silent, and clear it the moment the operator answers.
       onEscalation: async (reason, signal, call) => {
-        try {
-          registry.noteBlocked(registryId, { kind: "approval", label: reason, since: now() });
-        } catch {
-          /* observer only */
-        }
+        const release = holdApproval(reason, now());
         try {
           return await patientApproval((signal) => deps.askApproval(chatId, reason, signal, undefined, { project, folder: order.folder, sessionId: registryId }), reason, {
             patience: deps.cfg.governor ?? DEFAULT_GOVERNOR_CFG,
@@ -1358,12 +1355,7 @@ function startSession(
               : undefined,
           });
         } finally {
-          try {
-            registry.noteBlocked(registryId, undefined);
-            registry.touch(registryId, now());
-          } catch {
-            /* observer only */
-          }
+          release(now());
           const c = registry.causeOf(registryId);
           if (c) refreshThread(deps, c.threadId); // no longer waiting on the operator
         }

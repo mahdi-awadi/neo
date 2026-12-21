@@ -1,5 +1,6 @@
 import { test, expect } from "bun:test";
 import { waitForObservation } from "./helpers/observe";
+import { sessionEvidence } from "../src/engine/session-status";
 import { neoNotePath } from "../src/engine/context-policy";
 import { mkdtempSync, mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -1769,6 +1770,47 @@ function drivenStart() {
 }
 
 const settle = (ms = 10) => new Promise((r) => setTimeout(r, ms));
+
+test("queued approval release resets the worker silence window before any new SDK pulse", async () => {
+  const root = mkdtempSync(join(tmpdir(), "neo-approval-clock-"));
+  mkdirSync(join(root, "project"));
+  const { d } = makeDeps(), { ctl, start } = drivenStart();
+  let clock = 100_000;
+  const phases: string[] = [];
+  const started = Promise.withResolvers<void>(), ended = Promise.withResolvers<void>();
+  const first = Promise.withResolvers<"allow">(), second = Promise.withResolvers<"deny">();
+  d.askApproval = (_, reason) => reason === "first" ? first.promise : second.promise;
+  await dispatchToProject("project", "test", d, 1, {
+    root, now: () => clock, start: (o, h, deps) => {
+      const run = start(o, h, deps!);
+      started.resolve();
+      return { ...run, active: () => true, closed: () => false };
+    },
+    hooks: { onQueuePhase: phase => { phases.push(phase); }, onEnd: () => ended.resolve() },
+  });
+  await started.promise;
+  const session = d.registry.list()[0]!;
+  ctl.h!.onTurnActive!();
+  ctl.h!.onActivity!("Bash: test");
+  const a = ctl.h!.onEscalation("first");
+  clock += 10;
+  const b = ctl.h!.onEscalation("second");
+  clock += 700_000;
+  second.resolve("deny");
+  await b;
+  const holding = sessionEvidence(d.registry, session, clock);
+  clock += 1_000_000;
+  first.resolve("allow");
+  await a;
+  const after = sessionEvidence(d.registry, session, clock + 100);
+  const silent = sessionEvidence(d.registry, session, clock + 600_000);
+  ctl.resolve!({ ok: true, sessionId: "s", summary: "done", costUsd: 0 });
+  await ended.promise;
+  expect(phases.filter(phase => phase === "held" || phase === "resumed")).toEqual(["held", "resumed"]);
+  expect(after).toMatchObject({ state: "working", lastActivityMs: 100, activityForMs: 100 });
+  expect(holding).toMatchObject({ state: "awaiting-operator", blockedOn: { label: "first" } });
+  expect(silent.state).toBe("wedged");
+});
 
 test("a solo hold on a warm dispatch refuses delivery without claiming success", async () => {
   const root = mkdtempSync(join(tmpdir(), "neo-warm-hold-"));

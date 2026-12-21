@@ -75,7 +75,7 @@ import { askOperatorTool } from "./ask-operator-tool";
 import { checkDecision, decisionBody, DECISION_LIMITS, MAX_OPTIONS, type StructuredAsk, type DecisionInput } from "./structured-question";
 import { PAGE_MAX, type Cause, type Ledger, type MessageKind, type NewCause } from "./ledger";
 import type { Trace } from "./trace";
-import type { Registry } from "./registry";
+import { trackApprovals, type Registry } from "./registry";
 import { budgetHoldMessage, heldByReserve, holdMessage, DEFAULT_WORK_CLASS, type Meter, type WorkClass } from "./budget";
 import { measureContext } from "./context-meter";
 import type { SpendBook } from "./spend-book";
@@ -839,7 +839,6 @@ export async function dispatchToProject(
   const queuePhase = (phase: Parameters<NonNullable<DispatchHooks["onQueuePhase"]>>[0]): void => {
     if (hooks.onQueuePhase) faults.guard("dispatch.queuePhase", () => hooks.onQueuePhase!(phase));
   };
-  let approvals = 0;
   let effectApproved = false;
   const cause = opts.cause;
   // Every event this dispatch writes carries its cause (events.msg_id); none → NULL, as before.
@@ -2498,6 +2497,7 @@ export async function dispatchToProject(
     const archiveCtx = (sessionId: string): ArchiveCtx => ({
       sessionId, folder: order.folder, project: name, orderId: order.id, source: archiveSource, ...(todoId !== undefined ? { todoId } : {}),
     });
+    const holdApproval = trackApprovals(deps.registry, session.id, queuePhase);
     queuePhase("started");
     const run = start(
       order,
@@ -2535,8 +2535,7 @@ export async function dispatchToProject(
         // An escalation SUSPENDS the worker mid-tool with no SDK events at all, so without marking
         // it the stall monitor would abort a worker that is doing exactly what it was told to do.
         onEscalation: async (reason, signal, call) => {
-          if (++approvals === 1) queuePhase("held");
-          noteRegistry(() => deps.registry.noteBlocked(session.id, { kind: "approval", label: reason, since: now() }));
+          const release = holdApproval(reason, now());
           try {
             const asking = liveCause();
             const answer = await patientApproval((signal) => deps.askApproval(replyChat, reason, signal, asking, { project: name, folder, sessionId: session.id }), reason, {
@@ -2567,10 +2566,7 @@ export async function dispatchToProject(
             return answer;
           } finally {
             lastActivityAt = now(); // the wait was the operator's, not the worker's
-            if (--approvals === 0) {
-              queuePhase("resumed");
-              noteRegistry(() => deps.registry.noteBlocked(session.id, undefined));
-            }
+            release(lastActivityAt);
           }
         },
         onRateLimit: (info) => deps.usage?.noteRateLimit(info),

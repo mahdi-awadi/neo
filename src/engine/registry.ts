@@ -56,8 +56,9 @@ export interface Registry {
    *  clock (output is activity); the reverse is deliberately not true. */
   noteOutput(id: string, now?: number): void;
   /** Record (or clear, with `undefined`) what the operator owes this session. While set, the
-   *  session is awaiting-operator: never wedged, never stall-aborted. */
-  noteBlocked(id: string, blocked: BlockedOn | undefined): void;
+   *  session is awaiting-operator: never wedged, never stall-aborted. Supply
+   *  releasedAt only when a live tool permission wait ends. */
+  noteBlocked(id: string, blocked: BlockedOn | undefined, releasedAt?: number): void;
   /** Mark a session a customer-driven run used (ADR-0061); never cleared. */
   markCustomerDriven(id: string): void;
   /** Mark (or clear) a session that repeats itself with nothing changing (spec §8.1). */
@@ -100,12 +101,33 @@ export interface Registry {
   noteAlert(id: string, now?: number): void;
 }
 
+/** Track concurrent tool permissions for one run. A late answer must never clear
+ * another run's block, a pending decision or a different tool's permission. */
+export function trackApprovals(registry: Registry, id: string, phase?: (name: "held" | "resumed") => void) {
+  const pending = new Set<BlockedOn>();
+  return (label: string, since: number) => {
+    const block: BlockedOn = { kind: "approval", label, since };
+    pending.add(block);
+    if (pending.size === 1) phase?.("held");
+    try { registry.noteBlocked(id, block); } catch { /* observer only */ }
+    return (releasedAt: number) => {
+      if (!pending.delete(block)) return;
+      if (!pending.size) phase?.("resumed");
+      try {
+        if (registry.get(id)?.blockedOn !== block) return;
+        registry.noteBlocked(id, pending.values().next().value, releasedAt);
+      } catch { /* observer only */ }
+    };
+  };
+}
+
 export function createRegistry(): Registry {
   const sessions = new Map<string, SessionInfo>();
   const noteTurnActive = (id: string, now = Date.now()) => {
     const s = sessions.get(id);
     if (!s || s.status !== "running") return;
     s.turnStartedAt = s.lastActivityAt = now;
+    s.approvalEndedAt = undefined;
     s.activity = undefined;
     s.alertedAt = undefined;
   };
@@ -281,9 +303,16 @@ export function createRegistry(): Registry {
       if (s?.mainWorkspace) throw new Error("A main workspace cannot receive customer-driven work");
       if (s) s.customerDriven = true;
     },
-    noteBlocked(id, blockedOn) {
+    noteBlocked(id, blockedOn, releasedAt) {
       const s = sessions.get(id);
-      if (s) s.blockedOn = blockedOn;
+      if (!s) return;
+      // Only a live tool resuming after its last permission counts. Keep the
+      // actual turn start, last output, and original tool label for diagnostics.
+      if (releasedAt !== undefined && s.status === "running" && s.blockedOn?.kind === "approval" && !blockedOn) {
+        s.approvalEndedAt = releasedAt;
+        s.lastActivityAt = Math.max(s.lastActivityAt, releasedAt);
+      }
+      s.blockedOn = blockedOn;
     },
     noteSpinning(id, mark) {
       const s = sessions.get(id);

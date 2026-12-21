@@ -145,6 +145,8 @@ export interface SessionInfo {
   lastActivityAt: number;
   /** Bounds silence for the current turn even when the previous turn's output is hours old. */
   turnStartedAt?: number;
+  /** End of this turn's last tool approval hold. Time spent waiting is not worker time. */
+  approvalEndedAt?: number;
   /** Last time the worker produced operator-VISIBLE output. Reported, never judged — a worker can
    *  be busy for an hour without saying anything. Absent on entries that never emitted. */
   lastOutputAt?: number;

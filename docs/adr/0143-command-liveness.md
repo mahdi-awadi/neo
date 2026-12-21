@@ -39,3 +39,20 @@ has its own interval. Input attribution is independent.
 Keep the original watchdog thresholds. A new turn with no subsequent
 activity can still be wedged. A result that never reaches idle can still
 raise the separate lost-idle warning.
+
+## Separate command time from permission waits · 21 December 2026
+
+Two historical records marked the worker as working five to six seconds
+after a permission wait. The latest SDK events were under two seconds
+old. The activity labels were already over 30 minutes old, including
+almost the entire wait. In a replay, treating the label age as time
+spent executing immediately raised a long-turn notice. On a queued
+run the registry could even report a wedge before the next SDK event.
+
+Both entry points now track each outstanding permission by identity.
+Keep the hold until the last outstanding request resolves. Its release
+starts a fresh silence interval. Count quiet time and time on a label
+from that boundary at the earliest. Preserve the actual turn start,
+the original label, the last visible output and the approval outcome.
+A late response cannot clear a replacement block. The permission rules,
+timeouts and dispatch stall threshold stay the same.

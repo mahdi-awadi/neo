@@ -1,5 +1,5 @@
 import { test, expect } from "bun:test";
-import { createRegistry } from "../src/engine/registry";
+import { createRegistry, trackApprovals } from "../src/engine/registry";
 import type { Order } from "../src/types";
 
 function order(over: Partial<Order> = {}): Order {
@@ -182,6 +182,36 @@ test("noteBlocked records and clears what the operator owes the session", () => 
   expect(r.get(s.id)?.blockedOn).toEqual({ kind: "approval", label: "Write outside project", since: 10 });
   r.noteBlocked(s.id, undefined);
   expect(r.get(s.id)?.blockedOn).toBeUndefined();
+});
+
+test("late approval answers cannot clear a newer decision or another run's hold", () => {
+  const r = createRegistry();
+  const s = r.add(order(), 0);
+  r.setStatus(s.id, "running", 0);
+  const phases: string[] = [];
+  const ask = trackApprovals(r, s.id, phase => phases.push(phase));
+  const release = ask("first", 10);
+  const decision = { kind: "decision", label: "plan", since: 20 } as const;
+  r.noteBlocked(s.id, decision);
+  release(100);
+  release(110);
+  expect(s.blockedOn).toBe(decision);
+  expect(s.lastActivityAt).toBe(0);
+  expect(phases).toEqual(["held", "resumed"]);
+
+  r.noteBlocked(s.id, undefined);
+  const old = ask("same", 200);
+  r.setStatus(s.id, "idle");
+  r.setStatus(s.id, "running", 200);
+  const current = trackApprovals(r, s.id)("same", 200);
+  old(300);
+  expect(s.blockedOn?.kind).toBe("approval");
+  expect(s.lastActivityAt).toBe(200);
+  current(400);
+  expect(s.lastActivityAt).toBe(400);
+  expect(s.approvalEndedAt).toBe(400);
+  r.noteTurnActive(s.id, 500);
+  expect(s.approvalEndedAt).toBeUndefined();
 });
 
 test("the clock helpers ignore an unknown id instead of throwing (observer-only contract)", () => {

@@ -120,8 +120,8 @@ export function sessionState(
   if (sig.hasWorker === false) return "starting";
   if (!sig.inTurn) return "idle";
   if (now - s.lastActivityAt >= th.wedgedAfterMs) return sig.liveCommand ? "quiet" : "wedged";
-  // Idle time before this turn is not time spent generating without output.
-  if (now - Math.max(outputAt(s), s.turnStartedAt ?? s.startedAt) >= th.quietAfterMs) return "quiet";
+  // Neither idle time before this turn nor waiting for permission counts as generation.
+  if (now - Math.max(outputAt(s), s.turnStartedAt ?? s.startedAt, s.approvalEndedAt ?? 0) >= th.quietAfterMs) return "quiet";
   return "working";
 }
 
@@ -161,7 +161,7 @@ export function livenessEvidence(
     lastActivityMs: Math.max(0, now - s.lastActivityAt),
     lastOutputMs: Math.max(0, now - outputAt(s)),
     activity: s.activity?.label,
-    activityForMs: s.activity ? Math.max(0, now - s.activity.since) : undefined,
+    activityForMs: s.activity ? Math.max(0, now - Math.max(s.activity.since, s.approvalEndedAt ?? 0)) : undefined,
     blockedOn: b,
     blockedForMs: b ? Math.max(0, now - b.since) : undefined,
     ...(sig.liveCommand ? { liveCommand: true } : {}),

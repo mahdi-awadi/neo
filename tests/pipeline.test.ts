@@ -5,6 +5,8 @@ import { mkdtempSync, mkdirSync, writeFileSync, appendFileSync, rmSync, symlinkS
 import { basename, dirname, join, relative } from "node:path";
 import { tmpdir, homedir } from "node:os";
 import { handleMessage, deliverToCompany, dispatchDepsFrom } from "../src/engine/pipeline";
+import { sessionEvidence } from "../src/engine/session-status";
+import { sweepStuck } from "../src/engine/watchdog";
 import { waitForObservation } from "./helpers/observe";
 import { configureSoloWorkers, SoloHold } from "../src/engine/solo-worker";
 import { flushDispatcherInbox, liveCompanyLink } from "../src/engine/dispatch-report";
@@ -533,6 +535,70 @@ test("refuses a customer-source order (firewall) and never starts it", async () 
 
   expect(h.replies.some((r) => r.includes("refused"))).toBe(true);
   expect(h.registry.list().length).toBe(0);
+});
+
+test("a long tool approval does not age the command after the worker resumes", async () => {
+  let handlers!: RunHandlers, clock = 10_000;
+  const f = fakeStart({ onStart: h => { handlers = h; } });
+  const h = harness({ start: (...args) => ({ ...f.start(...args), active: () => true }) });
+  const run = await handleMessage(`/open ${scratch()} check`, 9, {
+    ...h.base, now: () => clock, askApproval: async () => {
+      clock += 1_810_818;
+      return "allow";
+    },
+  });
+  const s = h.registry.list()[0]!;
+  handlers.onTurnActive!();
+  handlers.onActivity!("Bash: test");
+  const { lastOutputAt, turnStartedAt } = s;
+  await handlers.onEscalation("test");
+  const released = clock;
+  clock += 5_726;
+  handlers.onHeartbeat!();
+  const warnings: string[] = [];
+  const sweep = (at: number) => sweepStuck(h.registry, {
+    now: at, stuckAfterMs: 600_000, longTurnAlertMs: 1_200_000, alertRepeatMs: 900_000,
+    alert: (_, text) => warnings.push(text),
+  });
+  sweep(released + 6_306);
+  const state = sessionEvidence(h.registry, s, released + 6_306);
+  const early = warnings.length;
+  sweep(clock + 600_000);
+  f.finish({ ok: true, sessionId: "sdk-1", summary: "done", costUsd: 0 });
+  await run!.done;
+  expect(early).toBe(0);
+  expect(state).toMatchObject({ state: "working", lastActivityMs: 580, activityForMs: 6_306, activity: "Bash: test" });
+  expect(s.turnStartedAt).toBe(turnStartedAt);
+  expect(s.lastOutputAt).toBe(lastOutputAt);
+  expect(warnings).toHaveLength(1);
+  expect(warnings[0]).toContain("/list");
+});
+
+test("overlapping tool approvals stay held until the last answer in either order", async () => {
+  for (const first of [1, 0]) {
+    let handlers!: RunHandlers, clock = 20_000;
+    const f = fakeStart({ onStart: h => { handlers = h; } });
+    const h = harness({ start: (...args) => ({ ...f.start(...args), active: () => true }) });
+    const answers = [Promise.withResolvers<"allow">(), Promise.withResolvers<"allow">()];
+    const run = await handleMessage(`/open ${scratch()} check`, 9, {
+      ...h.base, now: () => clock, askApproval: (_, reason) => answers[Number(reason)]!.promise,
+    });
+    const s = h.registry.list()[0]!;
+    const prompts = [handlers.onEscalation("0")];
+    clock += 1_000;
+    prompts.push(handlers.onEscalation("1"));
+    answers[first]!.resolve("allow");
+    await prompts[first];
+    const remaining = sessionEvidence(h.registry, s, clock + 1_900_000);
+    clock += 2_000_000;
+    answers[1 - first]!.resolve("allow");
+    await prompts[1 - first];
+    const resumed = sessionEvidence(h.registry, s, clock);
+    f.finish({ ok: true, sessionId: "sdk-1", summary: "done", costUsd: 0 });
+    await run!.done;
+    expect(remaining).toMatchObject({ state: "awaiting-operator", blockedOn: { label: String(1 - first), since: 20_000 + (1 - first) * 1_000 } });
+    expect(resumed).toMatchObject({ state: "working", lastActivityMs: 0 });
+  }
 });
 
 test("wires worker escalations through askApproval", async () => {
