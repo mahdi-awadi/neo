@@ -40,13 +40,19 @@ export function gitRun(folder: string, args: string[], timeoutMs: number = engin
 /** Match gitRun's default child-process output bound. A partial response
  * cannot establish a clean tree, including exit 1 from check-ignore. */
 const CHECKOUT_OUTPUT_BYTES = 1024 * 1024;
+const CHECKOUT_LIMITS = new Set(["GIT_CONFIG_NOSYSTEM", "GIT_CEILING_DIRECTORIES", "GIT_ALLOW_PROTOCOL"]);
 export async function gitRunAsync(folder: string, args: string[], timeoutMs = engineTimeouts().gitReadMs): Promise<GitRun> {
-  // The scrubbed runner must not silently change a deliberately redirected
-  // checkout or index. Keep the original reader in that environment.
-  if (Object.keys(process.env).some(k => k.startsWith("GIT_"))) return gitRun(folder, args, timeoutMs);
+  // Carry over discovery and transport restrictions, including an empty
+  // protocol list. Other Git variables can redirect the checkout or index.
+  const env: Record<string, string> = { ...READ_ENV };
+  for (const k of Object.keys(process.env)) {
+    if (!k.startsWith("GIT_") || Object.hasOwn(env, k)) continue;
+    if (!CHECKOUT_LIMITS.has(k)) return gitRun(folder, args, timeoutMs);
+    env[k] = process.env[k]!;
+  }
   try {
     const r = await runCommand(["git", "-C", folder, ...args], {
-      cwd: process.cwd(), timeoutMs, maxOutputChars: CHECKOUT_OUTPUT_BYTES, env: READ_ENV,
+      cwd: process.cwd(), timeoutMs, maxOutputChars: CHECKOUT_OUTPUT_BYTES, env,
     });
     const partial = r.timedOut || r.truncated || r.spawnError !== undefined ||
       Buffer.byteLength(r.stdout) > CHECKOUT_OUTPUT_BYTES || Buffer.byteLength(r.stderr) > CHECKOUT_OUTPUT_BYTES;

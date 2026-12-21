@@ -417,6 +417,28 @@ test("async checkout discovery rejects timed-out Git and over-limit UTF-8 output
   expect((await gitRunAsync(d, ["cat-file", "blob", sha!])).status).toBeNull();
 });
 
+test("async checkout discovery preserves restricted Git environments without blocking other commands", async () => {
+  const d = gitRepo();
+  const settings = { GIT_CONFIG_NOSYSTEM: "1", GIT_ALLOW_PROTOCOL: "", GIT_CEILING_DIRECTORIES: d, GIT_TERMINAL_PROMPT: "1", GIT_OPTIONAL_LOCKS: "1" };
+  const before = Object.keys(settings).map(k => [k, process.env[k]] as const);
+  let progressed = false;
+  const timer = setImmediate(() => { progressed = true; });
+  try {
+    Object.assign(process.env, settings);
+    const alias = 'alias.envcheck=!sleep 0.1 && printf "%s\\n" "$GIT_CONFIG_NOSYSTEM" "${GIT_ALLOW_PROTOCOL-absent}" "$GIT_CEILING_DIRECTORIES" "$GIT_TERMINAL_PROMPT" "$GIT_OPTIONAL_LOCKS"';
+    const r = await gitRunAsync(d, ["-c", alias, "envcheck"]);
+    expect(r.status).toBe(0);
+    expect(r.stdout).toBe(`1\n\n${d}\n0\n0\n`);
+    expect(progressed).toBe(true);
+  } finally {
+    clearImmediate(timer);
+    for (const [k,v] of before) {
+      if (v === undefined) delete process.env[k];
+      else process.env[k] = v;
+    }
+  }
+});
+
 test("async checkout discovery respects an existing alternate index", async () => {
   const d = gitRepo();
   const original = process.env.GIT_INDEX_FILE;

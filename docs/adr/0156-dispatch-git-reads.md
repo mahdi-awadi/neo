@@ -55,7 +55,10 @@ parsing and ownership rules. Each launch reads a fresh inventory. Timeouts,
 truncation, incomplete records and output beyond the original 1 MiB per
 stream cannot establish a clean tree.
 
-Use the existing reader when Git environment variables may select a
-different checkout, configuration or index. Private executors keep their
+Pass through `GIT_CONFIG_NOSYSTEM`, `GIT_CEILING_DIRECTORIES` and
+`GIT_ALLOW_PROTOCOL` unchanged, including an empty protocol list. These
+restrictions also apply in the isolated portfolio benchmark. Keep prompts
+and optional locks off. Use the existing reader when other Git variables
+may select a different checkout, configuration or index. Private executors keep their
 own inventory. The measure of benefit is response time for other commands
 while Git runs. An individual status check can take longer.
