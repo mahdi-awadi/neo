@@ -183,7 +183,10 @@ function startDemo<Ids>(port: number, seed: (ledger: ConsoleDemo["ledger"], work
   const app = createWebApp({
     engine,
     serviceDirectory: join(configDir, "connections"), trialSummary: "",
-    ...(lang ? { neoFolder: join(work, "P01"), ...demoUsage(ledger, now) } : {}),
+    // Both demos own temporary projects. Falling back to process.cwd()
+    // exposes the checkout as a project and loses the seeded row outside neo/.
+    neoFolder: join(work, lang ? "P01" : "neo"),
+    ...(lang ? demoUsage(ledger, now) : {}),
     desk,
     cards,
     bus,

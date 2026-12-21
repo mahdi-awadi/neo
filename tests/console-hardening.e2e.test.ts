@@ -131,6 +131,11 @@ for (const source of ["project", "change-set"] as const) {
 test.skipIf(!run)("hiding a pin still refreshes the strip without reopening a previous project", async () => {
   const page = await open();
   try {
+    const listed = await page.evaluate(async () => {
+      const { rows } = await (await fetch("/api/projects")).json();
+      return rows.find((row: { name: string }) => row.name === "neo")?.folder;
+    });
+    expect(listed).toBe(demo.ledger.planById(demo.ids.planId)!.folder);
     await page.locator('.tab[data-v="projects"]').click();
     await page.locator('#pjrows [data-project="neo"] .pjopen').click();
     const held = Promise.withResolvers<void>();
