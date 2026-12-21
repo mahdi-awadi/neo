@@ -577,6 +577,16 @@ const SECTION_GUIDE: Record<(typeof HANDOFF_SECTIONS)[number], string> = {
 
 const NOTE_SHAPE = HANDOFF_SECTIONS.map((h) => `## ${h} — ${SECTION_GUIDE[h]}`).join("\n");
 
+// A waiting order already has the old worker's context. Neo can persist its
+// answer and add fresh Git facts without another round of file tools.
+const RESUME_NOTE_PROMPT = [
+  "Return the full handoff note in your final reply for the session taking over. Neo will save it and add the current Git facts.",
+  "Use your existing context. Do not edit files for the note or run commands. Leave the project's HANDOFF.md alone.",
+  "Write a short, factual note even if nothing changed. Include known commits, name uncommitted work and number the next steps.",
+  "Use these exact Markdown headings and put the answer below each. Mark anything you cannot confirm as unknown.",
+  ...HANDOFF_SECTIONS.map(h => `## ${h}`),
+].join("\n");
+
 /** The handoff turn's brief: write Neo's note — at its own path, outside the repo (ADR-0029). The
  *  project's own HANDOFF.md, if it has one, is the project's and is left alone. */
 export function handoffPrompt(folder: string, destination = `${neoNotePath(folder)} (Neo's note, outside the repo — replace that file)`): string {
@@ -621,6 +631,18 @@ export function continuationBrief(task?: string): string {
 export function missingSections(note: string): string[] {
   const heads = new Set(note.split("\n").filter((l) => l.startsWith("## ")).map((l) => l.slice(3).trim().toLowerCase()));
   return HANDOFF_SECTIONS.filter((h) => !heads.has(h.toLowerCase()));
+}
+
+// The resume prompt itself contains all six headings. A successful turn
+// that copies the template must not discard the only resumable session.
+function answeredResumeNote(reply: string): boolean {
+  const answers = new Set<string>();
+  let section = "";
+  for (const line of handoffNoteBody(reply).split("\n")) {
+    if (line.startsWith("## ")) section = line.slice(3).trim().toLowerCase();
+    else if (section && line.trim()) answers.add(section);
+  }
+  return HANDOFF_SECTIONS.every(h => answers.has(h.toLowerCase()));
 }
 
 export interface HandoffFacts {
@@ -1244,12 +1266,16 @@ async function handoffTurn(session: SessionInfo, cfg: ContextPolicyCfg, deps: Ha
   const prevLine = prevNote
     ? `\n\nYour previous note is at ${prevNote}; read it if it helps. Write the file again in full even if nothing changed: Neo accepts only a note written in this turn.`
     : "";
+  const directReply = deps.requireContinuity && deps.boundary === "resume";
+  const prompt = directReply
+    ? RESUME_NOTE_PROMPT
+    : handoffPrompt(session.order.folder) + prevLine;
   const order: Order = {
     id: crypto.randomUUID(),
     source: "neo",
     folder: session.order.folder,
     // A guarded turn is denied every instruction/memory write (ADR-0094): it must not be asked to save memory.
-    task: (deps.runDeps?.instructionFiles ? handoffPrompt(session.order.folder) : FACTS_LINE + "\n\n" + handoffPrompt(session.order.folder)) + prevLine,
+    task: deps.runDeps?.instructionFiles ? prompt : FACTS_LINE + "\n\n" + prompt,
     chatId: session.order.chatId,
     createdAt: now(),
   };
@@ -1288,8 +1314,10 @@ async function handoffTurn(session: SessionInfo, cfg: ContextPolicyCfg, deps: Ha
     if (result === "timeout") {
       settled = true;
       await run.interrupt();
-    } else {
-      reply = result.summary;
+    } else if (result.ok && !result.apiError && result.instructionObservation !== "unavailable") {
+      // Failed SDK results also have a summary. Error text is never a note,
+      // even if it quotes the entire template from the request.
+      if (!directReply || answeredResumeNote(result.summary)) reply = result.summary;
     }
   } catch {
     // completing the handoff below is the point; a failed handoff turn must not prevent it
