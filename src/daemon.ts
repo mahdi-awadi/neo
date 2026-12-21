@@ -17,7 +17,8 @@ import { ensureDaemonData } from "./engine/daemon-data";
 import { createHash } from "node:crypto";
 import { availableParallelism, homedir, loadavg } from "node:os";
 import { basename, isAbsolute, join } from "node:path";
-import { DEFAULT_TOOLS_CFG, ledgerUsageSource, openCatalogue, relayKeyNames } from "./engine/tools-catalogue";
+import { DEFAULT_TOOLS_CFG, openCatalogue, relayKeyNames } from "./engine/tools-catalogue";
+import { createToolUsageReader } from "./engine/tool-usage-reader";
 import { fsSkillSource } from "./engine/tool-skills";
 import { loadConfig, loadedDotEnvKeys, DEFAULT_CARDS_CFG, DEFAULT_TRACE, recordConfigRefusals } from "./config";
 import { createMessageRoutes } from "./engine/message-routes";
@@ -369,6 +370,7 @@ async function main(): Promise<void> {
   // recorded and the daemon goes on without the relay — it never crashes on a bad card.
   const relayKeys = new Set<string>();
   const toolsCfg = cfg.tools ?? DEFAULT_TOOLS_CFG;
+  let toolUsage: ReturnType<typeof createToolUsageReader> | undefined;
   const toolsDir = isAbsolute(toolsCfg.catalogueDir) ? toolsCfg.catalogueDir : join(neoFolder, toolsCfg.catalogueDir);
   // Every card file's relay key stays in the engine whatever its status — also a card that fails to
   // load, so a broken card never leaks its key to a worker (ADR-0050 §7).
@@ -378,7 +380,10 @@ async function main(): Promise<void> {
       dir: toolsDir,
       cfg: toolsCfg, skills: fsSkillSource(), ledger,
       // Ranking learns from what worked (ADR-0044 Phase 3): done orders that used a card, last 30 days.
-      usage: (cards) => ledgerUsageSource({ ledger, cards, cfg: toolsCfg }),
+      usage: (cards) => {
+        toolUsage = createToolUsageReader({ path: LEDGER_PATH, busyTimeoutMs, ledger, cards, cfg: toolsCfg });
+        return toolUsage;
+      },
     });
     const { cards, errors } = catalogue;
     for (const c of cards) if (c.relay?.envKey) relayKeys.add(c.relay.envKey);
@@ -667,6 +672,7 @@ async function main(): Promise<void> {
   const buildCheck = restartScan.check;
   setDeployFacts({ neoFolder, gap: deployGap });
   const stopHooks: Array<() => Promise<unknown>> = [async () => usage.reader.close(), async () => restartScan.close()];
+  if (toolUsage) stopHooks.push(async () => toolUsage?.close());
   // Set once the operator Bot API and the notice store exist (below); a no-op before that.
   let clearCards: () => Promise<void> = async () => {};
   let drainStarted = false;
@@ -1138,6 +1144,7 @@ async function main(): Promise<void> {
           ["proposals.prune", () => { if (proposalDeps) pruneProposals(proposalDeps); }],
           ["notes.sweepQuestions", () => notes.sweepQuestions(Date.now())],
           ["attention.restart", () => restartScan.tick()],
+          ["tools.usage", () => tools && toolUsage?.warm(hb)],
           ["attention.skillify", () => skillify?.(Date.now())],
           ["learn.skills", () => learnSkills()],
           // The weekly trace review (plan v2 L.6): off unless `learn.traceReview.enabled`; only on pace; one at a time.
@@ -1194,6 +1201,7 @@ async function main(): Promise<void> {
   };
   // Prime the header without awaiting Git or waiting for the first minute boundary.
   faults.contain("boot.restartScan", () => restartScan.tick());
+  if (tools) faults.contain("boot.toolUsage", () => toolUsage?.warm());
   scheduleHeartbeat();
   // Same computed value for both lines below — the tick is one shared clock, not two independent
   // ones, and this heartbeat derives from enabled loops' triggers regardless of loopSchedulerEnabled

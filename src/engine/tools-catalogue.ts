@@ -496,32 +496,25 @@ function wildcardMatch(glob: string, text: string): boolean {
   return g === glob.length;
 }
 
-/** The ledger adapter (spec A5). A card's count is the number of `done` orders in the last 30 days with a
- *  call its `usage` globs match: `tools` against the tool name, `commands` against a Bash call's label.
- *  Counts and p50 are read together and cached for `usageCacheMs`. A ledger error gives no counts. */
-export function ledgerUsageSource(o: {
-  ledger: Pick<import("./ledger").Ledger, "toolUsage" | "relayLatencies">;
-  cards: readonly ToolCard[];
-  cfg: ToolsCfg;
-  now?: () => number;
-}): UsageSource {
-  const now = o.now ?? Date.now;
+export type UsageCard = Pick<ToolCard, "id" | "kind" | "usage">;
+type UsageLedger = Pick<import("./ledger").Ledger, "toolUsage" | "relayLatencies">;
+export interface ToolUsageSnapshot { at: number; ok: Map<string, number>; p50: Map<string, number> }
+
+/** Spec A5. One use per done order in the last 30 days, regardless of how many
+ * calls matched. The daemon reader and synchronous fallback share this calculation. */
+export function toolUsageTally(ledger: UsageLedger, cards: readonly UsageCard[]) {
   // Every card also counts a load of its generated skill (the Skill call's label), so a recipe needs no
   // globs of its own.
-  const matchers = o.cards.map((c) => ({
+  const matchers = cards.map((c) => ({
     id: c.id, tools: (c.usage?.tools ?? []).map(compileGlob), commands: (c.usage?.commands ?? []).map(compileGlob), skill: `Skill: ${skillName(c)}`,
   }));
-  let snap: { at: number; ok: Map<string, number>; p50: Map<string, number> } | undefined;
-
-  function read(): NonNullable<typeof snap> {
-    const t = now();
-    if (snap && t - snap.at < o.cfg.usageCacheMs) return snap;
+  return (t: number): ToolUsageSnapshot => {
     const since = t - USAGE_WINDOW_MS;
     const ok = new Map<string, number>();
     try {
       const perOrder = new Map<string, Set<string>>();
       // One row per distinct (tool, label): each label is matched once, however many orders made it.
-      for (const r of o.ledger.toolUsage({ since })) {
+      for (const r of ledger.toolUsage({ since })) {
         for (const m of matchers) {
           const hit = m.tools.some((match) => match(r.tool))
             || (r.tool === "Bash" && m.commands.some((match) => match(r.label)))
@@ -537,18 +530,49 @@ export function ledgerUsageSource(o: {
     const p50 = new Map<string, number>();
     try {
       const byCard = new Map<string, number[]>();
-      for (const r of o.ledger.relayLatencies({ since })) {
+      for (const r of ledger.relayLatencies({ since })) {
         let l = byCard.get(r.card);
         if (!l) byCard.set(r.card, (l = []));
         l.push(r.ms);
       }
       for (const [id, l] of byCard) p50.set(id, median(l));
     } catch { /* no p50 */ }
-    snap = { at: t, ok, p50 };
+    return { at: t, ok, p50 };
+  };
+}
+
+/** Preload counts and relay latency without changing the order of a cold
+ * search. A lookup that beats the reader still uses the current ledger. */
+export function ledgerUsageSource(o: {
+  ledger: UsageLedger;
+  cards: readonly UsageCard[];
+  cfg: ToolsCfg;
+  now?: () => number;
+  prefetch?: (at: number) => Promise<ToolUsageSnapshot>;
+}): UsageSource & { warm(leadMs?: number): Promise<void> } {
+  const now = o.now ?? Date.now;
+  const tally = toolUsageTally(o.ledger, o.cards);
+  const ttl = o.cfg.usageCacheMs;
+  let snap: ToolUsageSnapshot | undefined;
+  let warming: Promise<void> | undefined;
+  function read(): ToolUsageSnapshot {
+    const t = now();
+    if (!snap || t < snap.at || t - snap.at >= ttl) snap = tally(t);
     return snap;
   }
 
   return {
+    warm(leadMs = 0) {
+      if (warming) return warming;
+      const t = now();
+      const lead = Math.min(ttl / 2, Math.max(0, leadMs));
+      if (!o.prefetch || (snap && t >= snap.at && t - snap.at < ttl - lead)) return Promise.resolve();
+      const prior = snap;
+      warming = o.prefetch(t).then(next => {
+        if (snap === prior) snap = next;
+      }).finally(() => { warming = undefined; });
+      return warming;
+    },
     okUses: (ids) => {
       const s = read();
       return new Map(ids.filter((id) => s.ok.has(id)).map((id) => [id, s.ok.get(id)!]));
