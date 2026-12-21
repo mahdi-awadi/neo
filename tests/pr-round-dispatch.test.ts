@@ -2,7 +2,7 @@
 import { test, expect, describe, spyOn } from "bun:test";
 import { waitForObservation } from "./helpers/observe";
 import * as baselineReader from "../src/engine/commit-finish";
-import { mkdtempSync, mkdirSync, writeFileSync, existsSync } from "node:fs";
+import { cpSync, mkdtempSync, mkdirSync, writeFileSync, existsSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { spawnSync } from "node:child_process";
@@ -17,7 +17,6 @@ import { DEFAULT_LANES_CFG, type LanesCfg } from "../src/engine/lanes";
 import { DEFAULT_PR_CFG } from "../src/engine/pr-cfg";
 import type { Provider } from "../src/types";
 
-const settle = (ms = 40) => new Promise((r) => setTimeout(r, ms));
 const ok = (): RunResult => ({ ok: true, sessionId: "s1", summary: "fixed it", costUsd: 0 });
 const sh = (cwd: string, ...args: string[]) => spawnSync("git", ["-C", cwd, ...args], { encoding: "utf8" }).stdout.trim();
 const commit = (dir: string, file: string, text: string, msg: string): string => {
@@ -29,7 +28,7 @@ const commit = (dir: string, file: string, text: string, msg: string): string =>
 
 /** `root/eticket-v3` is a clone of `<base>/o/r.git` (so `remoteFor` finds "origin" for repo o/r); origin holds
  *  `dev` and `feat/x` (one commit ahead). The clone is on `dev`. */
-function fixture() {
+function prepareHistory() {
   const base = mkdtempSync(join(tmpdir(), "neo-prrd-"));
   const origin = join(base, "o", "r.git");
   mkdirSync(join(base, "o"));
@@ -51,6 +50,24 @@ function fixture() {
   sh(other, "push", "-q", "origin", "feat/x");
   sh(project, "fetch", "-q", "origin");
   sh(project, "checkout", "-q", "dev");
+  return base;
+}
+
+// Build the same two branches once. Give each test its own writable
+// repositories, including the bare remote moved by the divergence test.
+let historyDir: string | undefined;
+function fixture() {
+  const base = mkdtempSync(join(tmpdir(), "neo-prrd-"));
+  historyDir ??= prepareHistory();
+  cpSync(historyDir, base, { recursive: true });
+  const root = join(base, "work");
+  const project = join(root, "eticket-v3");
+  const other = join(base, "other");
+  const origin = join(base, "o", "r.git");
+  for (const dir of [project, other]) {
+    const r = spawnSync("git", ["-C", dir, "remote", "set-url", "origin", origin], { encoding: "utf8" });
+    if (r.status !== 0) throw r.error ?? new Error(r.stderr);
+  }
   return { base, root, project, other };
 }
 
@@ -81,6 +98,7 @@ function setup(over: { deps?: Partial<DispatchDeps>; pr?: typeof DEFAULT_PR_CFG 
     repo: "o/r", number: 12, project: "eticket-v3", folder: f.project, origin: "agent", title: "fix a thing", url: "https://github.com/o/r/pull/12",
     headBranch: "feat/x", baseBranch: "dev", sdkSessionId: "owner-sess", sdkProvider: "subscription" as Provider,
   }, 10);
+  // submit awaits launch or refusal. After the worker finishes, observe the actual ledger or worktree change.
   const round = (n: number, extra: Record<string, unknown> = {}) =>
     queue.submit({ project: "eticket-v3", brief: `round ${n}: fix CI`, workClass: "background", prLinkId: link.id, prRound: n, lane: "side", kind: "pr", ...extra } as never, deps, 1);
   return { ...f, ledger, registry, deps, queue, runs, replies, wtRoot, link, round, start };
@@ -90,7 +108,6 @@ describe("W.1 a PR lane", () => {
   test("runs in a worktree on the PR branch, under SIDE_CHAT, with the lane's pr facts; the main folder is untouched", async () => {
     const s = setup();
     await s.round(1);
-    await settle();
     expect(s.runs).toHaveLength(1);
     const run = s.runs[0]!;
     expect(run.folder).toBe(join(s.wtRoot, "eticket-v3-pr-12"));
@@ -108,9 +125,8 @@ describe("W.1 a PR lane", () => {
   test("it runs beside a busy main task, which goes on", async () => {
     const s = setup();
     await s.queue.submit({ project: "eticket-v3", brief: "build the feature", workClass: "interactive" }, s.deps, 1);
-    await settle();
+    expect(s.runs).toHaveLength(1);
     await s.round(1);
-    await settle();
     expect(s.runs).toHaveLength(2);
     expect(s.runs[1]!.folder).toBe(join(s.wtRoot, "eticket-v3-pr-12"));
     expect(s.ledger.listTodos({ lane: "main", statuses: ["running"] })).toHaveLength(1);
@@ -119,14 +135,12 @@ describe("W.1 a PR lane", () => {
   test("a round is an engine-started brief: its run gets the 'ask' instruction-file guard (ADR-0094)", async () => {
     const s = setup();
     await s.round(1);
-    await settle();
     expect(s.runs[0]!.deps.instructionFiles?.mode).toBe("ask");
   });
 
   test("a second submit for the same (link, round) makes no new row", async () => {
     const s = setup();
     await s.round(1);
-    await settle();
     const again = await s.round(1);
     expect(again).toContain("already queued");
     expect(s.ledger.listTodos({})).toHaveLength(1);
@@ -135,13 +149,13 @@ describe("W.1 a PR lane", () => {
 
   test("a local branch behind the PR head: no run, the todo fails with the text, a pr_diverged item names both shas", async () => {
     const s = setup();
+    for (const dir of [s.project, s.other]) expect(sh(dir, "remote", "get-url", "origin")).toBe(join(s.base, "o", "r.git"));
     sh(s.project, "branch", "feat/x", "origin/feat/x");
     commit(s.other, "d.txt", "d\n", "remote moves");
     sh(s.other, "push", "-q", "origin", "feat/x");
     const remoteTip = sh(s.other, "rev-parse", "HEAD");
     const localTip = sh(s.project, "rev-parse", "refs/heads/feat/x");
     await s.round(1);
-    await settle();
     expect(s.runs).toHaveLength(0);
     const t = s.ledger.listTodos({})[0]!;
     expect(t.status).toBe("failed");
@@ -183,7 +197,6 @@ describe("W.2 a main-queue round", () => {
     const s = setup();
     sh(s.project, "checkout", "-q", "-b", "feat/x", "origin/feat/x");
     await s.queue.submit({ project: "eticket-v3", brief: "round 1: fix CI", workClass: "background", prLinkId: s.link.id, prRound: 1 } as never, s.deps, 1);
-    await settle();
     expect(s.runs[0]!.folder).toBe(s.project);
     expect(s.runs[0]!.deps.lane).toBeUndefined();
     expect(s.ledger.listTodos({})[0]).toMatchObject({ lane: "main", prLinkId: s.link.id, prRound: 1 });
@@ -217,7 +230,6 @@ describe("W.2b a main-queue round re-checks the branch at launch (final review 9
     expect(s.ledger.queueRound(s.link.id, 6, 0)).toEqual({ round: 1 });
     // the folder is on dev (not feat/x), e.g. the operator switched it while the round waited
     await s.queue.submit({ project: "eticket-v3", brief: "round 1", workClass: "background", prLinkId: s.link.id, prRound: 1 } as never, s.deps, 1);
-    await settle();
     expect(s.runs).toHaveLength(0);
     const t = s.ledger.listTodos({})[0]!;
     expect(t.status).toBe("failed");
@@ -231,7 +243,6 @@ describe("W.2b a main-queue round re-checks the branch at launch (final review 9
     const s = setup();
     sh(s.project, "checkout", "-q", "-b", "feat/x", "origin/feat/x");
     await s.queue.submit({ project: "eticket-v3", brief: "round 1", workClass: "background", prLinkId: s.link.id, prRound: 1 } as never, s.deps, 1);
-    await settle();
     expect(s.runs).toHaveLength(1);
   });
 });
@@ -240,11 +251,10 @@ describe("W.5 a PR lane's end", () => {
   test("commits queue no merge todo and the local branch stays; the clean worktree is removed; the verdict is recorded", async () => {
     const s = setup();
     await s.round(1);
-    await settle();
     const wt = s.runs[0]!.folder;
     commit(wt, "c.txt", "c\n", "round commit");
     s.runs[0]!.finish(ok());
-    await settle(120);
+    await waitForObservation("committed worktree release", () => !existsSync(wt) && s.ledger.todoForRound(s.link.id, 1)?.status === "done");
     expect(s.ledger.listTodos({}).filter((t) => t.lane === "main")).toHaveLength(0); // no merge todo
     expect(existsSync(wt)).toBe(false);
     expect(sh(s.project, "rev-parse", "--verify", "-q", "refs/heads/feat/x")).not.toBe("");
@@ -255,10 +265,9 @@ describe("W.5 a PR lane's end", () => {
   test("a round with no commits never deletes the PR's local branch", async () => {
     const s = setup();
     await s.round(1);
-    await settle();
     const wt = s.runs[0]!.folder;
     s.runs[0]!.finish(ok());
-    await settle(120);
+    await waitForObservation("empty worktree release", () => !existsSync(wt));
     expect(existsSync(wt)).toBe(false);
     expect(sh(s.project, "rev-parse", "--verify", "-q", "refs/heads/feat/x")).not.toBe("");
   });
@@ -266,21 +275,20 @@ describe("W.5 a PR lane's end", () => {
   test("a dirty worktree is kept and raised", async () => {
     const s = setup();
     await s.round(1);
-    await settle();
     const wt = s.runs[0]!.folder;
     writeFileSync(join(wt, "wip.txt"), "x\n");
     s.runs[0]!.finish(ok());
-    await settle(120);
+    const raised = () => s.ledger.attentionRows("eticket-v3", "git").some(r => r.kind === "worktree" || r.kind === "dirty");
+    await waitForObservation("dirty worktree attention", raised);
     expect(existsSync(wt)).toBe(true);
-    expect(s.ledger.attentionRows("eticket-v3", "git").some((r) => r.kind === "worktree" || r.kind === "dirty")).toBe(true);
+    expect(raised()).toBe(true);
   });
 
   test("a failed round records its verdict as failed", async () => {
     const s = setup();
     await s.round(1);
-    await settle();
     s.runs[0]!.finish({ ok: false, sessionId: "s", summary: "could not fix", costUsd: 0 });
-    await settle(120);
+    await waitForObservation("failed round verdict", () => s.ledger.prLinkById(s.link.id)?.lastRoundVerdict === "failed");
     expect(s.ledger.prLinkById(s.link.id)?.lastRoundVerdict).toBe("failed");
   });
 });
@@ -290,7 +298,6 @@ describe("W.6 Codex", () => {
   test("a PR-lane round is not started and never joins the main queue", async () => {
     const s = setup({ deps: codex });
     const out = await s.round(1);
-    await settle();
     expect(s.runs).toHaveLength(0);
     expect(out).toContain("Codex");
     expect(s.ledger.listTodos({}).filter((t) => t.status === "queued" || t.status === "running")).toHaveLength(0);
@@ -300,7 +307,6 @@ describe("W.6 Codex", () => {
     const s = setup({ deps: codex });
     sh(s.project, "checkout", "-q", "-b", "feat/x", "origin/feat/x");
     const out = await s.queue.submit({ project: "eticket-v3", brief: "round 1", workClass: "background", prLinkId: s.link.id, prRound: 1 } as never, s.deps, 1);
-    await settle();
     expect(out).toContain("Codex");
     expect(s.runs).toHaveLength(0);
     expect(s.ledger.listTodos({})).toHaveLength(0);
@@ -312,13 +318,11 @@ describe("W.7 the owner's session", () => {
   test("forkOwner on, same SDK: the run resumes the owner's session as a fork", async () => {
     const s = setup({ pr: fork, deps: { providers: { ownWork: "subscription", customerWork: "gemini" } as never } });
     await s.round(1);
-    await settle();
     expect(s.runs[0]!.deps).toMatchObject({ resume: "owner-sess", forkSession: true });
   });
   test("forkOwner off: a fresh session", async () => {
     const s = setup();
     await s.round(1);
-    await settle();
     expect(s.runs[0]!.deps.resume).toBeUndefined();
     expect(s.runs[0]!.deps.forkSession).toBeFalsy();
   });
@@ -330,7 +334,6 @@ describe("W.7 the owner's session", () => {
       sdkSessionId: "codex-thread", sdkProvider: "codex" as Provider,
     }, 10);
     await s.queue.submit({ project: "eticket-v3", brief: "r", workClass: "background", prLinkId: other.id, prRound: 1, lane: "side", kind: "pr" } as never, s.deps, 1);
-    await settle();
     expect(s.runs[0]!.deps.resume).toBeUndefined();
   });
   test("a fork that fails with 'No conversation found' is retried cold, once", async () => {
@@ -352,14 +355,13 @@ describe("W.7 the owner's session", () => {
     test(`a missing fork with evidence of prior work (${evidence}) is held for review`, async () => {
       const s = setup({ pr: fork, deps: { providers: { ownWork: "subscription", customerWork: "gemini" } as never } });
       await s.round(1);
-      await settle();
       const run = s.runs[0]!;
       const t = s.ledger.todoForRound(s.link.id, 1)!;
       if (evidence === "tool") run.handlers.onToolUse?.("call", "Edit", {});
       if (evidence === "approval") s.ledger.recordAutoApproval(t.orderId!, "approved");
       if (evidence === "cold restart") run.handlers.onEvent?.("resume_missing", {});
       run.finish({ ok: false, sessionId: "", summary: "No conversation found", costUsd: 0, resumeMissing: true });
-      await settle(120);
+      await waitForObservation("missing fork held for review", () => s.ledger.todoById(t.id)?.status === "failed");
       expect(s.ledger.todoById(t.id)).toMatchObject({ status: "failed", failure: "effect_unknown", attempts: 0 });
       expect(s.ledger.pendingDispatcherReports().some((r) => r.text.includes("re-runs by itself"))).toBe(false);
       expect(s.runs).toHaveLength(1);
@@ -375,14 +377,13 @@ describe("F.7 dispatch level: a pr lane records heads from its worktree", () => 
       start: s.start as never, root: s.root, workClass: "background",
       lane: { kind: "pr", todoId: 77, pr: { branch: "feat/x", remote: "origin", linkId: s.link.id, number: 12 } },
     });
-    await settle();
     const run = s.runs[0]!;
     const id = s.ledger.listRecent()[0]!.id;
     expect(run.folder).toBe(join(s.wtRoot, "eticket-v3-pr-12"));
     expect(s.ledger.orderFacts(id).baseSha).toBe(tip);
     const h2 = commit(run.folder, "c.txt", "c\n", "round");
     run.finish(ok());
-    await settle(120);
+    await waitForObservation("round worktree release", () => !existsSync(run.folder));
     expect(existsSync(run.folder)).toBe(false);
     expect(s.ledger.orderFacts(id)).toMatchObject({ baseSha: tip, headSha: h2 });
   });
