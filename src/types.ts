@@ -109,9 +109,9 @@ export interface ToolCalls {
   stop(toolUseId: string): Promise<{ ok: boolean; taskId?: string; reason?: string }>;
   /** The log file of a backgrounded call, once the SDK named it. */
   logOf?(toolUseId: string): string | undefined;
-  /** The backgrounded calls whose task has not ended (they are no longer in `running()`). */
+  /** Active background work, including SDK tasks without a tool handle. */
   liveBackground?(): BackgroundCall[];
-  /** How many SDK tasks (background shells, async subagents) have started and not yet notified. */
+  /** Foreground and background tasks, excluding ambient watchers. */
   liveTasks?(): number;
 }
 

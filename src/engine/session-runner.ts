@@ -1267,7 +1267,7 @@ async function consumeStream(queryObj: QueryObject, handlers: RunHandlers, deps:
             if (preview) handlers.onMessage(`${b.is_error ? "⚠️ ↳" : "↳"} ${preview}`, "tool");
           }
         }
-      } else if (msg.type === "system" && (msg.subtype === "task_started" || msg.subtype === "task_notification")) {
+      } else if (msg.type === "system" && (msg.subtype === "task_started" || msg.subtype === "task_notification" || msg.subtype === "background_tasks_changed")) {
         observe(() => handlers.onTask?.(msg));
       } else if (msg.type === "system" && msg.subtype === "compact_boundary") {
         const m = msg.compact_metadata as { trigger?: unknown; pre_tokens?: unknown; post_tokens?: unknown; duration_ms?: unknown } | undefined;
@@ -2292,6 +2292,8 @@ function startClaudeOrder(
   };
   let firstInput = true;
   const onDeliver = (msg: SdkUserMessage) => {
+    clearIdleGrace();
+    clearBgWait();
     if (firstInput) {
       firstInput = false;
       observe(() => handlers.onFirstInput?.());
@@ -2305,7 +2307,7 @@ function startClaudeOrder(
   };
   // Wraps (never replaces) the caller's own handlers.
   // The running tool calls and their SDK tasks (ADR-0058): /stop, /bg and the console strip act on them.
-  const toolCalls = createToolCalls();
+  let toolCalls = createToolCalls();
   let shells = createShellFolderLog(); // one per query(): a restart starts a new one
   // K.3: the first `idle` comes right after the turn that started a background shell task, before the task's
   // notification wakes the session. Settle only when no backgrounded call is live; the woken turn's idle settles.
@@ -2317,14 +2319,19 @@ function startClaudeOrder(
   };
   const settleUnlessBackground = () => {
     clearBgWait();
+    clearIdleGrace();
     if (toolCalls.liveBackground().length === 0) {
       handlers.onSettled?.();
       return;
     }
+    // The usual next signal is a new turn. If the last task disappears
+    // and that wake never comes, allow the same idle grace as a lost idle.
+    startIdleGrace("background");
     const ceiling = deps.workerShell?.bgWaitCeilingMs ?? 0;
     if (ceiling > 0) {
       bgWait = setTimeout(() => {
         bgWait = undefined;
+        clearIdleGrace();
         handlers.onSettled?.();
       }, Math.min(ceiling, 2_147_483_647));
       bgWait.unref?.();
@@ -2335,18 +2342,39 @@ function startClaudeOrder(
   // missing `idle` must not hold the session "in turn" for ever: after `turnIdleGraceMs` the engine ends the
   // turn itself, from those facts. Any later state change or delivery cancels the wait.
   let idleGrace: ReturnType<typeof setTimeout> | undefined;
+  let deferred: "result" | "background" | undefined;
   const clearIdleGrace = () => {
     if (idleGrace) clearTimeout(idleGrace);
     idleGrace = undefined;
+    deferred = undefined;
   };
   const nothingRunning = () => toolCalls.running().length === 0 && toolCalls.liveTasks() === 0 && channel.queued() === 0;
-  const startIdleGrace = () => {
-    clearIdleGrace();
+  const checkIdleGrace = () => {
+    if (!deferred) return;
     const graceMs = deps.workerShell?.turnIdleGraceMs ?? TURN_IDLE_GRACE_MS_DEFAULT;
-    if (!(graceMs > 0) || !nothingRunning()) return;
+    if (!(graceMs > 0)) return;
+    if (!nothingRunning()) {
+      if (idleGrace) clearTimeout(idleGrace);
+      idleGrace = undefined;
+      return;
+    }
+    if (idleGrace) return;
     idleGrace = setTimeout(() => {
       idleGrace = undefined;
-      if (!inTurn || ended || !nothingRunning()) return;
+      if (!deferred || ended || !nothingRunning()) return;
+      const afterBackground = deferred === "background";
+      deferred = undefined;
+      if (afterBackground) {
+        if (inTurn) return;
+        // The original idle already ended the turn. Only settlement was
+        // withheld. Do not send a second onTurnEnd or race a late wake.
+        inferredIdle = true;
+        clearBgWait();
+        observe(() => handlers.onEvent?.("session_background_settled", { graceMs }));
+        handlers.onSettled?.();
+        return;
+      }
+      if (!inTurn) return;
       observe(() => handlers.onEvent?.("session_idle_inferred", { graceMs }));
       inTurn = false;
       inferredIdle = true;
@@ -2354,6 +2382,11 @@ function startClaudeOrder(
       settleUnlessBackground();
     }, Math.min(graceMs, 2_147_483_647));
     idleGrace.unref?.();
+  };
+  const startIdleGrace = (reason: "result" | "background") => {
+    clearIdleGrace();
+    deferred = reason;
+    checkIdleGrace();
   };
   const tracked: RunHandlers = {
     ...handlers,
@@ -2370,12 +2403,14 @@ function startClaudeOrder(
     },
     onToolResult: (id, isError, text, mainThread) => {
       toolCalls.onToolResult(id, text);
+      checkIdleGrace();
       handlers.onToolResult?.(id, isError, text, mainThread);
       shells.drop(id);
     },
     onTask: (m) => {
       toolCalls.onTask(m);
-      handlers.onTask?.(m);
+      checkIdleGrace();
+      if (m.subtype !== "background_tasks_changed") handlers.onTask?.(m);
     },
     onTurnComplete: (result) => {
       if (!stateEvents) inTurn = false;
@@ -2384,7 +2419,7 @@ function startClaudeOrder(
         observe(() => handlers.onTurnEnd?.());
         settleUnlessBackground();
       } else if (inTurn) {
-        startIdleGrace();
+        startIdleGrace("result");
       }
     },
     onSessionState: (state) => {
@@ -2449,6 +2484,11 @@ function startClaudeOrder(
     for (const msg of rest) channel.push(msg);
     channel.stopRecording(); // one restart only
     if (closeRequested) channel.close();
+    // Both the SDK's background membership and command handles belong
+    // exclusively to the previous CLI process.
+    clearIdleGrace();
+    clearBgWait();
+    toolCalls = createToolCalls();
     return open({ ...deps, resume: undefined });
   })().finally(() => {
     inTurn = false; // the run is over — it cannot still be processing a turn

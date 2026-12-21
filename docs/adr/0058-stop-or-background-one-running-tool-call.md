@@ -147,3 +147,26 @@ text with the result instead of removing the card.
 - A process that leaves its process group and does not inherit the marker (a daemonized child that
   clears its environment) survives a stop. The engine reports what it could not find.
 - Codex: stop costs the whole turn; no background.
+
+## Background task completion · 21 December 2026
+
+The Claude SDK can announce a replacement set of background tasks with
+`background_tasks_changed`. Reconcile that set within the current CLI
+process. A task may outlive the foreground call, lose its final notification,
+or end without a tool use ID. An empty set releases old membership. A cold
+start after a failed resume discards the old process's task and tool handles.
+Membership alone never creates a target for Stop or Background. Only keep
+the identifiers needed to correlate the events.
+
+Older streams can omit these snapshots. Match a completion to its task and
+run when supplied. Without a tool use ID, require a unique match and reject
+conflicting identifiers. A late notification must leave newer work intact.
+
+An idle event may end a turn while a background task is alive. Defer
+settlement until the next turn or, if that wake never comes, a full
+`workerShell.turnIdleGraceMs` after the last task disappears. This fallback
+requires no tools, live tasks or pending input. A new turn cancels it and
+zero disables it. Record `session_background_settled` when only settlement
+was missing. Never emit a second turn end. The same guard protects a
+result with a missing idle event, recorded as `session_idle_inferred`.
+Neither path sends a signal or sets a duration limit on active commands.

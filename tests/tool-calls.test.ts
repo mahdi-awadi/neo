@@ -2,6 +2,79 @@
 import { test, expect } from "bun:test";
 import { createToolCalls, markCommand, MARKER_ENV, logPathOf } from "../src/engine/tool-calls";
 
+test("background membership replaces missed events without granting command control", () => {
+  const c = createToolCalls();
+  const snapshot = (tasks: unknown) => c.onTask({ subtype: "background_tasks_changed", tasks });
+  c.onToolUse("t", "Bash", { command: "true" });
+  c.onTask({ subtype: "task_started", task_id: "job", tool_use_id: "t" });
+  c.onToolResult("t", "Output is being written to: /tmp/job.output");
+  snapshot([{ task_id: "job" }]);
+  expect(c.liveBackground()).toEqual([{ taskId: "job", toolUseId: "t", log: "/tmp/job.output" }]);
+  snapshot([{ task_id: "unknown", description: "private" }, { task_id: "watch", ambient: true }]);
+  expect(c.liveBackground()).toEqual([{ taskId: "unknown" }]);
+  expect(c.liveTasks()).toBe(1);
+  expect(c.taskOf("t")).toBeUndefined();
+  expect(c.taskOf("unknown")).toBeUndefined();
+  // An incomplete snapshot is not evidence that work ended.
+  for (const bad of [null, {}, [{}], [{ task_id: "bad", ambient: "yes" }], [{ task_id: "" }]]) {
+    snapshot(bad);
+    expect(c.liveBackground()).toEqual([{ taskId: "unknown" }]);
+  }
+  snapshot([]);
+  expect(c.liveTasks()).toBe(0);
+  expect(c.liveBackground()).toEqual([]);
+});
+
+test("background membership survives reordered events and never hides a foreground call", () => {
+  const c = createToolCalls();
+  const item = { task_id: "job", run_id: "002" };
+  c.onTask({ subtype: "background_tasks_changed", tasks: [item] });
+  c.onTask({ subtype: "task_started", tool_use_id: "old", task_id: "job", run_id: "001", is_backgrounded: true });
+  c.onToolResult("old", "Output is being written to: /tmp/old.output");
+  expect(c.liveBackground()).toEqual([{ taskId: "job" }]);
+  expect(c.taskOf("old")).toBeUndefined();
+  c.onTask({ subtype: "task_notification", ...item });
+  expect(c.liveTasks()).toBe(1);
+  c.onToolUse("fg", "Bash", { command: "true" });
+  c.onTask({ subtype: "task_started", tool_use_id: "fg", task_id: "foreground", is_backgrounded: false });
+  expect(c.liveTasks()).toBe(2);
+  c.onTask({ subtype: "background_tasks_changed", tasks: [] });
+  expect(c.liveBackground()).toEqual([]);
+  expect(c.taskOf("fg")).toBe("foreground");
+  expect(c.liveTasks()).toBe(1);
+  c.onToolResult("fg");
+  expect(c.liveTasks()).toBe(0);
+});
+
+test("a completion without a tool id ends only its own task and run on older streams", () => {
+  const c = createToolCalls();
+  for (const id of ["one", "two"]) {
+    c.onToolUse(id, "Bash", { command: "true" });
+    c.onTask({ subtype: "task_started", task_id: id, tool_use_id: id, run_id: "002" });
+    c.onToolResult(id, "Output is being written to: /tmp/" + id + ".output");
+  }
+  for (const wrong of [{ task_id: "other", run_id: "002" }, { task_id: "one", run_id: "001" }]) {
+    c.onTask({ subtype: "task_notification", tool_use_id: "one", ...wrong });
+    expect(c.liveTasks()).toBe(2);
+  }
+  c.onTask({ subtype: "task_notification", task_id: "one", run_id: "002", output_file: "/tmp/new.output" });
+  expect(c.taskOf("one")).toBeUndefined();
+  expect(c.logOf("one")).toBe("/tmp/new.output");
+  expect(c.liveBackground().map(t => t.taskId)).toEqual(["two"]);
+});
+
+test("legacy streams can identify a background task without English output or a log path", () => {
+  const c = createToolCalls();
+  c.onToolUse("t", "Bash", { command: "true" });
+  c.onTask({ subtype: "task_started", task_id: "job", tool_use_id: "t", is_backgrounded: true });
+  c.onToolResult("t", "launched");
+  expect(c.liveBackground()).toEqual([{ taskId: "job", toolUseId: "t" }]);
+  c.onTask({ subtype: "task_notification", task_id: "job", status: "completed" });
+  expect(c.liveBackground()).toEqual([]);
+  c.onTask({ subtype: "task_started", task_id: "watch", tool_use_id: "other", is_backgrounded: true, ambient: true });
+  expect(c.liveTasks()).toBe(0);
+});
+
 test("the start of a file check survives backgrounding without retaining its command in background status", () => {
   const c = createToolCalls(() => 123);
   const command = "echo start\nuntil ls /private-name/out-*.txt; do sleep 1; done";

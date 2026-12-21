@@ -21,6 +21,47 @@ test("K.3 idle with a live background task ends the turn but does not settle", a
   expect(r.settled()).toBe(0);
 });
 
+const membership = (...tasks: unknown[]) => ({ type: "system", subtype: "background_tasks_changed", tasks, session_id: "s" });
+
+test("background membership holds a missing start and releases a missing completion at the next idle", async () => {
+  const job = { task_id: "t1", task_type: "local_bash" };
+  const onlyLevel = await run([state("running"), membership(job), state("idle")]);
+  expect(onlyLevel.settled()).toBe(0);
+  const noEnd = await run([state("running"), ...start, membership(job), state("idle"),
+    membership(), state("running"), state("idle")]);
+  expect(noEnd.settled()).toBe(1);
+  const ambient = await run([state("running"), membership({ ...job, ambient: true }), state("idle")]);
+  expect(ambient.settled()).toBe(1);
+});
+
+test("a missing tool id on completion cannot keep a background worker busy forever", async () => {
+  const r = await run([...start, state("idle"), { type: "system", subtype: "task_notification", task_id: "t1",
+    status: "completed", session_id: "s" }, state("running"), state("idle")]);
+  expect(r.settled()).toBe(1);
+});
+
+test("a cold retry forgets background membership and tool handles from a failed resume", async () => {
+  let opens = 0, settled = 0;
+  const query = () => (async function* () {
+    if (++opens === 1) {
+      yield* start;
+      yield membership({ task_id: "t1" });
+      yield { type: "result", subtype: "error_during_execution", is_error: true,
+        errors: ["No conversation found with session ID: abc"], session_id: "s" };
+    } else {
+      yield state("running");
+      yield state("idle");
+    }
+  })();
+  const worker = startOrder(order(), { onMessage() {}, onEscalation: async () => "deny", onSettled: () => { settled++; } },
+    { query: query as never, resume: "abc" });
+  await worker.done;
+  expect(opens).toBe(2);
+  expect(worker.tools?.liveTasks?.()).toBe(0);
+  expect(worker.tools?.liveBackground?.()).toEqual([]);
+  expect(settled).toBe(1);
+});
+
 test("K.3 the woken turn's idle settles the run once", async () => {
   const r = await run([...start, state("idle"), { type: "system", subtype: "task_notification", task_id: "t1", tool_use_id: "b1", session_id: "s" }, state("running"), state("idle")]);
   expect(r.settled()).toBe(1);
@@ -55,6 +96,58 @@ function openAfter(msgs: unknown[], holdMs: number) {
   })()) as never;
 }
 const shell = (grace: number) => ({ defaultTimeoutMs: 0, maxTimeoutMs: 0, bgWaitCeilingMs: 0, turnIdleGraceMs: grace });
+
+for (const gotIdle of [true, false]) {
+  test(`after the last background task finishes a missing wake cannot strand the settled callback (idle=${gotIdle})`, async () => {
+    let settles = 0, ends = 0;
+    const observations: number[] = [];
+    const events: string[] = [];
+    const msgs = [state("running"), ...start, membership({ task_id: "t1" }), assistantText, result,
+      ...(gotIdle ? [state("idle")] : []), membership()];
+    const query = ({ prompt }: { prompt: AsyncIterable<unknown> }) => (async function* () {
+      await prompt[Symbol.asyncIterator]().next();
+      yield* msgs;
+      observations.push(settles);
+      await Bun.sleep(100);
+      observations.push(settles);
+      yield state("idle"); // a late confirmation cannot settle the same turn again
+    })();
+    await startOrder(order(), { onMessage() {}, onEscalation: async () => "deny",
+      onEvent: kind => { events.push(kind); }, onSettled: () => { settles++; }, onTurnEnd: () => { ends++; } },
+      { query: query as never, workerShell: shell(30) }).done;
+    expect(observations).toEqual([0, 1]);
+    expect(events).toContain(gotIdle ? "session_background_settled" : "session_idle_inferred");
+    expect(settles).toBe(1);
+    expect(ends).toBe(2); // the turn and the final close, no duplicate idle edge
+  });
+}
+
+test("background completion never cuts off a waking turn or another task and respects disabled inference", async () => {
+  for (const block of ["wake", "busy", "disabled"] as const) {
+    const msgs = [state("running"), ...start, membership({ task_id: "t1" }), assistantText, result, state("idle"), membership()];
+    if (block === "wake") msgs.push(state("running"));
+    if (block === "busy") msgs.push(membership({ task_id: "t2" }));
+    const r = await run([], { query: openAfter(msgs, 100), workerShell: shell(block === "disabled" ? 0 : 30) });
+    expect(r.settled()).toBe(0);
+  }
+});
+
+test("background completion cannot settle while an input is still queued", async () => {
+  const query = () => (async function* () {
+    yield* [state("running"), ...start, membership({ task_id: "t1" }), assistantText, result, state("idle"), membership()];
+    await Bun.sleep(100);
+  })();
+  const r = await run([], { query: query as never, workerShell: shell(30) });
+  expect(r.settled()).toBe(0);
+});
+
+test("a real wake inside the grace settles once at the new turn's idle", async () => {
+  const msgs = [state("running"), ...start, state("idle"),
+    { type: "system", subtype: "task_notification", task_id: "t1", session_id: "s" },
+    state("running"), assistantText, result, state("idle")];
+  const r = await run([], { query: openAfter(msgs, 100), workerShell: shell(30) });
+  expect(r.settled()).toBe(1);
+});
 
 test("a result with nothing running and no idle settles after the idle grace", async () => {
   let settled = 0;
