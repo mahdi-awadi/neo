@@ -79,3 +79,17 @@ Root cause (checked in the ledger and the code):
   and 95 % with the hours left.
 - Restart-gated: the guard starts with the next daemon start. Until then, the loop is the only path.
 - Measured on 2026-10-30: one Tier A run freed 95.4 GB (95.3 % → 73.1 %).
+
+## Launch without blocking the console · 21 December 2026
+
+The 04:00 UTC heartbeat recorded 1,508 ms in the disk guard when the daily
+cleanup started. The kit reported completion at 04:04. The guard now calls
+`systemd-run` asynchronously with the same arguments and `diskKitMs`
+timeout. Other heartbeat steps and messages can run while the service
+manager acknowledges the request.
+
+Save the pending attempt and cooldown before launching. Concurrent ticks
+share the pending check. Only record a start after acknowledgment. If the
+launcher refuses or times out, remove the pending attempt, keep the cooldown
+and report failure. Only a missing executable permits the detached fallback.
+The existing unit, lock and result file still govern the cleanup itself.

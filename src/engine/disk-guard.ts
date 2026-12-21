@@ -158,7 +158,7 @@ export interface DiskGuardDeps {
   loadState: () => DiskGuardState | undefined;
   saveState: (s: DiskGuardState) => void;
   /** Start the kit's Tier A run as a detached child (argv, no shell). */
-  spawnRun: (argv: string[]) => void;
+  spawnRun: (argv: string[]) => void | Promise<void>;
   runArgv: string[];
   /** The kit's last finished run (its `state/last-run.json`), if any. */
   lastRun?: () => { at: number; freedBytes: number; afterPct?: number } | undefined;
@@ -168,7 +168,7 @@ export interface DiskGuardDeps {
 }
 
 /** One heartbeat step. Never throws: a failure is an event, and the heartbeat goes on. */
-export function runDiskGuard(d: DiskGuardDeps): void {
+export async function runDiskGuard(d: DiskGuardDeps): Promise<void> {
   try {
     const now = d.now();
     const usage = d.usage();
@@ -193,16 +193,19 @@ export function runDiskGuard(d: DiskGuardDeps): void {
       d.alert(dec.alert.text);
       d.event("disk_alert", { stepPct: dec.alert.stepPct, usedPct: Math.round((usage.used / usage.size) * 1000) / 10 });
     }
-    if (dec.run) {
-      try {
-        d.spawnRun(d.runArgv);
-        d.event("disk_cleanup_started", { reason: dec.run });
-      } catch (e) {
-        delete dec.state.pending;
-        d.event("disk_cleanup_failed", { reason: dec.run, error: e instanceof Error ? e.message : String(e) });
-      }
-    }
+    // Reserve the slot before yielding. The unit can outlive the daemon, even
+    // if a reload arrives before the service manager acknowledges the start.
     d.saveState(dec.state);
+    if (!dec.run) return;
+    try {
+      await d.spawnRun(d.runArgv);
+    } catch (e) {
+      delete dec.state.pending;
+      d.saveState(dec.state); // keep the cooldown, drop only the failed attempt
+      d.event("disk_cleanup_failed", { reason: dec.run, error: e instanceof Error ? e.message : String(e) });
+      return;
+    }
+    d.event("disk_cleanup_started", { reason: dec.run });
   } catch (e) {
     try {
       d.event("disk_guard_failed", { error: e instanceof Error ? e.message : String(e) });

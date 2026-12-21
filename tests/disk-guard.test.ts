@@ -152,38 +152,38 @@ describe("runDiskGuard (effects through injected deps)", () => {
     };
   }
 
-  test("pressure: spawns the kit's Tier A run (argv, no shell), alerts and records the event", () => {
+  test("pressure: spawns the kit's Tier A run (argv, no shell), alerts and records the event", async () => {
     const x = deps({ pct: 92 });
-    runDiskGuard(x.d);
+    await runDiskGuard(x.d);
     expect(x.calls.spawned).toEqual([["bun", "/kit/cleanup.ts", "run"]]);
     expect(x.calls.alerts).toHaveLength(1);
     expect(x.calls.events.map(([k]) => k)).toEqual(["disk_alert", "disk_cleanup_started"]);
     expect(x.state?.lastPressureRun).toBe(at(10));
   });
 
-  test("a failed spawn or a broken usage read never throws out of the heartbeat", () => {
+  test("a failed spawn or a broken usage read never throws out of the heartbeat", async () => {
     const x = deps({ pct: 92, spawnThrows: true });
-    expect(() => runDiskGuard(x.d)).not.toThrow();
+    await expect(runDiskGuard(x.d)).resolves.toBeUndefined();
     expect(x.calls.events.map(([k]) => k)).toContain("disk_cleanup_failed");
     const y = deps();
-    expect(() => runDiskGuard({ ...y.d, usage: () => { throw new Error("df failed"); } })).not.toThrow();
+    await expect(runDiskGuard({ ...y.d, usage: () => { throw new Error("df failed"); } })).resolves.toBeUndefined();
   });
 
-  test("when the started run has finished, its result is reported once (what it freed, the use after)", () => {
+  test("when the started run has finished, its result is reported once (what it freed, the use after)", async () => {
     const x = deps({ pct: 92 });
-    runDiskGuard(x.d);
+    await runDiskGuard(x.d);
     const done = { at: at(10) + 60_000, freedBytes: 42 * GB, afterPct: 61.2 };
-    runDiskGuard({ ...x.d, usage: () => use(61), now: () => at(10, 5), lastRun: () => done });
+    await runDiskGuard({ ...x.d, usage: () => use(61), now: () => at(10, 5), lastRun: () => done });
     expect(x.calls.alerts.at(-1)).toContain("42.0 GB");
     expect(x.calls.alerts.at(-1)).toContain("61.2%");
     const n = x.calls.alerts.length;
-    runDiskGuard({ ...x.d, usage: () => use(61), now: () => at(10, 6), lastRun: () => done });
+    await runDiskGuard({ ...x.d, usage: () => use(61), now: () => at(10, 6), lastRun: () => done });
     expect(x.calls.alerts.length).toBe(n);
   });
 
-  test("a run that holds the kit lock is never doubled", () => {
+  test("a run that holds the kit lock is never doubled", async () => {
     const x = deps({ pct: 95, runActive: true });
-    runDiskGuard(x.d);
+    await runDiskGuard(x.d);
     expect(x.calls.spawned).toEqual([]);
   });
 });
