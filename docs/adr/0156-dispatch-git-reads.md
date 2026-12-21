@@ -45,3 +45,17 @@ When the initial canonical status was clean, the ownership check accepts
 every path. Omit the prefix lookup in that case. Keep it when any file was
 dirty or the baseline came from another reader. Continue checking visibility
 with Git and fail if either the diff or untracked inventory is unavailable.
+
+## Responsive launch checks · 21 December 2026
+
+The canonical checkout reader can run `rev-parse` and `check-ignore`
+concurrently without blocking the command handler. Only a visible
+worktree needs a subsequent `status -z`. The two readers share the same
+parsing and ownership rules. Each launch reads a fresh inventory. Timeouts,
+truncation, incomplete records and output beyond the original 1 MiB per
+stream cannot establish a clean tree.
+
+Use the existing reader when Git environment variables may select a
+different checkout, configuration or index. Private executors keep their
+own inventory. The measure of benefit is response time for other commands
+while Git runs. An individual status check can take longer.

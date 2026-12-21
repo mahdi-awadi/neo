@@ -5,7 +5,7 @@ import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { spawnSync } from "node:child_process";
-import { readRunBaseline, runBaseline, realCommitFinishGit } from "../src/engine/commit-finish";
+import { readRunBaseline, readRunBaselineAsync, runBaseline, realCommitFinishGit } from "../src/engine/commit-finish";
 import { measureRunChange } from "../src/engine/size-guard";
 import { gitRun } from "../src/engine/git-read";
 import { compileSizeRules, DEFAULT_SIZES_CFG } from "../src/engine/order-size";
@@ -282,6 +282,22 @@ test("a run baseline preserves the exact root when fingerprinting existing dirty
   expect(baseline.own("dirty.ts")).toBe(false);
   writeFileSync(join(dir, "dirty.ts"), "changed");
   expect(baseline.own("dirty.ts")).toBe(true);
+});
+
+test("async checkout discovery preserves the exact launch HEAD and ownership of previously dirty files", async () => {
+  const { dir, start } = repo();
+  const clean = await readRunBaselineAsync(dir);
+  expect(clean).toMatchObject({ kind: "ok", baseline: { cleanAtStart: true, startSha: start } });
+  const existing = join(dir, "src", "a.ts");
+  writeFileSync(existing, "operator change");
+  const r = await readRunBaselineAsync(join(dir, "src"));
+  expect(r.kind).toBe("ok");
+  if (r.kind !== "ok") throw Error("missing baseline");
+  expect(r.baseline.cleanAtStart).toBeUndefined();
+  expect(r.baseline.own("src/a.ts")).toBe(false);
+  expect(r.baseline.own("src/b.ts")).toBe(true);
+  writeFileSync(existing, "updated after launch");
+  expect(r.baseline.own("src/a.ts")).toBe(true);
 });
 
 test("review: readRunBaseline tells a folder outside git and an ignored folder from a git that failed", () => {

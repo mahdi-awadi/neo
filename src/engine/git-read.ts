@@ -37,6 +37,25 @@ export function gitRun(folder: string, args: string[], timeoutMs: number = engin
   }
 }
 
+/** Match gitRun's default child-process output bound. A partial response
+ * cannot establish a clean tree, including exit 1 from check-ignore. */
+const CHECKOUT_OUTPUT_BYTES = 1024 * 1024;
+export async function gitRunAsync(folder: string, args: string[], timeoutMs = engineTimeouts().gitReadMs): Promise<GitRun> {
+  // The scrubbed runner must not silently change a deliberately redirected
+  // checkout or index. Keep the original reader in that environment.
+  if (Object.keys(process.env).some(k => k.startsWith("GIT_"))) return gitRun(folder, args, timeoutMs);
+  try {
+    const r = await runCommand(["git", "-C", folder, ...args], {
+      cwd: process.cwd(), timeoutMs, maxOutputChars: CHECKOUT_OUTPUT_BYTES, env: READ_ENV,
+    });
+    const partial = r.timedOut || r.truncated || r.spawnError !== undefined ||
+      Buffer.byteLength(r.stdout) > CHECKOUT_OUTPUT_BYTES || Buffer.byteLength(r.stderr) > CHECKOUT_OUTPUT_BYTES;
+    return { status: partial ? null : r.exit, stdout: r.stdout, stderr: r.stderr };
+  } catch {
+    return { status: null, stdout: "", stderr: "" };
+  }
+}
+
 /** Launch-time discovery must yield while Git runs. Never let inherited Git routing
  * select a different checkout, or interpret truncated output as a sandbox grant. */
 export async function discoverGit(folder: string, query: "head" | "metadata", timeoutMs = engineTimeouts().revParseMs): Promise<string | undefined> {

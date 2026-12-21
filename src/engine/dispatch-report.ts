@@ -10,7 +10,7 @@
 //     Whatever is still pending rides along with the next delivery, or is prepended to the
 //     operator's next message to the company (pipeline.ts).
 import { splitCommands } from "./bash-walk";
-import { git, gitRun, uncommittedFrom, type GitRunner, type GitRunWithStatus } from "./git-read";
+import { git, gitRun, gitRunAsync, uncommittedFrom, type GitRun, type GitRunner, type GitRunWithStatus } from "./git-read";
 import type { Cause, Ledger } from "./ledger";
 import type { Registry } from "./registry";
 import type { Provider, SessionControl, SessionInfo } from "../types";
@@ -70,10 +70,14 @@ export function gitState(folder: string, probe: GitRunWithStatus = gitRun, run: 
   return gitWorktreeState(folder, probe, run).state;
 }
 
-/** Read the root, prefix and optional HEAD from the same observation. No result is shared across checks. */
-export function gitWorktreeState(folder: string, probe: GitRunWithStatus = gitRun, run: GitRunner = git): { root?: string; head?: string; state: GitState } {
-  // --revs-only leaves off the SHA in a worktree without its first commit.
-  const inside = probe(folder, ["rev-parse", "--is-inside-work-tree", "--show-toplevel", "--show-prefix", "--revs-only", "HEAD"]);
+type WorktreeSnapshot = { root?: string; head?: string; state: GitState };
+type WorkingFolder = { root: string; head?: string; prefix: string };
+// --revs-only leaves off the SHA in a worktree without its first commit.
+const locationArgs = () => ["rev-parse", "--is-inside-work-tree", "--show-toplevel", "--show-prefix", "--revs-only", "HEAD"];
+const ignoreArgs = () => ["check-ignore", "-q", "."];
+const statusArgs = () => ["status", "--porcelain", "--untracked-files=all", "-z"];
+
+function workingFolder(inside: GitRun, visibility: () => GitRun): WorkingFolder | WorktreeSnapshot {
   // Only a folder inside a working repo that the repo ignores is unversioned. Not in any repo (exit 128), a missing
   // folder, a timeout, a signal, a spawn error or any other failure proves nothing: unreadable (fail closed).
   const lines = inside.stdout.split("\n");
@@ -85,12 +89,30 @@ export function gitWorktreeState(folder: string, probe: GitRunWithStatus = gitRu
     return { state: { kind: "unreadable" } };
   }
   // check-ignore exits 0 when the folder is ignored, 1 when it is not; any other outcome is a failure.
-  const ignored = probe(folder, ["check-ignore", "-q", "."]);
+  const ignored = visibility();
   if (ignored.status === 0) return { root, state: { kind: "unversioned" } };
   if (ignored.status !== 1) return { root, state: { kind: "unreadable" } };
-  const out = run(folder, ["status", "--porcelain", "--untracked-files=all", "-z"]);
+  return { root, head, prefix: prefix ?? "" };
+}
+function worktreeFiles({ root, head, prefix }: WorkingFolder, out: string | undefined): WorktreeSnapshot {
   if (out === undefined || (out.length > 0 && !out.endsWith("\0"))) return { root, state: { kind: "unreadable" } };
   return { root, head, state: { kind: "repo", files: uncommittedFrom(out, prefix) } };
+}
+
+/** Read the root, prefix and optional HEAD from the same observation. No result is shared across checks. */
+export function gitWorktreeState(folder: string, probe: GitRunWithStatus = gitRun, run: GitRunner = git): WorktreeSnapshot {
+  const where = workingFolder(probe(folder, locationArgs()), () => probe(folder, ignoreArgs()));
+  return "state" in where ? where : worktreeFiles(where, run(folder, statusArgs()));
+}
+
+/** Let other projects and web commands proceed during a launch inventory.
+ * The two read-only probes are independent. Only a visible worktree needs status. */
+export async function gitWorktreeStateAsync(folder: string, probe: (folder: string, args: string[]) => Promise<GitRun> = gitRunAsync): Promise<WorktreeSnapshot> {
+  const [inside, ignored] = await Promise.all([probe(folder, locationArgs()), probe(folder, ignoreArgs())]);
+  const where = workingFolder(inside, () => ignored);
+  if ("state" in where) return where;
+  const files = await probe(folder, statusArgs());
+  return worktreeFiles(where, files.status === 0 ? files.stdout : undefined);
 }
 
 /** Branch, HEAD (`<sha> <subject>`) and uncommitted paths, read from git — the facts a handoff note

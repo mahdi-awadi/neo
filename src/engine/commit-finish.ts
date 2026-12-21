@@ -5,7 +5,7 @@
 import { existsSync, statSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { git, headOf, unversionedFolder } from "./git-read";
-import { gitWorktreeState, uncommittedIn } from "./dispatch-report";
+import { gitWorktreeState, gitWorktreeStateAsync, uncommittedIn } from "./dispatch-report";
 import { commonDirOf } from "./plan-execute";
 import { trailerLines, type TrailerSet } from "./trailers";
 
@@ -177,7 +177,16 @@ export function readRunBaseline(folder: string, g: CommitFinishGit = realCommitF
   // must use its own authority for every read, including the negative discovery probe.
   const canonical = g === realCommitFinishGit;
   if (canonical && unversionedFolder(folder)) return { kind: "none", why: "not-git" };
-  const snapshot = canonical ? gitWorktreeState(folder) : undefined;
+  return baselineFrom(folder, g, canonical ? gitWorktreeState(folder) : undefined);
+}
+
+/** Only for the canonical checkout. Private executors supply their own Git authority. */
+export async function readRunBaselineAsync(folder: string): Promise<BaselineRead> {
+  if (unversionedFolder(folder)) return { kind: "none", why: "not-git" };
+  return baselineFrom(folder, realCommitFinishGit, await gitWorktreeStateAsync(folder));
+}
+
+function baselineFrom(folder: string, g: CommitFinishGit, snapshot?: ReturnType<typeof gitWorktreeState>): BaselineRead {
   const root = snapshot ? snapshot.root : g.root(folder);
   if (!root) return g.inRepo?.(folder) ? { kind: "failed", error: "git could not read the repository" } : { kind: "none", why: "not-git" };
   const dirty = snapshot ? (snapshot.state.kind === "repo" ? snapshot.state.files : undefined) : g.status(folder);

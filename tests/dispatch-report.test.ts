@@ -12,6 +12,8 @@ import {
   lastCommitIn,
   uncommittedIn,
   gitState,
+  gitWorktreeState,
+  gitWorktreeStateAsync,
   git,
   gitFacts,
   liveCompanyLink,
@@ -20,7 +22,7 @@ import {
   takeDispatcherInbox,
   type DispatcherLink,
 } from "../src/engine/dispatch-report";
-import { gitRun } from "../src/engine/git-read";
+import { gitRun, gitRunAsync } from "../src/engine/git-read";
 import { CUSTOMER_CHAT, REPLAY_CHAT, SUB_CHAT } from "../src/engine/chats";
 
 /** Queue one result, then deliver the inbox — what dispatch does at the end of a run. */
@@ -352,6 +354,81 @@ test("gitState: a repo lists its uncommitted files; a clean one is []", () => {
   expect(gitState(d)).toEqual({ kind: "repo", files: [] });
   writeFileSync(join(d, "w.ts"), "x");
   expect(gitState(d)).toEqual({ kind: "repo", files: ["w.ts"] });
+});
+
+test("async checkout discovery joins visibility and metadata before requesting a fresh status", async () => {
+  const d = gitRepo();
+  const queries: string[] = [];
+  const check = Promise.withResolvers<void>();
+  const pending = gitWorktreeStateAsync(d, async (folder, args) => {
+    queries.push(args[0]!);
+    if (args[0] === "check-ignore") await check.promise;
+    return gitRun(folder, args);
+  });
+  try {
+    expect(queries.sort()).toEqual(["check-ignore", "rev-parse"]);
+    writeFileSync(join(d, "لغة\nentry"), "late");
+  } finally { check.resolve(); }
+  const state = await pending;
+  expect(state).toEqual(gitWorktreeState(d));
+  expect(state.state).toEqual({ kind: "repo", files: ["لغة\nentry"] });
+  expect(queries).toEqual(["check-ignore", "rev-parse", "status"]);
+});
+
+test("async checkout discovery never accepts a failed, partial or ambiguous inventory", async () => {
+  const d = gitRepo();
+  for (const [command, status, stdout] of [
+    ["rev-parse", 0, "true\n/repo\nsub/\nunexpected\n"],
+    ["check-ignore", null, ""], ["check-ignore", 128, ""],
+    ["status", 0, "?? unfinished"], ["status", 128, "?? partial\0"],
+  ] as const) {
+    const calls: string[] = [];
+    const observed = await gitWorktreeStateAsync(d, async (folder, args) => {
+      calls.push(args[0]!);
+      return args[0] === command ? { status, stdout, stderr: "" } : gitRun(folder, args);
+    });
+    expect(observed.state.kind).toBe("unreadable");
+    if (command !== "status") expect(calls).not.toContain("status");
+  }
+});
+
+test("async checkout discovery matches the existing nested, ignored, unversioned and unborn cases", async () => {
+  const d = gitRepo();
+  const sub = join(d, " src");
+  const hidden = join(d, "hidden");
+  mkdirSync(sub);
+  mkdirSync(hidden);
+  writeFileSync(join(sub, "فصل 1.ts"), "x");
+  writeFileSync(join(d, ".gitignore"), "/hidden/\n");
+  const unborn = mkdtempSync(join(tmpdir(), "neo-empty-"));
+  expect(spawnSync("git", ["-C", unborn, "init", "-q"]).status).toBe(0);
+  for (const folder of [d, sub, hidden, unborn, mkdtempSync(join(tmpdir(), "neo-notgit-"))]) {
+    expect(await gitWorktreeStateAsync(folder)).toEqual(gitWorktreeState(folder));
+  }
+});
+
+test("async checkout discovery rejects timed-out Git and over-limit UTF-8 output", async () => {
+  const d = gitRepo();
+  const slow = await gitRunAsync(d, ["-c", "alias.late=!sleep 3", "late"], 40);
+  expect(slow.status).toBeNull();
+  writeFileSync(join(d, "text"), "ع".repeat(530000));
+  const sha = git(d, ["hash-object", "-w", "text"])?.trim();
+  expect(sha).toBeTruthy();
+  expect((await gitRunAsync(d, ["cat-file", "blob", sha!])).status).toBeNull();
+});
+
+test("async checkout discovery respects an existing alternate index", async () => {
+  const d = gitRepo();
+  const original = process.env.GIT_INDEX_FILE;
+  try {
+    process.env.GIT_INDEX_FILE = join(d, ".git", "scratch-index");
+    const expected = gitWorktreeState(d);
+    expect(expected.state).not.toEqual({ kind: "repo", files: [] });
+    expect(await gitWorktreeStateAsync(d)).toEqual(expected);
+  } finally {
+    if (original === undefined) delete process.env.GIT_INDEX_FILE;
+    else process.env.GIT_INDEX_FILE = original;
+  }
 });
 
 test("gitState reads worktree metadata once and keeps the exact subfolder prefix", () => {
