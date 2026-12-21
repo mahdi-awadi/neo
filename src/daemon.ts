@@ -274,6 +274,7 @@ async function main(): Promise<void> {
     registry,
     cfg: { ...(cfg.attention ?? DEFAULT_ATTENTION_CFG), approvalRemindMs: (cfg.governor ?? DEFAULT_GOVERNOR_CFG).approvalRemindMs, companyFolder: cfg.companyFolder },
     instructionItemHours: cfg.governor?.instructionFiles?.check.itemHours,
+    instructionMaxFileBytes: cfg.governor?.instructionFiles?.check.maxFileBytes,
   };
   /** One engine-producer pass: the same context measure the gates and the console use, over the
    *  session-specific SDK-reported windows (ADR-0013, ADR-0108). */

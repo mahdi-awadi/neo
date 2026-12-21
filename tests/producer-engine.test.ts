@@ -2,7 +2,7 @@
 // operator, read from the ledger and the registry only. One test per kind, with a fake clock.
 import { test, expect } from "bun:test";
 import { createHash } from "node:crypto";
-import { mkdtempSync, writeFileSync } from "node:fs";
+import { mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { openLedger, type Ledger, type ThreadState } from "../src/engine/ledger";
@@ -238,6 +238,38 @@ test("IF.20 (W7 9.9.3) a memory file whose content matches the latest memory_wri
   writeFileSync(note, "changed by a worker\n");
   runEngineProducer(deps, T0 + H + 1);
   expect(listOpen(ledger, { now: T0 + H + 1 }).filter((r) => r.kind === "instruction_changed").length).toBe(2);
+});
+
+test("IF.20 one memory journal read per scan, with the newest write winning and no link or oversized exemption", () => {
+  const { ledger, deps } = setup({ instructionMaxFileBytes: 4 });
+  const dir = mkdtempSync(join(tmpdir(), "if-replaced-"));
+  const files = ["same.md", "old.md", "link.md", "long.md"];
+  const remember = (file: string, text: string) => ledger.recordEvent("memory_write", {
+    at: T0 - 1, data: { project: "gold", file, sha256: createHash("sha256").update(text).digest("hex") },
+  });
+  try {
+    for (const file of files) {
+      const path = join(dir, file);
+      const text = file === "long.md" ? "large" : "same";
+      if (file === "link.md") symlinkSync(join(dir, "same.md"), path);
+      else writeFileSync(path, text);
+      remember(file, text);
+      if (file === "old.md") remember(file, "edit");
+      instructionEvent(ledger, T0, { paths: [path] });
+    }
+    let queries = 0;
+    const list = ledger.listEvents;
+    ledger.listEvents = opts => {
+      if (opts?.kind === "memory_write") queries++;
+      return list(opts);
+    };
+    const scan = () => engineDrafts(deps, T0 + H).filter(d => d.kind === "instruction_changed").map(d => d.facts!.paths).sort();
+    expect(scan()).toEqual(["link.md", "long.md", "old.md"].map(file => join(dir, file)));
+    expect(queries).toBe(1);
+    remember("old.md", "same");
+    expect(scan()).toEqual(["link.md", "long.md"].map(file => join(dir, file)));
+    expect(queries).toBe(2);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 
 test("IF.20 a dismissed item stays closed on the next scan; an event older than itemHours resolves its item", () => {

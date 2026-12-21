@@ -5,7 +5,6 @@
  *  the registry and in-memory states (an injectable context measure, the newest indexer pass, the backup
  *  schedule), so it runs on every heartbeat tick. Plain code, no AI. */
 import { createHash } from "node:crypto";
-import { readFileSync } from "node:fs";
 import { basename } from "node:path";
 import { PAGE_MAX, type AttentionDraft, type Ledger, type ThreadRow } from "../ledger";
 import type { Registry } from "../registry";
@@ -17,7 +16,7 @@ import type { HistoryCfg } from "../history/defaults";
 import type { ServiceReport } from "../history/indexer";
 import { operatorStep, type HistoryService } from "../history/services";
 import type { BackupState } from "../backup/schedule";
-import { DEFAULT_INSTRUCTION_FILES_CFG } from "../instruction-files";
+import { DEFAULT_INSTRUCTION_FILES_CFG, readRegularInstruction } from "../instruction-files";
 import { readMemoryIndex, nodeNoteFs, type NoteFs } from "../memory-dir";
 import type { AutoMemoryCfg } from "../learn-cfg";
 import type { RepoTarget } from "../history/repo-feed";
@@ -146,6 +145,8 @@ export interface EngineProducerDeps {
   backups?: () => Pick<BackupState, "failing">;
   /** How long an `instruction_files_changed` event stays an item (ADR-0094: `governor.instructionFiles.check.itemHours`). */
   instructionItemHours?: number;
+  /** Use the instruction snapshot's byte cap for the later check as well. */
+  instructionMaxFileBytes?: number;
   /** Auto-memory health (W7 §9.6): the limits, and the tracked repositories (the daemon's newest target list). Absent = no items. */
   /** The usage alerts (ADR-0113): the config, the pace of each window with a known share, and the meter's findings. Absent = no items. */
   usage?: { cfg: () => UsageCfg; pace: () => Pace[]; findings: () => MeterFinding[] };
@@ -285,6 +286,7 @@ function engineScan(deps: EngineProducerDeps, now: number): { drafts: AttentionD
   // dismissed one stays closed (its key is the event's row id).
   kind("instruction_changed", () => {
     const hours = deps.instructionItemHours ?? DEFAULT_INSTRUCTION_FILES_CFG.check.itemHours;
+    const engineWrote = memoryWriteCheck(ledger, deps.instructionMaxFileBytes ?? DEFAULT_INSTRUCTION_FILES_CFG.check.maxFileBytes);
     const rows = ledger.listEvents({ kind: "instruction_files_changed", since: now - hours * HOUR, limit: PAGE_MAX + 1 });
     // A read cut at one page is partial (the page() rule): the items past it stay open.
     if (rows.length > PAGE_MAX) failed.add("instruction_changed");
@@ -299,7 +301,7 @@ function engineScan(deps: EngineProducerDeps, now: number): { drafts: AttentionD
       // The engine's own memory writes (`/correct` during an unattended run, a tidy, `/memory forget`) are known:
       // a file whose content is exactly what the latest `memory_write` recorded is no change to report (W7 §9.9.3).
       const project = typeof d.project === "string" ? d.project : "";
-      const all = project ? listed.filter((p) => !engineWrote(ledger, project, p)) : listed;
+      const all = project ? listed.filter((p) => !engineWrote(project, p)) : listed;
       if (all.length === 0) continue;
       const startedAt = typeof d.startedAt === "number" ? d.startedAt : e.at;
       const overlap = typeof d.overlap === "number" ? d.overlap : 0;
@@ -443,16 +445,24 @@ function age(ms: number): string {
   return h < 48 ? `${h}h` : `${Math.floor(h / 24)}d`;
 }
 
-/** True when `path` holds exactly the bytes the engine's latest `memory_write {project, file, sha256}` for that file
- *  recorded. Fails closed (false) on any read or ledger fault. */
-function engineWrote(ledger: Pick<Ledger, "listEvents">, project: string, path: string): boolean {
-  try {
-    const file = basename(path);
-    const last = ledger.listEvents({ kind: "memory_write", limit: 500 }).find((e) => e.data?.project === project && e.data?.file === file);
-    const sha = last?.data?.sha256;
+/** Read the newest writes once per scan, only when a path needs checking.
+ * Without a complete byte match the change remains visible to the operator. */
+function memoryWriteCheck(ledger: Pick<Ledger, "listEvents">, maxBytes: number) {
+  let latest: Map<string, unknown> | undefined;
+  return (project: string, path: string): boolean => {
+    if (!latest) {
+      latest = new Map();
+      try {
+        for (const { data } of ledger.listEvents({ kind: "memory_write", limit: 500 })) {
+          if (typeof data?.project !== "string" || typeof data.file !== "string") continue;
+          const key = JSON.stringify([data.project, data.file]);
+          if (!latest.has(key)) latest.set(key, data.sha256);
+        }
+      } catch { latest.clear(); }
+    }
+    const sha = latest.get(JSON.stringify([project, basename(path)]));
     if (typeof sha !== "string") return false;
-    return createHash("sha256").update(readFileSync(path)).digest("hex") === sha;
-  } catch {
-    return false;
-  }
+    const bytes = readRegularInstruction(path, maxBytes);
+    return bytes !== undefined && createHash("sha256").update(bytes).digest("hex") === sha;
+  };
 }
