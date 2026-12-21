@@ -2356,11 +2356,21 @@ export function openLedger(
     return Number(r.lastInsertRowid);
   };
 
-  /** Keep the newest TODOS_KEEP done/cancelled todos; failed ones are never pruned (ADR-0027). */
+  /** Called in the same write transaction as the terminal status change.
+   * Keep the newest TODOS_KEEP done/cancelled todos (ADR-0027). */
   const pruneTodos = (): void => {
+    // The status index can count without reading task bodies. Stop counting
+    // once the cutoff is closer to the newest end, even with many protected
+    // rows. SQLite only has to sort as far as the nearer end of the range.
+    const { n } = db.query(
+      `SELECT COUNT(*) AS n FROM (SELECT 1 FROM project_todos WHERE status IN ('done','cancelled') LIMIT ?)`,
+    ).get(2 * TODOS_KEEP + 1) as { n: number };
+    if (n <= TODOS_KEEP) return;
+    const fromOldest = n <= 2 * TODOS_KEEP;
+    const offset = fromOldest ? n - TODOS_KEEP - 1 : TODOS_KEEP;
     const removed = db.query(
       `DELETE FROM project_todos WHERE status IN ('done','cancelled') AND id <=
-         (SELECT id FROM project_todos WHERE status IN ('done','cancelled') ORDER BY id DESC LIMIT 1 OFFSET ?)
+         (SELECT id FROM project_todos WHERE status IN ('done','cancelled') ORDER BY id ${fromOldest ? "ASC" : "DESC"} LIMIT 1 OFFSET ?)
          AND id NOT IN (SELECT root_todo_id FROM todo_workspaces UNION SELECT current_todo_id FROM todo_workspaces UNION SELECT next_todo_id FROM todo_workspaces WHERE next_todo_id IS NOT NULL
            UNION SELECT root_todo_id FROM dispatch_batch_members UNION SELECT current_todo_id FROM dispatch_batch_members UNION SELECT synthesis_todo_id FROM dispatch_batches
            UNION SELECT id FROM project_todos WHERE continuation_of IS NOT NULL UNION SELECT continuation_of FROM project_todos WHERE continuation_of IS NOT NULL
@@ -2369,7 +2379,7 @@ export function openLedger(
            UNION SELECT finalization_todo_id FROM orders WHERE finalization_todo_id IS NOT NULL
            UNION SELECT finalization_workspace_root FROM orders WHERE finalization_workspace_root IS NOT NULL)
        RETURNING id`,
-    ).all(TODOS_KEEP) as Array<{ id: number }>;
+    ).all(offset) as Array<{ id: number }>;
     for (const { id } of removed) {
       db.query("DELETE FROM meta WHERE key IN (?, ?, ?, ?)").run(`queue-timing:v1:${id}`, `todo-helper:v1:${id}`, `todo-size:v1:${id}`, `todo-approved:v1:${id}`);
     }
@@ -5139,8 +5149,8 @@ export function openLedger(
       return rows.map(mapTodoRow);
     },
     closeSupersededTodos(threadId, folder, byId, at) {
-      const rows = db
-        .query(
+      return db.transaction(() => {
+        const rows = db.query(
           `UPDATE project_todos
              SET status = 'done', ended_at = ?1, retry_at = NULL,
                  result = 'finished by #' || ?2 || ' later in this thread' || CASE WHEN result IS NULL OR result = '' THEN '' ELSE ' — earlier: ' || result END
@@ -5158,10 +5168,10 @@ export function openLedger(
              AND (status IN ('failed', 'retry') OR (status = 'queued' AND attempts > 0))
              AND ended_at IS NOT NULL AND ended_at < (SELECT created_at FROM project_todos WHERE id = ?2)
            RETURNING id`,
-        )
-        .all(at, byId, threadId, folder) as Array<{ id: number }>;
-      if (rows.length) pruneTodos();
-      return rows.map((r) => r.id).sort((a, b) => a - b);
+        ).all(at, byId, threadId, folder) as Array<{ id: number }>;
+        if (rows.length) pruneTodos();
+        return rows.map((r) => r.id).sort((a, b) => a - b);
+      })();
     },
     moveTodo(id, position) {
       const moving = typeof id === "number" ? [id] : id;

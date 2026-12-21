@@ -95,6 +95,16 @@ The operator's order (2026-10-08): a failed todo is **kept, never dropped, and r
   engine's job to guess. The 2026-10-08 RESUME briefs ran in a new thread, so even the thread rule
   would not have linked them. Automatic retry removes the need for those briefs.
 
+## Closing and retaining tasks (2026-12-21)
+
+Close the older tasks and prune their history and metadata in one ledger
+transaction. A cleanup error must leave the tasks eligible for the same
+retry. Count terminal rows through the status index up to twice the
+retention limit plus one. When all rows fit, skip the sort and delete.
+Otherwise find the same ID cutoff from whichever end requires fewer rows.
+The cap still counts protected rows before filtering out every protected
+reference. Failed and retrying tasks never contribute to the count.
+
 ## Consequences
 
 - A ledger migration adds `attempts`, `retry_at` and `failure` to `project_todos`.

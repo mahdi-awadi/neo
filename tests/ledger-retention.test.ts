@@ -137,3 +137,51 @@ test("terminal status alone requires no workspace ownership lookup, and excludes
   expect(ledger.todoById(failed)?.status).toBe("failed");
   expect(probes).toBe(0);
 });
+
+function seedClosed(db: Database, count: number) {
+  db.run(`WITH RECURSIVE seq(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM seq WHERE i < ?)
+    INSERT INTO project_todos(project,folder,brief,work_class,created_by,created_at,status,position)
+    SELECT 'p','/p','older','background','operator',i,CASE WHEN i%2 THEN 'done' ELSE 'cancelled' END,i FROM seq`, [count]);
+}
+
+test("closing older tasks rolls back their status, retention and metadata together", () => {
+  fixture((ledger, db) => {
+    const todo = { project: "p", folder: "/p", brief: "x", workClass: "background" as const,
+      createdBy: "operator" as const, cause: { msgId: 1, threadId: 1 } };
+    const oldest = ledger.addTodo(todo, 1).id;
+    ledger.updateTodo(oldest, { status: "done" });
+    const key = `queue-timing:v1:${oldest}`;
+    ledger.setMeta(key, "retained", 1);
+    seedClosed(db, TODOS_KEEP - 1);
+    const failed = ledger.addTodo(todo, 2).id;
+    ledger.updateTodo(failed, { status: "failed", endedAt: 3 });
+    const successor = ledger.addTodo(todo, 4).id;
+    db.run(`CREATE TRIGGER stop_cleanup BEFORE DELETE ON meta WHEN OLD.key LIKE 'queue-timing:%'
+      BEGIN SELECT RAISE(ABORT,'interrupted metadata cleanup'); END`);
+    const settle = () => ledger.closeSupersededTodos(1, "/p", successor, 5);
+    expect(settle).toThrow(/interrupted metadata cleanup/);
+    expect(ledger.todoById(failed)?.status).toBe("failed");
+    expect(ledger.todoById(oldest)?.status).toBe("done");
+    expect(ledger.getMeta(key)?.value).toBe("retained");
+    db.run("DROP TRIGGER stop_cleanup");
+    expect(settle()).toEqual([failed]);
+    expect(ledger.todoById(failed)?.status).toBe("done");
+    expect(ledger.todoById(oldest)).toBeUndefined();
+    expect(ledger.getMeta(key)).toBeUndefined();
+  });
+});
+
+for (const excess of [1, TODOS_KEEP, TODOS_KEEP + 1, 3 * TODOS_KEEP]) {
+  test(`retention keeps exactly the newest terminal rows with ${excess} excess, even with holes`, () => {
+    fixture((ledger, db) => {
+      seedClosed(db, TODOS_KEEP + excess + 2);
+      db.run("DELETE FROM project_todos WHERE id=2");
+      db.run("UPDATE project_todos SET status='failed' WHERE id=3");
+      const last = TODOS_KEEP + excess + 2;
+      ledger.updateTodo(last, { status: "done" });
+      expect(ledger.todoById(3)?.status).toBe("failed");
+      const rows = db.query("SELECT id FROM project_todos WHERE status IN ('done','cancelled') ORDER BY id").values();
+      expect(rows).toEqual(Array.from({ length: TODOS_KEEP }, (_, i) => [last - TODOS_KEEP + i + 1]));
+    });
+  });
+}
