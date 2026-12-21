@@ -93,14 +93,25 @@ export function reconcileAll(
   if (drafts === "error" || source === "note") return { opened, resolved };
   const byProject = new Map<string, AttentionDraft[]>();
   for (const p of ledger.attentionProjects(source)) byProject.set(p, []);
-  for (const d of drafts) byProject.set(d.project, [...(byProject.get(d.project) ?? []), d]);
-  for (const [project, list] of byProject) {
-    faults.guard(`attention.reconcile.${source}`, () => {
-      const r = reconcile(ledger, source, project, list, now);
-      opened.push(...r.opened);
-      resolved.push(...r.resolved);
-    }, { project });
+  for (const d of drafts) {
+    const list = byProject.get(d.project);
+    if (list) list.push(d);
+    else byProject.set(d.project, [d]);
   }
+  // One durable commit for the producer. Each nested reconcile keeps its own
+  // savepoint, so a failed project leaves its prior rows intact. Report faults
+  // only after the commit, outside the writer lock.
+  const failed: Array<{ project: string; error: unknown }> = [];
+  if (byProject.size) ledger.transaction(() => {
+    for (const [project, list] of byProject) {
+      try {
+        const r = reconcile(ledger, source, project, list, now);
+        opened.push(...r.opened);
+        resolved.push(...r.resolved);
+      } catch (error) { failed.push({ project, error }); }
+    }
+  });
+  for (const { project, error } of failed) faults.report(`attention.reconcile.${source}`, error, { project });
   if (opts.keepResolvedMs !== undefined) {
     const before = now - opts.keepResolvedMs;
     faults.guard(`attention.prune.${source}`, () => ledger.pruneAttention(source, before));
