@@ -1,5 +1,6 @@
 // ADR-0072: a todo has a size — the ledger part (spec §11, AC 5).
 import { test, expect } from "bun:test";
+import { waitForObservation } from "./helpers/observe";
 import { Database } from "bun:sqlite";
 import { mkdtempSync } from "node:fs";
 import { join } from "node:path";
@@ -479,10 +480,10 @@ test("review: a model transition of a run whose end re-queues the todo queues no
   const queue = createTodoQueue({ ledger, registry, onFailure: () => "continue", dispatchOpts: { start: start as never, now: () => 1_000, signals: () => ({ occupancy: 0.41, turns: 5, ageMs: 0, idleMs: 0 }), handoff: handoff as never } });
   queue.setLauncher(() => ({ deps, replyChat: 1 }));
   await queue.submit({ project: "eticket-v3", brief: "fix the picker", workClass: "interactive", size: "quick" }, deps, 1);
-  await settle();
+  expect(runs).toHaveLength(1);
   toolCall(runs[0]!.h, "t1", "Write", { file_path: join(folder, "src/auth/token.ts"), content: "x\n" });
   runs[0]!.finish(done("stopped for a plan"));
-  await settle(60);
+  await waitForObservation("size change handing off the queued row", () => handoffCalls > 0 && ledger.listTodos({})[0]?.status === "queued");
   expect(handoffCalls).toBe(1);
   expect(runs).toHaveLength(1);
   expect(ledger.listTodos({})).toHaveLength(1);
@@ -491,7 +492,7 @@ test("review: a model transition of a run whose end re-queues the todo queues no
   expect(handoffCalls).toBe(1);
   expect(runs).toHaveLength(1);
   releaseHandoff();
-  await settle(60);
+  await waitForObservation("resized worker start after handoff", () => runs.length >= 2);
   expect(handoffCalls).toBe(1);
   expect(ledger.listTodos({}).filter((t) => t.brief.startsWith("Continue this task"))).toHaveLength(0);
   expect(tails).toEqual(["re-queued as big — it runs again with the full flow: plan first"]);
@@ -536,7 +537,7 @@ test("concurrent queue pumps reserve one head while its required warm transition
   s.registry.setSdkSessionId(prior.id, "old-sonnet");
   s.ledger.setMeta("worker-context-launch:old-sonnet", { provider: "subscription", model: "sonnet", effort: "high", contextTokens: 200000, orderSize: "ordinary" }, 0);
   const first = s.submit("first", { size: "big" });
-  await settle();
+  await waitForObservation("warm transition before concurrent pumps", () => handoffCalls > 0);
   expect(handoffCalls).toBe(1);
   expect(s.runs).toHaveLength(0);
   await Promise.all([s.queue.pump(), s.queue.pump(), s.submit("second", { size: "big" })]);
@@ -545,15 +546,15 @@ test("concurrent queue pumps reserve one head while its required warm transition
   expect(s.ledger.listTodos({ statuses: ["queued"] })).toHaveLength(2);
   release();
   await first;
-  await settle();
   expect(handoffCalls).toBe(1);
   expect(s.runs).toHaveLength(1);
   expect(s.ledger.todoById(1)?.status).toBe("running");
   expect(s.ledger.todoById(2)?.status).toBe("queued");
   s.runs[0]!.finish(done());
-  await settle();
-  s.runs[1]?.finish(done());
-  await settle();
+  await waitForObservation("next worker on the reserved queue", () => s.runs.length >= 2);
+  expect(s.runs).toHaveLength(2);
+  s.runs[1]!.finish(done());
+  await waitForObservation("reserved queue drained", () => s.ledger.todoById(2)?.status === "done");
 });
 
 // Plan P2 2.2 (ADR-0122): "1M for this order" rides the size provenance to the launch.
