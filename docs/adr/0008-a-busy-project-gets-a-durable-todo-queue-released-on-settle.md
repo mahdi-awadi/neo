@@ -48,6 +48,14 @@ ADR-0007). It also started the brief when the current **turn** yielded, not when
    compose box share it) and a Queue tab in the web console. Each release sends one short line to
    the operator ("eticket-v3: done #12, starting #13 'fare step UI'") at default priority — one line
    per transition, and none when the queue is empty, because the result line already says it.
+8. **Recheck a direct session's queue when it settles and when it drains.** The next todo can
+   otherwise miss two minute ticks, one to retire the parked session and one to claim the slot.
+   Keep the 30-second grace for a follow-up. For a parked main session that can close gracefully,
+   schedule one check at the end of the grace. The timer only requests another ordinary admission
+   check. Recheck the session owner, new input, plans, approvals, live tools and background work
+   before closing. A tick and a timer racing to close the same stream request just one close.
+   Wait for the stream to finish and release its slot, giving a checkpoint continuation priority.
+   A pause, a cancellation or a hold still applies. The regular daemon tick remains the fallback.
 
 ## Considered options
 

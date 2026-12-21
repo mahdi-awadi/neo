@@ -22,12 +22,13 @@ import { openTrustStore } from "../src/engine/trust";
 import { SUB_CHAT, type DispatchDeps } from "../src/engine/dispatch";
 import { createQueueMainWorkspace } from "../src/engine/queue-main-workspace";
 import { readParallelCfg } from "../src/engine/parallel-cfg";
-import type { RunDeps, SessionRun } from "../src/engine/session-runner";
+import type { RunDeps, RunHandlers, RunResult, SessionRun } from "../src/engine/session-runner";
+import { handleMessage } from "../src/engine/pipeline";
 
 const note = HANDOFF_SECTIONS.map((section) => `## ${section}\nowned progress and next step`).join("\n\n");
 const tick = () => new Promise((resolve) => setTimeout(resolve, 25));
 
-function setup(withAdmission = false, onHandoffStart?: () => void) {
+function setup(withAdmission = false, onHandoffStart?: () => void, scheduleParked?: (delayMs: number, wake: () => void) => void) {
   const root = mkdtempSync(join(tmpdir(), "neo-wait-recheck-"));
   const folder = join(root, "project"); mkdirSync(folder);
   const git = (...args: string[]) => Bun.spawnSync(["git", "-C", folder, "-c", "user.name=test", "-c", "user.email=test@example.invalid", ...args]);
@@ -44,7 +45,7 @@ function setup(withAdmission = false, onHandoffStart?: () => void) {
   const todo = ledger.addTodo({ project: "project", folder, brief: "next request", workClass: "interactive", createdBy: "operator", size: "standard" }, 2);
   const state = { started: 0, handoffs: 0, now: 10_000 };
   const admission = withAdmission ? createQueueMainWorkspace({ ledger, registry, cfg: readParallelCfg(undefined, () => {}), now: () => state.now, facts: (t: import("../src/engine/ledger").TodoRow) => ({ project: t.project, projectFolder: t.folder, configuredSlots: 1, hostCap: 4, provider: "subscription" as const, gitAvailable: false, sealedProfileAvailable: false, localExecutorAvailable: false, checkImageLocal: false, dockerAvailable: false, frozenChecksAvailable: false }) } as never) : undefined;
-  const makeQueue = () => { const q = createTodoQueue({ ledger, registry, now: () => state.now, ...(admission ? { mainWorkspace: admission } : {}), waitAlertMs: () => 10 * 60_000, onFailure: () => "continue", dispatchOpts: {
+  const makeQueue = () => { const q = createTodoQueue({ ledger, registry, now: () => state.now, scheduleParked, ...(admission ? { mainWorkspace: admission } : {}), waitAlertMs: () => 10 * 60_000, onFailure: () => "continue", dispatchOpts: {
     root,
     signals: (_folder, id) => ({ occupancy: id === "big-original" ? .25 : 0, contextTokens: id === "big-original" ? 250000 : 0, turns: 1, ageMs: 0, idleMs: 0 }),
     start: (_order, _handlers, _selected: RunDeps = {}) => {
@@ -431,6 +432,129 @@ test("a session parked between turns is retired when a todo waits on its slot; o
     expect(ledger.listEvents({ kind: "session_retired_for_queue", limit: 5 }).length).toBe(active ? 0 : 1);
     expect(state.started).toBe(0); // the retire only frees the slot; the next pass admits the todo
     expect(ledger.todoById(todo.id)?.status).toBe("queued");
+  }
+});
+
+test("a direct session wakes its queued task after the grace and actual close without another heartbeat", async () => {
+  const timers: { delay: number; wake: () => void }[] = [];
+  const { root, folder, deps, ledger, registry, state, queue, todo } =
+    setup(true, undefined, (delay, wake) => timers.push({ delay, wake }));
+  registry.remove("old-big");
+  let handlers!: RunHandlers, active = true, bg = false, closed = 0;
+  const done = Promise.withResolvers<RunResult>();
+  const run = await handleMessage(`/open ${folder} original request`, 12, {
+    cfg: loadConfig(root), ledger, registry, now: () => state.now, todo: queue,
+    trust: deps.trust, meter: deps.meter, reply() {}, askApproval: async () => "deny",
+    start: (_, h) => {
+      handlers = h;
+      return {
+        followUp() {}, queued: () => 0, closed: () => closed !== 0, close() { closed++; },
+        active: () => active, interrupt: async () => { throw new Error("never interrupt a worker"); }, done: done.promise,
+        tools: {
+          provider: "claude", running: () => [],
+          liveBackground: () => bg ? [{ taskId: "job", toolUseId: "call" }] : [],
+          stop: async () => ({ ok: false }), background: async () => ({ ok: false }),
+        },
+      };
+    },
+  });
+  expect(run).toBeDefined();
+  await queue.pump();
+  expect(state.started).toBe(0);
+  state.now += 60_000;
+  active = false;
+  bg = true;
+  handlers.onHeartbeat!();
+  handlers.onSettled!(); // The SDK may reach the background wait ceiling.
+  await tick();
+  expect(timers).toHaveLength(0);
+  expect(closed).toBe(0);
+  bg = false;
+  state.now += 800_000;
+  handlers.onHeartbeat!();
+  handlers.onSettled!();
+  handlers.onSettled!();
+  await tick();
+  expect(timers.map(t => t.delay)).toEqual([30_000]);
+  // An ordinary pass must share this timer. A new turn wins the race.
+  await queue.pump();
+  expect(timers).toHaveLength(1);
+  expect(ledger.attentionRows("project", "verify").filter(a => a.kind === "todo_wait" && a.resolvedAt === undefined)).toHaveLength(0);
+  active = true;
+  state.now += 30_000;
+  handlers.onTurnActive!();
+  timers.shift()!.wake();
+  await tick();
+  expect(closed).toBe(0);
+  active = false;
+  handlers.onHeartbeat!();
+  handlers.onSettled!();
+  await tick();
+  expect(timers).toHaveLength(1);
+  state.now += 30_000;
+  timers.shift()!.wake();
+  await tick();
+  expect(closed).toBe(1);
+  expect(state.started).toBe(0); // close requested, stream has not drained
+  expect(ledger.todoById(todo.id)?.status).toBe("queued");
+  done.resolve({ ok: true, sessionId: "", summary: "done", costUsd: 0 });
+  await waitForObservation("queued worker after direct close", () => state.started === 1);
+  await queue.pump();
+  expect(state.started).toBe(1);
+  expect(ledger.todoById(todo.id)?.status).toBe("running");
+  expect(ledger.listEvents({ kind: "session_retired_for_queue" })).toHaveLength(1);
+});
+
+test("the grace timer and a heartbeat can only close the same parked control once", async () => {
+  for (const timerFirst of [true, false]) {
+    let wake!: () => void, closes = 0;
+    const { registry, queue, state, ledger } = setup(true, undefined, (_, callback) => { wake = callback; });
+    registry.setStatus("old-big", "running", state.now);
+    registry.attachControl("old-big", {
+      followUp() {}, queued: () => 0, closed: () => false, active: () => false,
+      close() { closes++; }, interrupt: async () => { throw new Error("never interrupt"); },
+    });
+    await queue.pump();
+    state.now += 30_000;
+    if (timerFirst) { wake(); await tick(); }
+    await queue.pump();
+    if (!timerFirst) { wake(); await tick(); }
+    expect(closes).toBe(1);
+    expect(ledger.listEvents({ kind: "session_retired_for_queue" })).toHaveLength(1);
+    expect(state.started).toBe(0);
+  }
+});
+
+test("a delayed queue check honors a pause, cancellation and replacement control", async () => {
+  for (const change of ["paused", "cancelled", "replaced", "approval", "background", "async task", "new input", "plan"]) {
+    const timers: { delay: number; wake: () => void }[] = [];
+    const { registry, state, queue, todo } = setup(true, undefined, (delay, wake) => timers.push({ delay, wake }));
+    registry.setStatus("old-big", "running", state.now);
+    let closed = 0, bg = false, tasks = 0, queued = 0, plan: string | undefined;
+    const control = {
+      followUp() {}, queued: () => queued, held: () => plan, closed: () => false, active: () => false, close() { closed++; },
+      interrupt: async () => { throw new Error("no interrupt"); }, tools: {
+        provider: "claude" as const, running: () => [], liveTasks: () => tasks, liveBackground: () => bg ? [{ taskId: "job", toolUseId: "call" }] : [],
+        stop: async () => ({ ok: false as const }), background: async () => ({ ok: false as const }),
+      },
+    };
+    registry.attachControl("old-big", control);
+    state.now += 1_000;
+    await queue.pump();
+    expect(timers.map(t => t.delay)).toEqual([29_000]);
+    if (change === "paused") queue.pause("project");
+    if (change === "cancelled") queue.cancel(todo.id);
+    if (change === "replaced") registry.attachControl("old-big", { ...control });
+    if (change === "approval") registry.noteBlocked("old-big", { kind: "approval", since: state.now, label: "wait" });
+    if (change === "background") bg = true;
+    if (change === "async task") tasks++;
+    if (change === "new input") queued++;
+    if (change === "plan") plan = "docs/plan.md";
+    state.now += 29_000;
+    timers[0]!.wake();
+    await tick();
+    expect(closed, change).toBe(0);
+    expect(state.started, change).toBe(0);
   }
 });
 

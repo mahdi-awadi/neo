@@ -21,6 +21,7 @@ import { OPEN_INCIDENT_TODO } from "./incidents";
 import { answerable } from "./decision-settle";
 import { reviewedPath } from "./plan-review";
 import type { Registry } from "./registry";
+import type { SessionControl } from "../types";
 import { heldByReserve, type WorkClass } from "./budget";
 import { acceptanceState, type AcceptanceItem } from "./acceptance";
 import { todoEndFor, type TodoVerdictEnd, type WorkKind } from "./verdict";
@@ -97,6 +98,8 @@ export interface TodoQueueDeps {
   /** Read live, so a config reload of `todoOnFailure` applies to the next bad end. */
   onFailure: () => TodoFailurePolicy;
   now?: () => number;
+  /** Test seam for the single check when a parked session's grace expires. */
+  scheduleParked?: (delayMs: number, wake: () => void) => void;
   /** Test seams passed through to dispatchToProject (start, now, …). */
   dispatchOpts?: Partial<DispatchOpts>;
   /** Real shared workspace composition. Absent keeps the serial default; daemon/pipeline wiring is pending. */
@@ -199,6 +202,8 @@ export interface TodoQueue {
   _finishForTest(end: TodoEnd): Promise<void>;
   /** Release every free, unpaused project's next todo (the daemon tick; also after resume). */
   pump(): Promise<void>;
+  /** A direct session settled or drained. Recheck this folder through ordinary admission. */
+  recheckProject?(folder: string): void;
   /** Boot: reclaim orphaned work only. Set autoReclaim false to hold it for operator review. */
   recover(opts: { now: number; lastCommit?: (folder: string) => string | undefined; autoReclaim?: boolean }): number;
   /** Text view: all projects with work (no arg), or one project with its recent history. */
@@ -263,14 +268,19 @@ const PARKED_GRACE_MS = 30_000;
  *  but no turn in flight, nothing queued behind it, no plan or operator answer pending, quiet past the grace.
  *  The admission code counts a running session as the project's one main run, so such a session blocks every
  *  queued todo for ever ("exclusive run" with nothing running: waselni #1511/#1513, 26 Nov). */
-export function parkedSessionOf(registry: Registry, folder: string, at: number): { id: string } | undefined {
+export function parkedSessionOf(registry: Registry, folder: string, at: number,
+  onGrace?: (id: string, control: SessionControl, remainingMs: number) => void,
+): { id: string } | undefined {
   const s = registry.findByFolder(folder);
   if (!s || s.status !== "running" || s.lane || s.customerDriven || s.order.source === "customer" || s.blockedOn) return undefined;
   const c = registry.getControl(s.id);
   if (!c || c.active?.() !== false || (c.queued?.() ?? 0) > 0 || c.held?.() !== undefined || c.closed?.() === true) return undefined;
   // Between turns `active()` is false even while a backgrounded task runs: closing then would cut that work short.
-  if ((c.tools?.running?.().length ?? 0) > 0 || (c.tools?.liveBackground?.().length ?? 0) > 0) return undefined;
-  return at - s.lastActivityAt >= PARKED_GRACE_MS ? { id: s.id } : undefined;
+  if ((c.tools?.running?.().length ?? 0) > 0 || (c.tools?.liveBackground?.().length ?? 0) > 0 || (c.tools?.liveTasks?.() ?? 0) > 0) return undefined;
+  const remaining = PARKED_GRACE_MS - Math.max(0, at - s.lastActivityAt);
+  if (remaining <= 0) return { id: s.id };
+  if (c.close) onGrace?.(s.id, c, remaining);
+  return undefined;
 }
 
 /** Only explain the main session's own hold. Never copy a permission reason,
@@ -632,17 +642,39 @@ export function createTodoQueue(q: TodoQueueDeps): TodoQueue {
     };
   };
 
+  const parkedChecks = new WeakMap<SessionControl, "scheduled" | "closing">();
+  const scheduleParked = q.scheduleParked ?? ((delay: number, wake: () => void) => { setTimeout(wake, delay).unref?.(); });
+
   /** End the folder's session when it holds the slot for nothing (see `parkedSessionOf`). Run on EVERY refused pass of
    *  the head todo, not only when its wait reason changes: a session that was mid-turn when the todo first waited
    *  settles later, and the reason stays "exclusive run" (eticket-v3 #1821/#1825, waselni #1639). */
   const retireSettledHolder = (t: TodoRow, reason: string): void => {
-    const parked = SESSION_HOLD_REASONS.has(reason) ? parkedSessionOf(registry, t.folder, now()) : undefined;
+    if (!SESSION_HOLD_REASONS.has(reason)) return;
+    const folder = t.folder;
+    const parked = parkedSessionOf(registry, folder, now(), (id, control, remaining) => {
+      if (parkedChecks.has(control)) return;
+      parkedChecks.set(control, "scheduled");
+      // The timer only requests a normal pass. A new turn, pause, cancellation
+      // or changed owner during the grace must be respected at that pass.
+      scheduleParked(remaining, () => {
+        if (parkedChecks.get(control) !== "scheduled") return;
+        parkedChecks.delete(control);
+        faults.guard("todo.parkedCheck", () => {
+          if (registry.getControl(id) === control) recheckProject(folder);
+        }, { folder });
+      });
+    });
     if (!parked) return;
     faults.guard("todo.retireParked", () => {
-      ledger.recordEvent("session_retired_for_queue", { folder: t.folder, data: { project: t.project, todo: t.id, session: parked.id, reason }, cause: t.cause });
       const c = registry.getControl(parked.id);
-      if (c?.close) c.close(); // graceful: the turn is over, so the run ends as done and the session goes idle
-      else void c?.interrupt();
+      if (!c || parkedChecks.get(c) === "closing") return;
+      ledger.recordEvent("session_retired_for_queue", { folder: t.folder, data: { project: t.project, todo: t.id, session: parked.id, reason }, cause: t.cause });
+      if (c.close) {
+        // A tick can win the timer race, or arrive while the stream drains.
+        // A failed close remains eligible for the next ordinary check.
+        c.close();
+        parkedChecks.set(c, "closing");
+      } else void c.interrupt();
     }, { todo: t.id });
   };
 
@@ -1605,21 +1637,34 @@ export function createTodoQueue(q: TodoQueueDeps): TodoQueue {
     refresh(launcher()?.deps, t.cause);
     return `paused: waiting on decision #${short} — ${next.decision.question} (continues as #${cont.id} once answered)`;
   };
+  const releaseFolder = async (folder: string, l: TodoLauncher): Promise<void> => {
+    try {
+      const r = await release(folder, l, true);
+      const t = r.started ?? r.delivered;
+      if (t) notice(l, t, `${t.project}: starting ${tag(t)} (from the queue)`);
+    } catch (error) {
+      faults.report("todo.releaseFolder", error, { folder });
+    }
+  };
+  const rechecking = new Set<string>();
+  const recheckProject = (folder: string): void => {
+    if (rechecking.has(folder)) return;
+    rechecking.add(folder);
+    queueMicrotask(() => {
+      rechecking.delete(folder);
+      faults.contain("todo.sessionChange", () => {
+        if (!queueHead(folder)) return;
+        const l = launcher();
+        if (l) return releaseFolder(folder, l);
+      }, { folder });
+    });
+  };
   const pumpAll = async (): Promise<void> => {
     const l = launcher();
     if (l) {
-      const releaseFolder = async (folder:string):Promise<void> => {
-        try {
-          const r = await release(folder, l, true);
-          const t = r.started ?? r.delivered;
-          if (t) notice(l, t, `${t.project}: starting ${tag(t)} (from the queue)`);
-        } catch {
-          // one project's release must never stop the others
-        }
-      };
       const folders=ledger.queuedTodoFolders("main");
-      if(q.mainWorkspace)await Promise.all(folders.map(releaseFolder));
-      else for(const folder of folders)await releaseFolder(folder);
+      if(q.mainWorkspace)await Promise.all(folders.map(folder => releaseFolder(folder, l)));
+      else for(const folder of folders)await releaseFolder(folder, l);
     }
     await pumpSides(l); // customer todos need no operator launcher
     waitAlerts();
@@ -1684,7 +1729,8 @@ export function createTodoQueue(q: TodoQueueDeps): TodoQueue {
     // an attached, active worker. A registry entry alone may be stale.
     if (SESSION_HOLD_REASONS.has(reason)) {
       const session = registry.findByFolder(folder);
-      if (session?.status === "running" && registry.getControl(session.id)?.active?.() === true) return true;
+      const control = session?.status === "running" ? registry.getControl(session.id) : undefined;
+      if (control && (control.active?.() === true || parkedChecks.get(control) === "scheduled")) return true;
     }
     return liveHolderIn(folder);
   };
@@ -2103,6 +2149,7 @@ export function createTodoQueue(q: TodoQueueDeps): TodoQueue {
       if (l) await finish(end, l);
     },
 
+    recheckProject,
     async pump() {
       promoteDue();
       await pumpAll();

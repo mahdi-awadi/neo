@@ -1406,7 +1406,13 @@ function startSession(
       // A held plan speaks first (ADR-0036), then an armed context checkpoint (ADR-0021).
       contextSteer: watch || planWatch ? (tool, input, call) => planWatch?.steer(tool, input, call) ?? watch?.steer(tool, input, call) : undefined,
       // A task just finished and the session is at rest, its cache warm: the `settled` boundary.
-      onSettled: () => faults.contain("pipeline.contextSettle", () => settleLive(), ctx),
+      onSettled: () => faults.contain("pipeline.contextSettle", async () => {
+        await settleLive();
+        if (deps.todo?.recheckProject && !replaced() && !pendingClose && !retryPending && !sdkSwitchRequested &&
+            !watch?.pending() && !run.closed?.() && run.active?.() === false && !run.queued?.()) {
+          deps.todo.recheckProject(folder);
+        }
+      }, ctx),
       onTurnComplete: (result) => {
         if (result.sessionId) lastSessionId = result.sessionId;
         const kind = result.apiError;
@@ -1536,6 +1542,12 @@ function startSession(
   let receivedResult = false;
   let detached = false;
   let handoffOwnsClaim = false;
+  // Only after the old stream has drained and released admission. A checkpoint
+  // continuation and an operator reopening the session both take precedence.
+  const wakeIdleQueue = () => faults.guard("pipeline.wakeQueue", () => {
+    if (detached && captured?.status === "idle" && registry.get(registryId) === captured &&
+        !registry.getControl(registryId) && !resuming.has(registryId)) deps.todo?.recheckProject?.(folder);
+  }, ctx);
   const detachFinished = () => {
     registry.setStatus(registryId, "idle");
     registry.touch(registryId, now());
@@ -1653,7 +1665,7 @@ function startSession(
             if (pc.decision.reason === "absolute-checkpoint" && entry.sdkSessionId) return; // the durable note failed; retain ownership for a later resume
             if (registry.getControl(registryId) || resuming.has(registryId)) return; // the operator already reopened it
             await resumeSession(entry, continuationBrief(), chatId, deps, now, start);
-          }),
+          }).finally(wakeIdleQueue),
       ctx,
     );
     // A completed interactive turn is DONE — it stays in the muted DM firehose (the operator is
@@ -1692,6 +1704,7 @@ function startSession(
   runEnded.set(registryId, endedQuietly);
   void endedQuietly.then(() => {
     if (runEnded.get(registryId) === endedQuietly) runEnded.delete(registryId);
+    if (!handoffOwnsClaim) wakeIdleQueue();
   });
 
   return run;
