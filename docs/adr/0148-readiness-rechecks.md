@@ -14,3 +14,11 @@ release work immediately. Verify repository readability when a worker switch act
 requires it, including absolute checkpoints. The normal keep decision and an active wait
 need no full working tree scan. Expired-session recovery independently checks the tree
 after verifying the session and transcript evidence.
+
+## Admission after preparation · 21 December 2026
+
+The operator can pause or cancel a queued task while the previous session
+writes its handoff. Recheck the queued row, pause, active holds, placement
+and any CI assignment before recording an order for the project checkout.
+A pause leaves the task queued. Cancellation creates no order. A successful
+handoff stays saved so resuming the queue can use it without repeating work.

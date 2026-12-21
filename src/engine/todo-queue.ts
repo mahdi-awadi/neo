@@ -846,7 +846,7 @@ export function createTodoQueue(q: TodoQueueDeps): TodoQueue {
       return { kind: "refused", reason: "launcher_origin", text: "Not started: this todo's origin does not match the launcher." };
     }
     const ci = ciAdmission(ledger, t, now());
-    const cancelStaleCi = (): LaunchOutcome => {
+    const cancelStaleCi = (): Extract<LaunchOutcome, { kind: "refused" }> => {
       const text = "The CI assignment expired or changed. Review the current failure before starting another task.";
       closeUnrun(t.id, "cancelled", text);
       ledger.recordEvent("workspace_goal_stale", { folder: t.folder, data: { project: t.project, id: t.id } });
@@ -943,6 +943,18 @@ export function createTodoQueue(q: TodoQueueDeps): TodoQueue {
       acceptance: t.acceptance,
       hooks: {
         quietStart: quiet,
+        // A note for a large session can take minutes. A pause or cancellation
+        // during that wait must win before the new order enters the ledger.
+        recheckLaunch: !prepared && t.lane === "main" && t.status === "queued" ? () => {
+          const fresh = ledger.todoById(t.id);
+          if (fresh?.status !== "queued" || fresh.folder !== t.folder || fresh.orderId !== t.orderId)
+            return { reason: "stale_workspace_claim", text: "This task left the queue during preparation." };
+          const reason = ledger.todoPaused(t.folder) ? "paused"
+            : holdReason(l.deps, t.workClass, now()) ?? (claim && q.mainWorkspace?.recheck(claim)?.wait);
+          if (reason) return { reason, text: waitWords(reason) };
+          if (ci === "current" && ciAdmission(ledger, fresh, now()) !== "current") return cancelStaleCi();
+          return undefined;
+        } : undefined,
         // A transfer can spend most of a minute writing its note before
         // admission. Explain that wait now without releasing the claim.
         onPreparingHandoff: () => writeWait(t, "handing off", waitWords("handing off")),

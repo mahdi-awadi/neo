@@ -657,6 +657,8 @@ export function briefForSize(size: OrderSize, task: string): string {
 export interface DispatchHooks {
   /** A pre-launch continuity note is in progress. No order has started yet. */
   onPreparingHandoff?: () => void;
+  /** Recheck a queued launch after preparation, before recording an order. */
+  recheckLaunch?: () => { reason: string; text: string } | undefined;
   /** Bounded state labels only. The queue owns the clock and the attempt identity. */
   onQueuePhase?: (phase: "started" | "held" | "resumed" | "verifying" | "retry" | "verified" | "closed") => void;
   /** The brief was accepted: `run` = a fresh dispatch run started (its end calls `onEnd`), `delivered`
@@ -1229,6 +1231,12 @@ export async function dispatchToProject(
           } else {
             await (opts.handoff ?? runHandoff)(target, deps.contextPolicy!, handoffDeps);
           }
+          // The handoff turn can settle just before its tracked folder hold.
+          // Rechecking placement against our own hold would defer a ready job.
+          if (handoffInFlight(folder) && await awaitHandoff(folder) === "timed-out") {
+            hooks.onRefused?.("worker_transition");
+            return "Not started: the previous worker handoff is still pending.";
+          }
           transitionHandoffMs = elapsedMs(transferStart);
           const remains = existing ? deps.registry.get(existing.id)?.sdkSessionId : deps.ledger.lastSessionFor(folder, SUB_CHAT, ownWork);
           if (remains || !deps.ledger.pendingHandoff(folder)) {
@@ -1247,6 +1255,13 @@ export async function dispatchToProject(
     event("dispatch_refused", { data: { project, workClass, reason: "draining" } });
     hooks.onRefused?.("draining");
     return "Neo is reloading — dispatch refused; retry after the restart (open sessions are preserved).";
+  }
+  if (hooks.recheckLaunch) {
+    const decision = faults.guard("dispatch.recheck", () => ({ hold: hooks.recheckLaunch!() }), { folder });
+    if (!decision || decision.hold) {
+      hooks.onRefused?.(decision?.hold?.reason ?? "worker_transition");
+      return decision?.hold?.text ?? "Neo could not confirm that the task is still ready.";
+    }
   }
   // A replay is never the recorded todo: its order must not join that todo's orders, base or history.
   /** The start line's size tag: only when the caller sized the order, so an unsized dispatch reads as before. */

@@ -75,6 +75,34 @@ test("the queue explains a large-session handoff before the worker writes the no
   }
 });
 
+for (const withAdmission of [false, true]) {
+  for (const action of ["cancel", "pause"] as const) {
+    test(`recheck ${action} during handoff before creating a worker order (placement=${withAdmission})`, async () => {
+      const { ledger, queue, todo, state } = setup(withAdmission, () => {
+        if (action === "cancel") queue.cancel(todo.id);
+        else queue.pause(todo.project);
+      });
+      await queue.pump();
+      await tick();
+      expect(state.handoffs).toBe(1);
+      expect(state.started).toBe(0);
+      expect(ledger.todoById(todo.id)?.status).toBe(action === "cancel" ? "cancelled" : "queued");
+      expect(ledger.todoById(todo.id)?.orderId).toBeUndefined();
+      expect(ledger.historyFolderOrders(todo.folder, 0, Number.MAX_SAFE_INTEGER, 10)).toEqual(["old-big"]);
+      expect(ledger.listEvents({ kind: "dispatch_start" })).toHaveLength(0);
+      if (action === "pause") {
+        expect(readTodoWait(ledger, todo.id)?.reason).toBe("paused");
+        expect(ledger.todoPaused(todo.folder)).toBeTruthy();
+        ledger.setTodoPaused(todo.folder, null);
+        await queue.pump();
+        await tick();
+        expect(state.started).toBe(1);
+        expect(state.handoffs).toBe(1);
+      }
+    });
+  }
+}
+
 test("a todo that waited on a blocked transition starts from the pump alone once it clears", async () => {
   const { folder, ledger, queue, todo, state, block, unblock } = setup();
   block();
