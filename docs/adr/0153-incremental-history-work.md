@@ -19,3 +19,24 @@ The indexer and semantic search can prepare it in slices. An empty store has ful
 and keyword-only chunks stay out of both the embedding queue and the coverage denominator.
 Use SQLite's direct change count when reporting modified rows, since the connection also
 records trigger writes. Explicitly finalize retained statements when the store closes.
+
+## Code references · 21 December 2026
+
+The paths step wrote a new lock heartbeat and a result for each reference.
+In a replay of 192 references to one path, Git ran six times but the daemon
+could go several seconds without servicing a timer. Git also ran after
+the lock check, so a long final read could lose ownership before the write.
+
+Mark references pending in the transaction that advances the repository
+cursor. A failed write now leaves the old cursor available for a retry.
+Renew the writer lock before each Git operation and after the last read,
+immediately before committing results. Keep Git outside the transaction.
+Group results within the existing 50-row read limit and the configured
+slice size. Yield to incoming commands between slices. A failed Git read
+leaves the affected references pending and other repositories can proceed.
+
+Resolve HEAD once per project and pass. Read the first-parent log at that
+commit only when an anchor is missing. Compare a named line range first
+and search outward for moves, preserving the earlier match on a tie.
+Whole-file checks stop at the first difference. Both forms still ignore
+trailing whitespace.

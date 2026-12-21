@@ -15,8 +15,8 @@ import { cronDueBetween } from "../trigger";
 import type { HistoryCfg } from "./defaults";
 import type { Embedder } from "./embedder";
 import type { GitRead } from "../git-read";
-import { candidateRefs, createPathChecker } from "./provenance";
-import { relinkedMeta, type HeadMove, type RepoBatch, type RepoFeed, type RepoOp } from "./repo-feed";
+import { candidateRefs, createPathChecker, markChangedPaths } from "./provenance";
+import { relinkedMeta, type RepoBatch, type RepoFeed, type RepoOp } from "./repo-feed";
 import { paragraphHashes } from "./extract";
 import { countRule, type FirewallCounts, type FirewallRule } from "./firewall";
 import type { MeaningOffReason, QueryGate } from "./services";
@@ -591,7 +591,6 @@ export function createIndexer(deps: IndexerDeps): Indexer {
         const nextSt: ReconcileState = res.done ? { ...st, phase: "orphans", after: undefined } : { ...st, after: res.project };
         await writeRepo(res.batch, now, r, rules, () => saveReconcile(nextSt));
         reportRepos(res.batch, now, r);
-        headMoves.push(...res.batch.moves);
         st = nextSt;
         budget -= Math.max(1, res.batch.report.items);
         continue;
@@ -662,8 +661,6 @@ export function createIndexer(deps: IndexerDeps): Indexer {
   /** After the ledger tables the weekly reconcile checks the repositories (when there is a repo feed). */
   const tailPhase = (reason: ReconcileReason): ReconcileState["phase"] => (reason === "weekly" && repoFeed ? "repos" : "orphans");
   const repoErrorAt = new Map<string, number>();
-  /** Moves of HEAD the repo steps reported, for the next paths step (§6.3 step 4). */
-  const headMoves: HeadMove[] = [];
 
   function applyRepoOp(o: RepoOp, now: number, r: IndexReport, rules: FirewallCounts): void {
     if (o.op === "put") {
@@ -680,6 +677,7 @@ export function createIndexer(deps: IndexerDeps): Indexer {
     const size = Math.max(1, cfg.indexer.sliceRows);
     const finish = () => {
       batch.commit(store);
+      if (provenanceOn) markChangedPaths(store, batch.moves);
       last();
     };
     if (!batch.ops.length) {
@@ -719,14 +717,12 @@ export function createIndexer(deps: IndexerDeps): Indexer {
     const batch = await repoFeed.next(now, Math.max(1, cfg.repos.itemsPerPass));
     await writeRepo(batch, now, r, rules, () => {});
     reportRepos(batch, now, r);
-    headMoves.push(...batch.moves);
   }
 
   /** The paths step: anchor pending references and re-check those a move of HEAD touched (§6.3). */
   async function paths(now: number): Promise<void> {
-    const moves = headMoves.splice(0);
     if (!checker) return;
-    const rep = await checker.step(moves, now);
+    const rep = await checker.step([], now);
     if (rep.checked > 0) events("history_paths", { ...rep });
   }
 

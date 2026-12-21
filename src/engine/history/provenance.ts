@@ -114,23 +114,36 @@ export interface PathCheckerDeps {
   read: GitRead;
   store: HistoryStore;
   cfg: HistoryCfg;
-  /** Called before each repository and each row (the indexer's lock heartbeat; it may throw to stop the step). */
+  /** Renew the writer lock before each Git call and each write transaction. May throw to stop the step. */
   beforeEach?: () => void;
 }
 
 export interface PathCheckReport { checked: number; stale: number; backlog: number }
 
 type FileRead = { kind: "lines"; lines: string[] } | { kind: "absent" } | { kind: "error" };
+type CheckedHead = { head: string; folder: string; log?: Array<{ sha: string; at: number }> };
+type PathUpdate = { row: SourcePathRow; result?: SourcePathResult }; // no result drops a nonexistent path
 
 // git's wording when the path (or the revision) is not there, as opposed to a timeout or a broken repository.
 const ABSENT = /does not exist|exists on disk, but not in|not a valid object name|invalid object name|bad revision|unknown revision/i;
-const trim = (l: string): string => l.replace(/\s+$/, "");
+
+/** Run in the transaction that advances the repository cursor. A crash
+ *  before the checks run must leave durable pending work. */
+export function markChangedPaths(store: Pick<HistoryStore, "touchSourcePaths">, moves: HeadMove[]): void {
+  for (const move of moves) {
+    if (move.changed.length) store.touchSourcePaths(move.project, move.changed);
+  }
+}
 
 export function createPathChecker(d: PathCheckerDeps): { step(moves: HeadMove[], now: number): Promise<PathCheckReport> } {
   const { read, store } = d;
+  function git(folder: string, args: string[]) {
+    d.beforeEach?.();
+    return read.git(folder, args);
+  }
 
   async function readFile(folder: string, rev: string, path: string): Promise<FileRead> {
-    const r = await read.git(folder, ["show", `${rev}:${path}`]);
+    const r = await git(folder, ["show", `${rev}:${path}`]);
     if (r.ok) return { kind: "lines", lines: r.out.split("\n") };
     return r.err && ABSENT.test(r.err) ? { kind: "absent" } : { kind: "error" };
   }
@@ -138,35 +151,36 @@ export function createPathChecker(d: PathCheckerDeps): { step(moves: HeadMove[],
   async function step(moves: HeadMove[], now: number): Promise<PathCheckReport> {
     const limit = Math.max(1, d.cfg.provenance.checksPerPass);
     // 4. A move of HEAD marks the rows that name a changed file as pending again.
-    store.transaction(() => {
-      for (const m of moves) if (m.changed.length) store.touchSourcePaths(m.project, m.changed.map((c) => ({ path: c.path, ...(c.newPath ? { newPath: c.newPath } : {}) })));
-    });
+    if (moves.some(m => m.changed.length)) {
+      d.beforeEach?.();
+      store.transaction(() => markChangedPaths(store, moves));
+    }
     const out: PathCheckReport = { checked: 0, stale: 0, backlog: 0 };
     const skip: string[] = [];
-    // Per project and pass: HEAD and the first-parent log (kept for the pass).
-    const heads = new Map<string, { head: string; log: Array<{ sha: string; at: number }> } | null>();
+    // Pin the checkout once per project. An already anchored row needs no commit log.
+    const heads = new Map<string, CheckedHead>();
     const files = new Map<string, FileRead>();
 
-    async function headOf(project: string): Promise<{ head: string; log: Array<{ sha: string; at: number }>; folder: string } | undefined> {
-      const folder = store.repoHead(project)?.folder;
-      if (!folder) return undefined;
-      let h = heads.get(project);
-      if (h === undefined) {
-        const rev = await read.git(folder, ["rev-parse", "--verify", "HEAD"]);
-        const log = rev.ok ? await read.git(folder, ["log", "--first-parent", "--format=%H %ct", "HEAD"]) : undefined;
-        h = rev.ok && log?.ok
-          ? {
-              head: rev.out.trim(),
-              log: log.out.split("\n").filter(Boolean).flatMap((l) => {
-                const [sha, ct] = l.split(" ");
-                const at = Number(ct) * 1000;
-                return sha && Number.isFinite(at) ? [{ sha, at }] : [];
-              }),
-            }
-          : null;
-        heads.set(project, h);
+    async function headOf(row: SourcePathRow): Promise<CheckedHead | undefined> {
+      let h = heads.get(row.project);
+      if (!h) {
+        const folder = store.repoHead(row.project)?.folder;
+        if (!folder) return undefined;
+        const rev = await git(folder, ["rev-parse", "--verify", "HEAD"]);
+        if (!rev.ok || !rev.out.trim()) return undefined;
+        h = { head: rev.out.trim(), folder };
+        heads.set(row.project, h);
       }
-      return h ? { ...h, folder } : undefined;
+      if (!row.anchor && !h.log) {
+        const log = await git(h.folder, ["log", "--first-parent", "--format=%H %ct", h.head]);
+        if (!log.ok) return undefined;
+        h.log = log.out.split("\n").filter(Boolean).flatMap(l => {
+          const [sha, ct] = l.split(" ");
+          const at = Number(ct) * 1000;
+          return sha && Number.isFinite(at) ? [{ sha, at }] : [];
+        });
+      }
+      return h;
     }
 
     async function cached(folder: string, rev: string, path: string): Promise<FileRead> {
@@ -176,35 +190,43 @@ export function createPathChecker(d: PathCheckerDeps): { step(moves: HeadMove[],
       return f;
     }
 
+    const slice = Math.max(1, Math.min(50, d.cfg.indexer.sliceRows));
     while (out.checked < limit) {
-      const rows = store.pendingSourcePaths(Math.min(50, limit - out.checked), skip);
+      const rows = store.pendingSourcePaths(Math.min(slice, limit - out.checked), skip);
       if (!rows.length) break;
+      const updates: PathUpdate[] = [];
       for (const row of rows) {
-        if (out.checked >= limit) break;
-        d.beforeEach?.();
         if (skip.includes(row.project)) continue;
-        const h = await headOf(row.project);
-        if (!h) {
-          skip.push(row.project);
-          continue;
-        }
-        const res = await check(row, h, now);
-        if (res === "error") {
+        const h = await headOf(row);
+        const update = h && await check(row, h, now);
+        if (!update) {
           skip.push(row.project); // a failing repository does not starve the others; its rows stay pending
           continue;
         }
-        out.checked++;
-        if (res === "stale") out.stale++;
+        updates.push(update);
       }
+      if (!updates.length) continue;
+      // Git can outlive the lock. Recheck ownership after the last await, then
+      // commit a bounded slice without holding SQLite open across any I/O.
+      d.beforeEach?.();
+      store.transaction(() => {
+        for (const { row, result } of updates) {
+          if (result) store.resolveSourcePath(row, result);
+          else store.dropSourcePath(row);
+          if (result && (result.state === "changed" || result.state === "moved" || result.state === "gone")) out.stale++;
+        }
+      });
+      out.checked += updates.length;
+      await new Promise<void>(resolve => setImmediate(resolve));
     }
     out.backlog = store.countPendingSourcePaths();
     return out;
 
-    async function check(row: SourcePathRow, h: { head: string; log: Array<{ sha: string; at: number }>; folder: string }, now: number): Promise<"ok" | "stale" | "error"> {
-      const src = store.getSource(row.ref);
+    async function check(row: SourcePathRow, h: CheckedHead, now: number): Promise<PathUpdate | undefined> {
+      const src = row.anchor ? undefined : store.getSource(row.ref);
       // 1. Anchor: the newest first-parent commit at or before the entry's date. None (older than the history, or a
       // shallow clone) = unknown, never shown as stale.
-      const anchor = row.anchor ?? (src ? h.log.find((c) => c.at <= src.at)?.sha : undefined);
+      const anchor = row.anchor ?? (src ? h.log?.find((c) => c.at <= src.at)?.sha : undefined);
       const atAnchor = anchor ? await cached(h.folder, anchor, row.path) : undefined;
       // 3. The file at HEAD: where a rename took it, else its own path.
       let headPath = row.path;
@@ -215,40 +237,38 @@ export function createPathChecker(d: PathCheckerDeps): { step(moves: HeadMove[],
           atHead = moved;
           headPath = row.nowPath;
         }
-    }
-    if (atHead.kind === "error" || atAnchor?.kind === "error") return "error";
-    const anchorLines = atAnchor?.kind === "lines" ? atAnchor.lines : undefined;
-    const headLines = atHead.kind === "lines" ? atHead.lines : undefined;
-    if (!anchorLines && !headLines) {
-      store.dropSourcePath(row); // the path never existed
-      return "ok";
-    }
-    const w = lineWindowState(anchorLines, headLines, row.from, row.to);
-    let state: SourcePathResult["state"] = w.state;
-    let nowFrom = w.nowFrom;
-    let nowTo = w.nowTo;
-    const renamed = headPath !== row.path && headLines !== undefined;
-    if (renamed && state === "ok") {
-      state = "moved"; // same lines in a renamed file
-      nowFrom = row.from;
-      nowTo = row.to;
-    }
-    let anchorHash = row.anchorHash;
-    if (anchor && anchorLines && !anchorHash) {
-      if (row.from === 0) {
-        const blob = await read.git(h.folder, ["rev-parse", `${anchor}:${row.path}`]);
-        anchorHash = blob.ok ? blob.out.trim() : undefined;
-      } else if (row.from <= row.to && row.to <= anchorLines.length) {
-        anchorHash = hashText(anchorLines.slice(row.from - 1, row.to).map(trim).join("\n"));
       }
-    }
-    store.resolveSourcePath(row, {
-      state, ...(anchor ? { anchor } : {}), ...(anchorHash ? { anchorHash } : {}),
-      ...(renamed ? { nowPath: headPath } : {}),
-      ...(state === "moved" && nowFrom !== undefined ? { nowFrom, nowTo: nowTo! } : {}),
-      checkedHead: h.head, checkedAt: now,
-    });
-    return state === "changed" || state === "moved" || state === "gone" ? "stale" : "ok";
+      if (atHead.kind === "error" || atAnchor?.kind === "error") return undefined;
+      const anchorLines = atAnchor?.kind === "lines" ? atAnchor.lines : undefined;
+      const headLines = atHead.kind === "lines" ? atHead.lines : undefined;
+      if (!anchorLines && !headLines) {
+        return { row }; // the path never existed
+      }
+      const w = lineWindowState(anchorLines, headLines, row.from, row.to);
+      let state: SourcePathResult["state"] = w.state;
+      let nowFrom = w.nowFrom;
+      let nowTo = w.nowTo;
+      const renamed = headPath !== row.path && headLines !== undefined;
+      if (renamed && state === "ok") {
+        state = "moved"; // same lines in a renamed file
+        nowFrom = row.from;
+        nowTo = row.to;
+      }
+      let anchorHash = row.anchorHash;
+      if (anchor && anchorLines && !anchorHash) {
+        if (row.from === 0) {
+          const blob = await git(h.folder, ["rev-parse", `${anchor}:${row.path}`]);
+          anchorHash = blob.ok ? blob.out.trim() : undefined;
+        } else if (row.from <= row.to && row.to <= anchorLines.length) {
+          anchorHash = hashText(anchorLines.slice(row.from - 1, row.to).map(line => line.trimEnd()).join("\n"));
+        }
+      }
+      return { row, result: {
+        state, ...(anchor ? { anchor } : {}), ...(anchorHash ? { anchorHash } : {}),
+        ...(renamed ? { nowPath: headPath } : {}),
+        ...(state === "moved" && nowFrom !== undefined ? { nowFrom, nowTo: nowTo! } : {}),
+        checkedHead: h.head, checkedAt: now,
+      } };
     }
   }
 

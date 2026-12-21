@@ -44,6 +44,24 @@ describe("findCodeRefs", () => {
 
 describe("lineWindowState (P.3)", () => {
   const anchor = lines(20);
+  test("a matching window and a distinct first line do not scan the rest of a large file", () => {
+    let reads = 0;
+    const body = Array.from({ length: 10_000 }, (_, i) => "line " + i);
+    const tracked = (rows: string[]) => new Proxy(rows, { get(target, key, self) {
+      if (typeof key === "string" && /^\d+$/.test(key)) reads++;
+      return Reflect.get(target, key, self);
+    } });
+    const head = body.slice();
+    head[0] = "changed";
+    head[9875] += " \t\r";
+    expect(lineWindowState(tracked(body), tracked(head), 9875, 9877)).toEqual({ state: "ok" });
+    expect(lineWindowState(tracked(body), tracked(head), 0, 0)).toEqual({ state: "changed" });
+    expect(reads).toBeLessThan(20);
+  });
+  test("equally near moves prefer the earlier line and ignore trailing Unicode spaces", () => {
+    expect(lineWindowState(["x", "needle", "y"], ["needle\u2002", "x", "needle"], 2, 2))
+      .toEqual({ state: "moved", nowFrom: 1, nowTo: 1 });
+  });
   test("no change is ok", () => {
     expect(lineWindowState(anchor, [...anchor], 10, 12)).toEqual({ state: "ok" });
   });
