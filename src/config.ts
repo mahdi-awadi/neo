@@ -300,6 +300,8 @@ export interface NeoConfig {
   /** A queued todo that has waited this long (ms) without starting raises ONE attention item that says why
    *  (bug 2026-11-12). `0` turns the alert off; a value that is not a number >= 0 fails closed to the default. */
   todoWaitAlertMs: number;
+  /** A silent command that uses no CPU in front of a queued todo is stopped after this long (ADR-0167); 0 = alert only. */
+  queueHungHolderMs?: number;
   /** Where Neo keeps its handoff notes (ADR-0029) — OUTSIDE every project repo, so Neo never writes a
    *  project's own HANDOFF.md. A relative path resolves against the daemon's working folder (/home/neo).
    *  Default data/handoffs. */
@@ -710,6 +712,7 @@ const DEFAULTS = {
   todoAutoReclaim: true,
   todoRetryBackoffMs: TODO_RETRY_BACKOFF_MS_DEFAULT,
   todoWaitAlertMs: 10 * 60 * 1000,
+  queueHungHolderMs: 60 * 60 * 1000,
   handoffNotesDir: "data/handoffs",
   // API-throttle recovery policy (see api-retry.ts). These reproduce the pre-config constants
   // exactly, so behavior is byte-identical until an operator overrides them.
@@ -939,6 +942,7 @@ export function loadConfig(dir: string = process.cwd()): NeoConfig {
       kitDir: (typeof fileCfg.diskGuard?.kitDir === "string" && fileCfg.diskGuard.kitDir ? fileCfg.diskGuard.kitDir : "~/.local/share/neo/disk").replace(/^~(?=\/|$)/, homedir()),
     },
     dispatchStallMs: nonNegMs(fileCfg.dispatchStallMs, DEFAULTS.dispatchStallMs),
+    queueHungHolderMs: nonNegMs(fileCfg.queueHungHolderMs, DEFAULTS.queueHungHolderMs),
     workerShell: {
       defaultTimeoutMs: nonNegInt(fileCfg.workerShell?.defaultTimeoutMs, DEFAULTS.workerShell.defaultTimeoutMs),
       maxTimeoutMs: nonNegInt(fileCfg.workerShell?.maxTimeoutMs, DEFAULTS.workerShell.maxTimeoutMs),

@@ -55,11 +55,18 @@ export interface HolderDeps {
   live?(ref: HolderRef): boolean;
 }
 
+const shared = new WeakMap<Registry, Partial<HolderDeps>>();
+
+/** The todo queue of an engine says how its holders are read, so every other surface of that engine
+ *  (project view, sessions report) reads them the same way. */
+export const shareHolderDeps = (registry: Registry, deps: Partial<HolderDeps>): void => void shared.set(registry, deps);
+
 /** The defaults of a surface that has no config of its own (the plan's Global Constraints). */
 export const holderDeps = (d: Pick<HolderDeps, "ledger" | "registry"> & Partial<HolderDeps>): HolderDeps => ({
   thresholds: DEFAULT_LIVENESS_THRESHOLDS,
   longTurnAlertMs: 20 * 60_000,
   queueHungHolderMs: 0,
+  ...shared.get(d.registry),
   ...d,
 });
 
@@ -112,9 +119,17 @@ export function holderRefs(owners: Iterable<{ key: string; todoId?: number; fold
   return [...refs.values()];
 }
 
+/** The session's running Bash calls, the longest-running first: that one is the command a holder names. */
+export const bashCalls = (control: SessionControl | undefined) =>
+  (control?.tools?.running?.() ?? []).filter((c) => c.tool === "Bash").sort((a, b) => a.since - b.since);
+
+/** The session's last sign of output: a heartbeat is none. */
+export const progressAt = (session: SessionInfo): number =>
+  Math.max(session.lastProgressAt ?? session.startedAt, session.turnStartedAt ?? 0, session.approvalEndedAt ?? 0);
+
 /** The command of the session's longest-running Bash call, safe to show the operator. */
 function runningCommand(control: SessionControl | undefined): string | undefined {
-  const call = control?.tools?.running?.().filter((c) => c.tool === "Bash").sort((a, b) => a.since - b.since)[0];
+  const call = bashCalls(control)[0];
   const text = call?.summary.trim();
   if (!text) return undefined;
   // The whole summary is checked before it is cut: a cut secret would no longer match.
@@ -174,7 +189,7 @@ export function readHolder(ref: HolderRef, deps: HolderDeps, now: number): Holde
 
   const control = deps.registry.getControl(session.id);
   const turning = control?.active?.() !== false;
-  const progress = Math.max(session.lastProgressAt ?? session.startedAt, session.turnStartedAt ?? 0, session.approvalEndedAt ?? 0);
+  const progress = progressAt(session);
   const seen = { lastActivityAt: progress, ...(finished && !(control?.active?.() === true) ? { finished: true } : {}) };
   if (control?.closed?.() === true || (orderId && stopRequested(deps.ledger, orderId))) return out("stopping", seen);
   if (session.blockedOn && session.blockedOn.kind !== "agent") return out("approval", seen);

@@ -13,6 +13,8 @@ export interface ProcFs {
   cwd(pid: number): string | undefined;
   /** When the process started (clock ticks since boot, /proc/<pid>/stat field 22). Optional. */
   start?(pid: number): number | undefined;
+  /** CPU time used (clock ticks): the process's own and that of the children it has reaped. Optional. */
+  cpuTicks?(pid: number): number | undefined;
   /** Optional, read-only evidence about inherited input. Never used for process control. */
   children?(pid: number): number[];
   stdinSocket?(pid: number): string | undefined;
@@ -69,6 +71,12 @@ export const realProcFs: ProcFs = {
     const s = read(`/proc/${pid}/stat`);
     const rest = s ? s.slice(s.lastIndexOf(")") + 2).split(" ") : undefined;
     return rest ? Number(rest[19]) : undefined; // field 22 overall = index 19 after "pid (comm)"
+  },
+  cpuTicks: (pid) => {
+    const s = read(`/proc/${pid}/stat`);
+    // utime, stime, cutime, cstime: fields 14-17 overall.
+    const ticks = s ? s.slice(s.lastIndexOf(")") + 2).split(" ").slice(11, 15).map(Number) : [];
+    return ticks.length === 4 && ticks.every(Number.isFinite) ? ticks.reduce((a, b) => a + b, 0) : undefined;
   },
 };
 

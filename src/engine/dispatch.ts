@@ -1440,7 +1440,8 @@ export async function dispatchToProject(
       finally { clearTimeout(giveUp); }
     })();
     // The operator's stop ends the dispatch even when the run never settles (a reload may have cut it first).
-    if (stop && keptStop?.by.kind === "operator") void stoppingRun.then(endStoppedRun, endStoppedRun);
+    // So does a stall stop asked for from outside (the hung holder rule); the own stall limit ends itself.
+    if (stop && keptStop && (keptStop.by.kind === "operator" || keptStop.code === "stall")) void stoppingRun.then(endStoppedRun, endStoppedRun);
     return stoppingRun;
   };
   const associateTodo = (id: number): void => {
@@ -3018,6 +3019,11 @@ export async function dispatchToProject(
     const clean = result.ok && !checkpointLost && !result.sessionConflict;
     // Cause order (ADR-0167): an early stop, then success, then the operator's stop, then the chain below.
     const requested = strongerStop(keptStop, result.stopped);
+    // A stall stop asked for from outside ends like the own stall limit; a run that still ended well stays well.
+    if (!result.ok && !timedOut && requested?.by.kind === "engine" && requested.code === "stall") {
+      timedOut = true;
+      result = { ...result, sessionId: result.sessionId || lastSessionId || "", summary: result.summary || `timed out: ${requested.by.reason}` };
+    }
     const operatorStop = !early.stop && !(clean && !timedOut && !reloading) && requested?.by.kind === "operator" ? requested : undefined;
     const ok = clean && !operatorStop;
     if (operatorStop && !result.sessionId && lastSessionId) result = { ...result, sessionId: lastSessionId };

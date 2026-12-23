@@ -1,5 +1,5 @@
 import type { QueueMainWorkspace, MainClaim, QueueAdmissionFacts, Refusal } from "./queue-main-workspace";
-import { requestStop, STOPPED_BY_OPERATOR, stopLine, type RunStop } from "./run-stop";
+import { recordedOperatorStop, requestStop, STOPPED_BY_OPERATOR, stopLine, type RunStop } from "./run-stop";
 import { bestOfNPlan, runBestOfN, type AttemptFacts } from "./best-of-n";
 import { attemptFactsFor, siblingTodo, type BestOfNQueueSeam } from "./best-of-n-queue";
 import type { FinalizationResult, TodoAttempt } from "./main-workspace-types";
@@ -22,7 +22,7 @@ import { OPEN_INCIDENT_TODO } from "./incidents";
 import { answerable } from "./decision-settle";
 import { reviewedPath } from "./plan-review";
 import type { Registry } from "./registry";
-import type { SessionControl } from "../types";
+import type { SessionControl, SessionInfo } from "../types";
 import { heldByReserve, type WorkClass } from "./budget";
 import { acceptanceState, type AcceptanceItem } from "./acceptance";
 import { todoEndFor, type TodoVerdictEnd, type WorkKind } from "./verdict";
@@ -49,7 +49,8 @@ import { conflictPausedTodo, SESSION_CONFLICT_FAILURE, writerConflictPause } fro
 import { heldText, resumeClock, type ApiWaits } from "./api-wait";
 import { awaitHandoff, continuationBrief, handoffInFlight, nextStepsKey, type HandoffNext } from "./context-policy";
 import { awaitCommitFinish, commitFinishHolds, commitFinishInFlight } from "./commit-finish";
-import { holderDeps, holderRefs, holdersText, readHolder, sameHolders, waitLine, type HolderDeps, type HolderRef } from "./queue-holder";
+import { bashCalls, holderDeps, holderRefs, holdersText, identityKey, readHolder, sameHolders, shareHolderDeps, waitLine, type HolderDeps, type HolderRef, type HolderView } from "./queue-holder";
+import { controlTool, DEFAULT_TOOL_CONTROL_CFG, type Actor, type ToolControlDeps } from "./tool-control";
 import { DEFAULT_SIZES_CFG, resolveSize, sizeNote, sizeReason, sizeTag, type OrderSize, type SizeUp } from "./order-size";
 import type { SizeEnd } from "./size-guard";
 import { CUSTOMER_CHAT } from "./chats";
@@ -109,6 +110,9 @@ export interface TodoQueueDeps {
   /** How a waiting todo's holder is read (ADR-0167): the thresholds, the hung-holder limit and its CPU clock.
    *  Absent = the defaults, no engine stop and no CPU evidence. */
   holder?: Partial<Pick<HolderDeps, "thresholds" | "longTurnAlertMs" | "queueHungHolderMs" | "cpuIdleSince">>;
+  /** How the operator's "Stop what holds it" reaches one command or background task (ADR-0058).
+   *  Absent = the default tool-control settings. */
+  toolControl?: Partial<Pick<ToolControlDeps, "cfg" | "reply" | "proc" | "docker" | "signal" | "alive" | "sleep">>;
   /** Reconcile dependent batches only after exact attempt settlement. */
   onFinalized?: () => Promise<void>;
   /** The folder's uncommitted paths, read when a todo ends (spec §8.6). Default: git status. */
@@ -142,6 +146,9 @@ export interface TodoQueueDeps {
 
 /** Who asks for a retry. The company may re-run an operator-stopped todo only on a later operator message. */
 export type RetryActor = { by: "operator" } | { by: "company"; operatorMessageAt?: number };
+
+/** What an alert's Stop button names (ADR-0167): the holder, and the calls seen when the alert was written. */
+export interface StopMark { key: string; sessionId?: string; toolUseId?: string; tools?: string[] }
 
 export interface TodoQueue {
   /** Hand a brief to a project: run now when it is free, else queue it. Returns the text for the caller.
@@ -197,6 +204,10 @@ export interface TodoQueue {
   ): Promise<string>;
   /** Re-verify a todo's work at its folder's current HEAD (spec 7.4; `by` = who asked): refused unless it failed verification or waits for your check and its last order has a success claim. In enforce the new verdict moves the todo. */
   reverify(id: number, by: string): Promise<string>;
+  /** True while a queued main-lane todo of an unpaused folder waits behind this session (ADR-0167). */
+  holdsWaiting(session: SessionInfo): boolean;
+  /** The alert's "Stop what holds it": stops only what `mark` names, and nothing once that changed. */
+  stopHolder(todoId: number, mark: StopMark | undefined, actor: Actor): Promise<{ ok: boolean; text: string }>;
   isReverifying?(id: number): boolean;
   /** The operator accepts a todo waiting for their check (spec §5): passes for the unmet human items,
    *  then `done` (the `onDone` hook runs). */
@@ -373,13 +384,8 @@ export function createTodoQueue(q: TodoQueueDeps): TodoQueue {
     `The operator answered decision #${decisionId.slice(0, 8)} ("${question}"): ${answer}`;
   /** The operator's stop of the todo's CURRENT order, unless a retry came after it (ADR-0167). */
   const operatorStopOf = (t: TodoRow): RunStop | undefined => {
-    if (!t.orderId) return undefined;
-    const stop = ledger.listEvents({ kind: "run_stop_requested", orderId: t.orderId, limit: 20 }).find((e) => e.data?.by === "operator");
-    if (!stop) return undefined;
-    const retried = ledger.listEvents({ kind: "todo_retried", orderId: t.orderId, limit: 1 })[0];
-    if (retried && (retried.id ?? 0) > (stop.id ?? 0)) return undefined;
-    const surface = stop.data?.surface === "telegram" || stop.data?.surface === "command" ? stop.data.surface : "web";
-    return { by: { kind: "operator", surface }, code: "operator_stop", at: stop.at, todoId: t.id };
+    const stop = t.orderId ? recordedOperatorStop(ledger, t.orderId) : undefined;
+    return stop ? { ...stop, todoId: t.id } : undefined;
   };
   const takeAnswers = (orderId: string | undefined): string => {
     const a = orderId ? earlyAnswers.get(orderId) : undefined;
@@ -747,10 +753,12 @@ export function createTodoQueue(q: TodoQueueDeps): TodoQueue {
     // Without an admission adapter there are no `facts()` to name owners from.
     return SESSION_WAITS.has(reason) || (!q.mainWorkspace && HOLDER_WAITS.has(reason)) ? folderHolders(t.folder) : undefined;
   };
-  const holderView = (): HolderDeps => holderDeps({
-    ledger, registry, ...q.holder,
+  const holderShared: Partial<HolderDeps> = {
+    ...q.holder,
     live: (ref) => (!!ref.orderId && live.has(ref.orderId)) || (ref.todoId !== undefined && q.mainWorkspace?.preparing(ref.todoId) === true),
-  });
+  };
+  shareHolderDeps(registry, holderShared);
+  const holderView = (): HolderDeps => holderDeps({ ledger, registry, ...holderShared });
   const writeWait = (t: TodoRow, reason: string, text: string, holder?: HolderRef[]): void => {
     faults.guard("todo.waitNote", () => {
       // A launch can end after the todo was cancelled (it waited on a handoff): only a still-queued todo waits.
@@ -1732,9 +1740,9 @@ export function createTodoQueue(q: TodoQueueDeps): TodoQueue {
   };
   /** One attention item per todo that has waited longer than `todoWaitAlertMs` (bug 2026-11-12). It names
    *  the reason (with the dirty files), is idempotent per todo, and closes when the todo starts or is
-   *  cancelled (`settleWait`). A queue paused by the operator, or behind a running task, is not stuck: a holder-type
-   *  wait (`HOLDER_WAITS`) stays quiet while a LIVE run holds the folder, and alerts only when no live run does
-   *  (a leftover holder). The skip lasts only while the run is live; the wait is not re-timed when it ends. */
+   *  cancelled (`settleWait`). A queue paused by the operator, or behind a working task, is not stuck: a holder-type
+   *  wait (`HOLDER_WAITS`) alerts by what its holder is doing now (ADR-0167, `holderDue`). A wait that names no
+   *  holder stays quiet while a LIVE run holds the folder. The wait is not re-timed when the holder changes. */
   const waitAlerts = (): void => {
     const limit = q.waitAlertMs?.() ?? 0;
     if (!(limit > 0)) return;
@@ -1745,13 +1753,27 @@ export function createTodoQueue(q: TodoQueueDeps): TodoQueue {
         for (const t of list) {
           // A head todo with no recorded reason is a silent wait (plan v2 R.3): it alerts too.
           const w = readTodoWait(ledger, t.id) ?? (t === list[0] && !runningIn(folder) ? { reason: "no_reason", text: "Waiting: the queue recorded no reason.", since: t.createdAt, at: t.createdAt } : undefined);
-          if (!w || waitAlertExempt(w.reason) || t0 - w.since < limit) continue;
-          if (holderIsLive(folder, w.reason)) {
+          if (!w || t0 - w.since < limit) continue;
+          const refs = HOLDER_WAITS.has(w.reason) || TOOL_WAITS.has(w.reason) ? w.holder ?? [] : [];
+          // "busy" with no named holder is the queue working as designed.
+          if (waitAlertExempt(w.reason) && !(w.reason === "busy" && refs.length)) continue;
+          let due: Array<{ ref: HolderRef; view: HolderView }> = [];
+          if (refs.length) {
+            const deps = holderView();
+            const read = refs.map((ref) => ({ ref, view: readHolder(ref, deps, t0) }));
+            // A full host or project with one working holder frees up by itself.
+            // A hung one still alerts: the guard will stop its command.
+            const busyElsewhere = CAPACITY_WAITS.has(w.reason) && read.some(({ ref, view }) => HEALTHY.has(view.state) && !view.usingCpu && backed(ref, view));
+            due = read.filter(({ ref, view }) => (!busyElsewhere || view.state === "hung") && holderDue(ref, view, deps, t0, limit));
+          }
+          if (refs.length ? !due.length : holderIsLive(folder, w.reason)) {
             // A retry card from a previous observation is no longer actionable.
             // Keep the original wait clock in case the holder disappears.
             resolveWaitAlert(t);
             continue;
           }
+          // Stop acts only on one named holder.
+          const mark = due.length === 1 ? stopMark(due[0]!.ref, due[0]!.view) : undefined;
           const mins = Math.round((t0 - w.since) / 60_000);
           const guide = waitGuide(w.reason);
           const held = waitHolder(t, w);
@@ -1759,7 +1781,7 @@ export function createTodoQueue(q: TodoQueueDeps): TodoQueue {
           raise(ledger, {
             project: t.project, folder: t.folder, source: "verify", kind: "todo_wait", key: `todo:${t.id}`, severity: "high",
             title: `#${t.id} has waited ${mins} min and has not started`,
-            detail, facts: { todo: t.id, reason: w.reason, minutes: mins, text: w.text, ...(held ? { held } : {}) },
+            detail, facts: { todo: t.id, reason: w.reason, minutes: mins, text: w.text, ...(held ? { held } : {}), ...(mark ? { stop: JSON.stringify(mark) } : {}) },
           }, t0);
         }
       }
@@ -1768,6 +1790,81 @@ export function createTodoQueue(q: TodoQueueDeps): TodoQueue {
 
   /** Waits caused by another run holding the folder (strict FIFO): not stuck while that run is live. */
   const HOLDER_WAITS: ReadonlySet<string> = new Set(["exclusive_run", "exclusive_drain", "canonical_session", "canonical_pool_active", "project_capacity", "busy", "finishing a commit"]);
+  const TOOL_WAITS: ReadonlySet<string> = new Set(["tool_approval", "background_task", "host_capacity"]);
+  const CAPACITY_WAITS: ReadonlySet<string> = new Set(["host_capacity", "project_capacity", "canonical_pool_active"]);
+  const HEALTHY: ReadonlySet<HolderView["state"]> = new Set(["working", "approval", "plan"]);
+  /** A plain `working` state counts only with something behind it: a registry entry or a claim alone may be stale. */
+  const backed = (ref: HolderRef, v: HolderView): boolean =>
+    v.state !== "working" || !!v.usingCpu || ref.kind === "commit" || ref.kind === "handoff" || holderShared.live!(ref)
+    || !!(v.sessionId && registry.getControl(v.sessionId))
+    || (v.todoId !== undefined && ledger.todoById(v.todoId)?.status === "running");
+  /** Whether a holder's state is one to tell the operator about, the wait being old enough already (ADR-0167).
+   *  An unbacked holder is due once it is `limit` old. */
+  const holderDue = (ref: HolderRef, v: HolderView, deps: HolderDeps, t0: number, limit: number): boolean => {
+    const long = t0 - (v.lastActivityAt ?? v.since) >= deps.longTurnAlertMs;
+    switch (v.state) {
+      case "approval": case "plan": return false; // its own card asks
+      case "leftover": case "hung": return true;
+      case "silent": return !v.usingCpu;
+      case "stopping": case "background": return long;
+      case "working": return v.usingCpu ? long : !backed(ref, v) && t0 - v.since >= limit;
+      case "idle": {
+        const control = v.sessionId ? registry.getControl(v.sessionId) : undefined;
+        return !control || parkedChecks.get(control) !== "scheduled"; // the queue is about to retire it
+      }
+    }
+  };
+  /** What the alert's Stop button names: the holder, and the command or background tasks seen now. */
+  const stopMark = (ref: HolderRef, v: HolderView): StopMark => {
+    const control = v.sessionId ? registry.getControl(v.sessionId) : undefined;
+    const command = v.command !== undefined || v.usingCpu ? bashCalls(control)[0]?.toolUseId : undefined;
+    const tasks = v.state === "background" ? (control?.tools?.liveBackground?.() ?? []).flatMap((b) => (b.toolUseId ? [b.toolUseId] : [])) : [];
+    return { key: identityKey(ref), ...(v.sessionId ? { sessionId: v.sessionId } : {}), ...(command ? { toolUseId: command } : {}), ...(tasks.length ? { tools: tasks } : {}) };
+  };
+  const nothingStopped = (why: string) => ({ ok: false, text: `Nothing was stopped: ${why}.` });
+  /** "Stop what holds it": act only on what the alert named, and only while it is still so. */
+  const stopHolder = async (todoId: number, mark: StopMark | undefined, actor: Actor): Promise<{ ok: boolean; text: string }> => {
+    const t = ledger.todoById(todoId);
+    if (t?.status !== "queued") return nothingStopped(`#${todoId} is no longer waiting`);
+    if (!mark) return nothingStopped("this alert names no single holder");
+    const ref = readTodoWait(ledger, todoId)?.holder?.find((h) => identityKey(h) === mark.key);
+    if (!ref) return nothingStopped(`what held #${todoId} has changed`);
+    const view = readHolder(ref, holderView(), now());
+    if (identityKey(view) !== mark.key || (mark.sessionId && view.sessionId !== mark.sessionId)) return nothingStopped(`what held #${todoId} has changed`);
+    const session = view.sessionId ? registry.get(view.sessionId) : undefined;
+    if (!session) return nothingStopped(`no session runs for ${view.who}; tap retry now`);
+    const control = registry.getControl(session.id);
+    const deps: ToolControlDeps = { cfg: DEFAULT_TOOL_CONTROL_CFG, ...q.toolControl, registry, ledger };
+    const stopCall = (toolUseId: string) => controlTool(deps, { sessionId: session.id, toolUseId, action: "stop", by: actor, quiet: true });
+    if (mark.toolUseId) {
+      if (!bashCalls(control).some((c) => c.toolUseId === mark.toolUseId)) return nothingStopped("the command it named has ended");
+      const r = await stopCall(mark.toolUseId);
+      return r.ok ? { ok: true, text: `Stopped the command of ${view.who}; it goes on.` } : { ok: false, text: `Could not confirm the stop of the command of ${view.who}; check /list.` };
+    }
+    if (mark.tools) {
+      const live = new Set((control?.tools?.liveBackground?.() ?? []).map((b) => b.toolUseId));
+      const tasks = mark.tools.filter((id) => live.has(id));
+      if (!tasks.length) return nothingStopped("that background task has ended");
+      let stopped = 0;
+      for (const id of tasks) if ((await stopCall(id)).ok) stopped++;
+      return stopped === tasks.length
+        ? { ok: true, text: `Stopped the background task of ${view.who}; it goes on.` }
+        : { ok: false, text: `Could not confirm the stop of the background task of ${view.who}; check /list.` };
+    }
+    if (HEALTHY.has(view.state)) return nothingStopped(`${view.who} is working again or waits for your answer`);
+    if (!control) return nothingStopped(`no run is open for ${view.who}`);
+    // Not awaited: an interrupt ends only when the run does.
+    faults.contain("todo.stopHolder", requestStop({ ledger, registry, now }, session.id, { by: actor, code: "operator_stop" }), { todo: todoId });
+    return { ok: true, text: `Stopping the run of ${view.who}.` };
+  };
+  /** True while a queued main todo of an unpaused folder names this session as its holder. */
+  const holdsWaiting = (session: SessionInfo): boolean => {
+    const run = session.currentRun;
+    const order = run?.orderId ?? session.id;
+    return ledger.queuedTodoFolders("main").some((folder) => !ledger.todoPaused(folder) && queued(folder).some((t) =>
+      (readTodoWait(ledger, t.id)?.holder ?? []).some((h) =>
+        h.sessionId === session.id || h.orderId === order || (h.todoId !== undefined && h.todoId === run?.todoId))));
+  };
   /** The ONE liveness check (ADR-0128): a main-lane todo runs in the folder AND a live run backs it. A session is
    *  keyed by the order that first created it and later todos reuse the folder's session, so the folder's open
    *  main session counts, not only the todo's own order. A todo with no order yet is just starting. */
@@ -1904,6 +2001,8 @@ export function createTodoQueue(q: TodoQueueDeps): TodoQueue {
   };
 
   const api: TodoQueue = {
+    holdsWaiting,
+    stopHolder,
     async submit(p, deps, replyChat) {
       // The fallback launcher records operator submits only: a customer one is never a launcher for operator todos.
       if (replyChat !== CUSTOMER_CHAT) lastSeen = { deps, replyChat };

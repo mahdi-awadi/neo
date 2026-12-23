@@ -1,6 +1,6 @@
 // ADR-0058: stop or background ONE running tool call — the seam, the marker sweep and the docker sweep.
 import { test, expect } from "bun:test";
-import { controlTool, readToolControlCfg, DEFAULT_TOOL_CONTROL_CFG } from "../src/engine/tool-control";
+import { callPids, controlTool, readToolControlCfg, DEFAULT_TOOL_CONTROL_CFG } from "../src/engine/tool-control";
 import { markedPids, treeOf, killPids, type ProcFs } from "../src/engine/proc-tree";
 import { execTarget, execPidsFor, type DockerApi } from "../src/engine/docker-exec";
 import { createRegistry } from "../src/engine/registry";
@@ -365,4 +365,58 @@ test("controlByProject: two background calls list as two distinct lines with rea
   expect(lines[0]).toContain("background task bx1 (background)");
   expect(lines[1]).toContain("wait loop bw2 (background)");
   expect(list.text).not.toContain("493");
+});
+
+// ADR-0167: the pid lookup the hung-holder rule shares with a stop.
+const lookup = (proc: ProcFs, docker: DockerApi = fakeDocker([])) => callPids({ cfg: DEFAULT_TOOL_CONTROL_CFG, proc, docker }, { toolUseId: "toolu_A" });
+const execDocker = () => fakeDocker([{ id: "e1", running: true, pid: 900, cmd: ["psql"] }]);
+
+test("callPids: attached marked processes, detached ones apart, and the docker exec processes", async () => {
+  const fs = fakeProc({
+    20: { ppid: 5, env: M("toolu_A"), argv: ["bash", "-c", "x"] },
+    21: { ppid: 20, env: M("toolu_A"), argv: ["docker", "exec", "eticket-db", "psql"] },
+    30: { ppid: 1, env: M("toolu_A"), argv: ["tmux"] },
+    900: { ppid: 1, argv: ["psql"] },
+    901: { ppid: 900, argv: ["psql-child"] },
+  });
+  const out = await lookup(fs, execDocker());
+  expect(out.host.sort((a, b) => a - b)).toEqual([20, 21]);
+  expect(out.detached).toEqual([30]);
+  expect(out.container.sort((a, b) => a - b)).toEqual([900, 901]);
+  expect(out.unknown).toBe(false);
+});
+
+test("callPids: a container lookup that finds nothing, or a docker client other than exec, is unknown", async () => {
+  const missing = fakeProc({ 21: { ppid: 20, env: M("toolu_A"), argv: ["docker", "exec", "gone", "psql"] } });
+  expect((await lookup(missing)).unknown).toBe(true);
+  for (const argv of [["docker", "build", "."], ["docker", "compose", "up"], ["/usr/bin/docker", "run", "img"], ["docker-compose", "up"], ["podman", "build", "."]]) {
+    const fs = fakeProc({ 20: { ppid: 5, env: M("toolu_A"), argv: ["bash"] }, 21: { ppid: 20, argv } });
+    expect((await lookup(fs)).unknown).toBe(true);
+  }
+});
+
+test("callPids: the compose plugin child of a resolved compose exec is not a second, unknown client", async () => {
+  const docker: DockerApi = { get: async (p) => (p.startsWith("/containers/json") ? [{ Id: "c1", Labels: { "com.docker.compose.project.working_dir": "/w" } }] : p.startsWith("/containers/") ? { ExecIDs: ["e1"] } : { Running: true, Pid: 900, ProcessConfig: { entrypoint: "psql", arguments: [] } }) };
+  const fs = fakeProc({
+    21: { ppid: 20, env: M("toolu_A"), argv: ["docker", "compose", "exec", "db", "psql"], cwd: "/w" },
+    22: { ppid: 21, env: M("toolu_A"), argv: ["/usr/libexec/docker/cli-plugins/docker-compose", "compose", "exec", "db", "psql"], cwd: "/w" },
+    900: { ppid: 1, argv: ["psql"] },
+  });
+  expect(await lookup(fs, docker)).toMatchObject({ unknown: false, container: [900] });
+});
+
+test("an engine stop of a silent command: its own wording, no command text in the event or the worker's steer", async () => {
+  const r = rig(claudeTools());
+  const out = await controlTool(
+    { registry: r.registry, ledger: r.ledger, reply: r.reply, cfg: DEFAULT_TOOL_CONTROL_CFG, proc: fakeProc({}), sleep: async () => {} },
+    { sessionId: r.s.id, toolUseId: "toolu_A", action: "stop", by: { kind: "engine", reason: "it was silent and used no CPU", hung: true } },
+  );
+  expect(out.ok).toBe(true);
+  expect(r.steers[0]).toContain("Neo stopped your command (it was silent and used no CPU)");
+  expect(r.steers[0]).not.toContain("git push");
+  expect(r.steers[0]).not.toContain("wait loop");
+  const ev = r.ledger.listEvents({ kind: "tool_control" })[0]!;
+  expect(ev.data).toMatchObject({ by: "engine", toolUseId: "toolu_A", outcome: "stopped" });
+  expect(JSON.stringify(ev.data)).not.toContain("git push");
+  expect(r.lines[0]).not.toContain("wait-loop");
 });

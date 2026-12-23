@@ -142,10 +142,13 @@ export function planStamp(p: Pick<PlanRow, "status" | "gate">): string {
   return planState(p);
 }
 
-/** Attention stamp: `<o|s|r>[t<todo id>].<last applied journal id>` (open, snoozed or resolved; its todo; the last card action). */
-export function attentionStamp(r: { resolvedAt?: number; snoozedUntil?: number; todoId?: number }, lastAppliedId: number, now: number): string {
+/** Attention stamp: `<o|s|r>[t<todo id>][h<holder hash>].<last applied journal id>` (open, snoozed or resolved; its todo;
+ *  the holder its Stop names; the last card action). */
+export function attentionStamp(r: { resolvedAt?: number; snoozedUntil?: number; todoId?: number; facts?: Record<string, string | number> }, lastAppliedId: number, now: number): string {
   const state = r.resolvedAt !== undefined ? "r" : r.snoozedUntil !== undefined && r.snoozedUntil > now ? "s" : "o";
-  return `${state}${r.todoId !== undefined ? `t${r.todoId}` : ""}.${lastAppliedId}`;
+  // A card whose Stop names a holder is stale once that holder changes (ADR-0167).
+  const holder = typeof r.facts?.stop === "string" ? `h${Bun.hash(r.facts.stop).toString(36).slice(0, 8)}` : "";
+  return `${state}${r.todoId !== undefined ? `t${r.todoId}` : ""}${holder}.${lastAppliedId}`;
 }
 
 /** The stamp an attention card should carry now (undefined: the item is gone). */

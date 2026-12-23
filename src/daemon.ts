@@ -11,6 +11,8 @@ import { configureClaudeAuth } from "./engine/claude-auth";
 import { inboxSecretOf } from "./engine/bearer";
 import { createToolNotices, DEFAULT_TOOL_CONTROL_CFG } from "./engine/tool-control";
 import { createWaitLoopGuard } from "./engine/wait-loop-guard";
+import { DEFAULT_LIVENESS_THRESHOLDS } from "./engine/liveness";
+import { createHungHolderGuard } from "./engine/hung-holder";
 import { clearToolCards, postToolNotices, sweepToolCards } from "./frontends/telegram-tool-cards";
 import { DEFAULT_LANES_CFG } from "./engine/lanes";
 import { readFileSync } from "node:fs";
@@ -245,7 +247,14 @@ async function main(): Promise<void> {
   const apiWaits = createApiWaits({ ledger });
   /** The P0 pace signal, set once the spend journal exists (it is built after the queue). */
   const paceGate: { signal?: PaceSignal } = {};
+  /** The hung-holder guard (ADR-0167), built with the other guards: the queue reads its CPU clock. */
+  const hung: { guard?: ReturnType<typeof createHungHolderGuard> } = {};
   const todo = createTodoQueue({
+    holder: {
+      thresholds: cfg.liveness ?? DEFAULT_LIVENESS_THRESHOLDS, longTurnAlertMs: cfg.longTurnAlertMs, queueHungHolderMs: cfg.queueHungHolderMs ?? 0,
+      cpuIdleSince: (sessionId) => hung.guard?.cpuIdleSince(sessionId),
+    },
+    toolControl: { cfg: cfg.toolControl ?? DEFAULT_TOOL_CONTROL_CFG, reply: (text, project) => alertOperator(`ℹ️ ${project}: ${text}`) },
     queueTiming: cfg.todoTiming,
     ledger, registry, mainWorkspace:admission, onFailure: () => cfg.todoOnFailure, retryBackoffMs: () => cfg.todoRetryBackoffMs, waitAlertMs: () => cfg.todoWaitAlertMs, apiWaits, goalMode: () => cfg.goalMode,
     // A short human summary for each new todo (ADR-0059): AI proposes, the engine accepts or keeps its own.
@@ -734,6 +743,15 @@ async function main(): Promise<void> {
     registry, ledger, cfg: toolCfg,
     reply: (text, project) => alertOperator(`ℹ️ ${project}: ${text}`),
   });
+  // ADR-0167: a command that gives no output and uses no CPU, with a todo queued behind it, is stopped.
+  hung.guard = createHungHolderGuard({
+    registry, ledger, cfg: toolCfg,
+    queueHungHolderMs: cfg.queueHungHolderMs ?? 0,
+    wedgedAfterMs: (cfg.liveness ?? DEFAULT_LIVENESS_THRESHOLDS).wedgedAfterMs,
+    todoWaiting: (session) => todo.holdsWaiting(session),
+    exempt: (session) => session.currentRun?.todoId !== undefined && todo.isReverifying?.(session.currentRun.todoId) === true,
+    reply: (text, project) => alertOperator(`ℹ️ ${project}: ${text}`),
+  });
   // A card leaves the chat when its call ends — by itself, by Stop or by Background, from any surface
   // (ADR-0058 amendment). An in-memory check; Telegram is called only for a card to remove.
   // One card job at a time: the heartbeat's post+sweep and the sweep timer never overlap.
@@ -1113,6 +1131,7 @@ async function main(): Promise<void> {
           ["toolNotices", postNotices],
           // A polling-only shell loop on a finished task, or past its time limit, is stopped (ADR-0166).
           ["waitLoops", () => waitLoopGuard.sweep()],
+          ["hungHolder", () => hung.guard?.sweep()],
           // The daily toolchain check (and the retry of items a busy session deferred).
           ["updates", runScheduledUpdate],
           [

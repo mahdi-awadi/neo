@@ -8,6 +8,7 @@ import type { Registry } from "./registry";
 import { killPids, markedPids, realKill, realProcFs, treeOf, type KillOps, type ProcFs } from "./proc-tree";
 import { dockerApiOverSocket, execPidsFor, execTarget, type DockerApi } from "./docker-exec";
 import { randomInt } from "node:crypto";
+import { findSecret } from "./secret-patterns";
 
 /** The `toolControl` config block (docs/CONFIG.md). */
 export interface ToolControlCfg {
@@ -46,7 +47,7 @@ export function readToolControlCfg(raw: unknown): ToolControlCfg {
 }
 
 export type ToolAction = "stop" | "background";
-export type Actor = { kind: "operator"; surface: "web" | "telegram" | "command" } | { kind: "company" } | { kind: "engine"; reason: string };
+export type Actor = { kind: "operator"; surface: "web" | "telegram" | "command" } | { kind: "company" } | { kind: "engine"; reason: string; hung?: true };
 export type ToolOutcome = "stopped" | "backgrounded" | "not_running" | "refused";
 
 export interface ToolControlResult {
@@ -75,7 +76,7 @@ export interface ToolControlDeps {
 }
 
 const actorLabel = (a: Actor) => (a.kind === "company" ? "company" : a.kind === "engine" ? "engine" : `operator:${a.surface}`);
-const actorText = (a: Actor) => (a.kind === "company" ? "the chief of staff" : a.kind === "engine" ? "Neo's wait-loop guard" : `the operator (${a.surface === "web" ? "console" : a.surface})`);
+const actorText = (a: Actor) => (a.kind === "company" ? "the chief of staff" : a.kind === "engine" ? (a.hung ? "Neo (a silent command)" : "Neo's wait-loop guard") : `the operator (${a.surface === "web" ? "console" : a.surface})`);
 
 type CallRef = { toolUseId: string; tool: string; summary: string; since: number };
 /** A background call that has a tool-use id, in the shape of a running call. */
@@ -89,7 +90,50 @@ export function stoppedSteer(command: string): string {
   return `The operator stopped your command \`${command}\`. Do not run it again unless told to; go on with the rest of the task, or say what you need.`;
 }
 
-export async function controlTool(deps: ToolControlDeps, req: { sessionId: string; toolUseId?: string; action: ToolAction; by: Actor; note?: string }): Promise<ToolControlResult> {
+const DOCKER_CLIENTS = new Set(["docker", "docker-compose", "podman", "podman-compose"]);
+
+export interface CallPids {
+  /** The call's marked processes still attached to its tree: what a stop kills. */
+  host: number[];
+  /** The processes its `docker exec` clients started inside their containers. */
+  container: number[];
+  /** True when work may run where these lists do not show it: a lookup failed, or a docker client that is not an exec. */
+  unknown: boolean;
+  /** Marked but already detached (ppid 1): it may serve others, so it is never killed. */
+  detached: number[];
+  /** Why a container lookup found nothing. */
+  notes: string[];
+  /** Every host process of the call: the marked ones and their descendants. For evidence, never for a kill. */
+  seen: number[];
+}
+
+/** The processes of ONE tool call, read while its docker clients still live. */
+export async function callPids(deps: Pick<ToolControlDeps, "cfg" | "proc" | "docker">, call: { toolUseId: string }): Promise<CallPids> {
+  const proc = deps.proc ?? realProcFs;
+  const marked = markedPids(proc, call.toolUseId);
+  const host = marked.filter((p) => proc.ppid(p) !== 1);
+  const detached = marked.filter((p) => !host.includes(p));
+  const docker = deps.docker ?? dockerApiOverSocket(deps.cfg.dockerSocket);
+  const container = new Set<number>();
+  const notes: string[] = [];
+  for (const pid of host) {
+    const argv = proc.cmdline(pid);
+    if (!argv || !execTarget(argv)) continue;
+    const r = await execPidsFor({ argv, cwd: proc.cwd(pid), startedAt: proc.start?.(pid) }, docker, proc.start);
+    if (r.note) notes.push(r.note);
+    for (const p of r.pids) for (const q of treeOf(proc, p)) container.add(q);
+  }
+  const isClient = (pid: number | undefined) => pid !== undefined && DOCKER_CLIENTS.has(basename(proc.cmdline(pid)?.[0] ?? ""));
+  const roots = marked.filter((p) => !marked.includes(proc.ppid(p) ?? 0));
+  const seen = [...new Set(roots.flatMap((p) => treeOf(proc, p)))];
+  // A client's own helper (the compose plugin) is judged with its parent.
+  const hidden = seen.some(
+    (p) => isClient(p) && !isClient(proc.ppid(p)) && (detached.includes(p) || !execTarget(proc.cmdline(p)!)),
+  );
+  return { host, container: [...container], unknown: hidden || notes.length > 0, detached, notes, seen };
+}
+
+export async function controlTool(deps: ToolControlDeps, req: { sessionId: string; toolUseId?: string; action: ToolAction; by: Actor; note?: string; quiet?: true }): Promise<ToolControlResult> {
   const session = deps.registry.get(req.sessionId);
   const control = session ? deps.registry.getControl(session.id) : undefined;
   const tools = control?.tools;
@@ -106,8 +150,10 @@ export async function controlTool(deps: ToolControlDeps, req: { sessionId: strin
   const folder = session.lane?.projectFolder ?? session.order.folder;
   const project = basename(folder);
   const sleep = deps.sleep ?? ((ms: number) => new Promise<void>((r) => setTimeout(r, ms)));
+  // A stop made for a queue holder (ADR-0167) keeps the command text out of the ledger and checks it for secrets.
+  const quiet = req.quiet === true || (req.by.kind === "engine" && req.by.hung === true);
   const record = (outcome: ToolOutcome, extra: Record<string, unknown> = {}) =>
-    deps.ledger.recordEvent("tool_control", { folder, sessionId: session.id, data: { by: actorLabel(req.by), action: req.action, project, session: name, toolUseId: call.toolUseId, summary: call.summary, outcome, ...extra } });
+    deps.ledger.recordEvent("tool_control", { folder, sessionId: session.id, data: { by: actorLabel(req.by), action: req.action, project, session: name, toolUseId: call.toolUseId, ...(quiet ? {} : { summary: call.summary }), outcome, ...extra } });
 
   if (req.action === "background" && isBackground) {
     record("not_running", { reason: "already_background" });
@@ -143,23 +189,13 @@ export async function controlTool(deps: ToolControlDeps, req: { sessionId: strin
   const proc = deps.proc ?? realProcFs;
   const kill: KillOps = { signal: deps.signal ?? realKill.signal, alive: deps.alive ?? realKill.alive, graceMs: deps.cfg.killGraceMs, sleep };
   // Read everything BEFORE the SDK stop reparents the call's processes. Targets are the marked processes
-  // still attached to the call's tree; a marked process already detached (ppid 1: a tmux server, a build
-  // daemon it started) may serve others and is only reported.
-  const marked = markedPids(proc, call.toolUseId);
-  const targets = marked.filter((p) => proc.ppid(p) !== 1);
-  const detached = marked.length - targets.length;
+  // still attached to the call's tree; a detached one (ppid 1: a tmux server, a build daemon it started)
+  // may serve others and is only reported.
+  const found = await callPids(deps, call);
+  const { host: targets, notes } = found;
+  const detached = found.detached.length;
+  const dockerTargets = new Set(found.container);
   kill.stillOurs = (p) => markedPids({ ...proc, list: () => [p] }, call.toolUseId).length > 0 || dockerTargets.has(p);
-  // The in-container processes of the call's docker exec clients, looked up while the clients live.
-  const docker = deps.docker ?? dockerApiOverSocket(deps.cfg.dockerSocket);
-  const dockerTargets = new Set<number>();
-  const notes: string[] = [];
-  for (const pid of targets) {
-    const argv = proc.cmdline(pid);
-    if (!argv || !execTarget(argv)) continue;
-    const r = await execPidsFor({ argv, cwd: proc.cwd(pid), startedAt: proc.start?.(pid) }, docker, proc.start);
-    if (r.note) notes.push(r.note);
-    for (const p of r.pids) for (const q of treeOf(proc, p)) dockerTargets.add(q);
-  }
   const sdk = await tools.stop(call.toolUseId);
   // stopTask kills the task's shell, not its grandchildren (docs/sdk-notes.md): sweep the call's own.
   const host = await killPids(targets, kill);
@@ -173,12 +209,15 @@ export async function controlTool(deps: ToolControlDeps, req: { sessionId: strin
     record("refused", { reason: sdk.reason });
     return { ok: false, outcome: "refused", toolUseId: call.toolUseId, command: call.summary, text: `Could not confirm the stop of \`${call.summary}\` in ${name} (${sdk.reason ?? "unknown"}); it may still be running in the background — check /list.` };
   }
-  const steer = req.by.kind === "engine"
+  const safe = quiet && findSecret(call.summary) ? "(command hidden: it holds a secret)" : call.summary;
+  const steer = req.by.kind === "engine" && req.by.hung
+    ? `Neo stopped your command (${req.by.reason}). Do not run it again as it is: find out why it gave no output, run long work in a way that reports progress, or say what you need.`
+    : req.by.kind === "engine"
     ? `Neo stopped your wait loop (${req.by.reason}). ${req.note ?? ""} Do not start another polling loop: end your turn and the SDK wakes you when a background task ends, or read the file once.`.replace(/\s+/g, " ").trim()
     : stoppedSteer(call.summary);
   control!.followUp(steer, "steer");
   record("stopped", { taskId: sdk.taskId, hostKilled: host.killed, survived: host.survived, dockerKilled, dockerNotes: notes });
-  deps.reply?.(`⏹ stopped by ${actorText(req.by)}: ${call.summary}`, project, folder);
+  deps.reply?.(`⏹ stopped by ${actorText(req.by)}: ${safe}`, project, folder);
   const tail = [
     dockerKilled.length ? `${dockerKilled.length} process${dockerKilled.length === 1 ? "" : "es"} inside containers stopped too` : "",
     detached ? `${detached} detached process${detached === 1 ? "" : "es"} it started left running (it may serve others)` : "",

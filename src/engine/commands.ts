@@ -671,7 +671,7 @@ function todoCommand(args: string, todo: TodoQueue | undefined, ledger?: Ledger)
   const id = /^#?\d+$/.test(arg) ? Number(arg.replace(/^#/, "")) : NaN; // plain digits only: no 0x2, 2e0
   switch (verb) {
     case "":
-      return todo.list();
+      return todo.list(undefined, "operator");
     case "cancel":
     case "up":
     case "retry":
@@ -683,7 +683,7 @@ function todoCommand(args: string, todo: TodoQueue | undefined, ledger?: Ledger)
       return verb === "pause" ? todo.pause(arg) : todo.resume(arg);
     default:
       if (arg) return TODO_USAGE;
-      return todo.list(first);
+      return todo.list(first, "operator");
   }
 }
 

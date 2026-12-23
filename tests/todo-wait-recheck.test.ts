@@ -393,6 +393,8 @@ test("a live background hold clears a misleading retry card and never hides an a
       stop: async () => ({ ok: false }), background: async () => ({ ok: false }),
     },
   });
+  // The worker is at work again: a silent one alerts by its state (ADR-0167).
+  registry.noteProgress("old-big", state.now);
   const scan = spyOn(ledger, "attentionRows");
   try {
     await queue.pump();

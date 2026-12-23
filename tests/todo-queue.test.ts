@@ -1065,3 +1065,41 @@ test("the operator's own retry of a stopped todo is allowed and clears the failu
   expect(s.queue.retry(1, { by: "operator" })).toContain("#1");
   expect(s.ledger.todoById(1)!.failure).toBeUndefined();
 });
+
+// The hung holder rule stops a run from outside the dispatch (ADR-0167, AC6): it ends as a stall.
+async function stallStop(s: ReturnType<typeof setup>): Promise<void> {
+  s.deps.dispatchGraceMs = 1;
+  const session = s.registry.list().find((x) => x.status === "running")!;
+  await requestStop({ ledger: s.ledger, registry: s.registry, now: () => 2_000 }, session.id, { by: { kind: "engine", reason: "its command was stopped and it stayed silent" }, code: "stall" });
+}
+
+test("an engine stall stop of a run that never settles ends the todo as a stall, to be retried", async () => {
+  const s = setup();
+  await s.queue.submit({ project: "eticket-v3", brief: "first", workClass: "interactive" }, s.deps, 1);
+  await stallStop(s);
+  await waitForObservation("the stalled todo", () => s.ledger.todoById(1)?.status === "retry");
+  expect(s.ledger.todoById(1)).toMatchObject({ status: "retry", failure: "stall", attempts: 1 });
+});
+
+test("an engine stall stop of a run that ends badly is a stall; one that ends well stays done", async () => {
+  for (const [ok, status] of [[false, "retry"], [true, "done"]] as const) {
+    const s = setup();
+    await s.queue.submit({ project: "eticket-v3", brief: "first", workClass: "interactive" }, s.deps, 1);
+    const session = s.registry.list().find((x) => x.status === "running")!;
+    // The interrupt waits for the run to end, so the run ends before the request is awaited.
+    const stopping = requestStop({ ledger: s.ledger, registry: s.registry, now: () => 2_000 }, session.id, { by: { kind: "engine", reason: "silent" }, code: "stall" });
+    s.runs[0]!.finish({ ok, sessionId: "sdk-1", summary: ok ? "all done" : "interrupted", costUsd: 0 });
+    await stopping;
+    await waitForObservation("the ended todo", () => s.ledger.todoById(1)?.status === status);
+    expect(s.ledger.todoById(1)!.failure ?? "none").toBe(ok ? "none" : "stall");
+  }
+});
+
+test("/todo answers the operator: it asks the queue for the operator's wording, command text included", () => {
+  const calls: unknown[][] = [];
+  const todo = { list: (...a: unknown[]) => (calls.push(a), "ok") } as never;
+  const deps = { registry: createRegistry(), ledger: openLedger(":memory:"), todo } as never;
+  handleCommand("/todo", 1, deps);
+  handleCommand("/todo eticket-v3", 1, deps);
+  expect(calls).toEqual([[undefined, "operator"], ["eticket-v3", "operator"]]);
+});

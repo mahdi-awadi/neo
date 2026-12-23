@@ -901,3 +901,12 @@ test("workers.tester and workers.review-vote exist and are empty", () => {
   expect(cfg.workers.tester).toEqual({});
   expect(cfg.workers["review-vote"]).toEqual({});
 });
+
+test("queueHungHolderMs: absent is an hour, 0 means alert only, a negative or text value keeps the default", () => {
+  expect(loadConfig("/nonexistent-dir").queueHungHolderMs).toBe(3_600_000);
+  for (const [value, want] of [[0, 0], [5_000, 5_000], [-1, 3_600_000], ["30", 3_600_000]] as const) {
+    const d = dir();
+    writeFileSync(join(d, "config.json"), JSON.stringify({ queueHungHolderMs: value }));
+    expect(loadConfig(d).queueHungHolderMs).toBe(want);
+  }
+});
