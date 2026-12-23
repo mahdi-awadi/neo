@@ -19,6 +19,7 @@ import { openLedger } from "../src/engine/ledger";
 import { createRegistry } from "../src/engine/registry";
 import { createMeter } from "../src/engine/budget";
 import { openTrustStore } from "../src/engine/trust";
+import type { SessionControl } from "../src/types";
 import { SUB_CHAT, type DispatchDeps } from "../src/engine/dispatch";
 import { createQueueMainWorkspace } from "../src/engine/queue-main-workspace";
 import { readParallelCfg } from "../src/engine/parallel-cfg";
@@ -77,7 +78,10 @@ test("a resumed order takes exactly one host slot and preserves the cap for anot
   const next = admission!.claimHost(join(root, "other"), { lane: "side", hostCap: 2, projectCap: 1 });
   if ("wait" in next) throw new Error(next.wait);
   expect(admission!.hostRuns()).toBe(2);
-  expect(admission!.claimHost(join(root, "third"), { lane: "side", hostCap: 2, projectCap: 1 })).toEqual({ wait: "host_capacity" });
+  expect(admission!.claimHost(join(root, "third"), { lane: "side", hostCap: 2, projectCap: 1 })).toEqual({
+    wait: "host_capacity", slots: { used: 2, cap: 2 },
+    holder: [expect.objectContaining({ orderId }), expect.objectContaining({ kind: "claim" })],
+  });
   expect(admission!.releaseHost(next)).toBe(true);
   expect(admission!.hostRuns()).toBe(1);
 });
@@ -616,4 +620,42 @@ test("a parked session with no close is retired with a queue_retire stop (ADR-01
   state.now = 200_000;
   await queue.pump(); await tick();
   expect(seen).toMatchObject({ by: { kind: "engine" }, code: "queue_retire", todoId: todo.id });
+});
+
+test("ADR-0167: a full host names the slot count and every holder", async () => {
+  const { queue, ledger, todo, state, admission, root } = setup(true);
+  for (const name of ["alpha", "bravo", "charlie", "delta"]) {
+    const claim = admission!.claimHost(join(root, name), { lane: "side", hostCap: 4, projectCap: 1 });
+    if ("wait" in claim) throw new Error(claim.wait);
+  }
+  await queue.pump();
+  await waitForObservation("wait recorded", () => readTodoWait(ledger, todo.id)?.holder !== undefined);
+  const wait = readTodoWait(ledger, todo.id)!;
+  expect(state.started).toBe(0);
+  expect(wait.text).toContain("4 of 4 slots in use");
+  expect(wait.holder).toHaveLength(4);
+  for (const name of ["alpha", "bravo", "charlie", "delta"]) expect(queue.list("project")).toContain(`held by a launch being prepared in ${name}`);
+});
+
+test("ADR-0167: a reload over a running task changes the reason, keeps the holder, and a state change writes nothing", async () => {
+  const { queue, ledger, registry, deps, folder, todo, state } = setup(true);
+  await queue.pump();
+  await waitForObservation("first worker", () => state.started === 1);
+  const next = ledger.addTodo({ project: "project", folder, brief: "after it", workClass: "interactive", createdBy: "operator", size: "standard" }, 3);
+  await queue.pump();
+  await waitForObservation("holder recorded", () => readTodoWait(ledger, next.id)?.holder !== undefined);
+  const held = readTodoWait(ledger, next.id)!.holder!;
+  expect(held[0]).toMatchObject({ todoId: todo.id });
+  deps.lifecycle = { draining: () => false, reloadPending: () => true } as unknown as DispatchDeps["lifecycle"];
+  await queue.pump();
+  await waitForObservation("reload wait", () => readTodoWait(ledger, next.id)?.reason === "engine reloading");
+  expect(readTodoWait(ledger, next.id)!.holder).toEqual(held);
+  expect(queue.list("project")).toContain(`held by #${todo.id}`);
+  const events = ledger.listEvents({ kind: "todo_wait" }).length;
+  const before = queue.list("project");
+  registry.attachControl("old-big", { active: () => false } as unknown as SessionControl);
+  await queue.pump(); await tick();
+  expect(queue.list("project")).toContain("between turns");
+  expect(queue.list("project")).not.toBe(before);
+  expect(ledger.listEvents({ kind: "todo_wait" })).toHaveLength(events);
 });

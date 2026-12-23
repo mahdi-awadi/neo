@@ -122,12 +122,18 @@ export const realCommitFinishGit: CommitFinishGit = {
 };
 
 /** Repositories held by running commit finishes: key → each run's hold (two worktrees may both finish). */
-type Hold = { done: Promise<void>; release: () => void };
+type Hold = { done: Promise<void>; release: () => void; folder: string; since: number };
 const holds = new Map<string, Set<Hold>>();
 
 /** True while a commit finish runs in any worktree of `folder`'s repository. */
 export function commitFinishInFlight(folder: string, g: CommitFinishGit = realCommitFinishGit): boolean {
   return holds.size > 0 && holds.has(g.repoKey(folder));
+}
+
+/** The running commit finishes that hold `folder`'s repository, with the folder each one runs in. */
+export function commitFinishHolds(folder: string, g: CommitFinishGit = realCommitFinishGit): Array<{ folder: string; since: number }> {
+  if (holds.size === 0) return [];
+  return [...(holds.get(g.repoKey(folder)) ?? [])].map((h) => ({ folder: h.folder, since: h.since }));
 }
 
 /** Resolves once no commit finish holds `folder`'s repository. Never rejects. */
@@ -263,7 +269,7 @@ export function createCommitFinish(
       const key = g.repoKey(folder);
       let release!: () => void;
       const done = new Promise<void>((r) => (release = r));
-      const h = { done, release };
+      const h = { done, release, folder, since: Date.now() };
       holds.set(key, (holds.get(key) ?? new Set()).add(h));
       hold = { key, h };
       // Bounded: past holdMaxMs the other worktrees go on (the run's own folder stays busy anyway).

@@ -4,6 +4,7 @@
  *  tool all read it. Git facts are read LIVE through git-read (bounded, never throws); everything else
  *  comes from the ledger and the registry. Each part is its own unit (ADR-0010): a part that fails is
  *  reported and left empty — projectView never throws. Plain code, no AI. */
+import { holderDeps, waitLine } from "./queue-holder";
 import { readTodoWait } from "./todo-wait";
 import type { StructuredAsk } from "./structured-question";
 import { existsSync, realpathSync } from "node:fs";
@@ -415,7 +416,7 @@ export function projectSummary(d: Omit<ProjectViewDeps, "read">, name: string, n
     () => batch ? batch.queue.get(folder) ?? [] : activeTodos(d.ledger, folder), all, batch);
   const attention: Record<AttentionSeverity, number> = { high: 0, normal: 0, low: 0 };
   for (const r of c.open) attention[r.severity]++;
-  const waits = part("waits", name, () => c.queue.filter((q) => q.status === "queued").map((q) => readTodoWait(d.ledger, q.id)?.text).find((x) => x !== undefined), undefined);
+  const waits = part("waits", name, () => c.queue.filter((q) => q.status === "queued").map((q) => readTodoWait(d.ledger, q.id)).map((w) => w && waitLine(w, holderDeps(d), now, "worker")).find((x) => x !== undefined), undefined);
   return {
     name,
     folder,

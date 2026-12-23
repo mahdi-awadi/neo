@@ -1,4 +1,4 @@
-import type { QueueMainWorkspace, MainClaim, QueueAdmissionFacts } from "./queue-main-workspace";
+import type { QueueMainWorkspace, MainClaim, QueueAdmissionFacts, Refusal } from "./queue-main-workspace";
 import { requestStop, STOPPED_BY_OPERATOR, stopLine, type RunStop } from "./run-stop";
 import { bestOfNPlan, runBestOfN, type AttemptFacts } from "./best-of-n";
 import { attemptFactsFor, siblingTodo, type BestOfNQueueSeam } from "./best-of-n-queue";
@@ -35,7 +35,7 @@ import { lastCommitIn, uncommittedIn } from "./dispatch-report";
 import { raise } from "./attention";
 import { nativeHold } from "./native-lock";
 import { nativeReverifyHold } from "./native-handoff";
-import { clearTodoWait, noteTodoWait, readTodoWait, waitAlertExempt, waitGuide, waitWords } from "./todo-wait";
+import { clearTodoWait, noteTodoWait, readTodoWait, waitAlertExempt, waitGuide, waitWords, type TodoWait } from "./todo-wait";
 import { APPROVAL_WAIT } from "./session-status";
 import { msgRef } from "./trace";
 import { summarizeBrief, todoLabel, todoTitle } from "./todo-title";
@@ -48,7 +48,8 @@ import { apiWait } from "./api-retry";
 import { conflictPausedTodo, SESSION_CONFLICT_FAILURE, writerConflictPause } from "./codex-session-conflict";
 import { heldText, resumeClock, type ApiWaits } from "./api-wait";
 import { awaitHandoff, continuationBrief, handoffInFlight, nextStepsKey, type HandoffNext } from "./context-policy";
-import { awaitCommitFinish, commitFinishInFlight } from "./commit-finish";
+import { awaitCommitFinish, commitFinishHolds, commitFinishInFlight } from "./commit-finish";
+import { holderDeps, holderRefs, holdersText, readHolder, sameHolders, waitLine, type HolderDeps, type HolderRef } from "./queue-holder";
 import { DEFAULT_SIZES_CFG, resolveSize, sizeNote, sizeReason, sizeTag, type OrderSize, type SizeUp } from "./order-size";
 import type { SizeEnd } from "./size-guard";
 import { CUSTOMER_CHAT } from "./chats";
@@ -105,6 +106,9 @@ export interface TodoQueueDeps {
   dispatchOpts?: Partial<DispatchOpts>;
   /** Real shared workspace composition. Absent keeps the serial default; daemon/pipeline wiring is pending. */
   mainWorkspace?: QueueMainWorkspace;
+  /** How a waiting todo's holder is read (ADR-0167): the thresholds, the hung-holder limit and its CPU clock.
+   *  Absent = the defaults, no engine stop and no CPU evidence. */
+  holder?: Partial<Pick<HolderDeps, "thresholds" | "longTurnAlertMs" | "queueHungHolderMs" | "cpuIdleSince">>;
   /** Reconcile dependent batches only after exact attempt settlement. */
   onFinalized?: () => Promise<void>;
   /** The folder's uncommitted paths, read when a todo ends (spec §8.6). Default: git status. */
@@ -211,7 +215,8 @@ export interface TodoQueue {
   /** Boot: reclaim orphaned work only. Set autoReclaim false to hold it for operator review. */
   recover(opts: { now: number; lastCommit?: (folder: string) => string | undefined; autoReclaim?: boolean }): number;
   /** Text view: all projects with work (no arg), or one project with its recent history. */
-  list(project?: string): string;
+  /** `audience` "operator" adds a holder's running command; the default is safe for a worker's receipt. */
+  list(project?: string, audience?: "operator" | "worker"): string;
   /** `why` is recorded on the `todo_cancelled` event (plan v2 R.5): who cancelled and, when given, the reason. */
   cancel(id: number, why?: { by: string; reason?: string }): string;
   /** Re-run a todo (ADR-0027): a `failed` one joins the end of the queue with a fresh retry budget; a
@@ -639,7 +644,7 @@ export function createTodoQueue(q: TodoQueueDeps): TodoQueue {
   type LaunchOutcome =
     | { kind: "run"; text: string }
     | { kind: "delivered"; text: string }
-    | { kind: "refused"; reason: string; text: string };
+    | { kind: "refused"; reason: string; text: string; holder?: HolderRef[]; slots?: Refusal["slots"] };
 
   /** Spec §5: a brief delivered into the operator's own session stays done, and its line says Neo did not verify it. */
   const unverifiedTail = (t: TodoRow, l: TodoLauncher): string => (l.deps.verify && l.deps.verify.modeFor(t.project) !== "off" ? " — not verified by Neo (your open session)" : "");
@@ -697,7 +702,7 @@ export function createTodoQueue(q: TodoQueueDeps): TodoQueue {
   /** A refused start keeps its reason (bug 2026-11-12): written in plain words to the todo's wait record,
    *  with one event when it changes, so the reply, `todo list`, `sessions` and the long-wait alert all say
    *  why. Contained: a ledger fault costs the note, never the refusal itself. */
-  const refusedWait = (t: TodoRow, reason: string, text: string): LaunchOutcome => {
+  const refusedWait = (t: TodoRow, reason: string, text: string, holder?: HolderRef[]): LaunchOutcome => {
     // The project's session is parked at a big plan the operator has not answered (ADR-0036/0052). The slot it holds
     // reads as "exclusive run" / "session" to the admission code, but nothing is running and a commit changes nothing:
     // name the real hold, so the card tells the operator to answer the plan (waselni #1510, 26 Nov).
@@ -711,14 +716,46 @@ export function createTodoQueue(q: TodoQueueDeps): TodoQueue {
     }
     // A session parked between turns holds the slot: end it (it stays resumable) so the next pass admits the todo.
     if (!hold) retireSettledHolder(t, reason);
-    writeWait(t, reason, text);
-    return { kind: "refused", reason, text };
+    writeWait(t, reason, text, holder);
+    return { kind: "refused", reason, text, holder };
   };
-  const writeWait = (t: TodoRow, reason: string, text: string): void => {
+  /** What a refused admission says: a full host counts its slots; the holders are rendered beside it. */
+  const admissionText = (r: Refusal): string => r.slots
+    ? `Waiting: ${r.slots.used} of ${r.slots.cap} slots in use. It starts by itself when that clears.`
+    : waitWords(r.wait);
+  const notStarted = (r: Refusal): string => (r.holder ? admissionText(r) : `Not started: ${r.wait}.`);
+
+  /** Waits that every todo on the host shares. They change the reason, not who holds the folder. */
+  const GLOBAL_HOLDS: ReadonlySet<string> = new Set(["engine reloading", "API cooldown", "interactive reserve", "engine_draining", "api_cooldown", "interactive_reserve", "draining", "cooldown"]);
+  const SESSION_WAITS: ReadonlySet<string> = new Set(["plan_held", "tool_approval", "background_task", "busy", "closing"]);
+  /** Who holds the folder now, from the ledger's admission owners and the running main sessions. */
+  const folderHolders = (folder: string): HolderRef[] => holderRefs([
+    ...ledger.mainAdmissionOwners().filter((o) => o.folder === folder && o.main),
+    ...registry.list()
+      .filter((s) => s.status === "running" && !s.lane && !s.mainWorkspace && s.order.folder === folder)
+      .map((s) => ({ key: `order:${s.id}` })),
+  ], { ledger, registry, now: now() });
+  /** The holder of a wait that no admission refusal named (ADR-0167). */
+  const holderFor = (t: TodoRow, reason: string): HolderRef[] | undefined => {
+    const at = now(), ctx = { ledger, registry, now: at };
+    if (reason === "handing off" || reason === "handoff") return [{ kind: "handoff", key: `handoff:${t.folder}`, since: at }];
+    if (reason === "finishing a commit" || reason === "commit_finish") {
+      return commitFinishHolds(t.folder).map((h) => ({ kind: "commit", key: `commit:${h.folder}`, since: h.since }));
+    }
+    // A reload or cooldown keeps the holder already known, while it is still backed.
+    if (GLOBAL_HOLDS.has(reason)) return readTodoWait(ledger, t.id)?.holder?.filter((h) => readHolder(h, holderView(), at).state !== "leftover");
+    // Without an admission adapter there are no `facts()` to name owners from.
+    return SESSION_WAITS.has(reason) || (!q.mainWorkspace && HOLDER_WAITS.has(reason)) ? folderHolders(t.folder) : undefined;
+  };
+  const holderView = (): HolderDeps => holderDeps({
+    ledger, registry, ...q.holder,
+    live: (ref) => (!!ref.orderId && live.has(ref.orderId)) || (ref.todoId !== undefined && q.mainWorkspace?.preparing(ref.todoId) === true),
+  });
+  const writeWait = (t: TodoRow, reason: string, text: string, holder?: HolderRef[]): void => {
     faults.guard("todo.waitNote", () => {
       // A launch can end after the todo was cancelled (it waited on a handoff): only a still-queued todo waits.
       if (ledger.todoById(t.id)?.status !== "queued") return;
-      const r = noteTodoWait(ledger, t.id, reason, text, now());
+      const r = noteTodoWait(ledger, t.id, reason, text, now(), holder ?? holderFor(t, reason));
       if (r.changed) {
         ledger.recordEvent("todo_wait", { folder: t.folder, data: { project: t.project, id: t.id, reason, text: r.wait.text }, cause: t.cause });
         // One log line per change, so a stall shows in neo.log and not only in the ledger (R.6, 2026-11-19).
@@ -950,16 +987,16 @@ export function createTodoQueue(q: TodoQueueDeps): TodoQueue {
     if(t.lane==='main' && q.mainWorkspace && !pre) {
       timing(t.id, "eligible");
       const claimed=q.mainWorkspace.claim(t,admissionHolds(t,l),()=>admissionHolds(t,l));
-      if('wait' in claimed)return {kind:'refused',reason:claimed.wait,text:`Not started: ${claimed.wait}.`};
+      if('wait' in claimed)return {kind:'refused',reason:claimed.wait,text:notStarted(claimed),holder:claimed.holder,slots:claimed.slots};
       claim=claimed;
       timing(t.id, "claimed");
       try {
         const p=await q.mainWorkspace.prepare(claim);
-        if(p && 'wait' in p) { await q.mainWorkspace.refused(claim);return refusedWait(t,p.wait,`Not started: ${p.wait}.`); }
+        if(p && 'wait' in p) { await q.mainWorkspace.refused(claim);return refusedWait(t,p.wait,notStarted(p),p.holder); }
         prepared=p;
         const freshHold=holdReason(l.deps,t.workClass,now());
         const check=q.mainWorkspace.recheck(claim);
-        if(freshHold || check) { await q.mainWorkspace.refused(claim);return refusedWait(t,freshHold??check!.wait,`Not started: ${freshHold??check!.wait}.`); }
+        if(freshHold || check) { await q.mainWorkspace.refused(claim);return refusedWait(t,freshHold??check!.wait,freshHold?`Not started: ${freshHold}.`:notStarted(check!),freshHold?undefined:check!.holder); }
       } catch(e) {await q.mainWorkspace.refused(claim);throw e;}
       // Best of N (ADR-0120): only a prepared worktree attempt forks. Off: `forkBestOfN` reads nothing more.
       if(claim.placement==='worktree' && prepared) {
@@ -970,8 +1007,9 @@ export function createTodoQueue(q: TodoQueueDeps): TodoQueue {
     }
     // A best-of-N attempt was placed before its siblings were: the holds and W8 placement are read again now.
     if(pre && q.mainWorkspace && claim) {
-      const held=holdReason(l.deps,t.workClass,now())??q.mainWorkspace.recheck(claim)?.wait;
-      if(held) { await q.mainWorkspace.refused(claim);return refusedWait(t,held,`Not started: ${held}.`); }
+      const global=holdReason(l.deps,t.workClass,now()),check=global?undefined:q.mainWorkspace.recheck(claim);
+      const held=global??check?.wait;
+      if(held) { await q.mainWorkspace.refused(claim);return refusedWait(t,held,check?notStarted(check):`Not started: ${held}.`,check?.holder); }
     }
     if (claim && ci === "current" && ciAdmission(ledger, t, now()) !== "current") {
       await q.mainWorkspace!.refused(claim);
@@ -981,6 +1019,7 @@ export function createTodoQueue(q: TodoQueueDeps): TodoQueue {
     waitsNoted.delete(t.id);
     let outcome: "run" | "delivered" | undefined;
     let refused = "";
+    let admission: Refusal | undefined;
     // A todo that ran before (an automatic retry, or the operator's re-run of a failed one) is told so
     // (ADR-0027); the stored brief never changes.
     const brief = t.startedAt !== undefined ? retryBrief(t, ladder().length) : t.brief;
@@ -1018,8 +1057,8 @@ export function createTodoQueue(q: TodoQueueDeps): TodoQueue {
             return { reason: "stale_workspace_claim", text: "This task left the queue during preparation." };
           const reason = ledger.todoPaused(t.folder) || (!claim && heldConflictTodo(t.folder) !== undefined) ? "paused"
             : commitHeld(t.folder) ? "finishing a commit"
-            : holdReason(l.deps, t.workClass, now()) ?? (claim && q.mainWorkspace?.recheck(claim)?.wait);
-          if (reason) return { reason, text: waitWords(reason) };
+            : holdReason(l.deps, t.workClass, now()) ?? (claim && (admission = q.mainWorkspace?.recheck(claim))?.wait);
+          if (reason) return { reason, text: admission?.wait === reason ? admissionText(admission) : waitWords(reason) };
           if (ci === "current" && ciAdmission(ledger, fresh, now()) !== "current") return cancelStaleCi();
           return checkPrBranch();
         } : undefined,
@@ -1099,12 +1138,12 @@ export function createTodoQueue(q: TodoQueueDeps): TodoQueue {
     if (o === "run" || o === "delivered") settleWait(t);
     if (o === "run") return { kind: "run", text };
     if (o === "delivered") return { kind: "delivered", text };
-    return refusedWait(t, refused || "unknown", text);
+    return refusedWait(t, refused || "unknown", text, admission?.wait === refused ? admission.holder : undefined);
   };
 
   /** Release one folder: start its next todo if it is free, unpaused and not held. Returns the
    *  todo it started, or why it did not. Fails a todo whose folder vanished and tries the next. */
-  type Released = { started?: TodoRow; delivered?: TodoRow; waits?: string };
+  type Released = { started?: TodoRow; delivered?: TodoRow; waits?: string; holder?: HolderRef[]; slots?: Refusal["slots"] };
   const releaseOnce = async (folder: string, l: TodoLauncher, quiet: boolean): Promise<Released> => {
     if (releasing.has(folder)) return { waits: "preparing" };
     releasing.add(folder);
@@ -1159,7 +1198,7 @@ export function createTodoQueue(q: TodoQueueDeps): TodoQueue {
         refresh(l.deps, next.cause);
         continue;
       }
-      return { waits: r.reason }; // busy/closing/held after all — the next tick retries
+      return { waits: r.reason, holder: r.holder, slots: r.slots }; // busy/closing/held after all — the next tick retries
     }
     } finally {
       releasing.delete(folder);
@@ -1176,12 +1215,14 @@ export function createTodoQueue(q: TodoQueueDeps): TodoQueue {
         const head = queueHead(folder);
         if (!head) return;
         // A permission or background task can appear during the same slot wait.
-        if (readTodoWait(ledger, head.id)?.reason === r.waits &&
+        const old = readTodoWait(ledger, head.id);
+        const holder = r.holder ?? holderFor(head, r.waits!);
+        if (old?.reason === r.waits && sameHolders(old!.holder, holder) &&
             !(SESSION_HOLD_REASONS.has(r.waits!) && sessionHoldOf(registry, folder))) {
           retireSettledHolder(head, r.waits!); // level-triggered: the reason is unchanged, but the holder may have settled since
           return;
         }
-        refusedWait(head, r.waits!, waitWords(r.waits!));
+        refusedWait(head, r.waits!, admissionText({ wait: r.waits!, slots: r.slots }), holder);
       }, { folder });
     }
     return r;
@@ -1713,8 +1754,8 @@ export function createTodoQueue(q: TodoQueueDeps): TodoQueue {
           }
           const mins = Math.round((t0 - w.since) / 60_000);
           const guide = waitGuide(w.reason);
-          const held = waitHolder(t, w.reason);
-          const detail = [w.text, ...(held ? [`Held by: ${held}`] : []), `It ends when ${guide.ends}.`, `What you can do: ${guide.you}.`].join("\n");
+          const held = waitHolder(t, w);
+          const detail = [w.text, ...(held ? [held] : [`It ends when ${guide.ends}.`]), `What you can do: ${guide.you}.`].join("\n");
           raise(ledger, {
             project: t.project, folder: t.folder, source: "verify", kind: "todo_wait", key: `todo:${t.id}`, severity: "high",
             title: `#${t.id} has waited ${mins} min and has not started`,
@@ -1756,21 +1797,13 @@ export function createTodoQueue(q: TodoQueueDeps): TodoQueue {
   };
   /** A running todo in the folder (main lane): the queue is busy, not stuck. */
   const runningIn = (folder: string): boolean => ledger.listTodos({ folder, statuses: ["running"] }).length > 0;
-  /** R.4: for a wait on another run in the folder, which run holds it and whether that run is live in this process.
-   *  A holder that no live session runs is a leftover: waiting will not clear it. */
-  const waitHolder = (t: TodoRow, reason: string): string | undefined => {
-    if (!HOLDER_WAITS.has(reason)) return undefined;
+  /** R.4: who holds the folder, as every surface says it. Stored in the alert row, so it never carries a command. */
+  const waitHolder = (t: TodoRow, wait: TodoWait): string | undefined => {
     try {
-      const live = holderIsLive(t.folder, reason);
-      if (reason === "finishing a commit" && live) return "a commit finish is running in this repository, running now";
-      const owners = ledger.mainAdmissionOwners().filter((o) => o.folder === t.folder);
-      if (!owners.length) return "no run is recorded in this folder now; tap retry now";
-      return owners.map((o) => {
-        const orderId = o.key.startsWith("order:") ? o.key.slice(6) : undefined;
-        const todo = orderId ? ledger.listTodos({ folder: t.folder, limit: 50 }).find((x) => x.orderId === orderId) : undefined;
-        const who = todo ? `#${todo.id} (${todo.status})` : o.key;
-        return `${who}, ${live ? "running now" : "not running in this process: a leftover, waiting will not clear it"}`;
-      }).join("; ");
+      const holder = wait.holder ?? (q.mainWorkspace ? undefined : holderFor(t, wait.reason));
+      const held = holdersText(holder, holderView(), now(), "worker");
+      if (held) return held;
+      return HOLDER_WAITS.has(wait.reason) && !q.mainWorkspace ? "no run is recorded in this folder now; tap retry now" : undefined;
     } catch {
       return undefined;
     }
@@ -1780,7 +1813,7 @@ export function createTodoQueue(q: TodoQueueDeps): TodoQueue {
 
   /** A customer todo is marked in every /todo line (ADR-0093): the operator must see whose work it is. */
   const label = (t: TodoRow): string => (t.createdBy === "customer" ? `[customer] ${todoLabel(t)}` : todoLabel(t));
-  const renderProject = (folder: string, history: boolean): string => {
+  const renderProject = (folder: string, history: boolean, audience: "operator" | "worker" = "worker"): string => {
     const all = ledger.listTodos({ folder, statuses: ["running", "queued"] });
     const name = all[0]?.project ?? ledger.listTodos({ folder, limit: 1 })[0]?.project ?? basename(folder);
     const paused = ledger.todoPaused(folder);
@@ -1800,7 +1833,7 @@ export function createTodoQueue(q: TodoQueueDeps): TodoQueue {
     all.filter((t) => t.status === "queued" && t.lane === "main").forEach((t, i) => {
       const w = readTodoWait(ledger, t.id); // why it has not started, in plain words (bug 2026-11-12)
       const retry = w && w.reason !== "tool_approval" && w.reason !== "background_task" ? ` (/todo retry ${t.id} re-checks now)` : "";
-      lines.push(`  ${i + 1}. #${t.id} ${sizeTag(t)} ${label(t)}${w ? `\n     ⏳ ${w.text}${retry}` : ""}`);
+      lines.push(`  ${i + 1}. #${t.id} ${sizeTag(t)} ${label(t)}${w ? `\n     ⏳ ${waitLine(w, holderView(), t0, audience)}${retry}` : ""}`);
     });
     // Parked continuations (ADR-0029): each waits on one decision.
     for (const t of ledger.listTodos({ folder, statuses: ["waiting"] })) {
@@ -2008,6 +2041,7 @@ export function createTodoQueue(q: TodoQueueDeps): TodoQueue {
         const position = describePosition(t);
         const hold = !paused && !lifted ? sessionHoldOf(registry, folder) : undefined;
         const why = hold && hold.reason !== "plan_held" ? hold.text : undefined;
+        const held = !paused && !lifted ? holdersText(folderHolders(folder), holderView(), now(), "worker") : "";
         ledger.recordEvent("todo_queued", { folder, data: { project, id: t.id, position, paused: !!paused }, cause: p.cause });
         notice({ deps, replyChat }, t, `→ queued #${t.id} ${sizeTag(t)} for ${project} (position ${position}): ${todoLabel(t)}${lifted ? ` — ${liftNote.trim()}` : why ? ` — ${why}` : ""}`, "ack");
         return (
@@ -2023,6 +2057,7 @@ export function createTodoQueue(q: TodoQueueDeps): TodoQueue {
             : why
               ? ` — ${why} This task starts when the work ahead of it finishes. `
               : ` — ${project} is busy, so this brief waits and starts by itself when the work ahead of it is done. `) +
+          (held ? `Now ${held} ` : "") +
           `Do NOT forward it again; you get its result like any dispatch. Tell the operator its number and position.` +
           sideNote +
           said
@@ -2033,7 +2068,8 @@ export function createTodoQueue(q: TodoQueueDeps): TodoQueue {
         if (r.reason === "goal_stale") return r.text;
         if (r.reason === "ci_session_open" || q.mainWorkspace) {
           p.onMainAccepted?.(t.id);
-          return `queued as #${t.id} for ${project} — ${readTodoWait(ledger, t.id)?.text ?? waitWords(r.reason)}`;
+          const w = readTodoWait(ledger, t.id);
+          return `queued as #${t.id} for ${project} — ${w ? waitLine(w, holderView(), now(), "worker") : waitWords(r.reason)}`;
         }
         // A session with another guard is open (ADR-0094): the brief is kept and starts when it has ended.
         if (r.reason === "guard_mismatch") {
@@ -2318,16 +2354,16 @@ export function createTodoQueue(q: TodoQueueDeps): TodoQueue {
       return cut.length;
     },
 
-    list(project) {
+    list(project, audience) {
       if (project) {
         const folder = findFolder(project);
         if (!folder) return `No project named "${project}".`;
         if (ledger.listTodos({ folder, limit: 1 }).length === 0 && !ledger.todoPaused(folder)) return `${project}: the todo queue is empty.`;
-        return renderProject(folder, true);
+        return renderProject(folder, true, audience);
       }
       const folders = [...new Set(ledger.listTodos({ statuses: ["running", "queued", "retry", "waiting", "failed", "awaiting-acceptance"] }).map((t) => t.folder))];
       if (folders.length === 0) return "No todos — every project queue is empty.";
-      return folders.map((f) => renderProject(f, false)).join("\n\n");
+      return folders.map((f) => renderProject(f, false, audience)).join("\n\n");
     },
 
     cancel(id, why) {

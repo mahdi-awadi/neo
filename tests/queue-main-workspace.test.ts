@@ -38,6 +38,8 @@ import type {MainWorkspaceDeps} from '../src/engine/main-workspace';
 import type {MainCheckout} from '../src/engine/main-checkout';
 function deferred(){let resolve!:()=>void;const promise=new Promise<void>(r=>resolve=r);return {promise,resolve};}
 const clear:QueueAdmissionFacts={paused:false,conflict:false,draining:false,cooldown:false,reserve:false,handoff:false,commitFinish:false};
+/** A refusal that names its holders (ADR-0167). */
+const held=(wait:string,keys:unknown[],slots?:{used:number;cap:number})=>({wait,holder:keys.map(key=>expect.objectContaining({key})),...(slots?{slots}:{})});
 function controllerFixture(){
  const ledger=openLedger(':memory:'),registry=createRegistry();
  let slots=2,hostCap=4,holds={...clear};
@@ -57,7 +59,7 @@ test('synchronous claims count source waits across projects and reserve without 
  const f=controllerFixture();f.hostCap(2);f.sources.set(1,deferred());f.sources.set(2,deferred());
  const a=f.todo(),b=f.todo('/q'),c=f.todo('/q'),ca=f.claim(a),cb=f.claim(b);
  const pa=f.controller.prepare(ca),pb=f.controller.prepare(cb);
- expect(f.controller.claim(c,clear,()=>clear)).toEqual({wait:'host_capacity'});expect(f.prepares).toEqual([]);
+ expect(f.controller.claim(c,clear,()=>clear)).toEqual(held('host_capacity',['todo:1','todo:2'],{used:2,cap:2}));expect(f.prepares).toEqual([]);
  f.sources.get(2)!.resolve();const wb=await pb;expect(wb&&'wait'in wb).toBe(false);expect(f.prepares).toEqual([b.id]);
  f.sources.get(1)!.resolve();const wa=await pa;expect(wa&&'wait'in wa).toBe(false);expect(f.ledger.mainAdmissionOwners()).toHaveLength(2);
  expect(f.controller.recheck(ca)).toBeUndefined();expect(f.controller.recheck(cb)).toBeUndefined();
@@ -69,7 +71,7 @@ test('pause arriving during source read refuses before reservation and checkout 
 });
 test('canonical claim is a preparation barrier and canonical retry stays canonical after slot increase',async()=>{
  const f=controllerFixture();f.slots(1);const a=f.todo(),b=f.todo(),ca=f.claim(a);
- expect(ca.placement).toBe('canonical');f.slots(2);expect(f.controller.claim(b,clear,()=>clear)).toEqual({wait:'exclusive_run'});
+ expect(ca.placement).toBe('canonical');f.slots(2);expect(f.controller.claim(b,clear,()=>clear)).toEqual(held('exclusive_run',['todo:1']));
  await f.controller.refused(ca);f.ledger.recordOrder({id:'old',folder:a.folder,task:a.brief,source:'neo',chatId:1,createdAt:1});f.ledger.updateTodo(a.id,{startedAt:1,orderId:'old'});
  expect(f.claim(a).placement).toBe('canonical');
 });
@@ -224,12 +226,12 @@ test('real queue: an order finalized by recovery first still releases its claim 
 test('shared canonical PREPARATION and private queue claims exclude each other before any await',async()=>{
  const f=controllerFixture(),t=f.todo();
  const opened=f.controller.claimCanonical('/p',{...clear,hostCap:4});if('wait'in opened)throw Error(opened.wait);
- expect(f.controller.claim(t,clear,()=>clear)).toEqual({wait:'exclusive_run'});
- expect(f.controller.claimCanonical('/p',{...clear,hostCap:4})).toEqual({wait:'canonical_pool_active'});
+ expect(f.controller.claim(t,clear,()=>clear)).toEqual(held('exclusive_run',[expect.stringMatching(/^claim:/)]));
+ expect(f.controller.claimCanonical('/p',{...clear,hostCap:4})).toEqual(held('canonical_pool_active',[expect.stringMatching(/^claim:/)]));
  expect(f.controller.releaseCanonical({...opened})).toBe(false);expect(f.controller.releaseCanonical(opened)).toBe(true);
- const privateClaim=f.claim(t);expect(f.controller.claimCanonical('/p',{...clear,hostCap:4})).toEqual({wait:'canonical_pool_active'});
+ const privateClaim=f.claim(t);expect(f.controller.claimCanonical('/p',{...clear,hostCap:4})).toEqual(held('canonical_pool_active',['todo:1']));
  const prepared=await f.controller.prepare(privateClaim);expect(prepared&&'wait'in prepared).toBe(false);
- expect(f.controller.claimCanonical('/p',{...clear,hostCap:4})).toEqual({wait:'canonical_pool_active'});
+ expect(f.controller.claimCanonical('/p',{...clear,hostCap:4})).toEqual(held('canonical_pool_active',['todo:1']));
 });
 test('canonical registry association deduplicates ownership and stale release cannot clear a replacement',()=>{
  const f=controllerFixture(),a=f.controller.claimCanonical('/p',{...clear,hostCap:1});if('wait'in a)throw Error(a.wait);
@@ -238,13 +240,13 @@ test('canonical registry association deduplicates ownership and stale release ca
  expect(f.controller.bindCanonical(a,'opened')).toBe(true);expect(f.controller.releaseCanonical(a)).toBe(true);
  expect(f.controller.claimCanonical('/q',{...clear,hostCap:1})).toHaveProperty('kind','canonical-open');
  f.registry.remove('opened');const b=f.controller.claimCanonical('/p',{...clear,hostCap:1});if('wait'in b)throw Error(b.wait);
- expect(f.controller.releaseCanonical(a)).toBe(false);expect(f.controller.claimCanonical('/p',{...clear,hostCap:1})).toEqual({wait:'canonical_pool_active'});
+ expect(f.controller.releaseCanonical(a)).toBe(false);expect(f.controller.claimCanonical('/p',{...clear,hostCap:1})).toEqual(held('canonical_pool_active',[expect.stringMatching(/^claim:/)]));
  expect(f.controller.releaseCanonical(b)).toBe(true);
 });
 test('registry side/customer/provider owners count against the host cap for todos, never for the operator\'s own opens',()=>{
  const f=controllerFixture();f.hostCap(1);
  f.registry.add({id:'side',folder:'/side/path',task:'work',source:'customer',chatId:1,createdAt:1},1,{lane:{kind:'read-only',projectFolder:'/other',customer:true} as never});
- expect(f.controller.claim(f.todo(),clear,()=>clear)).toEqual({wait:'host_capacity'});
+ expect(f.controller.claim(f.todo(),clear,()=>clear)).toEqual(held('host_capacity',['order:side'],{used:1,cap:1}));
  expect(f.controller.claimCanonical('/p',{...clear,hostCap:1})).toHaveProperty('kind','canonical-open');
 });
 
@@ -285,7 +287,7 @@ test('nonreleased durable consumer blocks canonical open and consumes host capac
  f.ledger.recordOrder({id:'consumer-source',folder:t.folder,task:t.brief,source:'neo',chatId:1,createdAt:1});f.ledger.updateTodo(t.id,{status:'awaiting-acceptance',orderId:'consumer-source'});f.ledger.recordEvent('claim_recorded',{orderId:'consumer-source',at:3,data:{status:'ready',summary:'done'}});
  const consumer=f.ledger.reserveWorkspaceConsumer({id:crypto.randomUUID(),rootTodoId:t.id,sourceTodoId:t.id,sourceGeneration:w.generation,requestedTodoId:t.id,requestedOrderId:'consumer-source',kind:'reverify',expectedSourceState:'retained',storageRoot:'/consumer/one',at:12,projectCapacity:2,hostCapacity:2,activeProjectRuns:0,activeHostRuns:0});
  expect(consumer).not.toHaveProperty('refused');expect(f.ledger.mainAdmissionOwners()).toHaveLength(1);
- f.hostCap(1);expect(f.controller.claim(f.todo('/q'),clear,()=>clear)).toEqual({wait:'host_capacity'});expect(f.controller.claimCanonical('/p',{...clear,hostCap:4})).toEqual({wait:'canonical_pool_active'});
+ f.hostCap(1);expect(f.controller.claim(f.todo('/q'),clear,()=>clear)).toEqual(held('host_capacity',[expect.stringMatching(/^consumer:/)],{used:1,cap:1}));expect(f.controller.claimCanonical('/p',{...clear,hostCap:4})).toEqual(held('canonical_pool_active',[expect.stringMatching(/^consumer:/)]));
 });
 test('old finalizer cannot settle a same-row replacement generation',async()=>{
  const f=controllerFixture(),t=f.todo(),claim=f.claim(t),w=await f.controller.prepare(claim);if(!w||'wait'in w)throw Error('prepare');
@@ -300,7 +302,7 @@ test('exclusive submission survives real normalization and remains a FIFO canoni
  q.queue.pause('p');await q.queue.submit({project:'p',brief:'exclusive',workClass:'background',execution:'exclusive'},q.deps,1);
  const t=f.ledger.listTodos({statuses:['queued']})[0]!;expect(t.execution).toBe('exclusive');
  f.ledger.setTodoPaused(t.folder,null);const c=f.claim(t);expect(c.placement).toBe('canonical');
- const sibling=f.ledger.addTodo({project:'p',folder:t.folder,brief:'later',workClass:'background',createdBy:'company'},2);expect(f.controller.claim(sibling,clear,()=>clear)).toEqual({wait:'exclusive_run'});
+ const sibling=f.ledger.addTodo({project:'p',folder:t.folder,brief:'later',workClass:'background',createdBy:'company'},2);expect(f.controller.claim(sibling,clear,()=>clear)).toEqual(held('exclusive_run',['todo:1']));
  }finally{q.cleanup();}
 });
 
@@ -334,7 +336,7 @@ test('side customer and independent PR review occupy the host but leave the main
 });
 test('side host ownership still enforces capacity for main claims and canonical opens',()=>{
  const f=controllerFixture();f.slots(1);f.hostCap(1);f.registry.add({id:'side-cap',folder:'/side/path',task:'read',source:'neo',chatId:1,createdAt:1},1,{lane:{kind:'read-only',projectFolder:'/p',todoId:999} as never});
- expect(f.controller.claim(f.todo(),clear,()=>clear)).toEqual({wait:'host_capacity'});expect(f.controller.claimCanonical('/p',{...clear,hostCap:1})).toHaveProperty('kind','canonical-open');
+ expect(f.controller.claim(f.todo(),clear,()=>clear)).toEqual(held('host_capacity',['order:side-cap'],{used:1,cap:1}));expect(f.controller.claimCanonical('/p',{...clear,hostCap:1})).toHaveProperty('kind','canonical-open');
 });
 
 test('durable side finalization and customer rows retain host-only classification after registry removal',()=>{
@@ -348,8 +350,8 @@ test('durable side finalization and customer rows retain host-only classificatio
 });
 test('canonical main PR registry owner and exclusive preparation remain project barriers',()=>{
  const f=controllerFixture();f.slots(1);f.registry.add({id:'canonical-pr-round',folder:'/p',task:'main PR round',source:'neo',chatId:1,createdAt:1});
- expect(f.controller.claim(f.todo(),clear,()=>clear)).toEqual({wait:'exclusive_run'});expect(f.controller.claimCanonical('/p',{...clear,hostCap:10})).toEqual({wait:'canonical_session'});
- const g=controllerFixture(),exclusive=g.ledger.addTodo({project:'p',folder:'/p',brief:'exclusive',workClass:'background',createdBy:'company',execution:'exclusive'},1);expect(g.claim(exclusive).placement).toBe('canonical');expect(g.controller.claim(g.todo(),clear,()=>clear)).toEqual({wait:'exclusive_run'});expect(g.controller.claimCanonical('/p',{...clear,hostCap:10})).toEqual({wait:'canonical_pool_active'});
+ expect(f.controller.claim(f.todo(),clear,()=>clear)).toEqual(held('exclusive_run',['order:canonical-pr-round']));expect(f.controller.claimCanonical('/p',{...clear,hostCap:10})).toEqual(held('canonical_session',['order:canonical-pr-round']));
+ const g=controllerFixture(),exclusive=g.ledger.addTodo({project:'p',folder:'/p',brief:'exclusive',workClass:'background',createdBy:'company',execution:'exclusive'},1);expect(g.claim(exclusive).placement).toBe('canonical');expect(g.controller.claim(g.todo(),clear,()=>clear)).toEqual(held('exclusive_run',['todo:1']));expect(g.controller.claimCanonical('/p',{...clear,hostCap:10})).toEqual(held('canonical_pool_active',['todo:1']));
 });
 test('exact waiting synthesis guard permits its child and respects cancelled batch rows',async()=>{
  const f=controllerFixture(),q=queueFixture(f);try{f.slots(1);
@@ -384,17 +386,17 @@ test('resume binds the exact stable session and deduplicates a distinct new orde
 });
 test('host preparation claims reserve final capacity and reject forged release or binding',()=>{
  const f=controllerFixture(),a=f.controller.claimHost('/p',{hostCap:1,lane:'side',projectCap:1});if('wait'in a)throw Error(a.wait);
- expect(f.controller.claimHost('/q',{hostCap:1,lane:'customer'})).toEqual({wait:'host_capacity'});
+ expect(f.controller.claimHost('/q',{hostCap:1,lane:'customer'})).toEqual(held('host_capacity',[expect.stringMatching(/^claim:/)],{used:1,cap:1}));
  expect(f.controller.releaseHost({...a})).toBe(false);expect(f.controller.bindHost(a,'missing')).toBe(false);
  expect(f.controller.releaseHost(a)).toBe(true);expect(f.controller.hostRuns()).toBe(0);
 });
 
 test('shared host project cap includes side plus PR preparations and bound closing ownership',()=>{
  const f=controllerFixture();const a=f.controller.claimHost('/p',{hostCap:4,lane:'side',projectCap:1});if('wait'in a)throw Error(a.wait);
- expect(f.controller.claimHost('/p',{hostCap:4,lane:'pr',projectCap:1})).toEqual({wait:'project_capacity'});
+ expect(f.controller.claimHost('/p',{hostCap:4,lane:'pr',projectCap:1})).toEqual(held('project_capacity',[expect.stringMatching(/^claim:/)]));
  const s=f.registry.add({id:'side',folder:'/private-side',task:'x',source:'neo',chatId:1,createdAt:1},1,{lane:{kind:'code',projectFolder:'/p'}});
  f.ledger.recordOrder(s.order);expect(f.controller.bindHost(a,s.id)).toBe(true);expect(f.controller.hostRuns()).toBe(1);
- f.registry.setStatus(s.id,'idle');expect(f.controller.claimHost('/p',{hostCap:4,lane:'pr',projectCap:1})).toEqual({wait:'project_capacity'});
+ f.registry.setStatus(s.id,'idle');expect(f.controller.claimHost('/p',{hostCap:4,lane:'pr',projectCap:1})).toEqual(held('project_capacity',['order:side']));
  f.registry.remove(s.id);expect(f.controller.recheckHost(a)).toEqual({wait:'stale_host_session'});expect(f.controller.hostRuns()).toBe(1);
  f.controller.releaseHost(a);expect(f.controller.hostRuns()).toBe(0);
 });
@@ -449,9 +451,9 @@ test('bound host recheck excludes only its own exact Registry identity at projec
  const f=controllerFixture(),a=f.controller.claimHost('/p',{hostCap:4,lane:'side',projectCap:1});if('wait'in a)throw Error(a.wait);
  const order={id:'exact-side',folder:'/side',task:'x',source:'neo' as const,chatId:1,createdAt:1};f.ledger.recordOrder(order);const s=f.registry.add(order,1,{lane:{kind:'code',projectFolder:'/p'}});
  expect(f.controller.bindHost(a,order.id,s.id)).toBe(true);expect(f.controller.recheckHost(a)).toBeUndefined();
- const second=f.registry.add({...order,id:'other-side'},1,{lane:{kind:'pr',projectFolder:'/p'}});expect(f.controller.recheckHost(a)).toEqual({wait:'project_capacity'});
+ const second=f.registry.add({...order,id:'other-side'},1,{lane:{kind:'pr',projectFolder:'/p'}});expect(f.controller.recheckHost(a)).toEqual(held('project_capacity',['order:other-side']));
  f.registry.remove(second.id);expect(f.controller.recheckHost(a)).toBeUndefined();
- const c=f.controller.claimHost('/p',{hostCap:4,lane:'pr',projectCap:2});if('wait'in c)throw Error(c.wait);expect(f.controller.recheckHost(a)).toEqual({wait:'project_capacity'});f.controller.releaseHost(c);
+ const c=f.controller.claimHost('/p',{hostCap:4,lane:'pr',projectCap:2});if('wait'in c)throw Error(c.wait);expect(f.controller.recheckHost(a)).toEqual(held('project_capacity',[expect.stringMatching(/^claim:/)]));f.controller.releaseHost(c);
  const duplicate=f.controller.claimHost('/p',{hostCap:4,lane:'side',projectCap:2});if('wait'in duplicate)throw Error(duplicate.wait);
  expect(f.controller.bindHost(duplicate,order.id,s.id)).toBe(false);f.controller.releaseHost(duplicate);expect(f.controller.recheckHost(a)).toBeUndefined();
 });

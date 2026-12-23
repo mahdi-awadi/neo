@@ -54,7 +54,7 @@ function category(reason: unknown): Hold | undefined {
     case "tool_approval": return "approval";
     case "plan_held": return "plan";
     case "background_task": return "background";
-    case "handoff": case "worker_transition": case "handing off": return "handoff";
+    case "handoff": case "worker_transition": case "customer_history": case "handing off": return "handoff";
     case "api_cooldown": case "cooldown": case "budget": case "interactive_reserve": return "limit";
     case "paused": case "queue_paused": return "paused";
     case "engine_draining": case "engine reloading": case "draining": return "reload";

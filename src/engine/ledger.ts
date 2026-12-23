@@ -1005,6 +1005,8 @@ export interface Ledger {
   /** A missing legacy transcript is recoverable only for completed operator orders in one resume lane. */
   endedResumes(folder: string, chatId: number): boolean;
   retireEndedResumes(folder: string, chatId: number): void;
+  /** True when a customer order is in that resume lane: `endedResumes` then stays false for good. */
+  customerResumeHolds(folder: string, chatId: number): boolean;
   /** Persist the map from a sent channel message → the project it belongs to, so a reply to that
    *  message routes back to the right project even after a /reload (source of truth for MessageRoutes). */
   rememberRoute(chatId: number, messageId: number, target: RouteTarget, cause?: Cause): void;
@@ -4353,6 +4355,12 @@ export function openLedger(
       // All of them together: retiring one would bring back the next older ID.
       db.query(`UPDATE orders SET sdk_session_id = NULL, sdk_provider = NULL
         WHERE folder = ? AND chat_id = ? AND sdk_provider = 'subscription'`).run(folder, chatId);
+    },
+    customerResumeHolds(folder, chatId) {
+      // Same lane as endedResumes: a subscription resume id in this folder and chat.
+      return db.query(`SELECT 1 FROM orders o WHERE o.folder = ?1 AND o.chat_id = ?2 AND o.source = 'customer'
+        AND o.sdk_session_id IS NOT NULL AND o.sdk_session_id != ''
+        AND (o.sdk_provider IS NULL OR o.sdk_provider = 'subscription') LIMIT 1`).get(folder, chatId) !== null;
     },
     clearSessionsFor(folder) {
       // Sessions are stored as sdk_session_id on the orders row; wipe the resume target for

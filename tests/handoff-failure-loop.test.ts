@@ -2,7 +2,7 @@
 // note (timeout, error) left the old session untouched and recorded nothing. The queue then started the
 // next attempt at once: another 3-minute handoff on the same fat session, for ever, while every todo read
 // "the project's session is writing its handoff note" with no session shown.
-import { afterAll, afterEach, expect, test } from "bun:test";
+import { afterAll, afterEach, expect, setSystemTime, test } from "bun:test";
 import { mkdtempSync, mkdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { tmpdir } from "node:os";
@@ -292,6 +292,27 @@ test("an expired completed session gets a durable engine note before the next qu
   expect(missingSections(body)).toEqual([]);
   expect(body).toContain("transcript");
   expect(body).not.toContain("0 times");
+});
+
+test("ADR-0167: a customer order in the history keeps the hold and the wait text gives the side-lane way out", async () => {
+  const { folder, ledger, todo, queue, state } = legacyRig();
+  ledger.recordOutcome("old-big", "done", "completed earlier work");
+  ledger.recordOrder({ id: "cust", source: "customer", folder, task: "customer mail", chatId: SUB_CHAT, createdAt: 0 });
+  ledger.recordSession("cust", "customer-id", "subscription");
+  ledger.recordOutcome("cust", "done", "answered");
+  await queue.pump();
+  await tick();
+  expect(state.started).toBe(0);
+  const text = readTodoWait(ledger, todo.id)!.text;
+  expect(text).toContain("a customer order is in its history");
+  expect(text).toContain("cancel the todo and send it again as a side lane");
+  expect(text).not.toContain("tries again");
+  expect(readTodoWait(ledger, todo.id)!.reason).toBe("customer_history");
+  setSystemTime(new Date(Date.now() + 11 * 60_000));
+  try { await queue.pump(); await tick(); } finally { setSystemTime(); }
+  const card = ledger.attentionRows("project", "verify").find((a) => a.kind === "todo_wait" && a.key === `todo:${todo.id}`)!;
+  expect(card.detail).toContain("send it again as a side lane");
+  expect(card.detail).not.toContain("handed off (a worker note");
 });
 
 test("no context evidence without a completed order never authorizes a fresh launch", async () => {

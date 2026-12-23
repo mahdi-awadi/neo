@@ -1234,6 +1234,11 @@ export async function dispatchToProject(
         const recovered = transition.kind === "wait" && transition.reason === "legacy-context" &&
           !customer && !wasRunning && !previous && sig.source === "none" && sig.contextTokens === undefined &&
           deps.contextPolicy && recoverExpiredSession(folder, SUB_CHAT, transitionResume, existing, deps.contextPolicy, deps);
+        // A customer order in the resume lane is never handed off: this wait does not clear by itself (ADR-0167).
+        if (!recovered && transition.kind === "wait" && transition.reason === "legacy-context" && deps.ledger.customerResumeHolds(folder, SUB_CHAT)) {
+          hooks.onRefused?.("customer_history");
+          return transitionWaitText("legacy-context", folder, true);
+        }
         if (!recovered && (transition.kind === "wait" || (transition.kind === "handoff" && !deps.contextPolicy))) {
           if (transition.kind === "wait" && transition.reason === "active" && existing) deps.registry.getControl(existing.id)?.switchProvider?.();
           hooks.onRefused?.("worker_transition");

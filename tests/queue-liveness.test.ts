@@ -87,7 +87,7 @@ test("a stuck todo's card names a leftover holder, and its taps retry or cancel 
   clock.t += 61_000;
   await queue.pump();
   const row = openAlerts(ledger, t.id)[0]!;
-  expect(row.detail).toContain(`Held by: #${ghost.id}`);
+  expect(row.detail).toContain(`held by #${ghost.id}`);
   expect(row.detail).toContain("a leftover, waiting will not clear it");
   expect(attentionActions(row)).toEqual(["todo_retry", "todo_cancel", "snooze"]);
   const deps = { ledger, todo: queue, snoozeMs: 3_600_000 };
