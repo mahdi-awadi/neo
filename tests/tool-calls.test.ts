@@ -9,7 +9,7 @@ test("background membership replaces missed events without granting command cont
   c.onTask({ subtype: "task_started", task_id: "job", tool_use_id: "t" });
   c.onToolResult("t", "Output is being written to: /tmp/job.output");
   snapshot([{ task_id: "job" }]);
-  expect(c.liveBackground()).toEqual([{ taskId: "job", toolUseId: "t", log: "/tmp/job.output" }]);
+  expect(c.liveBackground()).toEqual([{ taskId: "job", toolUseId: "t", log: "/tmp/job.output", since: expect.any(Number) }]);
   snapshot([{ task_id: "unknown", description: "private" }, { task_id: "watch", ambient: true }]);
   expect(c.liveBackground()).toEqual([{ taskId: "unknown" }]);
   expect(c.liveTasks()).toBe(1);
@@ -68,7 +68,7 @@ test("legacy streams can identify a background task without English output or a 
   c.onToolUse("t", "Bash", { command: "true" });
   c.onTask({ subtype: "task_started", task_id: "job", tool_use_id: "t", is_backgrounded: true });
   c.onToolResult("t", "launched");
-  expect(c.liveBackground()).toEqual([{ taskId: "job", toolUseId: "t" }]);
+  expect(c.liveBackground()).toEqual([{ taskId: "job", toolUseId: "t", since: expect.any(Number) }]);
   c.onTask({ subtype: "task_notification", task_id: "job", status: "completed" });
   expect(c.liveBackground()).toEqual([]);
   c.onTask({ subtype: "task_started", task_id: "watch", tool_use_id: "other", is_backgrounded: true, ambient: true });
@@ -82,7 +82,7 @@ test("the start of a file check survives backgrounding without retaining its com
   expect(c.running()[0]?.fileWaitSince).toBe(123);
   c.onTask({ subtype: "task_started", task_id: "job", tool_use_id: "watch" });
   c.onToolResult("watch", "Output is being written to: /tmp/task.output. If needed…");
-  expect(c.liveBackground()).toEqual([{ toolUseId: "watch", taskId: "job", log: "/tmp/task.output", fileWaitSince: 123, waitLoop: { since: 123, names: [] } }]);
+  expect(c.liveBackground()).toEqual([{ toolUseId: "watch", taskId: "job", log: "/tmp/task.output", since: 123, fileWaitSince: 123, waitLoop: { since: 123, names: [] } }]);
   c.onTask({ subtype: "task_notification", task_id: "job", tool_use_id: "watch" });
   expect(c.liveBackground()).toEqual([]);
   c.onToolUse("watch", "Bash", { command: "true" });
@@ -145,7 +145,7 @@ test("liveBackground lists backgrounded calls whose task has not ended; a foregr
   c.onTask({ subtype: "task_started", task_id: "t-bg", tool_use_id: "bg" });
   c.onToolResult("bg", "Command running in background with ID: t-bg. Output is being written to: /tmp/claude-0/x/tasks/t-bg.output. If it is still running");
   expect(c.running()).toEqual([]);
-  expect(c.liveBackground()).toEqual([{ toolUseId: "bg", taskId: "t-bg", log: "/tmp/claude-0/x/tasks/t-bg.output" }]);
+  expect(c.liveBackground()).toEqual([{ toolUseId: "bg", taskId: "t-bg", log: "/tmp/claude-0/x/tasks/t-bg.output", since: 0 }]);
   c.onTask({ subtype: "task_notification", task_id: "t-bg", tool_use_id: "bg", status: "completed", output_file: "/tmp/claude-0/x/tasks/t-bg.output" });
   expect(c.liveBackground()).toEqual([]);
 });
@@ -193,4 +193,17 @@ test("taskLogs: a task dropped from membership gets one stable endedAt", () => {
   expect(c.taskLogs().get("t-bg.output")).toEqual({ endedAt: 40 });
   clock = 80;
   expect(c.taskLogs().get("t-bg.output")).toEqual({ endedAt: 40 });
+});
+
+test("liveBackground reports when each task was registered (since)", () => {
+  let clock = 100;
+  const t = createToolCalls(() => clock);
+  t.onToolUse("tu1", "Bash", { command: "sleep 99" });
+  t.onTask({ subtype: "task_started", task_id: "k1", tool_use_id: "tu1", is_backgrounded: true });
+  t.onToolResult("tu1", "Output is being written to: /t/k1.output.");
+  clock = 700;
+  t.onToolUse("tu2", "Bash", { command: "sleep 98" });
+  t.onTask({ subtype: "task_started", task_id: "k2", tool_use_id: "tu2", is_backgrounded: true });
+  t.onToolResult("tu2", "Output is being written to: /t/k2.output.");
+  expect(t.liveBackground().map((b) => [b.taskId, b.since])).toEqual([["k1", 100], ["k2", 700]]);
 });

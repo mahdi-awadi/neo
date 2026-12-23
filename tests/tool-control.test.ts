@@ -330,7 +330,7 @@ test("controlTool stops a BACKGROUND call by id (and by default when it is the o
   expect(bg).toMatchObject({ ok: false, outcome: "not_running" });
   expect(bg.text).toContain("already in the background");
   const out = await controlTool(deps, { sessionId: r.s.id, toolUseId: "toolu_L", action: "stop", by: { kind: "engine", reason: "too long" }, note: "NOTE." });
-  expect(out).toMatchObject({ ok: true, outcome: "stopped", toolUseId: "toolu_L", command: "wait loop (background)" });
+  expect(out).toMatchObject({ ok: true, outcome: "stopped", toolUseId: "toolu_L", command: "wait loop t1 (background)" });
   expect(r.steers[0]).toBe("steer: Neo stopped your wait loop (too long). NOTE. Do not start another polling loop: end your turn and the SDK wakes you when a background task ends, or read the file once.");
   expect(r.ledger.listEvents({ kind: "tool_control" }).find((e) => (e.data as { action?: string }).action === "stop")!.data).toMatchObject({ by: "engine", outcome: "stopped" });
   expect(r.lines[0]).toContain("Neo's wait-loop guard");
@@ -345,5 +345,24 @@ test("controlByProject: a lone background loop with no id or pick is stopped; wi
   const both = rig(claudeTools({ liveBackground: () => [{ toolUseId: "toolu_L", taskId: "t1", waitLoop: { since: 7, names: [] } }] }));
   const list = await controlByProject(mk(both), { project: "eticket-v3", action: "stop", by: { kind: "company" } });
   expect(list.ok).toBe(false);
-  expect(list.text).toContain("2. Bash 1m: wait loop (background)");
+  expect(list.text).toContain("2. Bash 1m: wait loop t1 (background)");
+});
+
+test("controlByProject: two background calls list as two distinct lines with real ages", async () => {
+  const { controlByProject } = await import("../src/engine/tool-control");
+  const r = rig(claudeTools({
+    running: () => [],
+    liveBackground: () => [
+      { toolUseId: "toolu_X", taskId: "bx1", since: 5_000 },
+      { toolUseId: "toolu_Y", taskId: "bw2", since: 35_000, waitLoop: { since: 35_000, names: [] } },
+    ],
+  }));
+  const deps = { registry: r.registry, ledger: r.ledger, cfg: DEFAULT_TOOL_CONTROL_CFG, proc: fakeProc({}), sleep: async () => {}, now: () => 65_000 };
+  const list = await controlByProject(deps, { project: "eticket-v3", action: "stop", by: { kind: "operator", surface: "command" } });
+  const lines = list.text.split("\n").filter((l) => /^\d\. /.test(l));
+  expect(lines).toHaveLength(2);
+  expect(new Set(lines).size).toBe(2);
+  expect(lines[0]).toContain("background task bx1 (background)");
+  expect(lines[1]).toContain("wait loop bw2 (background)");
+  expect(list.text).not.toContain("493");
 });

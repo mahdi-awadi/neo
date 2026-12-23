@@ -31,10 +31,19 @@ export function judgeWaitLoop(
 export function createWaitLoopGuard(deps: ToolControlDeps & { registry: Pick<Registry, "list" | "get" | "getControl">; now?: () => number }) {
   const done = new Set<string>(); // `${sessionId} ${toolUseId}` stopped, or given up on
   const attempts = new Map<string, number>();
+  let inFlight: Promise<number> | undefined;
 
   return {
     /** One pass over every open session; returns how many loops were stopped. */
-    async sweep(): Promise<number> {
+    sweep(): Promise<number> {
+      inFlight ??= runSweep().finally(() => {
+        inFlight = undefined;
+      });
+      return inFlight;
+    },
+  };
+
+  async function runSweep(): Promise<number> {
       const now = (deps.now ?? Date.now)();
       let stopped = 0;
       for (const s of deps.registry.list()) {
@@ -89,6 +98,5 @@ export function createWaitLoopGuard(deps: ToolControlDeps & { registry: Pick<Reg
         }
       }
       return stopped;
-    },
-  };
+  }
 }

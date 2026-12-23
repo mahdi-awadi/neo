@@ -79,8 +79,10 @@ const actorText = (a: Actor) => (a.kind === "company" ? "the chief of staff" : a
 
 type CallRef = { toolUseId: string; tool: string; summary: string; since: number };
 /** A background call that has a tool-use id, in the shape of a running call. */
-const backgroundRef = (bg: { toolUseId?: string; waitLoop?: { since: number } }): CallRef | undefined =>
-  bg.toolUseId ? { toolUseId: bg.toolUseId, tool: "Bash", summary: bg.waitLoop ? "wait loop (background)" : "background task", since: bg.waitLoop?.since ?? 0 } : undefined;
+const backgroundRef = (bg: { toolUseId?: string; taskId: string; since?: number; waitLoop?: { since: number } }): CallRef | undefined =>
+  bg.toolUseId
+    ? { toolUseId: bg.toolUseId, tool: "Bash", summary: `${bg.waitLoop ? "wait loop" : "background task"} ${bg.taskId} (background)`, since: bg.since ?? bg.waitLoop?.since ?? Date.now() }
+    : undefined;
 
 /** The worker's steer after a stop: what happened, and not to try it again. */
 export function stoppedSteer(command: string): string {

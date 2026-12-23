@@ -149,3 +149,36 @@ test("regression (aqela 22 Dec): a helper's backgrounded `until grep` loop on an
   expect(tracker.liveBackground()).toEqual([]);
   expect(tracker.liveTasks()).toBe(0);
 });
+
+test("sweep: concurrent calls share one pass (one stop, one event)", async () => {
+  let stops = 0;
+  const r = rig({ stop: async () => { stops++; await new Promise((res) => setTimeout(res, 20)); return { ok: true, taskId: "t1" }; } });
+  const g = createWaitLoopGuard(r.deps);
+  const [a, b] = await Promise.all([g.sweep(), g.sweep()]);
+  expect([a, b]).toEqual([1, 1]);
+  expect(stops).toBe(1);
+  expect(r.ledger.listEvents({ kind: "wait_loop_stopped" })).toHaveLength(1);
+});
+
+test("sweep: a FOREGROUND loop older than maxMs is stopped", async () => {
+  const r = rig();
+  const tools = r.registry.getControl(r.s.id)!.tools as unknown as Record<string, unknown>;
+  tools.running = () => [{ toolUseId: "toolu_F", tool: "Bash", summary: "until ...", since: 0, waitLoop: { since: 0, names: [] } }];
+  tools.liveBackground = () => [];
+  expect(await createWaitLoopGuard({ ...r.deps, cfg: { ...r.deps.cfg, waitLoopMaxMs: 500_000 } }).sweep()).toBe(1);
+  expect(r.stops).toEqual(["toolu_F"]);
+  expect(r.ledger.listEvents({ kind: "wait_loop_stopped" })[0]!.data).toMatchObject({ toolUseId: "toolu_F", verdict: "too-long" });
+});
+
+test("a loop followed by real work is never tracked, so never judged", () => {
+  const t = createToolCalls(() => 1);
+  t.onToolUse("tu", "Bash", { command: "until grep -q X p.output; do sleep 3; done && bun run migrate" });
+  expect(t.running()[0]!.waitLoop).toBeUndefined();
+});
+
+test("ended-task never fires for a loop with no names; only the time limit applies", () => {
+  const logs = new Map([["a.output", { endedAt: 1 }]]);
+  const loop = { since: 0, names: [] };
+  expect(judgeWaitLoop(loop, logs, 100_000, cfg)).toBeUndefined();
+  expect(judgeWaitLoop(loop, logs, 7_200_000, cfg)).toBe("too-long");
+});

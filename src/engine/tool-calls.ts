@@ -46,6 +46,8 @@ export interface BackgroundCall {
   log?: string;
   fileWaitSince?: number;
   waitLoop?: WaitLoopFacts;
+  /** When the SDK task was registered; absent for entries known only from the membership list. */
+  since?: number;
 }
 
 /** The SDK's text when a call was backgrounded: "… Output is being written to: <path>. If …". */
@@ -93,7 +95,7 @@ function membership(value: unknown): Map<string, string | undefined> | undefined
 
 export function createToolCalls(now: () => number = () => Date.now()): ToolCallsTracker {
   const calls = new Map<string, RunningCall>();
-  const tasks = new Map<string, { taskId: string; runId?: string; background: boolean }>();
+  const tasks = new Map<string, { taskId: string; runId?: string; background: boolean; startedAt: number }>();
   let live: Map<string, string | undefined> | undefined;
   const logs = new Map<string, string>(); // toolUseId -> output file of a backgrounded call
   const fileWaits = new Map<string, number>();
@@ -138,7 +140,7 @@ export function createToolCalls(now: () => number = () => Date.now()): ToolCalls
         if (m.is_backgrounded !== true && !calls.has(toolUseId) && !logs.has(toolUseId)) return;
         const old = tasks.get(toolUseId);
         if (old?.taskId === taskId && old.runId && (!runId || old.runId > runId)) return;
-        tasks.set(toolUseId, { taskId, runId, background: m.is_backgrounded === true });
+        tasks.set(toolUseId, { taskId, runId, background: m.is_backgrounded === true, startedAt: now() });
         endedAt.delete(toolUseId);
         const c = calls.get(toolUseId);
         if (c) c.taskId = taskId;
@@ -193,7 +195,7 @@ export function createToolCalls(now: () => number = () => Date.now()): ToolCalls
       for (const [toolUseId, task] of tasks) {
         const { taskId, runId } = task;
         if (live ? !present(taskId, runId) : !logs.has(toolUseId) && !task.background) continue;
-        const call: BackgroundCall = { toolUseId, taskId };
+        const call: BackgroundCall = { toolUseId, taskId, since: task.startedAt };
         const log = logs.get(toolUseId), since = fileWaits.get(toolUseId);
         if (log !== undefined) call.log = log;
         if (since !== undefined) call.fileWaitSince = since;
