@@ -79,11 +79,11 @@ Engine files are under `src/engine/`, except `src/types.ts`, `src/config.ts` and
 
 **Files:** `src/engine/{dispatch,pipeline,plan-watch,session-status}.ts`, `tests/plan-approval-block-release.test.ts`, `docs/superpowers/plans/2026-12-22-stale-plan-approval-block.md`; then the design files.
 
-- [ ] Run `git status --short` and `git log --oneline -5`. If #2188's own worker already committed this work, skip its commit.
-- [ ] Read the diff against its plan. Check: a block is released on approve, drop and replace; `planApprovalBlock` releases only the block it set. Fix a fault in place, test first.
-- [ ] Run `bun test tests/plan-approval-block-release.test.ts tests/plan-watch-coalesce.test.ts tests/session-status.test.ts tests/pipeline.test.ts` and `bunx tsc --noEmit`. Expected: pass.
-- [ ] Commit those six paths: `Release the plan-approval block when the plan is answered on any surface (neo #2188)`. (AC5)
-- [ ] Commit `CONTEXT.md`, the ADR, the spec and this plan. Leave out `.codex-attachments/` and `2026-12-23-agent-sdk-0-3-356-and-5-6-model-pins.md`: they are not part of this work.
+- [x] Run `git status --short` and `git log --oneline -5`. If #2188's own worker already committed this work, skip its commit.
+- [x] Read the diff against its plan. Check: a block is released on approve, drop and replace; `planApprovalBlock` releases only the block it set. Fix a fault in place, test first.
+- [x] Run `bun test tests/plan-approval-block-release.test.ts tests/plan-watch-coalesce.test.ts tests/session-status.test.ts tests/pipeline.test.ts` and `bunx tsc --noEmit`. Expected: pass.
+- [x] Commit those six paths: `Release the plan-approval block when the plan is answered on any surface (neo #2188)`. (AC5)
+- [x] Commit `CONTEXT.md`, the ADR, the spec and this plan. Leave out `.codex-attachments/` and `2026-12-23-agent-sdk-0-3-356-and-5-6-model-pins.md`: they are not part of this work.
 
 ### Task 2: The requested stop, from control to run result
 
@@ -101,7 +101,7 @@ function plainRunError(raw: string): string;
 // Registry.noteProgress(id: string, now?: number): void;  handlers.onHeartbeat?.(progress: boolean)
 ```
 
-- [ ] Write failing tests:
+- [x] Write failing tests:
   - `operator stop outranks an earlier engine stop`; `the first operator stop wins`.
   - `requestStop records before it interrupts`: `run_stop_requested` holds session, current order id, todo, `by`, surface and `code`; the fake control sees the event already written.
   - `a stop before the control is attached reaches it`: remove the session, then `attachControl` → `interrupt` gets the same `RunStop`.
@@ -109,9 +109,9 @@ function plainRunError(raw: string): string;
   - Runner: requested stop + `[ede_diagnostic]` result → `stopped` set. The same result with no stop → `stopped` undefined, `ok` false. Success, then stop → `ok` true.
   - `plainRunError("[ede_diagnostic] result_type=user ...")` → `"The worker's run ended in the middle of a step, and the SDK gave no reason."`; any other text is returned unchanged.
   - `tool_progress does not move lastProgressAt`: it moves `lastActivityAt` only; an assistant or subagent event moves both.
-- [ ] Run `bun test tests/run-stop.test.ts tests/session-runner.test.ts tests/registry.test.ts`. Expected: the new tests fail.
-- [ ] Implement. The runner keeps the stop in a local variable set only by `interrupt(stop)`. `summary` stays raw in the runner.
-- [ ] Run the same tests and `bunx tsc --noEmit`. Expected: pass. Commit.
+- [x] Run `bun test tests/run-stop.test.ts tests/session-runner.test.ts tests/registry.test.ts`. Expected: the new tests fail.
+- [x] Implement. The runner keeps the stop in a local variable set only by `interrupt(stop)`. `summary` stays raw in the runner.
+- [x] Run the same tests and `bunx tsc --noEmit`. Expected: pass. Commit.
 
 ### Task 3: A finished session that cannot be measured (#2138)
 
@@ -119,14 +119,14 @@ function plainRunError(raw: string): string;
 
 **Interfaces (produces):** `ledger.endedResumes(folder, chatId): boolean` and `ledger.retireEndedResumes(folder, chatId): void` replace `completedResume` and `retireCompletedResume`. `engineHandoffNote` takes `cause: "write-failed" | "transcript-missing" | "transcript-unreadable"`.
 
-- [ ] Write failing tests, one per case, that call `recoverExpiredSession` and then check `lastSessionFor`:
+- [x] Write failing tests, one per case, that call `recoverExpiredSession` and then check `lastSessionFor`:
   - Returns true for a transcript that is empty, malformed, a symlink, or missing; for a last order that ended `error`; for two old resume ids in the chat. Afterwards `lastSessionFor` is undefined, so no older id comes back.
   - Returns false for a transcript with a usage record, an order with no outcome, a customer order in the history, another chat, a running session, or unreadable git.
   - The note for a failed order does not contain "ended successfully". A symlink's target text is never in the note.
-- [ ] Change the existing tests that expect these transcripts or failed orders to stay held. Name ADR-0167 in the test title.
+- [x] Change the existing tests that expect these transcripts or failed orders to stay held. Name ADR-0167 in the test title.
 - [ ] Run `bun test tests/handoff-failure-loop.test.ts tests/pipeline.test.ts tests/ledger.test.ts`. Expected: the new tests fail.
-- [ ] Implement. "Unmeasurable" = `inspectTranscript` refuses the file or it has no usage record. Retire and record in the one existing transaction.
-- [ ] Run again with `bunx tsc --noEmit`. Expected: pass. Commit. (AC8)
+- [x] Implement. "Unmeasurable" = `inspectTranscript` refuses the file or it has no usage record. Retire and record in the one existing transaction.
+- [x] Run again with `bunx tsc --noEmit`. Expected: pass. Commit. (AC8)
 
 ### Task 4: The run end, the ledger and the queue respect the stop
 
@@ -134,7 +134,7 @@ function plainRunError(raw: string): string;
 
 **Interfaces:** Consumes Task 2. Produces `TodoQueue.retry(id: number, opts: { by: "operator" | "company"; operatorMessageAt?: number }): string`, outcome status `"stopped"`, and `TodoEnd.stopped?: RunStop`.
 
-- [ ] Write failing tests:
+- [x] Write failing tests:
   - Dispatch: an operator stop → outcome `stopped`; todo `failed` with failure `stopped_by_operator`; text = `stopLine` + `/todo retry N runs it again`; no `[ede_diagnostic]` in any reply. It holds when `run.done` never settles, and when a reload stop came first.
   - Dispatch: the report to the company says not to retry or send the task again unless the operator asks.
   - Dispatch: the same result with no stop → `error`, reply uses `plainRunError`, raw text in the run-end event. A successful turn, then a stop → `done`.
@@ -144,10 +144,10 @@ function plainRunError(raw: string): string;
   - `threadFacts`: an old failure followed by a stop → no failed thread and no `thread_failed` item, from the outcome source and from the todo source. A direct pipeline session gives the same, with a non-alert final line.
   - A reload stop is still `reload` (transient). Idle close, queue retire and plan-card stop each record their code; the plan card records the operator.
 - [ ] Run the listed test files. Expected: the new tests fail.
-- [ ] Implement. In `dispatch.ts`, `stopLiveRun(stop?)` updates the kept stop with `strongerStop` before the `stoppingRun ??=` return. Cause order: early stop, success, operator stop, today's chain.
-- [ ] Update every reader of outcome status: `ledger.ts` near 743 and the `IN (...)` list near 3389, both `threadFacts` sources, and the types at `run-heads.ts:42`, `thread-state.ts:17` and `trace.ts:212`.
-- [ ] In the todo tool, pass `by: "company"` and the time of the message from `operatorTurnMessage`. The changeset card, `retryLeg` and attention taps pass `by: "operator"`. For `commands.ts:657`, change only that call.
-- [ ] Run again with `bunx tsc --noEmit`. Expected: pass. Commit. (AC1, AC2)
+- [x] Implement. In `dispatch.ts`, `stopLiveRun(stop?)` updates the kept stop with `strongerStop` before the `stoppingRun ??=` return. Cause order: early stop, success, operator stop, today's chain.
+- [x] Update every reader of outcome status: `ledger.ts` near 743 and the `IN (...)` list near 3389, both `threadFacts` sources, and the types at `run-heads.ts:42`, `thread-state.ts:17` and `trace.ts:212`.
+- [x] In the todo tool, pass `by: "company"` and the time of the message from `operatorTurnMessage`. The changeset card, `retryLeg` and attention taps pass `by: "operator"`. For `commands.ts:657`, change only that call.
+- [x] Run again with `bunx tsc --noEmit`. Expected: pass. Commit. (AC1, AC2)
 
 ### Task 5: Stop controls and the console
 
@@ -155,15 +155,15 @@ function plainRunError(raw: string): string;
 
 **Interfaces:** Consumes `requestStop`. Produces `DashProject.stop: { kind: "task" | "session"; target: string; todoId?: number }`; `killProject(id, chatId, deps, { surface, target? })`; `POST /kill { id, target }` → `{ ok: true }` or `{ ok: false, code: "target_changed" }`; `confirmTap(armedAt, now): "arm" | "wait" | "fire"`.
 
-- [ ] Write failing tests:
+- [x] Write failing tests:
   - `/kill <name>`, a Telegram tap and a console tap each record their surface and todo through the one `requestStop` path. `killSession` keeps its correction note.
   - `target` = `<sessionId>:<currentOrderId>`. A changed or absent target on the console path stops nothing and returns `target_changed`. The company session is still refused.
   - `confirmTap`: second tap at 599 ms → `wait` and still armed; at 600 ms → `fire`; at 4001 ms → `arm`. A new `target` for the same row is not armed.
   - Labels: `Stop task #2260`, `Stop this run`, `Close idle project`, in EN and AR. In AR, `#2260` is inside an LTR isolate.
   - A `stopped` order shows `⊘` and "stopped by you" in the console's and in `/recent`'s list, not `⏳` or `✗`.
-- [ ] Run the listed files. Expected: the new tests fail.
-- [ ] Implement. Add the locale keys, also `todo_stop_holder` for Task 7: EN "stop what holds it", AR "أوقف ما يحجزها".
-- [ ] Run again with `bunx tsc --noEmit`. Take one AR screenshot of a running row and an idle row. Expected: pass, numbers LTR. Commit. (AC3)
+- [x] Run the listed files. Expected: the new tests fail.
+- [x] Implement. Add the locale keys, also `todo_stop_holder` for Task 7: EN "stop what holds it", AR "أوقف ما يحجزها".
+- [x] Run again with `bunx tsc --noEmit`. Take one AR screenshot of a running row and an idle row. Expected: pass, numbers LTR. Commit. (AC3)
 
 ### Task 6: One holder fact on every surface
 
@@ -171,7 +171,7 @@ function plainRunError(raw: string): string;
 
 **Interfaces (produces):** `HolderRef`, `HolderState`, `HolderView`, `readHolder`, `holderText` exactly as in the spec, Seam 2. `HolderDeps = { ledger; registry; thresholds: LivenessThresholds; longTurnAlertMs: number; queueHungHolderMs: number; cpuIdleSince?(sessionId: string): number | undefined }`. `TodoWait.holder?: HolderRef[]`.
 
-- [ ] Write failing tests:
+- [x] Write failing tests:
   - `readHolder` returns each state in the spec's table, one case per row. With fresh heartbeats, old `lastProgressAt` and an idle CPU clock it is `hung`, not `working`. With no `cpuIdleSince` it is `silent`.
   - A holder that is only a registry session, only a claim, or a commit finish in another folder of the repository is returned and named. Session + order + todo of one run give one holder; a reused session names its current todo.
   - For one held todo, the wait line, `/todo`, the project view, the dispatch reply and `waitHolder` all contain the same `holderText`.
@@ -179,9 +179,9 @@ function plainRunError(raw: string): string;
   - `holderText(v, "worker")` has no command. A secret in the command is redacted for the operator.
   - A state change alone writes no new `todo_wait` event. A record without `holder` renders its reason and guide.
 - [ ] Run the listed files. Expected: the new tests fail.
-- [ ] Implement. Build `HolderRef[]` from the owners that `facts()` already returns, in each held-project or full-host refusal of `queue-main-workspace.ts`. Do not change `main-slots.ts`. Remove the owner lookup in `waitHolder`.
-- [ ] Unreadable git keeps its own wait text that names git; a customer order in the history gives the side-lane text from Seam 4.
-- [ ] Run again with `bunx tsc --noEmit`. Expected: pass. Commit. (AC4, AC9, AC10)
+- [x] Implement. Build `HolderRef[]` from the owners that `facts()` already returns, in each held-project or full-host refusal of `queue-main-workspace.ts`. Do not change `main-slots.ts`. Remove the owner lookup in `waitHolder`.
+- [x] Unreadable git keeps its own wait text that names git; a customer order in the history gives the side-lane text from Seam 4.
+- [x] Run again with `bunx tsc --noEmit`. Expected: pass. Commit. (AC4, AC9, AC10)
 
 ### Task 7: Alerts, the stop button and the hung rule
 
@@ -196,24 +196,35 @@ function createHungHolderGuard(deps: HungHolderDeps): { sweep(): Promise<number>
 // tool-control.ts: callPids(deps, call): Promise<{ host: number[]; container: number[]; unknown: boolean }>
 ```
 
-- [ ] Write failing tests:
+- [x] Write failing tests:
   - `judgeHungHolder`: 60 min silent and idle, a todo waiting → `stop_command`. One minute less, `cpuIdleMs` undefined, no todo waiting, `exempt`, or knob `0` → `none`. Command stopped and `wedgedAfterMs` more silence → `stop_run`; progress after the stop → `none`.
   - Sampler: changed ticks or a changed pid set resets the clock. A container process that uses CPU keeps the holder `working`. A failed container lookup → `cpuIdleSince` undefined. It samples with the knob at `0`.
   - Sweep: `stop_command` calls `controlTool` once with an engine actor; `stop_run` calls `requestStop` with code `stall`, and the todo becomes `retry`. A holder that changed since the check → nothing is stopped. Two overlapping sweeps act once. The event holds ages and ids, no command text.
   - Alerts follow the table: #2149 at 10 min, with the holder text; #2232 background task at 20 min; a normal working holder and an approval never; a silent command that uses CPU at 20 min.
   - `todo_stop_holder`: `hung` → stops the command and the holder's todo goes on; `background` → stops that task; `idle` or `leftover` → operator stop of the run. The reply says which. A changed holder → "nothing was stopped".
   - Config: absent → `3600000`; `0` stays `0`; a negative or text value → the default.
-- [ ] Update the action list in `tests/queue-liveness.test.ts` (~92) to `["todo_retry", "todo_stop_holder", "todo_cancel", "snooze"]`.
-- [ ] Run the listed files. Expected: the new tests fail.
-- [ ] Implement. Move the pid lookup in `controlTool` (~146-163) into `callPids` and use it in both places. Add the sweep next to `waitLoops` in `daemon.ts` and pass `cpuIdleSince` to the queue. Replace `holderIsLive`'s muting with the state from `readHolder`.
-- [ ] Document `queueHungHolderMs` in `docs/CONFIG.md` next to `dispatchStallMs`, with the alternative `0`.
-- [ ] Run again with `bunx tsc --noEmit`. Expected: pass. Commit. (AC6, AC7)
+- [x] Update the action list in `tests/queue-liveness.test.ts` (~92) to `["todo_retry", "todo_stop_holder", "todo_cancel", "snooze"]`.
+- [x] Run the listed files. Expected: the new tests fail.
+- [x] Implement. Move the pid lookup in `controlTool` (~146-163) into `callPids` and use it in both places. Add the sweep next to `waitLoops` in `daemon.ts` and pass `cpuIdleSince` to the queue. Replace `holderIsLive`'s muting with the state from `readHolder`.
+- [x] Document `queueHungHolderMs` in `docs/CONFIG.md` next to `dispatchStallMs`, with the alternative `0`.
+- [x] Run again with `bunx tsc --noEmit`. Expected: pass. Commit. (AC6, AC7)
 
 ### Task 8: Final check
 
-- [ ] Run every test file named in Tasks 1-7 together, then `bunx tsc --noEmit`. A known unrelated red test is "async checkout discovery"; report it, do not hide it.
-- [ ] Search `src/` for the texts "exclusive run", "no run is recorded" and "[ede_diagnostic]". Expected: none can reach the operator alone.
-- [ ] Run `/security-scan` on the change (process control and a new action on an admin route).
-- [ ] Have a fresh reviewer check the diff against AC1-AC10. Fix the findings, test first.
-- [ ] Set the ADR's status to accepted with the date of approval. Mark this plan's checkboxes. Commit.
-- [ ] Report "built on dev, not live". Ask the operator before a restart. Do not push.
+- [x] Run every test file named in Tasks 1-7 together, then `bunx tsc --noEmit`. A known unrelated red test is "async checkout discovery"; report it, do not hide it.
+- [x] Search `src/` for the texts "exclusive run", "no run is recorded" and "[ede_diagnostic]". Expected: none can reach the operator alone.
+- [x] Run `/security-scan` on the change (process control and a new action on an admin route).
+- [x] Have a fresh reviewer check the diff against AC1-AC10. Fix the findings, test first.
+- [x] Set the ADR's status to accepted with the date of approval. Mark this plan's checkboxes. Commit.
+- [x] Report "built on dev, not live". Ask the operator before a restart. Do not push.
+
+## Result (23 December 2026)
+
+- Built on `dev`, not live. 1363 tests in 35 files passed and `bunx tsc --noEmit` was clean.
+- The unticked steps: in Tasks 3, 4 and 6 not every new test was seen failing first.
+- The final review found five defects. All are fixed: remote and migration work is only alerted, an unanswered
+  stop no longer blocks the guard, the run stop fires after the command stop, a limit wait is named and kept,
+  and the queue retirement records no wrong todo.
+- The deep scan has no new finding in the files of this work that blocks. It lists 10 high findings elsewhere
+  (`apps/mobile/package-lock.json`, and vendored Dockerfiles under `agent/desks/research/_ext`).
+

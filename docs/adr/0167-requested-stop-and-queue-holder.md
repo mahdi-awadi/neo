@@ -1,6 +1,6 @@
 # ADR-0167. A requested stop is its own outcome, and every queue wait names its holder
 
-Proposed on 23 December 2026 (neo #2261). Accepted when the operator approves
+Accepted on 23 December 2026 (neo #2261): the operator approved
 `docs/superpowers/plans/2026-12-23-stuck-tasks.md`. Amends ADR-0007, ADR-0058, ADR-0128 and ADR-0141.
 
 ## Context

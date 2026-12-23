@@ -92,6 +92,9 @@ export function createHungHolderGuard(deps: HungHolderDeps): { sweep(): Promise<
   gains `cpuTicks?(pid)` (own plus reaped-child time). It covers the command's process tree and the processes of
   its `docker exec` calls (the lookup `controlTool` already uses). A changed total or a changed set of processes
   counts as use. If a container lookup fails, CPU is unknown.
+- Added after the final review: CPU is also unknown when the work may run elsewhere or is a migration (an open TCP
+  connection, a remote or database client, a migration command). Neo then only alerts. A migration that uses a Unix
+  socket and matches none of these can still be stopped.
 - `stop_command` needs silence and no CPU use for the full `queueHungHolderMs`, a todo waiting behind it, and no
   approval, plan, limit wait, verification or commit finish. `stop_run` follows if silence lasts `wedgedAfterMs` more.
 - `stop_command` calls `controlTool` with `by: { kind: "engine" }`. `stop_run` uses `requestStop` with code `stall`; a
