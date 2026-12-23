@@ -10,6 +10,7 @@ import { restoreInteractiveReserve } from "./engine/interactive-reserve";
 import { configureClaudeAuth } from "./engine/claude-auth";
 import { inboxSecretOf } from "./engine/bearer";
 import { createToolNotices, DEFAULT_TOOL_CONTROL_CFG } from "./engine/tool-control";
+import { createWaitLoopGuard } from "./engine/wait-loop-guard";
 import { clearToolCards, postToolNotices, sweepToolCards } from "./frontends/telegram-tool-cards";
 import { DEFAULT_LANES_CFG } from "./engine/lanes";
 import { readFileSync } from "node:fs";
@@ -728,6 +729,11 @@ async function main(): Promise<void> {
 
   const toolNotices = createToolNotices();
   const toolCfg = cfg.toolControl ?? DEFAULT_TOOL_CONTROL_CFG;
+  // ADR-0166: a shell loop that only polls is stopped when the task it waits on has ended, or after a maximum time.
+  const waitLoopGuard = createWaitLoopGuard({
+    registry, ledger, cfg: toolCfg,
+    reply: (text, project) => alertOperator(`ℹ️ ${project}: ${text}`),
+  });
   // A card leaves the chat when its call ends — by itself, by Stop or by Background, from any surface
   // (ADR-0058 amendment). An in-memory check; Telegram is called only for a card to remove.
   // One card job at a time: the heartbeat's post+sweep and the sweep timer never overlap.
@@ -1105,6 +1111,8 @@ async function main(): Promise<void> {
           // A tool call running past toolControl.noticeAfterMs gets ONE Telegram notice with Stop /
           // Background buttons (ADR-0058) — the operator never has to /kill a session for one command.
           ["toolNotices", postNotices],
+          // A polling-only shell loop on a finished task, or past its time limit, is stopped (ADR-0166).
+          ["waitLoops", () => waitLoopGuard.sweep()],
           // The daily toolchain check (and the retry of items a busy session deferred).
           ["updates", runScheduledUpdate],
           [

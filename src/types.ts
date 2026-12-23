@@ -111,6 +111,8 @@ export interface ToolCalls {
   logOf?(toolUseId: string): string | undefined;
   /** Active background work, including SDK tasks without a tool handle. */
   liveBackground?(): BackgroundCall[];
+  /** Task logs by file name; `endedAt` is set once the task has ended. */
+  taskLogs?(): ReadonlyMap<string, { endedAt?: number }>;
   /** Foreground and background tasks, excluding ambient watchers. */
   liveTasks?(): number;
 }

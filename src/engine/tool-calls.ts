@@ -2,7 +2,7 @@
 // SDK task the CLI starts for it (task_started arrives for a foreground Bash call too — see
 // docs/sdk-notes.md). The console strip, /stop, /bg and the company's tool_control act on this list.
 // Deterministic bookkeeping only.
-import { fileWait } from "./file-wait";
+import { fileWait, waitLoop } from "./file-wait";
 
 /** The env var that marks every host process of one Bash call (the governor hook exports it). */
 export const MARKER_ENV = "NEO_TOOL_USE_ID";
@@ -20,6 +20,12 @@ export function markCommand(toolUseId: string | undefined, command: string): str
   return eof + (body.startsWith(marker) ? body : marker + body);
 }
 
+/** A read-only wait loop (until/while … sleep): its start time and the .output file names it reads. */
+export interface WaitLoopFacts {
+  since: number;
+  names: string[];
+}
+
 export interface RunningCall {
   toolUseId: string;
   tool: string;
@@ -30,6 +36,7 @@ export interface RunningCall {
   taskId?: string;
   /** Only the start time survives backgrounding, never the command text. */
   fileWaitSince?: number;
+  waitLoop?: WaitLoopFacts;
 }
 
 export interface BackgroundCall {
@@ -38,6 +45,7 @@ export interface BackgroundCall {
   taskId: string;
   log?: string;
   fileWaitSince?: number;
+  waitLoop?: WaitLoopFacts;
 }
 
 /** The SDK's text when a call was backgrounded: "… Output is being written to: <path>. If …". */
@@ -65,6 +73,8 @@ export interface ToolCallsTracker {
   liveBackground(): BackgroundCall[];
   /** Active foreground and background tasks, excluding ambient watchers. */
   liveTasks(): number;
+  /** Each task log by file name. `endedAt` is set once its task has ended. */
+  taskLogs(): ReadonlyMap<string, { endedAt?: number }>;
 }
 
 // This is a replacement set, independent of start/finish event ordering. A
@@ -87,6 +97,8 @@ export function createToolCalls(now: () => number = () => Date.now()): ToolCalls
   let live: Map<string, string | undefined> | undefined;
   const logs = new Map<string, string>(); // toolUseId -> output file of a backgrounded call
   const fileWaits = new Map<string, number>();
+  const waitLoops = new Map<string, WaitLoopFacts>();
+  const endedAt = new Map<string, number>(); // toolUseId -> when its task ended
   const present = (taskId: string, runId?: string) => !live || (live.has(taskId) && live.get(taskId) === runId);
   return {
     onToolUse(id, tool, input) {
@@ -94,14 +106,18 @@ export function createToolCalls(now: () => number = () => Date.now()): ToolCalls
       const call: RunningCall = { toolUseId: id, tool, summary: summaryOf(tool, input), since: now() };
       const command = tool === "Bash" ? (input as { command?: unknown } | null)?.command : undefined;
       if (typeof command === "string" && fileWait(command)) call.fileWaitSince = call.since;
+      const loop = typeof command === "string" ? waitLoop(command) : undefined;
+      if (loop) call.waitLoop = { since: call.since, names: loop.names };
       calls.set(id, call);
     },
     onToolResult(id, text) {
       if (!id) return;
       const since = calls.get(id)?.fileWaitSince;
+      const loop = calls.get(id)?.waitLoop;
       calls.delete(id);
       const log = text ? logPathOf(text) : undefined;
       if (since !== undefined && (log || tasks.get(id)?.background)) fileWaits.set(id, since);
+      if (loop && (log || tasks.get(id)?.background)) waitLoops.set(id, loop);
       if (log) logs.set(id, log);
       // A FOREGROUND call's task (task_started comes for those too, is_backgrounded false) gets no
       // task_notification: its result ends it. A result that names an output log moved it to the background.
@@ -123,6 +139,7 @@ export function createToolCalls(now: () => number = () => Date.now()): ToolCalls
         const old = tasks.get(toolUseId);
         if (old?.taskId === taskId && old.runId && (!runId || old.runId > runId)) return;
         tasks.set(toolUseId, { taskId, runId, background: m.is_backgrounded === true });
+        endedAt.delete(toolUseId);
         const c = calls.get(toolUseId);
         if (c) c.taskId = taskId;
       } else if (m.subtype === "task_notification") {
@@ -140,6 +157,8 @@ export function createToolCalls(now: () => number = () => Date.now()): ToolCalls
         if (task?.taskId !== taskId || task.runId !== runId) return;
         tasks.delete(toolUseId);
         fileWaits.delete(toolUseId);
+        waitLoops.delete(toolUseId);
+        endedAt.set(toolUseId, now());
         if (typeof m.output_file === "string") logs.set(toolUseId, m.output_file);
       }
     },
@@ -158,6 +177,16 @@ export function createToolCalls(now: () => number = () => Date.now()): ToolCalls
       }
       return ids.size;
     },
+    taskLogs() {
+      const out = new Map<string, { endedAt?: number }>();
+      for (const [id, log] of logs) {
+        const task = tasks.get(id);
+        const running = !!task && (calls.has(id) || present(task.taskId, task.runId));
+        if (!running && !endedAt.has(id)) endedAt.set(id, now());
+        out.set(log.slice(log.lastIndexOf("/") + 1), running ? {} : { endedAt: endedAt.get(id)! });
+      }
+      return out;
+    },
     liveBackground() {
       const active = new Map<string, BackgroundCall>();
       if (live) for (const taskId of live.keys()) active.set(taskId, { taskId });
@@ -168,6 +197,8 @@ export function createToolCalls(now: () => number = () => Date.now()): ToolCalls
         const log = logs.get(toolUseId), since = fileWaits.get(toolUseId);
         if (log !== undefined) call.log = log;
         if (since !== undefined) call.fileWaitSince = since;
+        const loop = waitLoops.get(toolUseId);
+        if (loop) call.waitLoop = loop;
         active.set(taskId, call);
       }
       return [...active.values()];

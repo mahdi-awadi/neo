@@ -29,3 +29,47 @@ export function fileWait(command: string): "multiple" | "single" | undefined {
   }
   return found;
 }
+
+const WAIT_READ_ONLY = new Set([
+  "[", "[[", "test", "grep", "egrep", "fgrep", "rg", "ls", "stat", "cat", "tail", "head", "wc", "pgrep", "pidof", "ps", "kill",
+]);
+const WAIT_SLEEP = /^sleep\s+(?:\d+(?:\.\d+)?[smhd]?|\$\w+)$/;
+const OUTPUT_TOKEN = /[^\s"'`;|&<>()=]*\.output\b/g;
+
+function conditionCommand(part: string): string {
+  const word = part.replace(/^!\s*/, "").split(/\s+/)[0] ?? "";
+  return word.replace(/^(?:\/usr)?\/bin\//, "");
+}
+
+/** A loop that only polls read-only state and sleeps: `until grep … f; do sleep 3; done`.
+ * Returns the basenames of the `.output` files named anywhere in the command, at most eight.
+ * The command text itself is not kept. */
+export function waitLoop(command: string): { names: string[] } | undefined {
+  if (!command.includes("sleep") || !/\b(?:until|while)\s/.test(command)) return;
+  const parts = splitCommands(command);
+  const found = parts.some((_, i) => isWaitLoopAt(parts, i));
+  if (!found) return;
+  const names = new Set<string>();
+  for (const token of command.match(OUTPUT_TOKEN) ?? []) {
+    names.add(token.slice(token.lastIndexOf("/") + 1));
+    if (names.size >= 8) break;
+  }
+  return { names: [...names] };
+}
+
+function isWaitLoopAt(parts: string[], i: number): boolean {
+  const head = /^(?:until|while)\s+(.+)$/.exec(parts[i]!);
+  if (!head) return false;
+  let j = i;
+  let cond: string | undefined = head[1]!;
+  while (cond !== undefined) {
+    if (!WAIT_READ_ONLY.has(conditionCommand(cond))) return false;
+    cond = parts[++j];
+    if (cond !== undefined && /^do(?:\s|$)/.test(cond)) break;
+  }
+  const start = parts[j];
+  if (!start) return false;
+  const inline = start.slice(2).trim();
+  const body = inline || parts[++j];
+  return !!body && WAIT_SLEEP.test(body) && parts[j + 1] === "done";
+}

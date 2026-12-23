@@ -82,7 +82,7 @@ test("the start of a file check survives backgrounding without retaining its com
   expect(c.running()[0]?.fileWaitSince).toBe(123);
   c.onTask({ subtype: "task_started", task_id: "job", tool_use_id: "watch" });
   c.onToolResult("watch", "Output is being written to: /tmp/task.output. If needed…");
-  expect(c.liveBackground()).toEqual([{ toolUseId: "watch", taskId: "job", log: "/tmp/task.output", fileWaitSince: 123 }]);
+  expect(c.liveBackground()).toEqual([{ toolUseId: "watch", taskId: "job", log: "/tmp/task.output", fileWaitSince: 123, waitLoop: { since: 123, names: [] } }]);
   c.onTask({ subtype: "task_notification", task_id: "job", tool_use_id: "watch" });
   expect(c.liveBackground()).toEqual([]);
   c.onToolUse("watch", "Bash", { command: "true" });
@@ -148,4 +148,49 @@ test("liveBackground lists backgrounded calls whose task has not ended; a foregr
   expect(c.liveBackground()).toEqual([{ toolUseId: "bg", taskId: "t-bg", log: "/tmp/claude-0/x/tasks/t-bg.output" }]);
   c.onTask({ subtype: "task_notification", task_id: "t-bg", tool_use_id: "bg", status: "completed", output_file: "/tmp/claude-0/x/tasks/t-bg.output" });
   expect(c.liveBackground()).toEqual([]);
+});
+
+const WAIT = "until grep -q done /tmp/x/tasks/abc.output; do sleep 3; done";
+const bgStart = (c: ReturnType<typeof createToolCalls>, id: string, task: string) => {
+  c.onToolUse(id, "Bash", { command: WAIT });
+  c.onTask({ subtype: "task_started", task_id: task, tool_use_id: id, is_backgrounded: true });
+};
+
+test("a wait loop survives backgrounding and is dropped on the notification", () => {
+  let clock = 100;
+  const c = createToolCalls(() => clock);
+  c.onToolUse("fg", "Bash", { command: WAIT });
+  expect(c.running()[0]?.waitLoop).toEqual({ since: 100, names: ["abc.output"] });
+  clock = 150;
+  bgStart(c, "bg", "t-bg");
+  c.onToolResult("bg", "Output is being written to: /tmp/x/tasks/t-bg.output");
+  expect(c.liveBackground()[0]?.waitLoop).toEqual({ since: 150, names: ["abc.output"] });
+  c.onTask({ subtype: "task_notification", task_id: "t-bg", tool_use_id: "bg", status: "completed" });
+  expect(c.liveBackground()).toEqual([]);
+});
+
+test("taskLogs: live has no endedAt, a notification stamps now()", () => {
+  let clock = 10;
+  const c = createToolCalls(() => clock);
+  bgStart(c, "bg", "t-bg");
+  c.onToolResult("bg", "Output is being written to: /tmp/x/tasks/t-bg.output");
+  expect(c.taskLogs().get("t-bg.output")).toEqual({});
+  clock = 99;
+  c.onTask({ subtype: "task_notification", task_id: "t-bg", tool_use_id: "bg", output_file: "/tmp/x/tasks/t-bg.output" });
+  clock = 500;
+  expect(c.taskLogs().get("t-bg.output")).toEqual({ endedAt: 99 });
+});
+
+test("taskLogs: a task dropped from membership gets one stable endedAt", () => {
+  let clock = 10;
+  const c = createToolCalls(() => clock);
+  bgStart(c, "bg", "t-bg");
+  c.onToolResult("bg", "Output is being written to: /tmp/x/tasks/t-bg.output");
+  c.onTask({ subtype: "background_tasks_changed", tasks: [{ task_id: "t-bg" }] });
+  expect(c.taskLogs().get("t-bg.output")?.endedAt).toBeUndefined();
+  c.onTask({ subtype: "background_tasks_changed", tasks: [] });
+  clock = 40;
+  expect(c.taskLogs().get("t-bg.output")).toEqual({ endedAt: 40 });
+  clock = 80;
+  expect(c.taskLogs().get("t-bg.output")).toEqual({ endedAt: 40 });
 });

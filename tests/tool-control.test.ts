@@ -118,7 +118,7 @@ test("Codex: stop ends the turn (said plainly); background is refused", async ()
 });
 
 test("config: defaults, and a bad value keeps its default", () => {
-  expect(DEFAULT_TOOL_CONTROL_CFG).toEqual({ killGraceMs: 5000, noticeAfterMs: 120000, dockerSocket: "/var/run/docker.sock", cardSweepMs: 5000, cardRemoveAttempts: 5 });
+  expect(DEFAULT_TOOL_CONTROL_CFG).toEqual({ killGraceMs: 5000, noticeAfterMs: 120000, dockerSocket: "/var/run/docker.sock", cardSweepMs: 5000, cardRemoveAttempts: 5, waitLoopEndedGraceMs: 60000, waitLoopMaxMs: 7200000 });
   expect(readToolControlCfg({ killGraceMs: -1, noticeAfterMs: 60000, dockerSocket: "relative", cardSweepMs: 0, cardRemoveAttempts: 2 })).toEqual({ ...DEFAULT_TOOL_CONTROL_CFG, noticeAfterMs: 60000, cardRemoveAttempts: 2 });
 });
 
@@ -320,4 +320,30 @@ test("tools that never receive a shell marker do not scan the process table", as
     expect(runningCallAlive([{ tool, toolUseId: "other", since: 0, summary: "" }], fs)).toBe(false);
   }
   expect(scans).toBe(0);
+});
+
+test("controlTool stops a BACKGROUND call by id (and by default when it is the only one); background on it is refused", async () => {
+  const stops: string[] = [];
+  const r = rig(claudeTools({ running: () => [], liveBackground: () => [{ toolUseId: "toolu_L", taskId: "t1", waitLoop: { since: 7, names: [] } }], stop: async (id: string) => (stops.push(id), { ok: true, taskId: "t1" }) }));
+  const deps = { registry: r.registry, ledger: r.ledger, reply: r.reply, cfg: DEFAULT_TOOL_CONTROL_CFG, proc: fakeProc({}), sleep: async () => {} };
+  const bg = await controlTool(deps, { sessionId: r.s.id, toolUseId: "toolu_L", action: "background", by: { kind: "company" } });
+  expect(bg).toMatchObject({ ok: false, outcome: "not_running" });
+  expect(bg.text).toContain("already in the background");
+  const out = await controlTool(deps, { sessionId: r.s.id, toolUseId: "toolu_L", action: "stop", by: { kind: "engine", reason: "too long" }, note: "NOTE." });
+  expect(out).toMatchObject({ ok: true, outcome: "stopped", toolUseId: "toolu_L", command: "wait loop (background)" });
+  expect(r.steers[0]).toBe("steer: Neo stopped your wait loop (too long). NOTE. Do not start another polling loop: end your turn and the SDK wakes you when a background task ends, or read the file once.");
+  expect(r.ledger.listEvents({ kind: "tool_control" }).find((e) => (e.data as { action?: string }).action === "stop")!.data).toMatchObject({ by: "engine", outcome: "stopped" });
+  expect(r.lines[0]).toContain("Neo's wait-loop guard");
+  expect(stops).toEqual(["toolu_L"]);
+});
+
+test("controlByProject: a lone background loop with no id or pick is stopped; with a running call it is listed", async () => {
+  const { controlByProject } = await import("../src/engine/tool-control");
+  const bgOnly = rig(claudeTools({ running: () => [], liveBackground: () => [{ toolUseId: "toolu_L", taskId: "t1", waitLoop: { since: 7, names: [] } }, { taskId: "t2" }] }));
+  const mk = (r: ReturnType<typeof rig>) => ({ registry: r.registry, ledger: r.ledger, cfg: DEFAULT_TOOL_CONTROL_CFG, proc: fakeProc({}), sleep: async () => {}, now: () => 65_000 });
+  expect(await controlByProject(mk(bgOnly), { project: "eticket-v3", action: "stop", by: { kind: "company" } })).toMatchObject({ ok: true, toolUseId: "toolu_L" });
+  const both = rig(claudeTools({ liveBackground: () => [{ toolUseId: "toolu_L", taskId: "t1", waitLoop: { since: 7, names: [] } }] }));
+  const list = await controlByProject(mk(both), { project: "eticket-v3", action: "stop", by: { kind: "company" } });
+  expect(list.ok).toBe(false);
+  expect(list.text).toContain("2. Bash 1m: wait loop (background)");
 });

@@ -21,25 +21,32 @@ export interface ToolControlCfg {
   cardSweepMs: number;
   /** Tries to remove one card (a 429 or a network error) before it is left in the chat. */
   cardRemoveAttempts: number;
+  /** A wait loop whose task log has ended is stopped after this grace; 0 = off. */
+  waitLoopEndedGraceMs: number;
+  /** A wait loop that polls longer than this is stopped; 0 = off. */
+  waitLoopMaxMs: number;
 }
 
-export const DEFAULT_TOOL_CONTROL_CFG: ToolControlCfg = { killGraceMs: 5000, noticeAfterMs: 120_000, dockerSocket: "/var/run/docker.sock", cardSweepMs: 5000, cardRemoveAttempts: 5 };
+export const DEFAULT_TOOL_CONTROL_CFG: ToolControlCfg = { killGraceMs: 5000, noticeAfterMs: 120_000, dockerSocket: "/var/run/docker.sock", cardSweepMs: 5000, cardRemoveAttempts: 5, waitLoopEndedGraceMs: 60_000, waitLoopMaxMs: 7_200_000 };
 
 /** Parse the config value; a missing or bad field keeps its default. */
 export function readToolControlCfg(raw: unknown): ToolControlCfg {
   const r = (raw && typeof raw === "object" ? raw : {}) as Record<string, unknown>;
   const ms = (v: unknown, d: number) => (typeof v === "number" && Number.isInteger(v) && v > 0 ? v : d);
+  const msOrOff = (v: unknown, d: number) => (typeof v === "number" && Number.isInteger(v) && v >= 0 ? v : d);
   return {
     killGraceMs: ms(r.killGraceMs, DEFAULT_TOOL_CONTROL_CFG.killGraceMs),
     noticeAfterMs: ms(r.noticeAfterMs, DEFAULT_TOOL_CONTROL_CFG.noticeAfterMs),
     dockerSocket: typeof r.dockerSocket === "string" && r.dockerSocket.startsWith("/") ? r.dockerSocket : DEFAULT_TOOL_CONTROL_CFG.dockerSocket,
     cardSweepMs: ms(r.cardSweepMs, DEFAULT_TOOL_CONTROL_CFG.cardSweepMs),
     cardRemoveAttempts: ms(r.cardRemoveAttempts, DEFAULT_TOOL_CONTROL_CFG.cardRemoveAttempts),
+    waitLoopEndedGraceMs: msOrOff(r.waitLoopEndedGraceMs, DEFAULT_TOOL_CONTROL_CFG.waitLoopEndedGraceMs),
+    waitLoopMaxMs: msOrOff(r.waitLoopMaxMs, DEFAULT_TOOL_CONTROL_CFG.waitLoopMaxMs),
   };
 }
 
 export type ToolAction = "stop" | "background";
-export type Actor = { kind: "operator"; surface: "web" | "telegram" | "command" } | { kind: "company" };
+export type Actor = { kind: "operator"; surface: "web" | "telegram" | "command" } | { kind: "company" } | { kind: "engine"; reason: string };
 export type ToolOutcome = "stopped" | "backgrounded" | "not_running" | "refused";
 
 export interface ToolControlResult {
@@ -67,22 +74,32 @@ export interface ToolControlDeps {
   sleep?: (ms: number) => Promise<void>;
 }
 
-const actorLabel = (a: Actor) => (a.kind === "company" ? "company" : `operator:${a.surface}`);
-const actorText = (a: Actor) => (a.kind === "company" ? "the chief of staff" : `the operator (${a.surface === "web" ? "console" : a.surface})`);
+const actorLabel = (a: Actor) => (a.kind === "company" ? "company" : a.kind === "engine" ? "engine" : `operator:${a.surface}`);
+const actorText = (a: Actor) => (a.kind === "company" ? "the chief of staff" : a.kind === "engine" ? "Neo's wait-loop guard" : `the operator (${a.surface === "web" ? "console" : a.surface})`);
+
+type CallRef = { toolUseId: string; tool: string; summary: string; since: number };
+/** A background call that has a tool-use id, in the shape of a running call. */
+const backgroundRef = (bg: { toolUseId?: string; waitLoop?: { since: number } }): CallRef | undefined =>
+  bg.toolUseId ? { toolUseId: bg.toolUseId, tool: "Bash", summary: bg.waitLoop ? "wait loop (background)" : "background task", since: bg.waitLoop?.since ?? 0 } : undefined;
 
 /** The worker's steer after a stop: what happened, and not to try it again. */
 export function stoppedSteer(command: string): string {
   return `The operator stopped your command \`${command}\`. Do not run it again unless told to; go on with the rest of the task, or say what you need.`;
 }
 
-export async function controlTool(deps: ToolControlDeps, req: { sessionId: string; toolUseId?: string; action: ToolAction; by: Actor }): Promise<ToolControlResult> {
+export async function controlTool(deps: ToolControlDeps, req: { sessionId: string; toolUseId?: string; action: ToolAction; by: Actor; note?: string }): Promise<ToolControlResult> {
   const session = deps.registry.get(req.sessionId);
   const control = session ? deps.registry.getControl(session.id) : undefined;
   const tools = control?.tools;
   const name = session?.name ?? "that session";
   if (!session || !tools) return { ok: false, outcome: "not_running", text: `${name} has no running tool call Neo can control.` };
   const running = tools.running();
-  const call = req.toolUseId ? running.find((c) => c.toolUseId === req.toolUseId) : [...running].sort((a, b) => b.since - a.since)[0];
+  const bgCalls = (tools.liveBackground?.() ?? []).map(backgroundRef).filter((c): c is CallRef => !!c);
+  let call: CallRef | undefined = req.toolUseId ? running.find((c) => c.toolUseId === req.toolUseId) : [...running].sort((a, b) => b.since - a.since)[0];
+  let isBackground = false;
+  if (!call && req.toolUseId) call = bgCalls.find((c) => c.toolUseId === req.toolUseId);
+  else if (!call && !req.toolUseId && bgCalls.length === 1) call = bgCalls[0];
+  if (call && !running.some((c) => c.toolUseId === call!.toolUseId)) isBackground = true;
   if (!call) return { ok: false, outcome: "not_running", text: `Nothing is running in ${name} right now${req.toolUseId ? " with that id" : ""}.` };
   const folder = session.lane?.projectFolder ?? session.order.folder;
   const project = basename(folder);
@@ -90,6 +107,10 @@ export async function controlTool(deps: ToolControlDeps, req: { sessionId: strin
   const record = (outcome: ToolOutcome, extra: Record<string, unknown> = {}) =>
     deps.ledger.recordEvent("tool_control", { folder, sessionId: session.id, data: { by: actorLabel(req.by), action: req.action, project, session: name, toolUseId: call.toolUseId, summary: call.summary, outcome, ...extra } });
 
+  if (req.action === "background" && isBackground) {
+    record("not_running", { reason: "already_background" });
+    return { ok: false, outcome: "not_running", toolUseId: call.toolUseId, command: call.summary, text: `\`${call.summary}\` in ${name} is already in the background.` };
+  }
   if (req.action === "background") {
     const r = await tools.background(call.toolUseId);
     if (!r.ok) {
@@ -150,7 +171,10 @@ export async function controlTool(deps: ToolControlDeps, req: { sessionId: strin
     record("refused", { reason: sdk.reason });
     return { ok: false, outcome: "refused", toolUseId: call.toolUseId, command: call.summary, text: `Could not confirm the stop of \`${call.summary}\` in ${name} (${sdk.reason ?? "unknown"}); it may still be running in the background — check /list.` };
   }
-  control!.followUp(stoppedSteer(call.summary), "steer");
+  const steer = req.by.kind === "engine"
+    ? `Neo stopped your wait loop (${req.by.reason}). ${req.note ?? ""} Do not start another polling loop: end your turn and the SDK wakes you when a background task ends, or read the file once.`.replace(/\s+/g, " ").trim()
+    : stoppedSteer(call.summary);
+  control!.followUp(steer, "steer");
   record("stopped", { taskId: sdk.taskId, hostKilled: host.killed, survived: host.survived, dockerKilled, dockerNotes: notes });
   deps.reply?.(`⏹ stopped by ${actorText(req.by)}: ${call.summary}`, project, folder);
   const tail = [
@@ -184,7 +208,10 @@ export async function controlByProject(
     deps.registry.findByName(req.project) ??
     deps.registry.list().find((x) => !x.lane && (x.status === "running" || x.status === "idle") && basename(x.order.folder) === req.project);
   if (!s) return { ok: false, outcome: "not_running", text: `No open session named ${req.project}.` };
-  const calls = [...(deps.registry.getControl(s.id)?.tools?.running() ?? [])].sort((a, b) => a.since - b.since);
+  const tools = deps.registry.getControl(s.id)?.tools;
+  const runningCalls: CallRef[] = [...(tools?.running() ?? [])];
+  const bgCalls = (tools?.liveBackground?.() ?? []).map(backgroundRef).filter((c): c is CallRef => !!c && !runningCalls.some((r) => r.toolUseId === c.toolUseId));
+  const calls = [...runningCalls, ...bgCalls].sort((a, b) => a.since - b.since);
   let toolUseId = req.toolUseId;
   if (!toolUseId && req.pick !== undefined) {
     toolUseId = calls[req.pick - 1]?.toolUseId;

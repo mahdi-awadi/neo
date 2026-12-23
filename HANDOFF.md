@@ -6,6 +6,18 @@ eticket-v3; local edits/tests/commits only in this task. See `docs/release-polic
 Do not push, trigger/retry workflows, publish artifacts, deploy or alter remote CI configuration on the
 strength of an old handoff or automatic main-release workflow. Preserve work and safe migration handling.
 
+## Wait-loop guard · 2026-12-23
+
+ADR-0166, plan `docs/superpowers/plans/2026-12-23-background-wait-loop-guard.md`. Built on `dev`, not live until
+the next restart (ADR-0054). No push, no CI/CD. Cause (aqela, 22 Dec): a helper ran a backgrounded
+`until grep -qE "passed|failed|error" <task>.output; do sleep 3; done` on a task that had already ended (its log
+said `FAILED`, lowercase pattern). It ran 22.5 h. `bgWaitCeilingMs` is `0` by your order, `tool_control` read
+only foreground calls, the stall monitor counts any live background task as life, and the watchdog only alerts.
+Fix: the engine stops a polling-only shell loop when every task log it names has ended (`toolControl.waitLoopEndedGraceMs`,
+60 s) or when it has polled `toolControl.waitLoopMaxMs` (2 h); `0` = off. Real work is never bounded.
+`tool_control` and `/stop` now also see background calls. Event `wait_loop_stopped`. Open follow-ups: a governor
+deny at loop start; a worker asking for plan approval with no card (23 Dec screenshot).
+
 ## Build label confirms "latest" · 2026-12-21
 
 Local commits `0f1913cd` (UI) and `26b4be61` (state), ADR-0056 amendment. Built on `dev`, not live until

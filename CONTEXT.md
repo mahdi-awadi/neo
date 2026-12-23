@@ -738,6 +738,12 @@ its tool-use id. The engine keeps a live list of them per session; the console's
 `/stop`, `/bg` and the company's `tool_control` tool act on it.
 _Avoid_: job, process, task (the SDK's word for a backgrounded call)
 
+**Wait loop** (ADR-0166):
+A shell command that only polls: `until|while <read-only test>; do sleep N; done`. It does no work, so the engine
+bounds it: it is stopped when every task log it names has ended, or after `toolControl.waitLoopMaxMs`. Foreground
+or backgrounded. A loop with other work in its body is not a wait loop.
+_Avoid_: background task (a wait loop is one kind of it), hung command
+
 **Stop (a tool call)** (ADR-0058):
 The operator ends ONE running tool call and nothing else: its process tree on the host, and the
 processes its `docker exec` calls started inside containers. The worker gets a result saying the
