@@ -66,8 +66,8 @@ In code:
 - **#2260 moved from standard to big** at 17:39:07 (rule `money`, path
   `services/financial-service/domain/financepush/zz_probe_emptynumber_live_test.go`). A big task waits
   for its plan approval. This is the size guard working as written, not a stall.
-- **#2138:** commit `5e4ea89f` (21 Dec) changed the handoff path and is in the running build. Not yet
-  verified that it ends this block.
+- **#2138:** `8ae96693` (ADR-0141, 19 Dec, in the running build) ends the usual case. An unreadable or
+  missing transcript, or a failed last order, can still hold a task (plan Task 3).
 
 ## Not verified
 

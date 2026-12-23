@@ -278,8 +278,16 @@ A todo run that stopped for a reason outside the task, which a later run can get
 abort, an engine reload or restart, a context checkpoint that could not complete, a worker that
 failed to start, or an API/account error (rate limit, overload, auth, subscription access). Code
 decides it from facts that dispatch reports, never from the result text. Every other bad end is a
-**task failure**: the worker reported that it failed, or the operator stopped it with `/kill`.
+**task failure**: the worker reported that it failed. A **requested stop** by the operator is neither.
 _Avoid_: soft failure, flaky
+
+**Requested stop** (ADR-0167):
+A run that ended because someone asked for it: the operator (from the console, Telegram or a command) or the
+engine (with its reason). The request is recorded before the run is cut: who, from where, which todo, why. An
+operator's stop is not a failure: no attention item, no automatic retry, and only the operator puts the todo
+back. An engine's stop keeps its own rule (a reload or a stall is a **transient end**). Known from the request
+itself, never from the text the SDK leaves behind. A stop that arrives after the turn succeeded changes nothing.
+_Avoid_: kill (as an outcome), aborted, thread failed, cancelled (a todo that never ran)
 
 **Retry**:
 (1) The status of a todo after a transient end. It waits out a backoff (`todoRetryBackoffMs`), then
@@ -336,6 +344,14 @@ A project that cannot take a new brief now: a todo of its is running, its sessio
 closing, or its session is in a turn or has a follow-up waiting. A brief for a busy project is
 queued, never pushed into the running session.
 _Avoid_: active, running (unqualified)
+
+**Holder** (ADR-0167):
+What keeps a queued todo from starting: a running todo, an open session, a claim that is starting or closing a
+run, or a pending handoff. The decision that refuses the start returns its holder, and every surface shows that
+same one: what it is, its state, since when, its last activity, and what ends it. A holder whose run is gone is a
+**leftover** and is released, not waited for. A holder that is silent, has a running command and uses no CPU is
+**hung**. A wait with no holder (a pause, a cooldown) says its own reason.
+_Avoid_: exclusive run, blocker, owner, lock (to the operator)
 
 **Release**:
 The engine starting a project's next queued todo. It happens when the current todo ends — after its
