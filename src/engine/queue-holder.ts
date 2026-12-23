@@ -3,6 +3,8 @@
 // stores the holder's identity only; its state is read here, at the moment it is shown.
 import { basename } from "node:path";
 import type { SessionControl, SessionInfo } from "../types";
+import { apiWait } from "./api-retry";
+import { resumeClock } from "./api-wait";
 import { commitFinishInFlight } from "./commit-finish";
 import { handoffInFlight } from "./context-policy";
 import type { Ledger, TodoRow } from "./ledger";
@@ -22,7 +24,7 @@ export interface HolderRef {
   since: number;
 }
 
-export type HolderState = "working" | "approval" | "plan" | "background" | "silent" | "hung" | "idle" | "stopping" | "leftover";
+export type HolderState = "working" | "approval" | "plan" | "background" | "silent" | "hung" | "idle" | "stopping" | "limit" | "leftover";
 
 export interface HolderView extends HolderRef {
   state: HolderState;
@@ -39,6 +41,8 @@ export interface HolderView extends HolderRef {
   finished?: boolean;
   /** Silent, but its command uses CPU. */
   usingCpu?: boolean;
+  /** The API wait of a `limit` holder: when it goes on, and whether it is a usage limit. */
+  wait?: { resumesAt: number; limit: boolean };
   /** `queueHungHolderMs`: the silence after which Neo stops a hung command; 0 = never. */
   hungAfterMs: number;
 }
@@ -132,7 +136,8 @@ function runningCommand(control: SessionControl | undefined): string | undefined
   const call = bashCalls(control)[0];
   const text = call?.summary.trim();
   if (!text) return undefined;
-  // The whole summary is checked before it is cut: a cut secret would no longer match.
+  // The summary is already the first line, at most 200 characters (tool-calls.ts `summaryOf`). All of
+  // that is checked before it is cut again here.
   if (findSecret(text)) return "(command hidden: it holds a secret)";
   return text.length > COMMAND_MAX ? `${text.slice(0, COMMAND_MAX - 1)}…` : text;
 }
@@ -149,6 +154,7 @@ const WAY: Record<HolderState, [ends: string, you: string]> = {
   hung: ["that task ends", "stop the command"],
   idle: ["Neo closes its session", "wait"],
   stopping: ["the stop completes", "wait"],
+  limit: ["the limit resets", "wait, or retry that task now"],
   leftover: ["the next queue pass releases it", "tap retry now; if it comes back, report it"],
 };
 
@@ -194,6 +200,9 @@ export function readHolder(ref: HolderRef, deps: HolderDeps, now: number): Holde
   if (control?.closed?.() === true || (orderId && stopRequested(deps.ledger, orderId))) return out("stopping", seen);
   if (session.blockedOn && session.blockedOn.kind !== "agent") return out("approval", seen);
   if (control?.held?.() !== undefined) return out("plan", seen);
+  // Before the idle and finished states: a run in an API wait has no turn, but it is not done (ADR-0047).
+  const wait = apiWait(deps.ledger, orderId, now);
+  if (wait) return out("limit", { lastActivityAt: progress, wait });
   if (!turning) {
     const background = (control?.tools?.liveBackground?.().length ?? 0) > 0 || (control?.tools?.liveTasks?.() ?? 0) > 0;
     return out(background ? "background" : "idle", seen);
@@ -226,6 +235,11 @@ export function holderText(v: HolderView, audience: "operator" | "worker"): stri
     case "background": return held("a background task is still running");
     case "idle": return held("between turns, nothing running");
     case "stopping": return held("stopping");
+    case "limit": {
+      const what = v.wait!.limit ? "waiting for the usage limit to reset" : "waiting to retry the API";
+      const retry = audience === "operator" && v.todoId !== undefined ? ` /todo retry ${v.todoId} resumes now.` : "";
+      return `held by ${v.who} (${what}, resumes ${resumeClock(v.wait!.resumesAt, v.readAt)} UTC). It goes on by itself.${retry}`;
+    }
     case "leftover": return `held by ${v.who} (not running in this process: a leftover, waiting will not clear it).`;
     case "silent":
       return v.command

@@ -15,6 +15,8 @@ export interface ProcFs {
   start?(pid: number): number | undefined;
   /** CPU time used (clock ticks): the process's own and that of the children it has reaped. Optional. */
   cpuTicks?(pid: number): number | undefined;
+  /** Whether it holds an ESTABLISHED TCP connection, loopback included; undefined = unknown. Optional. */
+  established?(pid: number): boolean | undefined;
   /** Optional, read-only evidence about inherited input. Never used for process control. */
   children?(pid: number): number[];
   stdinSocket?(pid: number): string | undefined;
@@ -28,6 +30,41 @@ const read = (path: string): string | undefined => {
     return undefined;
   }
 };
+
+const gone = (e: unknown): boolean => (e as NodeJS.ErrnoException).code === "ENOENT";
+
+/** The socket inodes of its descriptors, matched against the TCP tables of ITS network namespace
+ *  (a container has its own). State 01 is ESTABLISHED. Anything unreadable is unknown. */
+function establishedTcp(pid: number): boolean | undefined {
+  try {
+    const inodes = new Set<string>();
+    for (const fd of readdirSync(`/proc/${pid}/fd`)) {
+      try {
+        const inode = /^socket:\[(\d+)\]$/.exec(readlinkSync(`/proc/${pid}/fd/${fd}`))?.[1];
+        if (inode) inodes.add(inode);
+      } catch (e) {
+        if (!gone(e)) return undefined; // a descriptor closed meanwhile holds nothing
+      }
+    }
+    if (!inodes.size) return false;
+    for (const table of ["tcp", "tcp6"]) {
+      let rows: string;
+      try {
+        rows = readFileSync(`/proc/${pid}/net/${table}`, "utf8");
+      } catch (e) {
+        if (table === "tcp6" && gone(e)) continue; // IPv6 is off
+        return undefined;
+      }
+      for (const row of rows.split("\n").slice(1)) {
+        const f = row.trim().split(/\s+/);
+        if (f[3] === "01" && inodes.has(f[9]!)) return true;
+      }
+    }
+    return false;
+  } catch {
+    return undefined;
+  }
+}
 
 /** The real /proc. */
 export const realProcFs: ProcFs = {
@@ -78,6 +115,7 @@ export const realProcFs: ProcFs = {
     const ticks = s ? s.slice(s.lastIndexOf(")") + 2).split(" ").slice(11, 15).map(Number) : [];
     return ticks.length === 4 && ticks.every(Number.isFinite) ? ticks.reduce((a, b) => a + b, 0) : undefined;
   },
+  established: establishedTcp,
 };
 
 /** The processes of this call: its marker in their environment, or — for the call's own shell, whose

@@ -275,3 +275,52 @@ test("a commit finish in another folder of the repository is returned and named"
     expect(r.queue.list("app")).toContain("held by the commit finish in a ");
   } finally { finish.end(); }
 });
+
+test("a holder in a usage or API limit wait has its own state, never idle or finished", () => {
+  for (const [kind, words] of [["rate_limit", "waiting for the usage limit to reset"], ["overloaded", "waiting to retry the API"]] as const) {
+    for (const active of [false, true]) {
+      ledger = openLedger(":memory:");
+      registry = createRegistry();
+      const { todo, o, ref } = run({ active: () => active }, NOW - 41 * MIN);
+      ledger.updateTodo(todo.id, { status: "done" });
+      ledger.recordEvent("api_retry", { orderId: o.id, at: NOW - MIN, data: { delayMs: 11 * MIN, kind } });
+      const v = readHolder(ref, deps(), NOW);
+      expect(v.state).toBe("limit");
+      expect(holderText(v, "operator")).toContain(`held by #${todo.id} (${words}, resumes `);
+      expect(holderText(v, "operator")).toContain(`/todo retry ${todo.id} resumes now`);
+      expect(holderText(v, "worker")).not.toContain("/todo retry");
+      expect(holderText(v, "operator")).not.toMatch(/between turns|finished/);
+      expect(readHolder(ref, deps(), NOW + 20 * MIN).state).not.toBe("limit");
+    }
+  }
+});
+
+test("a long limit wait raises no alert", async () => {
+  const r = queueRig();
+  const first = r.running();
+  const next = r.queued();
+  noteTodoWait(ledger, next.id, "busy", "Waiting: a session is working in this project.", r.clock.t);
+  r.clock.t += 60 * MIN;
+  ledger.recordEvent("api_retry", { orderId: first.o.id, at: r.clock.t, data: { delayMs: 600 * MIN, kind: "rate_limit" } });
+  await r.queue.pump();
+  expect(r.holderOf(next.id)).toContain("usage limit");
+  expect(ledger.attentionRows("app", "verify").filter((a) => a.kind === "todo_wait")).toEqual([]);
+});
+
+test("an older alert's Stop refuses the run of a holder that now waits for a limit", async () => {
+  const r = queueRig();
+  const first = r.running();
+  let interrupts = 0;
+  registry.attachControl(first.o.id, { active: () => true, interrupt: async () => void interrupts++ } as unknown as SessionControl);
+  const next = r.queued();
+  noteTodoWait(ledger, next.id, "busy", "Waiting: a session is working in this project.", r.clock.t);
+  r.clock.t += 30 * MIN; // silent: the alert names it
+  await r.queue.pump();
+  const card = ledger.attentionRows("app", "verify").find((a) => a.kind === "todo_wait" && a.key === `todo:${next.id}`)!;
+  const mark = JSON.parse(String(card.facts!.stop));
+  ledger.recordEvent("api_retry", { orderId: first.o.id, at: r.clock.t, data: { delayMs: 600 * MIN, kind: "rate_limit" } });
+  const out = await r.queue.stopHolder(next.id, mark, { kind: "operator", surface: "web" });
+  expect(out.ok).toBe(false);
+  expect(out.text).toContain("waits for an API limit");
+  expect(interrupts).toBe(0);
+});

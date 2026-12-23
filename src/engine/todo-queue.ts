@@ -1,5 +1,5 @@
 import type { QueueMainWorkspace, MainClaim, QueueAdmissionFacts, Refusal } from "./queue-main-workspace";
-import { recordedOperatorStop, requestStop, STOPPED_BY_OPERATOR, stopLine, type RunStop } from "./run-stop";
+import { recordedOperatorStop, requestStop, STOPPED_BY_OPERATOR, stopLine, stopOrderId, type RunStop } from "./run-stop";
 import { bestOfNPlan, runBestOfN, type AttemptFacts } from "./best-of-n";
 import { attemptFactsFor, siblingTodo, type BestOfNQueueSeam } from "./best-of-n-queue";
 import type { FinalizationResult, TodoAttempt } from "./main-workspace-types";
@@ -678,6 +678,10 @@ export function createTodoQueue(q: TodoQueueDeps): TodoQueue {
   const retireSettledHolder = (t: TodoRow, reason: string): void => {
     if (!SESSION_HOLD_REASONS.has(reason)) return;
     const folder = t.folder;
+    // A run waiting for a usage or API limit has no turn in flight, but it is not done with its slot.
+    const open = registry.findByFolder(folder);
+    // The grace also covers the moment between the reset and the re-send of the held brief.
+    if (open && apiWait(ledger, stopOrderId(open), now() - PARKED_GRACE_MS)) return;
     const parked = parkedSessionOf(registry, folder, now(), (id, control, remaining) => {
       if (parkedChecks.has(control)) return;
       parkedChecks.set(control, "scheduled");
@@ -701,7 +705,7 @@ export function createTodoQueue(q: TodoQueueDeps): TodoQueue {
         // A failed close remains eligible for the next ordinary check.
         c.close();
         parkedChecks.set(c, "closing");
-      } else void requestStop({ ledger, registry, now }, parked.id, { by: { kind: "engine", reason: "its session held the queue with nothing to do" }, code: "queue_retire", todoId: t.id });
+      } else void requestStop({ ledger, registry, now }, parked.id, { by: { kind: "engine", reason: "its session held the queue with nothing to do" }, code: "queue_retire" });
     }, { todo: t.id });
   };
 
@@ -1804,6 +1808,7 @@ export function createTodoQueue(q: TodoQueueDeps): TodoQueue {
     const long = t0 - (v.lastActivityAt ?? v.since) >= deps.longTurnAlertMs;
     switch (v.state) {
       case "approval": case "plan": return false; // its own card asks
+      case "limit": return false; // it goes on by itself when the limit resets
       case "leftover": case "hung": return true;
       case "silent": return !v.usingCpu;
       case "stopping": case "background": return long;
@@ -1851,6 +1856,7 @@ export function createTodoQueue(q: TodoQueueDeps): TodoQueue {
         ? { ok: true, text: `Stopped the background task of ${view.who}; it goes on.` }
         : { ok: false, text: `Could not confirm the stop of the background task of ${view.who}; check /list.` };
     }
+    if (view.state === "limit") return nothingStopped(`${view.who} waits for an API limit and goes on by itself`);
     if (HEALTHY.has(view.state)) return nothingStopped(`${view.who} is working again or waits for your answer`);
     if (!control) return nothingStopped(`no run is open for ${view.who}`);
     // Not awaited: an interrupt ends only when the run does.

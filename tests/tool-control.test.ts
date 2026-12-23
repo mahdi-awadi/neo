@@ -420,3 +420,44 @@ test("an engine stop of a silent command: its own wording, no command text in th
   expect(JSON.stringify(ev.data)).not.toContain("git push");
   expect(r.lines[0]).not.toContain("wait-loop");
 });
+
+/** One marked process of toolu_A; `alive` and `signal` are fakes. */
+function oneProcess() {
+  const sent: number[] = [];
+  return { sent, deps: { proc: fakeProc({ 40: { ppid: 5, env: M("toolu_A"), argv: ["sleep", "inf"] } }), signal: (p: number) => (sent.push(p), true), alive: () => false, sleep: async () => {} } };
+}
+const stopReq = { sessionId: "s1", toolUseId: "toolu_A", action: "stop" as const, by: { kind: "operator" as const, surface: "web" as const } };
+
+test("stop: an SDK stop that never answers, or throws, still kills the call's processes and says so", async () => {
+  for (const stop of [() => new Promise<never>(() => {}), async () => { throw new Error("boom"); }]) {
+    const r = rig(claudeTools({ stop }));
+    const p = oneProcess();
+    const out = await controlTool({ registry: r.registry, ledger: r.ledger, cfg: DEFAULT_TOOL_CONTROL_CFG, reply: r.reply, stopWaitMs: 15, ...p.deps }, stopReq);
+    expect(p.sent).toEqual([40]);
+    expect(out).toMatchObject({ ok: true, outcome: "stopped" });
+    expect(out.text).toContain("the SDK did not confirm the stop");
+    expect(out.text).not.toContain("the session goes on");
+    expect(r.lines.join("\n")).toContain("the SDK did not confirm the stop");
+    expect(r.ledger.listEvents({ kind: "tool_control" })[0]!.data).toMatchObject({ outcome: "stopped", sdkUnconfirmed: true });
+  }
+});
+
+test("stop: the SDK wait is a real timer, so an instant fake sleep does not end it", async () => {
+  const r = rig(claudeTools({ stop: async () => (await Bun.sleep(10), { ok: true, taskId: "bx1" }) }));
+  const out = await controlTool({ registry: r.registry, ledger: r.ledger, cfg: DEFAULT_TOOL_CONTROL_CFG, ...oneProcess().deps }, stopReq);
+  expect(out.text).toContain("the session goes on");
+});
+
+test("stop: no SDK answer and nothing killed is not reported as stopped", async () => {
+  const r = rig(claudeTools({ stop: () => new Promise<never>(() => {}) }));
+  const out = await controlTool({ registry: r.registry, ledger: r.ledger, cfg: DEFAULT_TOOL_CONTROL_CFG, stopWaitMs: 15, ...oneProcess().deps, proc: fakeProc({}) }, stopReq);
+  expect(out).toMatchObject({ ok: false, outcome: "refused" });
+  expect(out.text).toContain("Could not confirm the stop");
+});
+
+test("stop: a Codex turn stop that never answers is reported as unconfirmed, not as nothing running", async () => {
+  const r = rig(claudeTools({ provider: "codex", stop: () => new Promise<never>(() => {}) }));
+  const out = await controlTool({ registry: r.registry, ledger: r.ledger, cfg: DEFAULT_TOOL_CONTROL_CFG, stopWaitMs: 15 }, stopReq);
+  expect(out).toMatchObject({ ok: false, outcome: "refused" });
+  expect(out.text).toContain("Could not confirm the stop");
+});

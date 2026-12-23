@@ -3,6 +3,7 @@
 // (session-runner's SessionControl.tools), then sweeps the call's leftover host processes by its
 // marker and its `docker exec` children inside their containers, steers the worker, and records it.
 import { basename } from "node:path";
+import type { SessionControl } from "../types";
 import type { Ledger } from "./ledger";
 import type { Registry } from "./registry";
 import { killPids, markedPids, realKill, realProcFs, treeOf, type KillOps, type ProcFs } from "./proc-tree";
@@ -73,6 +74,28 @@ export interface ToolControlDeps {
   signal?: KillOps["signal"];
   alive?: KillOps["alive"];
   sleep?: (ms: number) => Promise<void>;
+  /** How long to wait for the SDK to answer a stop. A real timer, never `sleep`. */
+  stopWaitMs?: number;
+}
+
+const STOP_WAIT_MS = 15_000;
+type StopAnswer = Awaited<ReturnType<NonNullable<SessionControl["tools"]>["stop"]>>;
+
+/** The SDK's answer to a stop. No answer in time, or a throw, is a failed answer: the caller goes on. */
+async function answerOf(stop: () => Promise<StopAnswer>, waitMs: number): Promise<StopAnswer> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([
+      stop(),
+      new Promise<StopAnswer>((resolve) => {
+        timer = setTimeout(() => resolve({ ok: false, reason: `the SDK gave no answer in ${Math.round(waitMs / 1000)} s` }), waitMs);
+      }),
+    ]);
+  } catch (e) {
+    return { ok: false, reason: e instanceof Error ? e.message : String(e) };
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 const actorLabel = (a: Actor) => (a.kind === "company" ? "company" : a.kind === "engine" ? "engine" : `operator:${a.surface}`);
@@ -176,9 +199,14 @@ export async function controlTool(deps: ToolControlDeps, req: { sessionId: strin
     return { ok: true, outcome: "backgrounded", toolUseId: call.toolUseId, command: call.summary, ...(log ? { log } : {}), text: `Moved \`${call.summary}\` in ${name} to the background${log ? `; its log is ${log}` : ""}. It keeps running; the worker goes on.` };
   }
 
+  const stopCall = () => answerOf(() => tools.stop(call.toolUseId), deps.stopWaitMs ?? STOP_WAIT_MS);
   // Stop. Codex: the SDK can only end the whole turn.
   if (tools.provider === "codex") {
-    const r = await tools.stop(call.toolUseId);
+    const r = await stopCall();
+    if (!r.ok && r.reason !== undefined && r.reason !== "not_running") {
+      record("refused", { codexTurn: true, reason: r.reason });
+      return { ok: false, outcome: "refused", toolUseId: call.toolUseId, text: `Could not confirm the stop of the current Codex turn in ${name} (${r.reason}); it may still be running — check /list.` };
+    }
     record(r.ok ? "stopped" : "not_running", { codexTurn: true });
     if (r.ok) deps.reply?.(`⏹ stopped by ${actorText(req.by)}: the current Codex turn`, project, folder);
     return r.ok
@@ -196,7 +224,7 @@ export async function controlTool(deps: ToolControlDeps, req: { sessionId: strin
   const detached = found.detached.length;
   const dockerTargets = new Set(found.container);
   kill.stillOurs = (p) => markedPids({ ...proc, list: () => [p] }, call.toolUseId).length > 0 || dockerTargets.has(p);
-  const sdk = await tools.stop(call.toolUseId);
+  const sdk = await stopCall();
   // stopTask kills the task's shell, not its grandchildren (docs/sdk-notes.md): sweep the call's own.
   const host = await killPids(targets, kill);
   const dockerKilled = dockerTargets.size ? (await killPids([...dockerTargets], kill)).killed : [];
@@ -216,15 +244,21 @@ export async function controlTool(deps: ToolControlDeps, req: { sessionId: strin
     ? `Neo stopped your wait loop (${req.by.reason}). ${req.note ?? ""} Do not start another polling loop: end your turn and the SDK wakes you when a background task ends, or read the file once.`.replace(/\s+/g, " ").trim()
     : stoppedSteer(call.summary);
   control!.followUp(steer, "steer");
-  record("stopped", { taskId: sdk.taskId, hostKilled: host.killed, survived: host.survived, dockerKilled, dockerNotes: notes });
-  deps.reply?.(`⏹ stopped by ${actorText(req.by)}: ${safe}`, project, folder);
+  // Processes were killed, but the SDK did not say the call ended: say exactly that.
+  const unconfirmed = !sdk.ok && sdk.reason !== "not_running" ? `the SDK did not confirm the stop (${sdk.reason ?? "unknown"})` : "";
+  record("stopped", { taskId: sdk.taskId, hostKilled: host.killed, survived: host.survived, dockerKilled, dockerNotes: notes, ...(unconfirmed ? { sdkUnconfirmed: true } : {}) });
+  deps.reply?.(`⏹ stopped by ${actorText(req.by)}: ${safe}${unconfirmed ? ` — its processes were killed; ${unconfirmed}` : ""}`, project, folder);
   const tail = [
     dockerKilled.length ? `${dockerKilled.length} process${dockerKilled.length === 1 ? "" : "es"} inside containers stopped too` : "",
     detached ? `${detached} detached process${detached === 1 ? "" : "es"} it started left running (it may serve others)` : "",
     host.survived.length ? `${host.survived.length} process${host.survived.length === 1 ? "" : "es"} would not stop` : "",
     ...notes,
   ].filter(Boolean);
-  return { ok: true, outcome: "stopped", toolUseId: call.toolUseId, command: call.summary, ...(tail.length ? { extras: tail } : {}), text: `Stopped \`${call.summary}\` in ${name}; the session goes on.${tail.length ? ` (${tail.join("; ")})` : ""}` };
+  const said = unconfirmed
+    ? `Killed the processes of \`${call.summary}\` in ${name}, but ${unconfirmed}; the session may still wait on it.`
+    : `Stopped \`${call.summary}\` in ${name}; the session goes on.`;
+  const extras = unconfirmed ? [unconfirmed, ...tail] : tail;
+  return { ok: true, outcome: "stopped", toolUseId: call.toolUseId, command: call.summary, ...(extras.length ? { extras } : {}), text: `${said}${tail.length ? ` (${tail.join("; ")})` : ""}` };
 }
 
 /** "14m" / "2h" — how long a call has run. */

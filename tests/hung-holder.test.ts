@@ -36,9 +36,9 @@ test("judgeHungHolder: a stopped command and wedgedAfterMs more silence stops th
   expect(judgeHungHolder(facts(stopped), T, { ...cfg, queueHungHolderMs: 0 })).toBe("none");
 });
 
-type Proc = { ppid: number; env?: string[]; argv?: string[]; cwd?: string; ticks?: number };
+type Proc = { ppid: number; env?: string[]; argv?: string[]; cwd?: string; ticks?: number; tcp?: boolean | "unreadable" };
 
-function rig(over: { queueHungHolderMs?: number; docker?: DockerApi } = {}) {
+function rig(over: { queueHungHolderMs?: number; docker?: DockerApi; stopWaitMs?: number } = {}) {
   const clock = { t: T };
   const registry = createRegistry();
   const ledger = openLedger(":memory:");
@@ -57,6 +57,7 @@ function rig(over: { queueHungHolderMs?: number; docker?: DockerApi } = {}) {
     ppid: (p) => procs[p]?.ppid,
     cwd: (p) => procs[p]?.cwd,
     cpuTicks: (p) => procs[p]?.ticks,
+    established: (p) => (procs[p]?.tcp === "unreadable" ? undefined : (procs[p]?.tcp ?? false)),
   };
   const running = [{ toolUseId: "toolu_A", tool: "Bash", summary: "sleep inf --secret-word", since: T }];
   const stops: string[] = [];
@@ -77,6 +78,7 @@ function rig(over: { queueHungHolderMs?: number; docker?: DockerApi } = {}) {
     docker: over.docker ?? { get: async () => undefined },
     signal: (p) => (signalled.push(p), true), alive: () => false, sleep: async () => {},
     queueHungHolderMs: over.queueHungHolderMs ?? 60 * MIN,
+    ...(over.stopWaitMs !== undefined ? { stopWaitMs: over.stopWaitMs } : {}),
     todoWaiting: () => waiting.value,
     exempt: () => exempt.value,
     now: () => clock.t,
@@ -90,7 +92,7 @@ function rig(over: { queueHungHolderMs?: number; docker?: DockerApi } = {}) {
     }
     return acted;
   };
-  return { clock, registry, ledger, s, procs, running, stops, interrupts, signalled, waiting, exempt, guard, control, run };
+  return { clock, registry, ledger, s, proc, procs, running, stops, interrupts, signalled, waiting, exempt, guard, control, run };
 }
 
 test("sampler: the clock starts at the first sample and resets on new CPU time or a changed process set", async () => {
@@ -248,4 +250,170 @@ test("sweep: a stop that fails is tried three times, then recorded and left", as
   await r.run(80);
   expect(tries).toBe(3);
   expect(r.ledger.listEvents({ kind: "hung_holder_stop_failed" })).toHaveLength(1);
+});
+
+const neverStops = async (r: ReturnType<typeof rig>) => {
+  await r.run(90);
+  expect(r.guard.cpuIdleSince("s1")).toBeUndefined();
+  expect(r.stops).toEqual([]);
+  expect(r.signalled).toEqual([]);
+  expect(r.interrupts).toEqual([]);
+};
+
+test("remote work: an open TCP connection, or an unreadable answer, is unknown CPU: nothing is stopped", async () => {
+  for (const tcp of [true, "unreadable"] as const) {
+    const r = rig();
+    r.procs[21]!.tcp = tcp;
+    await neverStops(r);
+  }
+  const without = rig();
+  delete without.proc.established;
+  await neverStops(without);
+});
+
+test("remote work: a connection held inside the command's container counts", async () => {
+  const r = rig({ docker: execDocker() });
+  r.procs[21] = { ppid: 20, env: ["NEO_TOOL_USE_ID=toolu_A"], argv: ["docker", "exec", "box", "make"], ticks: 1 };
+  r.procs[900] = { ppid: 1, argv: ["make"], ticks: 100, tcp: true };
+  await neverStops(r);
+});
+
+test("remote work: a known remote or database client is never stopped, on the host or in a container", async () => {
+  const names = "ssh scp sftp rsync psql pg_dump pg_dumpall pg_restore mysql mariadb mysqldump mongosh mongo mongodump mongorestore redis-cli clickhouse clickhouse-client sqlcmd".split(" ");
+  for (const name of names) {
+    const r = rig();
+    r.procs[21]!.argv = [`/usr/bin/${name}`, "x"];
+    await r.run(3);
+    expect([name, r.guard.cpuIdleSince("s1")]).toEqual([name, undefined]);
+  }
+  const r = rig({ docker: execDocker() });
+  r.procs[21] = { ppid: 20, env: ["NEO_TOOL_USE_ID=toolu_A"], argv: ["docker", "exec", "box", "make"], ticks: 1 };
+  r.procs[900] = { ppid: 1, argv: ["psql", "-f", "migrate.sql"], ticks: 100 };
+  await neverStops(r);
+});
+
+test("a migration is never stopped: a migrat argument or a migration tool, on the host or in a container", async () => {
+  const commands = [
+    ["bun", "run", "db:Migrate"], ["node", "scripts/migrations/run.js"], ["bash", "-c", "make migrate"],
+    ...["goose", "flyway", "liquibase", "alembic", "atlas"].map((n) => [`/usr/bin/${n}`, "up"]),
+  ];
+  for (const argv of commands) {
+    const r = rig();
+    r.procs[21]!.argv = argv;
+    await r.run(3);
+    expect([argv, r.guard.cpuIdleSince("s1")]).toEqual([argv, undefined]);
+  }
+  const r = rig({ docker: execDocker() });
+  r.procs[21] = { ppid: 20, env: ["NEO_TOOL_USE_ID=toolu_A"], argv: ["docker", "exec", "box", "make"], ticks: 1 };
+  r.procs[900] = { ppid: 1, argv: ["goose", "up"], ticks: 100 };
+  await neverStops(r);
+});
+
+const within = <T,>(p: Promise<T>, ms = 1_000) => Promise.race([p, Bun.sleep(ms).then(() => "pending" as const)]);
+
+test("sweep: a stop that never answers delays no other session and is not asked twice while pending", async () => {
+  const r = rig({ stopWaitMs: 60_000 });
+  let asked = 0;
+  Object.assign(r.control.tools, { stop: () => (asked++, new Promise(() => {})) });
+  await r.run(60);
+  r.clock.t += MIN;
+  void r.guard.sweep();
+  await Bun.sleep(5);
+  const other = r.registry.add({ id: "s2", source: "neo", folder: "/home/other", task: "t", chatId: 1, createdAt: T }, T);
+  r.registry.setStatus(other.id, "running", T);
+  r.registry.noteRun(other.id, { orderId: "order-2" });
+  r.registry.noteProgress(other.id, T);
+  r.procs[30] = { ppid: 5, env: ["NEO_TOOL_USE_ID=toolu_Z"], argv: ["sleep", "inf"], ticks: 1 };
+  const stops: string[] = [];
+  r.registry.attachControl(other.id, { followUp() {}, interrupt: async () => {}, tools: { provider: "claude", running: () => (stops.length ? [] : [{ toolUseId: "toolu_Z", tool: "Bash", summary: "x", since: T }]), background: async () => ({ ok: false }), stop: async (id: string) => (stops.push(id), { ok: true }) } } as never);
+  // The first session's check stays pending; every later pass still serves the second one.
+  for (let i = 0; i < 62; i++) {
+    r.clock.t += MIN;
+    void r.guard.sweep();
+    await Bun.sleep(1);
+  }
+  expect(stops).toEqual(["toolu_Z"]);
+  expect(asked).toBe(1);
+});
+
+test("sweep: processes killed but no SDK answer still leads to the run stop", async () => {
+  const r = rig({ stopWaitMs: 10 });
+  // The SDK never answers, so the stopped call stays listed as running.
+  Object.assign(r.control.tools, { stop: () => new Promise(() => {}) });
+  await r.run(60);
+  r.clock.t += MIN;
+  expect(await within(r.guard.sweep())).toBe(1);
+  expect(r.signalled).toContain(21);
+  delete r.procs[20];
+  delete r.procs[21];
+  await r.run(10);
+  expect(r.interrupts).toHaveLength(1);
+});
+
+/** The sweep that stops the command (minute 61). */
+const toStop = async (r: ReturnType<typeof rig>) => {
+  await r.run(62);
+  expect(r.stops).toEqual(["toolu_A"]);
+};
+
+test("second stage: the SDK's own messages about the stop do not keep the run", async () => {
+  const r = rig();
+  Object.assign(r.control.tools, {
+    // A slow stop that emits progress while it runs.
+    stop: async (id: string) => {
+      r.stops.push(id);
+      r.running.splice(0);
+      r.clock.t += 2 * MIN;
+      r.registry.noteProgress("s1", r.clock.t);
+      return { ok: true };
+    },
+  });
+  await r.run(61);
+  expect(r.stops).toEqual(["toolu_A"]);
+  r.registry.noteProgress("s1", r.clock.t + 20_000); // the tool result, shortly after the call settled
+  await r.run(10);
+  expect(r.interrupts).toHaveLength(1);
+});
+
+test("second stage: progress after the settle window keeps the run", async () => {
+  const r = rig();
+  await r.run(61);
+  r.registry.noteProgress("s1", r.clock.t + 31_000);
+  await r.run(30);
+  expect(r.interrupts).toEqual([]);
+});
+
+test("second stage: another tool call, even inside the settle window, keeps the run", async () => {
+  for (const tool of ["Bash", "Agent"]) {
+    const r = rig();
+    await r.run(61);
+    r.running.push({ toolUseId: "toolu_B", tool, summary: "next", since: r.clock.t });
+    r.clock.t += 10_000;
+    await r.guard.sweep();
+    r.running.splice(0);
+    await r.run(30);
+    expect(r.interrupts).toEqual([]);
+  }
+});
+
+test("second stage: a background task started after the stop keeps the run", async () => {
+  const r = rig();
+  await r.run(61);
+  let live = [{ toolUseId: "toolu_B", taskId: "b1" }];
+  Object.assign(r.control.tools, { liveBackground: () => live });
+  await r.run(1);
+  live = [];
+  await r.run(30);
+  expect(r.interrupts).toEqual([]);
+});
+
+test("second stage: a turn that ended drops the record for good", async () => {
+  const r = rig();
+  await toStop(r);
+  let active = false;
+  Object.assign(r.control, { active: () => active });
+  await r.run(1);
+  active = true;
+  await r.run(30);
+  expect(r.interrupts).toEqual([]);
 });

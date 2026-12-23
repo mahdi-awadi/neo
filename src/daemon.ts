@@ -1131,7 +1131,8 @@ async function main(): Promise<void> {
           ["toolNotices", postNotices],
           // A polling-only shell loop on a finished task, or past its time limit, is stopped (ADR-0166).
           ["waitLoops", () => waitLoopGuard.sweep()],
-          ["hungHolder", () => hung.guard?.sweep()],
+          // Not awaited: a session whose stop is slow to answer must not delay the next pass for the others.
+          ["hungHolder", () => void hung.guard?.sweep().catch((e: unknown) => faults.report("hungHolder.sweep", e))],
           // The daily toolchain check (and the retry of items a busy session deferred).
           ["updates", runScheduledUpdate],
           [

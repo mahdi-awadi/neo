@@ -613,7 +613,7 @@ test("an unchanged transition keeps one claim and starts on the first successful
 });
 
 test("a parked session with no close is retired with a queue_retire stop (ADR-0167)", async () => {
-  const { registry, queue, todo, state } = setup(true);
+  const { registry, ledger, queue, todo, state } = setup(true);
   state.now = 100_000;
   registry.setStatus("old-big", "running", state.now);
   let seen: unknown;
@@ -621,7 +621,47 @@ test("a parked session with no close is retired with a queue_retire stop (ADR-01
   await queue.pump();
   state.now = 200_000;
   await queue.pump(); await tick();
-  expect(seen).toMatchObject({ by: { kind: "engine" }, code: "queue_retire", todoId: todo.id });
+  expect(seen).toMatchObject({ by: { kind: "engine" }, code: "queue_retire" });
+  // The waiting todo is not the one that was stopped.
+  expect(seen).not.toHaveProperty("todoId");
+  expect(ledger.listEvents({ kind: "run_stop_requested" })[0]?.data).not.toHaveProperty("todo");
+  expect(ledger.listEvents({ kind: "run_stop_requested" })[0]?.orderId).not.toBe(todo.orderId);
+});
+
+test("a queue_retire stop records the holder's todo id (ADR-0167)", async () => {
+  const { registry, ledger, folder, queue, todo, state } = setup(true);
+  state.now = 100_000;
+  registry.setStatus("old-big", "running", state.now);
+  const done = ledger.addTodo({ project: "project", folder, brief: "earlier", workClass: "interactive", createdBy: "operator" }, 1);
+  ledger.updateTodo(done.id, { orderId: "old-big", status: "done" });
+  registry.noteRun("old-big", { orderId: "old-big", todoId: done.id });
+  let seen: unknown;
+  registry.attachControl("old-big", { followUp() {}, interrupt: async (stop: unknown) => void (seen = stop), queued: () => 0, active: () => false, closed: () => false, held: () => undefined } as never);
+  await queue.pump();
+  state.now = 200_000;
+  await queue.pump(); await tick();
+  expect(done.id).not.toBe(todo.id);
+  expect(seen).toMatchObject({ code: "queue_retire", todoId: done.id });
+});
+
+test("a session in an API wait is never retired for the queue (ADR-0167)", async () => {
+  const { registry, ledger, queue, state } = setup(true);
+  state.now = 100_000;
+  registry.setStatus("old-big", "running", state.now);
+  let closed = 0;
+  registry.attachControl("old-big", { followUp() {}, close: () => void closed++, interrupt: async () => {}, queued: () => 0, active: () => false, closed: () => false, held: () => undefined } as never);
+  ledger.recordEvent("api_retry", { orderId: "old-big", at: state.now, data: { delayMs: 500_000, kind: "rate_limit" } });
+  await queue.pump();
+  state.now = 200_000;
+  await queue.pump(); await tick();
+  expect(closed).toBe(0);
+  expect(ledger.listEvents({ kind: "session_retired_for_queue" })).toEqual([]);
+  state.now = 601_000; // just reset: the held brief may not be re-sent yet
+  await queue.pump(); await tick();
+  expect(closed).toBe(0);
+  state.now = 700_000; // the limit has reset
+  await queue.pump(); await tick();
+  expect(closed).toBe(1);
 });
 
 test("ADR-0167: a full host names the slot count and every holder", async () => {

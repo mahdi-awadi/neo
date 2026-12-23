@@ -1,7 +1,8 @@
 // The hung holder (ADR-0167): a command that gives no output AND uses no CPU, while a todo waits behind
 // it, is stopped; if the run stays silent, the run is stopped. One sampler reads the CPU of the command's
 // processes on every daemon tick. It acts only on the exact call or run it checked, and fails closed:
-// an unknown CPU reading, a failed lookup or a holder that changed means nothing is stopped.
+// an unknown CPU reading, a failed lookup or a holder that changed means nothing is stopped. Work that
+// may run on a server (an open TCP connection, a remote or database client) is unknown CPU too.
 import { basename } from "node:path";
 import type { SessionControl, SessionInfo } from "../types";
 import { apiWait } from "./api-retry";
@@ -26,6 +27,22 @@ export interface HungFacts {
   commandStoppedAt?: number;
 }
 
+/** After a command stop settles, the SDK's own messages about it still arrive: they are not progress. */
+const STOP_SETTLE_MS = 30_000;
+
+/** Their work runs on the other end, so their own CPU says nothing about them. */
+const REMOTE_CLIENTS = new Set([
+  "ssh", "scp", "sftp", "rsync", "psql", "pg_dump", "pg_dumpall", "pg_restore", "mysql", "mariadb", "mysqldump",
+  "mongosh", "mongo", "mongodump", "mongorestore", "redis-cli", "clickhouse", "clickhouse-client", "sqlcmd",
+]);
+
+/** A migration is never auto-interrupted, however it reaches its database (a Unix socket too). */
+const MIGRATION_TOOLS = new Set(["goose", "flyway", "liquibase", "alembic", "atlas"]);
+const unsafeToJudge = (argv: string[]): boolean => {
+  const name = basename(argv[0] ?? "");
+  return REMOTE_CLIENTS.has(name) || MIGRATION_TOOLS.has(name) || argv.some((a) => /migrat/i.test(a));
+};
+
 export type HungVerdict = "none" | "stop_command" | "stop_run";
 
 export function judgeHungHolder(f: HungFacts, now: number, cfg: { queueHungHolderMs: number; wedgedAfterMs: number }): HungVerdict {
@@ -33,8 +50,8 @@ export function judgeHungHolder(f: HungFacts, now: number, cfg: { queueHungHolde
   if (!(limit > 0) || !f.todoWaiting || f.exempt) return "none";
   if (f.commandStoppedAt !== undefined) {
     const since = now - f.commandStoppedAt;
-    // Silent for all of that time: any output after the stop keeps the run.
-    return since >= cfg.wedgedAfterMs && f.silentMs >= since ? "stop_run" : "none";
+    // Silent since the settle window: any later output keeps the run.
+    return since >= cfg.wedgedAfterMs && f.silentMs >= cfg.wedgedAfterMs && f.silentMs >= since - STOP_SETTLE_MS ? "stop_run" : "none";
   }
   if (!f.toolUseId || f.cpuIdleMs === undefined) return "none";
   return f.silentMs >= limit && f.cpuIdleMs >= limit ? "stop_command" : "none";
@@ -61,9 +78,10 @@ export function createHungHolderGuard(deps: HungHolderDeps) {
   /** Per session: the CPU reading of its running commands and since when it has not changed. */
   const idle = new Map<string, { key: string; reading: string; since: number }>();
   /** Per session: the command stop that may be followed by a run stop. */
-  const stoppedCommands = new Map<string, { order: string; at: number }>();
+  const stoppedCommands = new Map<string, { order: string; toolUseId: string; at: number }>();
   const attempts = new Map<string, number>();
-  let inFlight: Promise<number> | undefined;
+  /** Per session: its check that has not finished yet. */
+  const pending = new Map<string, Promise<number>>();
 
   const keyOf = (session: SessionInfo, control: SessionControl | undefined): string | undefined => {
     const ids = bashCalls(control).map((c) => c.toolUseId);
@@ -77,8 +95,11 @@ export function createHungHolderGuard(deps: HungHolderDeps) {
       const found = await callPids(deps, { toolUseId });
       if (found.unknown || !found.seen.length) return undefined;
       for (const pid of [...found.seen, ...found.container]) {
-        const ticks = proc.cmdline(pid) ? proc.cpuTicks?.(pid) : undefined;
+        const argv = proc.cmdline(pid);
+        const ticks = argv ? proc.cpuTicks?.(pid) : undefined;
         if (ticks === undefined) return undefined;
+        // Never interrupt remote work (a migration): only a proven "no connection" counts.
+        if (unsafeToJudge(argv!) || proc.established?.(pid) !== false) return undefined;
         parts.add(`${pid}:${ticks}`);
       }
     }
@@ -98,6 +119,19 @@ export function createHungHolderGuard(deps: HungHolderDeps) {
     const last = idle.get(sessionId);
     if (!session || !last) return undefined;
     return keyOf(session, deps.registry.getControl(sessionId)) === last.key ? last.since : undefined;
+  };
+
+  /** The record of a command stop, kept only while the run has done nothing else since. */
+  const stoppedOf = (session: SessionInfo, control: SessionControl) => {
+    const stopped = stoppedCommands.get(session.id);
+    if (!stopped) return undefined;
+    const calls = [...(control.tools?.running() ?? []), ...(control.tools?.liveBackground?.() ?? [])];
+    if (stopped.order === stopOrderId(session)
+      && control.active?.() !== false
+      && !calls.some((c) => c.toolUseId !== stopped.toolUseId)
+      && progressAt(session) <= stopped.at + STOP_SETTLE_MS) return stopped;
+    stoppedCommands.delete(session.id);
+    return undefined;
   };
 
   const exempt = (session: SessionInfo, control: SessionControl, now: number): boolean => {
@@ -126,11 +160,7 @@ export function createHungHolderGuard(deps: HungHolderDeps) {
     const now = clock();
     const order = stopOrderId(session);
     const progress = progressAt(session);
-    let stopped = stoppedCommands.get(session.id);
-    if (stopped && (stopped.order !== order || progress > stopped.at)) {
-      stoppedCommands.delete(session.id);
-      stopped = undefined;
-    }
+    const stopped = stoppedOf(session, control);
     const toolUseId = bashCalls(control)[0]?.toolUseId;
     const since = cpuIdleSince(session.id);
     const facts: HungFacts = {
@@ -172,7 +202,8 @@ export function createHungHolderGuard(deps: HungHolderDeps) {
     }).catch(() => undefined);
     if (result?.ok) {
       attempts.delete(key);
-      stoppedCommands.set(session.id, { order, at: now });
+      // The second stage starts now, when the stop has settled, not when it was asked for.
+      stoppedCommands.set(session.id, { order, toolUseId: toolUseId!, at: clock() });
       record("hung_holder_stopped", { toolUseId });
       return 1;
     }
@@ -182,30 +213,33 @@ export function createHungHolderGuard(deps: HungHolderDeps) {
     return 0;
   };
 
-  const runSweep = async (): Promise<number> => {
-    let acted = 0;
+  /** The session's check: the pending one, or a new one. One failing or slow session never stops another. */
+  const checkOf = (session: SessionInfo): Promise<number> => {
+    let running = pending.get(session.id);
+    if (!running) {
+      running = check(session).catch(() => 0).finally(() => pending.delete(session.id));
+      pending.set(session.id, running);
+    }
+    return running;
+  };
+
+  const startChecks = (): Promise<number>[] => {
+    const checks: Promise<number>[] = [];
     for (const session of deps.registry.list()) {
-      if (session.status !== "running") {
-        idle.delete(session.id);
-        stoppedCommands.delete(session.id);
+      if (session.status === "running") {
+        checks.push(checkOf(session));
         continue;
       }
-      try {
-        acted += await check(session);
-      } catch {
-        // one failing session never stops the sweep
-      }
+      idle.delete(session.id);
+      stoppedCommands.delete(session.id);
     }
-    return acted;
+    return checks;
   };
 
   return {
     /** One pass over every running session; returns how many commands or runs were stopped. */
-    sweep(): Promise<number> {
-      inFlight ??= runSweep().finally(() => {
-        inFlight = undefined;
-      });
-      return inFlight;
+    async sweep(): Promise<number> {
+      return (await Promise.all(startChecks())).reduce((a, b) => a + b, 0);
     },
     /** Since when the session's running command used no CPU; undefined = unknown. */
     cpuIdleSince,

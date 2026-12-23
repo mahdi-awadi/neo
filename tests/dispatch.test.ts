@@ -2901,6 +2901,13 @@ test("an operator stop ends the dispatch as stopped even when the run never sett
   expect(s.reports.join("\n")).toContain("Do not retry it or send the task again unless the operator asks.");
 });
 
+test("a stall stop from outside on a run that never settles ends the dispatch as timed out", async () => {
+  const s = await stoppable();
+  await s.d.registry.getControl(s.session.id)!.interrupt({ at: 1_000, by: { kind: "engine", reason: "it stayed silent" }, code: "stall" });
+  await s.ended();
+  expect(s.outcome()!.data).toMatchObject({ ok: false, timedOut: true });
+});
+
 test("an operator stop wins over a reload stop that came first", async () => {
   const s = await stoppable();
   s.d.dispatchGraceMs = 30;
