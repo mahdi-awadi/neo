@@ -283,8 +283,7 @@ test("remote work: a known remote or database client is never stopped, on the ho
   for (const name of names) {
     const r = rig();
     r.procs[21]!.argv = [`/usr/bin/${name}`, "x"];
-    await r.run(3);
-    expect([name, r.guard.cpuIdleSince("s1")]).toEqual([name, undefined]);
+    await neverStops(r);
   }
   const r = rig({ docker: execDocker() });
   r.procs[21] = { ppid: 20, env: ["NEO_TOOL_USE_ID=toolu_A"], argv: ["docker", "exec", "box", "make"], ticks: 1 };
@@ -300,13 +299,23 @@ test("a migration is never stopped: a migrat argument or a migration tool, on th
   for (const argv of commands) {
     const r = rig();
     r.procs[21]!.argv = argv;
-    await r.run(3);
-    expect([argv, r.guard.cpuIdleSince("s1")]).toEqual([argv, undefined]);
+    await neverStops(r);
   }
   const r = rig({ docker: execDocker() });
   r.procs[21] = { ppid: 20, env: ["NEO_TOOL_USE_ID=toolu_A"], argv: ["docker", "exec", "box", "make"], ticks: 1 };
   r.procs[900] = { ppid: 1, argv: ["goose", "up"], ticks: 100 };
   await neverStops(r);
+});
+
+test("remote work: time spent connected does not count towards a stop after the connection closes", async () => {
+  const r = rig();
+  r.procs[21]!.tcp = true;
+  await r.run(90);
+  r.procs[21]!.tcp = false;
+  await r.run(60);
+  expect(r.stops).toEqual([]);
+  await r.run(2);
+  expect(r.stops).toEqual(["toolu_A"]);
 });
 
 const within = <T,>(p: Promise<T>, ms = 1_000) => Promise.race([p, Bun.sleep(ms).then(() => "pending" as const)]);

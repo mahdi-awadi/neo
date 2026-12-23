@@ -1,3 +1,5 @@
+import { createHungHolderGuard } from "../src/engine/hung-holder";
+import { DEFAULT_TOOL_CONTROL_CFG } from "../src/engine/tool-control";
 import { afterAll, beforeEach, expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { spawnSync } from "node:child_process";
@@ -161,7 +163,7 @@ test("waitLine composes the reason and the holder; a record without holder shows
 });
 
 // Task 6 (AC4, AC9, AC10): the queue records one holder fact and every surface renders it.
-function queueRig(opts: { reload?: { value: boolean }; folder?: string } = {}) {
+function queueRig(opts: { reload?: { value: boolean }; folder?: string; waitAlertMs?: number; cpuIdleSince?: HolderDeps["cpuIdleSince"] } = {}) {
   const workRoot = mkdtempSync(join(root, "work-"));
   const folder = opts.folder ?? join(workRoot, "app");
   mkdirSync(folder, { recursive: true });
@@ -171,7 +173,7 @@ function queueRig(opts: { reload?: { value: boolean }; folder?: string } = {}) {
     reply: () => {}, askApproval: async () => "deny",
     ...(opts.reload ? { lifecycle: { draining: () => false, reloadPending: () => opts.reload!.value } as unknown as DispatchDeps["lifecycle"] } : {}),
   };
-  const queue = createTodoQueue({ ledger, registry, now: () => clock.t, waitAlertMs: () => MIN, onFailure: () => "continue",
+  const queue = createTodoQueue({ ledger, registry, now: () => clock.t, waitAlertMs: () => opts.waitAlertMs ?? MIN, ...(opts.cpuIdleSince ? { holder: { cpuIdleSince: opts.cpuIdleSince } } : {}), onFailure: () => "continue",
     dispatchOpts: { start: (() => { throw new Error("no worker expected"); }) as never } });
   queue.setLauncher(() => ({ deps, replyChat: 1 }));
   const running = () => {
@@ -323,4 +325,62 @@ test("an older alert's Stop refuses the run of a holder that now waits for a lim
   expect(out.ok).toBe(false);
   expect(out.text).toContain("waits for an API limit");
   expect(interrupts).toBe(0);
+});
+
+// AC6 with a database connection: never auto-stopped, but its CPU still says whether it is busy.
+function connectedRig() {
+  let guard: ReturnType<typeof createHungHolderGuard> | undefined;
+  const r = queueRig({ waitAlertMs: 10 * MIN, cpuIdleSince: (id) => guard?.cpuIdleSince(id) });
+  const first = r.running();
+  const stops: string[] = [];
+  let ticks = 1;
+  registry.attachControl(first.o.id, {
+    followUp: () => {}, active: () => true, interrupt: async () => void stops.push("run"),
+    tools: {
+      provider: "claude", running: () => [{ toolUseId: "toolu_db", tool: "Bash", summary: "report", since: NOW }],
+      stop: async (id: string) => (stops.push(id), { ok: true }), background: async () => ({ ok: false }),
+    },
+  } as unknown as SessionControl);
+  guard = createHungHolderGuard({
+    registry, ledger, cfg: DEFAULT_TOOL_CONTROL_CFG, queueHungHolderMs: 60 * MIN, now: () => r.clock.t,
+    proc: {
+      list: () => [20], environ: () => "NEO_TOOL_USE_ID=toolu_db", cmdline: () => ["worker"], ppid: () => 5,
+      cwd: () => undefined, cpuTicks: () => ticks, established: () => true,
+    },
+    docker: { get: async () => undefined }, signal: () => true, alive: () => false, sleep: async () => {},
+    todoWaiting: (s) => s.id === first.o.id,
+  });
+  const next = r.queued();
+  noteTodoWait(ledger, next.id, "busy", "Waiting: a session is working in this project.", r.clock.t);
+  const card = () => ledger.attentionRows("app", "verify").find((a) => a.kind === "todo_wait" && a.key === `todo:${next.id}`);
+  const run = async (minutes: number, busy: boolean) => {
+    for (let i = 0; i < minutes; i++) {
+      r.clock.t += MIN;
+      if (busy) ticks++;
+      await guard!.sweep();
+      await r.queue.pump();
+    }
+  };
+  return { r, next, stops, card, run };
+}
+
+test("a busy command with a database connection alerts only at longTurnAlertMs and is never stopped", async () => {
+  const c = connectedRig();
+  await c.run(19, true);
+  expect(c.card()).toBeUndefined();
+  await c.run(2, true);
+  expect(c.card()!.detail).toContain("using CPU");
+  await c.run(60, true);
+  expect(c.stops).toEqual([]);
+});
+
+test("an idle command with a database connection alerts at 10 min as silent, never hung, never stopped", async () => {
+  const c = connectedRig();
+  await c.run(9, false);
+  expect(c.card()).toBeUndefined();
+  await c.run(2, false);
+  expect(c.card()!.detail).toContain("has been silent");
+  await c.run(70, false);
+  expect(c.r.holderOf(c.next.id)).not.toContain("CPU");
+  expect(c.stops).toEqual([]);
 });

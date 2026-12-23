@@ -56,6 +56,8 @@ export interface ToolControlResult {
   outcome: ToolOutcome;
   /** One line for the person or agent who asked. */
   text: string;
+  /** A stop killed the processes, but the SDK did not confirm that the call ended. */
+  unconfirmed?: true;
   toolUseId?: string;
   command?: string;
   log?: string;
@@ -258,7 +260,7 @@ export async function controlTool(deps: ToolControlDeps, req: { sessionId: strin
     ? `Killed the processes of \`${call.summary}\` in ${name}, but ${unconfirmed}; the session may still wait on it.`
     : `Stopped \`${call.summary}\` in ${name}; the session goes on.`;
   const extras = unconfirmed ? [unconfirmed, ...tail] : tail;
-  return { ok: true, outcome: "stopped", toolUseId: call.toolUseId, command: call.summary, ...(extras.length ? { extras } : {}), text: `${said}${tail.length ? ` (${tail.join("; ")})` : ""}` };
+  return { ok: true, outcome: "stopped", toolUseId: call.toolUseId, command: call.summary, ...(extras.length ? { extras } : {}), ...(unconfirmed ? { unconfirmed: true as const } : {}), text: `${said}${tail.length ? ` (${tail.join("; ")})` : ""}` };
 }
 
 /** "14m" / "2h" — how long a call has run. */

@@ -220,7 +220,7 @@ function createHungHolderGuard(deps: HungHolderDeps): { sweep(): Promise<number>
 
 ## Result (23 December 2026)
 
-- Built on `dev`, not live. 1363 tests in 35 files passed and `bunx tsc --noEmit` was clean.
+- Built on `dev`, not live. 1882 tests in 70 files passed and `bunx tsc --noEmit` was clean. The full suite was not run.
 - The unticked steps: in Tasks 3, 4 and 6 not every new test was seen failing first.
 - The final review found five defects. All are fixed: remote and migration work is only alerted, an unanswered
   stop no longer blocks the guard, the run stop fires after the command stop, a limit wait is named and kept,

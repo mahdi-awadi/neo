@@ -41,9 +41,9 @@ command, or the run when no command is the cause.
 only when all of these are true: a todo waits behind the run; the run has had no activity for the whole time; it
 is not waiting on the operator, a limit, a verification or a commit; it has a running command; and the processes
 of that command, in containers too, used no CPU for the whole time. If CPU cannot be read, it only alerts.
-CPU also counts as unknown when any of those processes holds an open TCP connection (loopback too) or is a remote or
-database client such as `ssh` or `psql`, or is a migration (an argument with `migrat`, or `goose`, `flyway`,
-`liquibase`, `alembic`, `atlas`), and Neo then only alerts. The SDK's
+Neo never auto-stops a command when any of those processes holds an open TCP connection (loopback too) or is a remote
+or database client such as `ssh` or `psql`, or is a migration (an argument with `migrat`, or `goose`, `flyway`,
+`liquibase`, `alembic`, `atlas`). Its CPU is still read for the alert. The SDK's
 `tool_progress` heartbeat is not activity here: it continues while a command hangs (seen on #2149). It
 stops the one command first (ADR-0058). If the run stays silent for `wedgedAfterMs` more, it stops the run as a
 `stall`, which retries. This narrows the operator order of 6 November ("never abort for silence") to this one case. A run

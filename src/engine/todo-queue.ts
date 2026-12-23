@@ -1827,6 +1827,7 @@ export function createTodoQueue(q: TodoQueueDeps): TodoQueue {
     return { key: identityKey(ref), ...(v.sessionId ? { sessionId: v.sessionId } : {}), ...(command ? { toolUseId: command } : {}), ...(tasks.length ? { tools: tasks } : {}) };
   };
   const nothingStopped = (why: string) => ({ ok: false, text: `Nothing was stopped: ${why}.` });
+  const unconfirmedStop = (what: string, who: string) => ({ ok: true, text: `For the ${what} of ${who}, the processes were killed, but the stop was not confirmed; the session may still be waiting. Check /list.` });
   /** "Stop what holds it": act only on what the alert named, and only while it is still so. */
   const stopHolder = async (todoId: number, mark: StopMark | undefined, actor: Actor): Promise<{ ok: boolean; text: string }> => {
     const t = ledger.todoById(todoId);
@@ -1844,6 +1845,7 @@ export function createTodoQueue(q: TodoQueueDeps): TodoQueue {
     if (mark.toolUseId) {
       if (!bashCalls(control).some((c) => c.toolUseId === mark.toolUseId)) return nothingStopped("the command it named has ended");
       const r = await stopCall(mark.toolUseId);
+      if (r.unconfirmed) return unconfirmedStop("command", view.who);
       return r.ok ? { ok: true, text: `Stopped the command of ${view.who}; it goes on.` } : { ok: false, text: `Could not confirm the stop of the command of ${view.who}; check /list.` };
     }
     if (mark.tools) {
@@ -1851,7 +1853,13 @@ export function createTodoQueue(q: TodoQueueDeps): TodoQueue {
       const tasks = mark.tools.filter((id) => live.has(id));
       if (!tasks.length) return nothingStopped("that background task has ended");
       let stopped = 0;
-      for (const id of tasks) if ((await stopCall(id)).ok) stopped++;
+      let unconfirmed = false;
+      for (const id of tasks) {
+        const r = await stopCall(id);
+        if (r.ok) stopped++;
+        if (r.unconfirmed) unconfirmed = true;
+      }
+      if (stopped === tasks.length && unconfirmed) return unconfirmedStop("background task", view.who);
       return stopped === tasks.length
         ? { ok: true, text: `Stopped the background task of ${view.who}; it goes on.` }
         : { ok: false, text: `Could not confirm the stop of the background task of ${view.who}; check /list.` };

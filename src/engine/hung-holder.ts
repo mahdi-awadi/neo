@@ -2,7 +2,8 @@
 // it, is stopped; if the run stays silent, the run is stopped. One sampler reads the CPU of the command's
 // processes on every daemon tick. It acts only on the exact call or run it checked, and fails closed:
 // an unknown CPU reading, a failed lookup or a holder that changed means nothing is stopped. Work that
-// may run on a server (an open TCP connection, a remote or database client) is unknown CPU too.
+// may run on a server (an open TCP connection, a remote or database client) or a migration is never
+// stopped; its CPU is still read, for the alert.
 import { basename } from "node:path";
 import type { SessionControl, SessionInfo } from "../types";
 import { apiWait } from "./api-retry";
@@ -76,7 +77,7 @@ export function createHungHolderGuard(deps: HungHolderDeps) {
   const wedgedAfterMs = deps.wedgedAfterMs ?? DEFAULT_LIVENESS_THRESHOLDS.wedgedAfterMs;
   const clock = () => (deps.now ?? Date.now)();
   /** Per session: the CPU reading of its running commands and since when it has not changed. */
-  const idle = new Map<string, { key: string; reading: string; since: number }>();
+  const idle = new Map<string, { key: string; reading: string; since: number; remote: boolean }>();
   /** Per session: the command stop that may be followed by a run stop. */
   const stoppedCommands = new Map<string, { order: string; toolUseId: string; at: number }>();
   const attempts = new Map<string, number>();
@@ -88,9 +89,11 @@ export function createHungHolderGuard(deps: HungHolderDeps) {
     return ids.length ? `${stopOrderId(session)} ${ids.sort().join(" ")}` : undefined;
   };
 
-  /** Every process of the running commands with its CPU time; undefined when any part is unknown. */
-  const readCpu = async (ids: string[]): Promise<string | undefined> => {
+  /** Every process of the running commands with its CPU time; undefined when any part cannot be read.
+   *  `remote`: the work may run elsewhere or is a migration, so its command is never auto-stopped. */
+  const readCpu = async (ids: string[]): Promise<{ reading: string; remote: boolean } | undefined> => {
     const parts = new Set<string>();
+    let remote = false;
     for (const toolUseId of ids) {
       const found = await callPids(deps, { toolUseId });
       if (found.unknown || !found.seen.length) return undefined;
@@ -98,27 +101,36 @@ export function createHungHolderGuard(deps: HungHolderDeps) {
         const argv = proc.cmdline(pid);
         const ticks = argv ? proc.cpuTicks?.(pid) : undefined;
         if (ticks === undefined) return undefined;
-        // Never interrupt remote work (a migration): only a proven "no connection" counts.
-        if (unsafeToJudge(argv!) || proc.established?.(pid) !== false) return undefined;
+        // Only a proven "no connection" counts: an unreadable answer is remote too.
+        if (unsafeToJudge(argv!) || proc.established?.(pid) !== false) remote = true;
         parts.add(`${pid}:${ticks}`);
       }
     }
-    return [...parts].sort().join(" ");
+    return { reading: [...parts].sort().join(" "), remote };
   };
 
   const sample = async (session: SessionInfo, control: SessionControl): Promise<void> => {
     const key = keyOf(session, control);
-    const reading = key ? await readCpu(bashCalls(control).map((c) => c.toolUseId)).catch(() => undefined) : undefined;
-    if (!key || reading === undefined || keyOf(session, control) !== key) return void idle.delete(session.id);
+    const cpu = key ? await readCpu(bashCalls(control).map((c) => c.toolUseId)).catch(() => undefined) : undefined;
+    if (!key || cpu === undefined || keyOf(session, control) !== key) return void idle.delete(session.id);
     const last = idle.get(session.id);
-    if (!last || last.key !== key || last.reading !== reading) idle.set(session.id, { key, reading, since: clock() });
+    // Time spent remote never counts towards a stop: the clock restarts when that ends.
+    const restart = !last || last.key !== key || last.reading !== cpu.reading || (last.remote && !cpu.remote);
+    idle.set(session.id, { key, ...cpu, since: restart ? clock() : last.since });
   };
 
-  const cpuIdleSince = (sessionId: string): number | undefined => {
+  /** The sample of the commands running now. */
+  const sampled = (sessionId: string) => {
     const session = deps.registry.get(sessionId);
     const last = idle.get(sessionId);
     if (!session || !last) return undefined;
-    return keyOf(session, deps.registry.getControl(sessionId)) === last.key ? last.since : undefined;
+    return keyOf(session, deps.registry.getControl(sessionId)) === last.key ? last : undefined;
+  };
+
+  /** For the alert. A remote command reads busy or unknown, never hung. */
+  const cpuIdleSince = (sessionId: string): number | undefined => {
+    const last = sampled(sessionId);
+    return last && (!last.remote || clock() - last.since < wedgedAfterMs) ? last.since : undefined;
   };
 
   /** The record of a command stop, kept only while the run has done nothing else since. */
@@ -162,7 +174,8 @@ export function createHungHolderGuard(deps: HungHolderDeps) {
     const progress = progressAt(session);
     const stopped = stoppedOf(session, control);
     const toolUseId = bashCalls(control)[0]?.toolUseId;
-    const since = cpuIdleSince(session.id);
+    const last = sampled(session.id);
+    const since = last && !last.remote ? last.since : undefined;
     const facts: HungFacts = {
       silentMs: now - progress,
       ...(since !== undefined ? { cpuIdleMs: now - since } : {}),

@@ -229,7 +229,7 @@ test("an older running session hidden by a newer idle session in the same folder
 
 // ADR-0167 (AC6, AC7): the alert follows the holder's state, and its card can stop what holds the queue.
 const MIN = 60_000;
-type Shape = { command?: string; background?: string[]; turning?: boolean; blocked?: boolean; usingCpu?: boolean; output?: boolean };
+type Shape = { command?: string; background?: string[]; turning?: boolean; blocked?: boolean; usingCpu?: boolean; output?: boolean; unconfirmed?: boolean };
 function held(shape: Shape, reason = "busy") {
   const ledger = openLedger(":memory:");
   const registry = createRegistry();
@@ -241,7 +241,13 @@ function held(shape: Shape, reason = "busy") {
   const queue = createTodoQueue({
     ledger, registry, now: () => clock.t, waitAlertMs: () => 10 * MIN, onFailure: () => "continue",
     holder: { longTurnAlertMs: 20 * MIN, queueHungHolderMs: 60 * MIN, cpuIdleSince: () => (shape.usingCpu ? clock.t : start) },
-    toolControl: { cfg: DEFAULT_TOOL_CONTROL_CFG, proc: { list: () => [], environ: () => undefined, cmdline: () => undefined, ppid: () => undefined, cwd: () => undefined }, sleep: async () => {} },
+    toolControl: { cfg: DEFAULT_TOOL_CONTROL_CFG, sleep: async () => {}, signal: () => true, alive: () => false,
+      // `unconfirmed`: each call has one live process to kill, and the SDK never answers for it.
+      proc: {
+        list: () => (shape.unconfirmed ? [31, 32] : []), cmdline: () => undefined, cwd: () => undefined, ppid: () => 5,
+        environ: (p) => (p === 31 ? "NEO_TOOL_USE_ID=toolu_A" : p === 32 ? "NEO_TOOL_USE_ID=toolu_B" : undefined),
+      },
+    },
   });
   const run = ledger.addTodo({ project: "p", folder: "/nonexistent/p", brief: "running", workClass: "interactive", createdBy: "operator" }, clock.t);
   ledger.updateTodo(run.id, { orderId: "o1", status: "running", startedAt: clock.t });
@@ -257,7 +263,7 @@ function held(shape: Shape, reason = "busy") {
       provider: "claude",
       running: () => (state.command ? [{ toolUseId: state.command, tool: "Bash", summary: "make build", since: start }] : []),
       liveBackground: () => state.background.map((id) => ({ toolUseId: id, taskId: `task-${id}`, since: start })),
-      stop: async (id: string) => (stops.push(id), { ok: true }),
+      stop: async (id: string) => (stops.push(id), shape.unconfirmed ? { ok: false, reason: "timeout" } : { ok: true }),
       background: async () => ({ ok: false }),
     },
   } as never);
@@ -430,4 +436,21 @@ test("the sessions report names the same holder as the todo list, without the co
   const report = sessionsReport(h.registry, h.clock.t, undefined, { lines, total: lines.length });
   expect(report).toContain(holder);
   expect(report).not.toContain("make build");
+});
+
+test("Stop what holds it: killed but not confirmed by the SDK is said as such, for a command and a background task", async () => {
+  const cases: Array<[Shape, string, number]> = [
+    [{ command: "toolu_A", unconfirmed: true }, "busy", 10],
+    [{ background: ["toolu_B"], turning: false, unconfirmed: true }, "background_task", 20],
+  ];
+  for (const [shape, reason, minutes] of cases) {
+    const h = held(shape, reason);
+    const r = await (await h.tap(minutes)).run_();
+    expect(r).toMatchObject({ ok: true });
+    expect(r.text).toContain("processes were killed");
+    expect(r.text).toContain("not confirmed");
+    expect(r.text).toContain("may still be waiting");
+    expect(r.text).not.toContain("goes on");
+    expect(r.text).not.toContain("make build");
+  }
 });
