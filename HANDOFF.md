@@ -6,6 +6,18 @@ eticket-v3; local edits/tests/commits only in this task. See `docs/release-polic
 Do not push, trigger/retry workflows, publish artifacts, deploy or alter remote CI configuration on the
 strength of an old handoff or automatic main-release workflow. Preserve work and safe migration handling.
 
+## False "Approve & build" prompt after a reload · 2026-12-23
+
+Note #1464, todo #2239. Local commit, built on `dev`, not live until the next restart (ADR-0054). No push, no CI/CD.
+Cause (checked in the ledger): at 07:24 the `/reload` closed the idle neo session, and the run end in `pipeline.ts`
+posted the session's last turn text again as a `result` line. That text was the 05:35 "press Approve & build" line;
+the plan (#7752) was approved at 05:53. Every session end repeats its last answer this way (at least 26 cases in the
+ledger since 22 Dec; most within minutes, so nobody saw them; waselni 1072 min). Fix: the run end skips the
+repeat when the run already showed that text and the run succeeded; a failed run and a new summary still post.
+The aqela #2232 alert was true: the todo had waited 113 min (held by the stuck wait loop) and started 35 s after
+the screenshot, which closed the alert. No code change for it. Side effect: such a run end no longer writes a
+`result` row, which `lastResultLineAt` reads for the follow-up correction window (`corrections.followUpWindowMs`, default 0 = off).
+
 ## Wait-loop guard · 2026-12-23
 
 ADR-0166, plan `docs/superpowers/plans/2026-12-23-background-wait-loop-guard.md`. Built on `dev`, not live until

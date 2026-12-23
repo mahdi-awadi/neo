@@ -1192,6 +1192,8 @@ function startSession(
   let lastSessionId = runDeps.resume ?? "";
   // An API retry is waiting to push the brief back in: the session must not be closed under it.
   let retryPending = false;
+  /** The newest prose line this run showed the operator: the run end must not post it again as a "result". */
+  let lastShownText: string | undefined;
   let sdkSwitchRequested = false;
   // Set when the settle check closes the run for a handoff; consumed by the run.done handler.
   let pendingClose: PendingClose | undefined;
@@ -1298,6 +1300,7 @@ function startSession(
         : {}),
       onMessage: (t, kind) => {
         registry.noteOutput(registryId, now());
+        if (kind !== "tool") lastShownText = t.trim();
         void deps.reply(chatId, t, project, undefined, { kind: kind === "tool" ? "progress" : "text" });
       },
       // The Claude input stream can fail before the SDK has pulled the first message.
@@ -1672,7 +1675,10 @@ function startSession(
     // already in this conversation; it is not a walked-away job, so it is NOT a `result` and must not
     // spam the group). A failed one is an ALERT the operator must see (Decisions). The frontend
     // prepends the single priority accent (🟢/🔴) — no per-call-site glyph here (Feature 2).
-    faults.contain("pipeline.result", () => deps.reply(chatId, result.ok ? result.summary || "done" : result.summary || "failed", project, result.ok ? "done" : "alert", { cause: finalCause }), ctx);
+    // The summary is the last turn's text, which the stream already showed. Posted again at a late close (an idle
+    // sweep, a reload) it reads as a new message, e.g. a plan prompt long after its card was answered.
+    const alreadyShown = result.ok && result.summary.trim() !== "" && result.summary.trim() === lastShownText;
+    if (!alreadyShown) faults.contain("pipeline.result", () => deps.reply(chatId, result.ok ? result.summary || "done" : result.summary || "failed", project, result.ok ? "done" : "alert", { cause: finalCause }), ctx);
     sendPlans(finalCause);
     // The run is over: whatever it was given and never answered is answered now (spec §5).
     finishInputs();

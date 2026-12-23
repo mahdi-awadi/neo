@@ -301,6 +301,48 @@ test("a follow-up to a completed (idle) session resumes it carrying its sdk id",
   expect(h.registry.list().length).toBe(1); // still the same single project
 });
 
+// 23 Dec 2026: a session closed at a reload, 102 min after its last answer, and the run end posted that answer
+// again as a fresh result line — "Please press Approve & build" with no plan card pending.
+test("a run end does not post the last answer again when it was already shown", async () => {
+  const dir = scratch();
+  let captured!: RunHandlers;
+  const f = fakeStart({ onStart: (h) => void (captured = h) });
+  const h = harness({ start: f.start });
+  const run = await handleMessage(`/open ${dir} start`, 6, h.base);
+  const answer = "The plan is written. Please press Approve & build on the plan card.";
+  captured.onMessage!(answer, "text");
+  f.finish({ ok: true, sessionId: "sdk-42", summary: `${answer}\n`, costUsd: 0 });
+  await run!.done;
+  await new Promise((r) => setTimeout(r, 0));
+  expect(h.replies.filter((r) => r.includes("Approve & build")).length).toBe(1);
+});
+
+test("a run end still posts a final summary that was not shown, and any failure", async () => {
+  const dir = scratch();
+  let captured!: RunHandlers;
+  const f = fakeStart({ onStart: (h) => void (captured = h) });
+  const h = harness({ start: f.start });
+  const run = await handleMessage(`/open ${dir} start`, 7, h.base);
+  captured.onMessage!("working on it", "text");
+  f.finish({ ok: true, sessionId: "sdk-43", summary: "all built and committed", costUsd: 0 });
+  await run!.done;
+  await new Promise((r) => setTimeout(r, 0));
+  expect(h.replies.some((r) => r.includes("all built and committed"))).toBe(true);
+});
+
+test("a failed run end posts its summary even when the same words were shown", async () => {
+  const dir = scratch();
+  let captured!: RunHandlers;
+  const f = fakeStart({ onStart: (h) => void (captured = h) });
+  const h = harness({ start: f.start });
+  const run = await handleMessage(`/open ${dir} start`, 8, h.base);
+  captured.onMessage!("stopped: token budget", "text");
+  f.finish({ ok: false, sessionId: "sdk-44", summary: "stopped: token budget", costUsd: 0 });
+  await run!.done;
+  await new Promise((r) => setTimeout(r, 0));
+  expect(h.replies.filter((r) => r.includes("stopped: token budget")).length).toBe(2);
+});
+
 test("an idle resume and a later wake on the same live control each clear the previous turn label", async () => {
   const dir = scratch();
   let clock = 1_000;
