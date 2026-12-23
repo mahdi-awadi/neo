@@ -43,7 +43,7 @@ export function createPlanWatch(
   deps: PlanDeps,
   /** The run as it is now (its cause moves with each turn). */
   run: () => PlanRun,
-  opts: { onHold?: (plan: PlanRow) => void; now?: () => number; mayHold?: () => boolean; stream?: () => boolean } = {},
+  opts: { onHold?: (plan: PlanRow) => void; /** The held plan id was let go (approved, dropped, revised small, or its card never posted). Fires once per hold. */ onRelease?: (planId: number) => void; now?: () => number; mayHold?: () => boolean; stream?: () => boolean } = {},
 ): PlanWatch {
   const now = opts.now ?? Date.now;
   const pending = new Map<string, string>(); // tool-use id -> plan path (relative to the folder)
@@ -72,6 +72,14 @@ export function createPlanWatch(
   /** Still waiting for the operator: sent or unsent, gate `approval`. */
   const awaiting = (p: PlanRow): boolean => p.gate === "approval" && (planState(p) === "awaiting" || p.status === "draft");
 
+  /** The worker is no longer held: clear the hold and tell the owner once. Never called when nothing is held. */
+  const release = (): void => {
+    const id = held;
+    if (id === undefined) return;
+    held = undefined;
+    faults.guard("planWatch.onRelease", () => opts.onRelease?.(id));
+  };
+
   const written = (path: string): void => {
     const noted = notePlanWritten(deps, run(), path, { stream: opts.stream?.() ?? true, mayHold: opts.mayHold?.() ?? true, now: now() });
     if (!noted) return;
@@ -83,7 +91,7 @@ export function createPlanWatch(
     const track = noted.sent
       .then((landed) => {
         if (landed || held !== plan.id) return;
-        held = undefined;
+        release();
         const row = deps.ledger.planById(plan.id);
         if (row?.heldAt !== undefined) deps.ledger.upsertPlan({ ...row, heldAt: undefined });
         deps.ledger.recordEvent("plan_hold_released", { folder: plan.folder, data: { planId: plan.id, path: plan.path, reason: "card not posted" } });
@@ -97,7 +105,7 @@ export function createPlanWatch(
       deps.ledger.recordEvent("plan_held", { folder: plan.folder, orderId: run().orderId, data: { project: plan.project, planId: plan.id, path: plan.path } });
       faults.guard("planWatch.onHold", () => opts.onHold?.(plan));
     } else if (held === plan.id) {
-      held = undefined;
+      release();
     }
   };
 
@@ -106,7 +114,7 @@ export function createPlanWatch(
     if (held === undefined) return undefined;
     const plan = deps.ledger.planById(held);
     if (plan && awaiting(plan)) return plan;
-    held = undefined;
+    release();
     return undefined;
   };
 

@@ -57,7 +57,7 @@ import { engineTimeouts } from "./limits";
 import { createCheckpointWatch, createResumeProbe, type CheckpointWatch, type ResumeProbe } from "./context-checkpoint";
 import { profileDeps } from "./worker-profile";
 import { canResumeWith } from "./sdk-choice";
-import { APPROVAL_WAIT, clearDecisionBlock, describeSession } from "./session-status";
+import { APPROVAL_WAIT, clearDecisionBlock, describeSession, planApprovalBlock } from "./session-status";
 import type { Priority } from "./priority";
 import { patientApproval, noteDenyCorrection, noteCorrection } from "./escalation";
 import { DEFAULT_GOVERNOR_CFG } from "./governor";
@@ -1231,10 +1231,12 @@ function startSession(
   };
   // The plan gate (ADR-0036): a big plan this worker writes holds it until Approve & build. Claude
   // only — Codex has no PreToolUse hook to steer through.
+  const planBlock = planApprovalBlock(registry, registryId, now);
   const planWatch =
     deps.postPlan && (deps.cfg.plans ?? DEFAULT_PLANS_CFG).send && runDeps.provider !== "codex"
       ? createPlanWatch(planDepsFrom(deps, deps.cfg.plans), () => ({ project: project ?? basename(folder), folder, startSha: planStart, cause: runCause(), orderId: order.id, chatId }), {
-          onHold: (p) => registry.noteBlocked(registryId, { kind: "decision", label: `plan approval: ${p.title}`, since: now() }),
+          onHold: (p) => planBlock.hold(p),
+          onRelease: () => planBlock.release(),
         })
       : undefined;
   // The notes block (ADR-0043): fresh start only (`!runDeps.resume`, an actual fresh SDK start, never a queued follow-up into a live worker); only where the operator surface

@@ -143,7 +143,7 @@ import {
 import { faults } from "./fault";
 import { todoTitle } from "./todo-title";
 import { createCheckpointWatch, steerAllows, createResumeProbe, type ResumeProbe } from "./context-checkpoint";
-import { APPROVAL_WAIT, clearDecisionBlock, describeSession, sessionEvidence, sessionsReport, stateOf } from "./session-status";
+import { APPROVAL_WAIT, clearDecisionBlock, describeSession, planApprovalBlock, sessionEvidence, sessionsReport, stateOf } from "./session-status";
 import { knownProjects, projectDeps, projectSummaries, summaryLine } from "./project-view";
 import { DEFAULT_LIVENESS_THRESHOLDS, type LivenessThresholds } from "./liveness";
 import type { CodebaseMemoryIndexer, IndexResult } from "./codebase-memory";
@@ -1894,13 +1894,15 @@ export async function dispatchToProject(
     // The plan gate (ADR-0036): a big plan this worker writes holds it until Approve & build. Only
     // where a card can be posted, and only a Claude worker can be steered (the PreToolUse hook).
     // A quick run's watch sends a plan but never holds; a standard run held by its own plan is big now.
+    const planBlock = planApprovalBlock(deps.registry, session.id, now);
     planWatch =
       !prepared && deps.postPlan && (deps.plans ?? DEFAULT_PLANS_CFG).send && worker !== "codex" && !sideKind && !replay
         ? createPlanWatch(planDepsFrom(deps, deps.plans), () => ({ project: name, folder, startSha: planStart, cause: liveCause(), orderId: order.id, chatId: replyChat, ...(movedToBig() ? { forceApproval: true } : {}) }), {
             onHold: (p) => {
-              deps.registry.noteBlocked(session.id, { kind: "decision", label: `plan approval: ${p.title}`, since: now() });
+              planBlock.hold(p);
               guard?.raise("big", { rule: "plan" });
             },
+            onRelease: () => planBlock.release(),
             mayHold: () => guard?.size() !== "quick",
             stream: () => (guard?.size() ?? "big") === "big",
           })
@@ -1921,7 +1923,7 @@ export async function dispatchToProject(
             baseline:ctx.baseline,startSha:ctx.startSha,files:ctx.guardFiles,measure:ctx.measure,planApproved:()=>planWatch?.approvedHeld() ?? false,onUp:up=>onSizeUp(up),now});
           const privatePlanDeps = planDepsFrom({...deps,readPlan:ctx.readPlan,planFileFacts:ctx.planFileFacts,changeFacts:ctx.changeFacts},deps.plans);
           if (deps.postPlan && (deps.plans ?? DEFAULT_PLANS_CFG).send) planWatch=createPlanWatch(privatePlanDeps,()=>({project:verifyProject,folder:order.folder,startSha:ctx.startSha,cause:liveCause(),orderId:order.id,chatId:replyChat,...(movedToBig()?{forceApproval:true}:{})}),{
-            onHold:p=>{deps.registry.noteBlocked(session.id,{kind:'decision',label:`plan approval: ${p.title}`,since:now()});guard!.raise('big',{rule:'plan'});},mayHold:()=>guard!.size()!=='quick',stream:()=>guard!.size()==='big',now});
+            onHold:p=>{planBlock.hold(p);guard!.raise('big',{rule:'plan'});},onRelease:()=>planBlock.release(),mayHold:()=>guard!.size()!=='quick',stream:()=>guard!.size()==='big',now});
           if (deps.contextPolicy) watch=createCheckpointWatch({folder:order.folder,cfg:longCheckpointCfg(deps.contextPolicy,selectedRunDeps),windows:()=>contextWindows(deps.ledger,deps.contextPolicy!.windowTokensByModel,lastSessionId),
             uncommitted:()=>ctx.commitFinishGit.status(order.folder),pendingWork:()=> (runRef?.tools?.running().length ?? 0)>0 || (runRef?.tools?.liveBackground?.().length ?? 0)>0,
             launchWindowTokens:selectedRunDeps.contextTokens === 1000000 ? 1000000 : 200000,now,

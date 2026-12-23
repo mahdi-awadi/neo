@@ -9,7 +9,7 @@
 // exactly what produced "adminli · running · waiting for 10h" for a healthy project.
 import { realProcFs, runningCallEvidence, type ProcFs } from "./proc-tree";
 import type { Registry } from "./registry";
-import type { SessionInfo } from "../types";
+import type { BlockedOn, SessionInfo } from "../types";
 import {
   DEFAULT_LIVENESS_THRESHOLDS,
   describeLiveness,
@@ -59,6 +59,36 @@ export function clearDecisionBlock(registry: Registry, id: string): void {
   } catch {
     // observer only — never break the delivery path
   }
+}
+
+/**
+ * The registry block of a worker held at a big plan (ADR-0036/0052): `hold` sets it, `release` lifts it. Release
+ * clears ONLY the block this helper set: a decision, approval or agent block raised since is never touched.
+ * Observer only: a missing session never throws.
+ */
+export function planApprovalBlock(registry: Registry, id: string, now: () => number): { hold(plan: { title: string }): void; release(): void } {
+  let mine: BlockedOn | undefined;
+  return {
+    hold(plan) {
+      try {
+        mine = { kind: "decision", label: `plan approval: ${plan.title}`, since: now() };
+        registry.noteBlocked(id, mine);
+      } catch {
+        // observer only
+      }
+    },
+    release() {
+      const block = mine;
+      mine = undefined;
+      if (!block) return;
+      try {
+        const cur = registry.get(id)?.blockedOn;
+        if (cur && cur.kind === block.kind && cur.label === block.label && cur.since === block.since) registry.noteBlocked(id, undefined);
+      } catch {
+        // observer only
+      }
+    },
+  };
 }
 
 /** Only a silent, in-flight turn can need a process check. Fresh activity, ordinary idle
