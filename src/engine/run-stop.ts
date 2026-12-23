@@ -31,12 +31,14 @@ export async function requestStop(
 ): Promise<RunStop | undefined> {
   const session = deps.registry.get(sessionId);
   if (!session) return undefined;
-  // A brief delivered into a live session leaves `session.order` on the first order: ask the todo.
-  const todoId = stop.todoId ?? session.mainWorkspace?.currentTodoId;
-  const todo = todoId !== undefined ? deps.ledger.todoById(todoId) : deps.ledger.todoByOrder(session.order.id);
+  // A reused session keeps `session.order` on its first order: ask the current run.
+  const run = session.currentRun;
+  const todoId = stop.todoId ?? (run ? run.todoId : session.mainWorkspace?.currentTodoId);
+  const orderId = run?.orderId ?? session.order.id;
+  const todo = todoId !== undefined ? deps.ledger.todoById(todoId) : deps.ledger.todoByOrder(orderId);
   const full: RunStop = { ...stop, at: deps.now(), ...(todo ? { todoId: todo.id } : {}) };
   deps.ledger.recordEvent("run_stop_requested", {
-    orderId: todo?.orderId ?? session.order.id,
+    orderId: todo?.orderId ?? orderId,
     sessionId: session.id,
     folder: session.lane?.projectFolder ?? session.order.folder,
     at: full.at,

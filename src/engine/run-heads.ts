@@ -39,7 +39,7 @@ export function recordStartedOrder(ledger: Ledger, order: Order, links?: { cause
 /** Make the resumable session and result visible together. The verified HEAD
  * can supersede the observation, but commit attribution needs the observed HEAD. */
 export function recordFinishedOrder(ledger: Ledger, order: Order, result: {
-  status: "done" | "error";
+  status: "done" | "error" | "stopped";
   summary: string;
   sessionId?: string;
   provider?: Provider;

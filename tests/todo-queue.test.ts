@@ -15,6 +15,7 @@ import type { DispatchDeps } from "../src/engine/dispatch";
 import type { RunHandlers, RunResult } from "../src/engine/session-runner";
 import { continuationBrief } from "../src/engine/context-policy";
 import { createTodoQueue, projectBusy, todoTitle } from "../src/engine/todo-queue";
+import { requestStop } from "../src/engine/run-stop";
 import { listOpen } from "../src/engine/attention";
 import { waitForObservation } from "./helpers/observe";
 
@@ -901,15 +902,15 @@ test("retry on a running todo in a limit wait resumes it now, once; on a working
   expect(c).toContain(`todo retry ${held.id}`);
   expect(ledger.todoById(held.id)!.status).toBe("running");
 
-  const out = queue.retry(held.id);
+  const out = queue.retry(held.id, { by: "operator" });
   expect(out).toContain(`#${held.id}`);
   expect(out.toLowerCase()).toContain("resumed");
   expect(sent).toEqual(["o-held"]);
   expect(ledger.todoById(held.id)!.status).toBe("running"); // the same run goes on — no new run
-  expect(queue.retry(held.id).toLowerCase()).toContain("working"); // the wait is gone: a second retry is refused
+  expect(queue.retry(held.id, { by: "operator" }).toLowerCase()).toContain("working"); // the wait is gone: a second retry is refused
   expect(sent).toEqual(["o-held"]);
 
-  const refused = queue.retry(working.id);
+  const refused = queue.retry(working.id, { by: "operator" });
   expect(refused.toLowerCase()).toContain("working");
   expect(refused).not.toContain("/kill");
   expect(ledger.listEvents({ kind: "todo_retried" }).map((e) => e.data?.from)).toEqual(["held"]);
@@ -1015,4 +1016,52 @@ test("a pending reload holds a queued todo as 'engine reloading' until it clears
   await queue.pump();
   await settle();
   expect(runs).toHaveLength(1);
+});
+
+// --- a requested stop (ADR-0167) ---------------------------------------------------------------
+
+const operatorStop = { by: { kind: "operator" as const, surface: "web" as const }, code: "operator_stop" as const };
+
+async function stopRunning(s: ReturnType<typeof setup>): Promise<void> {
+  s.deps.dispatchGraceMs = 1; // the fake run never settles
+  const session = s.registry.list().find((x) => x.status === "running")!;
+  await requestStop({ ledger: s.ledger, registry: s.registry, now: () => 2_000 }, session.id, operatorStop);
+}
+
+test("an operator stop ends the todo stopped_by_operator, never retries or pauses, and starts the next one", async () => {
+  const s = setup({ onFailure: "pause" });
+  await s.queue.submit({ project: "eticket-v3", brief: "first", workClass: "interactive" }, s.deps, 1);
+  await s.queue.submit({ project: "eticket-v3", brief: "second", workClass: "interactive" }, s.deps, 1);
+  await stopRunning(s); // the fake run never settles: dispatch keeps the stop itself
+  await waitForObservation("the stop and the next start", () => s.ledger.todoById(1)?.status === "failed" && s.ledger.todoById(2)?.status === "running");
+  expect(s.ledger.todoById(1)).toMatchObject({ status: "failed", failure: "stopped_by_operator", attempts: 0 });
+  expect(s.ledger.todoById(1)!.retryAt).toBeUndefined();
+  expect(s.ledger.todoPaused(join(s.root, "eticket-v3"))).toBeUndefined();
+  expect(s.ledger.getOutcome(s.ledger.todoById(1)!.orderId!)?.status).toBe("stopped");
+  const text = s.replies.map((r) => r.text).join("\n");
+  expect(text).toContain("stopped by you from the console at");
+  expect(text).toContain("/todo retry 1 runs it again");
+  expect(text).not.toContain("failed");
+  expect(s.replies.filter((r) => r.priority === "alert")).toEqual([]);
+});
+
+test("the company may retry an operator-stopped todo only after a later operator message", async () => {
+  const s = setup();
+  await s.queue.submit({ project: "eticket-v3", brief: "first", workClass: "interactive" }, s.deps, 1);
+  await stopRunning(s);
+  await waitForObservation("the stopped todo", () => s.ledger.todoById(1)?.status === "failed");
+  expect(s.queue.retry(1, { by: "company" })).toContain("stopped");
+  expect(s.queue.retry(1, { by: "company", operatorMessageAt: 2_000 })).toContain("stopped");
+  expect(s.ledger.todoById(1)).toMatchObject({ status: "failed", failure: "stopped_by_operator" });
+  expect(s.queue.retry(1, { by: "company", operatorMessageAt: 2_001 })).toContain("↻");
+  expect(s.ledger.todoById(1)!.failure).toBeUndefined();
+});
+
+test("the operator's own retry of a stopped todo is allowed and clears the failure", async () => {
+  const s = setup();
+  await s.queue.submit({ project: "eticket-v3", brief: "first", workClass: "interactive" }, s.deps, 1);
+  await stopRunning(s);
+  await waitForObservation("the stopped todo", () => s.ledger.todoById(1)?.status === "failed");
+  expect(s.queue.retry(1, { by: "operator" })).toContain("#1");
+  expect(s.ledger.todoById(1)!.failure).toBeUndefined();
 });

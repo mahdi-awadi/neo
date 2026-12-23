@@ -344,7 +344,7 @@ describe("W.7 the owner's session", () => {
     await waitForObservation("missing session queued for retry", () => s.ledger.todoForRound(s.link.id, 1)?.status === "retry");
     const t = s.ledger.todoForRound(s.link.id, 1)!;
     expect(t).toMatchObject({ status: "retry", failure: "resume_missing" });
-    s.queue.retry(t.id);
+    s.queue.retry(t.id, { by: "operator" });
     await s.queue.pump();
     await waitForObservation("cold PR retry", () => s.runs.length > 1);
     expect(s.runs).toHaveLength(2);

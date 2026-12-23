@@ -2691,3 +2691,54 @@ test("the company never replays an inbox block already taken by the SDK even if 
   expect(received).toBe(true);
   expect(h.ledger.pendingDispatcherReports()).toEqual([]);
 });
+
+const RAW_DIAGNOSTIC = "[ede_diagnostic] result_type=user last_content_type=n/a stop_reason=tool_use";
+
+async function directRun() {
+  const dir = scratch();
+  let handlers!: RunHandlers;
+  const f = fakeStart({ onStart: (h) => void (handlers = h) });
+  const h = harness({ start: f.start });
+  const lines: Array<{ text: string; priority?: string }> = [];
+  h.base.reply = (_c: number, text: string, _p?: string, priority?: string) => void lines.push({ text, priority });
+  const run = await handleMessage(`/open ${dir} do the thing`, 9, h.base);
+  const session = h.registry.list()[0]!;
+  const orderId = h.ledger.listRecent()[0]!.id;
+  const finish = async (r: RunResult) => { f.finish(r); await run!.done; await Bun.sleep(1); };
+  return { h, handlers, lines, session, orderId, finish };
+}
+
+test("a direct session stopped by the operator ends stopped, with a non-alert line and no diagnostic", async () => {
+  const t = await directRun();
+  await t.h.registry.getControl(t.session.id)!.interrupt({ by: { kind: "operator", surface: "telegram" }, code: "operator_stop", at: Date.now() });
+  await t.finish({ ok: false, sessionId: "sdk-s", summary: RAW_DIAGNOSTIC, costUsd: 0 });
+
+  expect(t.h.ledger.getOutcome(t.orderId)?.status).toBe("stopped");
+  const last = t.lines.at(-1)!;
+  expect(last.text).toContain("stopped by you from Telegram at");
+  expect(last.priority).not.toBe("alert");
+  expect(t.lines.some((l) => l.text.includes("ede_diagnostic"))).toBe(false);
+  expect(t.h.ledger.listEvents({ kind: "run_stopped", orderId: t.orderId })[0]?.data).toMatchObject({ error: RAW_DIAGNOSTIC });
+});
+
+test("a direct session error without a stop replies in plain words and keeps the raw text in the ledger", async () => {
+  const t = await directRun();
+  await t.finish({ ok: false, sessionId: "sdk-s", summary: RAW_DIAGNOSTIC, costUsd: 0 });
+
+  expect(t.h.ledger.getOutcome(t.orderId)).toMatchObject({ status: "error", summary: RAW_DIAGNOSTIC });
+  const last = t.lines.at(-1)!;
+  expect(last.text).toContain("ended in the middle of a step");
+  expect(last.priority).toBe("alert");
+  expect(t.lines.some((l) => l.text.includes("ede_diagnostic"))).toBe(false);
+});
+
+test("only a progress heartbeat moves lastProgressAt in a direct session", async () => {
+  const t = await directRun();
+  const before = t.h.registry.get(t.session.id)!.lastProgressAt;
+  await Bun.sleep(2);
+  t.handlers.onHeartbeat!(false);
+  expect(t.h.registry.get(t.session.id)!.lastProgressAt).toBe(before);
+  t.handlers.onHeartbeat!(true);
+  expect(t.h.registry.get(t.session.id)!.lastProgressAt).toBeGreaterThan(before ?? 0);
+  await t.finish({ ok: true, sessionId: "sdk-s", summary: "done", costUsd: 0 });
+});

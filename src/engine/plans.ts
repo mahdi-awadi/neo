@@ -9,6 +9,8 @@ import type { AnswerBy, Cause, Ledger, PlanGate, PlanRow, PlanStatus } from "./l
 import { PAGE_MAX } from "./ledger";
 import { git as defaultGit } from "./dispatch-report";
 import { faults } from "./fault";
+import { requestStop } from "./run-stop";
+import type { Actor } from "./tool-control";
 import type { Trace } from "./trace";
 import type { TodoQueue } from "./todo-queue";
 import type { Registry } from "./registry";
@@ -862,6 +864,12 @@ function changedCard(): PlanActionResult {
 /** An operator tap (Telegram, web, a command). The plan moves only here and on the checkbox count.
  *  `version`: the card's version — a tap on an older card than the newest sent is refused.
  *  `canResume`: the caller can answer a decision and resume its worker (Telegram, the console). */
+/** Who pressed the card's Stop, as the run's stop records it (ADR-0167). */
+function planStopActor(by?: AnswerBy): Actor {
+  if (by?.via === "web" || by?.via === "telegram") return { kind: "operator", surface: by.via };
+  return by?.via === "company" ? { kind: "company" } : { kind: "engine", reason: "plan stopped" };
+}
+
 export async function applyPlanAction(deps: PlanDeps, planId: number, action: PlanAction, version?: number, opts: { canResume?: boolean; by?: AnswerBy } = {}): Promise<PlanActionResult> {
   const { ledger } = deps;
   const plan = ledger.planById(planId);
@@ -911,7 +919,10 @@ export async function applyPlanAction(deps: PlanDeps, planId: number, action: Pl
     }
     case "stop": {
       const live = deps.registry?.findByFolder(plan.folder);
-      if (live?.status === "running") void deps.registry!.getControl(live.id)?.interrupt();
+      if (live?.status === "running") {
+        const by = planStopActor(opts.by);
+        faults.contain("plans.stop", requestStop({ ledger, registry: deps.registry!, now: () => Date.now() }, live.id, { by, code: by.kind === "operator" ? "operator_stop" : "superseded" }), { planId: plan.id });
+      }
       return settle(deps, plan, "abandoned", action, live?.status === "running" ? `Stopped — ${live.name} interrupted` : "Stopped", opts.by);
     }
     case "approve": {

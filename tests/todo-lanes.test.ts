@@ -319,7 +319,7 @@ test("a failed side todo keeps its lane and kind when it is retried, and runs as
   await settle(60);
   const t = s.ledger.listTodos({ lane: "side" })[0]!;
   expect(t).toMatchObject({ status: "failed", lane: "side", laneKind: "ops" });
-  s.queue.retry(t.id);
+  s.queue.retry(t.id, { by: "operator" });
   await s.queue.pump();
   await settle(60);
   expect(s.ledger.todoById(t.id)).toMatchObject({ status: "running", lane: "side" });

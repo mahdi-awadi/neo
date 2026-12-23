@@ -312,3 +312,28 @@ test("ADR-0167: ended resumes need an outcome on every operator order, and retir
   l.recordOutcome("cust", "done", "x");
   expect(l.endedResumes("/p", 1)).toBe(false);
 });
+
+// --- a requested stop (ADR-0167) ---------------------------------------------------------------
+
+test("threadFacts: a stopped outcome after a failure reads as not failed", () => {
+  const l = openLedger(":memory:");
+  const order = (id: string, at: number) => l.recordOrder({ id, source: "neo", chatId: 1, folder: "/p", task: "t", createdAt: at }, { cause: { msgId: 7, threadId: 7 } });
+  order("a", 100);
+  l.recordOutcome("a", "error", "boom", 110);
+  expect(l.threadFacts(7).lastEnd).toBe("failed");
+  order("b", 200);
+  l.recordOutcome("b", "stopped", "stopped by you", 210);
+  expect(l.threadFacts(7).lastEnd).toBe("ok");
+});
+
+test("threadFacts: an operator-stopped todo after a failed one reads as not failed", () => {
+  const l = openLedger(":memory:");
+  const add = (failure: string | undefined, at: number) => {
+    const t = l.addTodo({ project: "p", folder: "/p", brief: "b", workClass: "interactive", createdBy: "operator", cause: { msgId: 7, threadId: 7 } }, at);
+    l.updateTodo(t.id, { status: "failed", endedAt: at, ...(failure ? { failure } : {}) });
+  };
+  add(undefined, 100);
+  expect(l.threadFacts(7).lastEnd).toBe("failed");
+  add("stopped_by_operator", 200);
+  expect(l.threadFacts(7).lastEnd).toBe("ok");
+});

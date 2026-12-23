@@ -7,6 +7,8 @@ import type { SessionInfo } from "../types";
 import type { Ledger } from "./ledger";
 import type { Registry } from "./registry";
 import { writeIdleStateNote } from "./context-policy";
+import { faults } from "./fault";
+import { requestStop } from "./run-stop";
 
 /** Close every OPEN session whose last activity is older than `idleMs`. Returns those closed.
  *  `writeStateNote` (injectable; defaults to the HANDOFF.md writer) drops a short where-it-left-off
@@ -40,7 +42,10 @@ export function sweepIdle(
     // Before ending an unused session, record where it left off so the next run can resume knowing
     // what was outstanding (deterministic engine note; never throws — see writeIdleStateNote).
     writeStateNote(s);
-    void registry.getControl(s.id)?.interrupt(); // ends the run; `done` resolves downstream
+    // Ends the run; `done` resolves downstream. Recorded as the engine's own stop (ADR-0167).
+    if (registry.getControl(s.id)) {
+      faults.contain("idle.stop", requestStop({ ledger, registry, now: () => now }, s.id, { by: { kind: "engine", reason: "idle" }, code: "idle" }), { session: s.id });
+    }
     if (s.sdkSessionId) ledger.recordSession(s.id, s.sdkSessionId, s.sdkProvider); // keep the resume target
     registry.setStatus(s.id, "done");
     registry.remove(s.id);

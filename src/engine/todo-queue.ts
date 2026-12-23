@@ -1,4 +1,5 @@
 import type { QueueMainWorkspace, MainClaim, QueueAdmissionFacts } from "./queue-main-workspace";
+import { requestStop, STOPPED_BY_OPERATOR, stopLine, type RunStop } from "./run-stop";
 import { bestOfNPlan, runBestOfN, type AttemptFacts } from "./best-of-n";
 import { attemptFactsFor, siblingTodo, type BestOfNQueueSeam } from "./best-of-n-queue";
 import type { FinalizationResult, TodoAttempt } from "./main-workspace-types";
@@ -135,6 +136,9 @@ export interface TodoQueueDeps {
   bestOfN?: () => BestOfNQueueSeam | undefined;
 }
 
+/** Who asks for a retry. The company may re-run an operator-stopped todo only on a later operator message. */
+export type RetryActor = { by: "operator" } | { by: "company"; operatorMessageAt?: number };
+
 export interface TodoQueue {
   /** Hand a brief to a project: run now when it is free, else queue it. Returns the text for the caller.
    *  `cause` (ADR-0015) is the operator message the brief answers — the todo, and the dispatch that
@@ -212,7 +216,7 @@ export interface TodoQueue {
   cancel(id: number, why?: { by: string; reason?: string }): string;
   /** Re-run a todo (ADR-0027): a `failed` one joins the end of the queue with a fresh retry budget; a
    *  `retry` one goes to the head now, without waiting for its backoff. The same row — never a copy. */
-  retry(id: number): string;
+  retry(id: number, opts: RetryActor): string;
   /** A decision was answered (ADR-0029): the continuation parked on it goes to the head of its queue
    *  with the answer in its brief. Returns that todo, or undefined when nothing was parked on it. */
   decisionAnswered(decisionId: string, question: string, answer: string): TodoRow | undefined;
@@ -362,6 +366,16 @@ export function createTodoQueue(q: TodoQueueDeps): TodoQueue {
   const earlyAnswers = new Map<string, string[]>();
   const answerLine = (decisionId: string, question: string, answer: string) =>
     `The operator answered decision #${decisionId.slice(0, 8)} ("${question}"): ${answer}`;
+  /** The operator's stop of the todo's CURRENT order, unless a retry came after it (ADR-0167). */
+  const operatorStopOf = (t: TodoRow): RunStop | undefined => {
+    if (!t.orderId) return undefined;
+    const stop = ledger.listEvents({ kind: "run_stop_requested", orderId: t.orderId, limit: 20 }).find((e) => e.data?.by === "operator");
+    if (!stop) return undefined;
+    const retried = ledger.listEvents({ kind: "todo_retried", orderId: t.orderId, limit: 1 })[0];
+    if (retried && (retried.id ?? 0) > (stop.id ?? 0)) return undefined;
+    const surface = stop.data?.surface === "telegram" || stop.data?.surface === "command" ? stop.data.surface : "web";
+    return { by: { kind: "operator", surface }, code: "operator_stop", at: stop.at, todoId: t.id };
+  };
   const takeAnswers = (orderId: string | undefined): string => {
     const a = orderId ? earlyAnswers.get(orderId) : undefined;
     if (!a) return "";
@@ -577,10 +591,12 @@ export function createTodoQueue(q: TodoQueueDeps): TodoQueue {
    *  the dispatcher's result. Built before the queue acts on the end, so it says what WILL happen. */
   const nextNote = (t: TodoRow, ok: boolean, failure?: string, size?: SizeEnd): string | undefined => {
     const folder = t.folder;
+    // The operator stopped it (ADR-0167): no retry, move-up or pause advice; dispatch says not to retry.
+    const stopped = failure === STOPPED_BY_OPERATOR;
     if (!ok && failure === SESSION_CONFLICT_FAILURE) {
       return `[todo] #${t.id} has a session writer conflict — its project queue is paused. Verify the existing writer has finished, then /todo retry ${t.id}; do NOT dispatch a replacement brief.`;
     }
-    if (requeuesBig(t, { ok, failure, size })) {
+    if (!stopped && requeuesBig(t, { ok, failure, size })) {
       const up = movedThisRun(t);
       return [
         up ? `[size] #${t.id} moved up ${up.from} → ${up.to}: ${sizeReason(up)}.` : undefined,
@@ -608,7 +624,7 @@ export function createTodoQueue(q: TodoQueueDeps): TodoQueue {
     if (!next) return retryLine;
     const waiting = ledger.queuedMainCount(folder);
     const join = (line: string) => (retryLine ? `${retryLine}\n${line}` : line);
-    if (ledger.todoPaused(folder) || (!ok && !again && q.onFailure() === "pause")) {
+    if (ledger.todoPaused(folder) || (!ok && !stopped && !again && q.onFailure() === "pause")) {
       return join(`[todo] queue paused: ${waiting} waiting — resume it with the todo tool when ready.`);
     }
     const more = waiting - 1;
@@ -674,7 +690,7 @@ export function createTodoQueue(q: TodoQueueDeps): TodoQueue {
         // A failed close remains eligible for the next ordinary check.
         c.close();
         parkedChecks.set(c, "closing");
-      } else void c.interrupt();
+      } else void requestStop({ ledger, registry, now }, parked.id, { by: { kind: "engine", reason: "its session held the queue with nothing to do" }, code: "queue_retire", todoId: t.id });
     }, { todo: t.id });
   };
 
@@ -853,7 +869,7 @@ export function createTodoQueue(q: TodoQueueDeps): TodoQueue {
         const s = slots[i - 1]!;
         if (i > 1) void launch(s.t, l, true, { claim: s.claim, prepared: s.prepared, member: member(s) })
           .then((o) => { if (o.kind !== "run") s.reject(new Error(o.kind === "refused" ? o.reason : o.kind)); }, (e) => s.reject(e));
-        return { done: s.done, abort: () => { const id = ledger.todoById(s.t.id)?.orderId; if (id) void registry.getControl(id)?.interrupt(); } };
+        return { done: s.done, abort: () => { const id = ledger.todoById(s.t.id)?.orderId; if (id && registry.getControl(id)) void requestStop({ ledger, registry, now }, id, { by: { kind: "engine", reason: "another attempt was chosen" }, code: "superseded", todoId: s.t.id }); } };
       },
       keep: async (i) => {
         const s = slots[i - 1]!;
@@ -1230,7 +1246,8 @@ export function createTodoQueue(q: TodoQueueDeps): TodoQueue {
     const review = raw.failure === "no_progress" || raw.failure === "effect_unknown" ? raw.failure : undefined;
     // Enforce mode (spec §5): an end that carries a verdict is decided by the verdict; one without
     // (off, observe, or no verdict for this run) keeps today's rule untouched.
-    const decided = raw.verdict && !review ? decideEnd(t, raw) : undefined;
+    const stopped = raw.failure === STOPPED_BY_OPERATOR;
+    const decided = raw.verdict && !review && !stopped ? decideEnd(t, raw) : undefined;
     const end = decided?.end ?? raw;
     // A customer code run that ended ok with commits is never merged on its own word: it waits for the
     // operator's check of its branch (ADR-0093 §4.5). The continuation case (a question) is not an end.
@@ -1243,7 +1260,7 @@ export function createTodoQueue(q: TodoQueueDeps): TodoQueue {
     // A killed or failed run is not re-queued: it ends below, as big.
     // The RAW end decides it, not the verdict: a plan-first stop is a guard fact, and a verdict that
     // blocks or fails it must not keep it from running again as big (ADR-0072 edge 15).
-    if (!review && requeuesBig(t, raw)) return requeueBig(t, raw, l);
+    if (!review && !stopped && requeuesBig(t, raw)) return requeueBig(t, raw, l);
     // Handed off at a safe checkpoint (ADR-0021): the work is not finished. Its continuation goes to
     // the HEAD of the project's queue, so the release below starts it before anything else.
     const cont =
@@ -1266,7 +1283,7 @@ export function createTodoQueue(q: TodoQueueDeps): TodoQueue {
         ? ledger.openDecisionsForOrder(end.orderId).find((d) => !d.plan)
         : undefined;
     // Goal mode (plan v2 T.4): a failed check continues as a fresh todo at the head, until a budget ends.
-    const goal = t.goal && raw.verdict && !review
+    const goal = t.goal && raw.verdict && !review && !stopped
       ? goalStep({ goal: true, verdict: raw.verdict, transient: !!cls?.transient, handedOff: !!cont, needsOperator: awaiting || !!parkedOn, ...goalChain(t) }, goalCfg())
       : undefined;
     const goalCont = goal?.kind === "continue" ? continuationOf(t, goalBrief(t.brief, goal.round, goalCfg().maxRounds, raw.verdict!)) : undefined;
@@ -1318,7 +1335,7 @@ export function createTodoQueue(q: TodoQueueDeps): TodoQueue {
       notice(launcher() ?? l, t, `${t.project}: #${t.id} ${goal.why}`, "alert");
     }
     refresh(launcher()?.deps ?? l.deps, t.cause);
-    if (t.lane === "main" && !end.ok && !again && !goalCont && end.failure !== SESSION_CONFLICT_FAILURE && q.onFailure() === "pause" && !ledger.todoPaused(t.folder) && queued(t.folder).length > 0) {
+    if (t.lane === "main" && !end.ok && !stopped && !again && !goalCont && end.failure !== SESSION_CONFLICT_FAILURE && q.onFailure() === "pause" && !ledger.todoPaused(t.folder) && queued(t.folder).length > 0) {
       ledger.setTodoPaused(t.folder, `#${t.id} failed`, now());
     }
     // A side lane never reports the folder's uncommitted files: they are the main task's work. A code
@@ -1339,6 +1356,8 @@ export function createTodoQueue(q: TodoQueueDeps): TodoQueue {
           ? `${t.project}: done #${t.id}${closed.length ? ` (also closes ${closed.map((x) => `#${x}`).join(", ")}, finished by this run)` : ""}`
           : again
             ? `${t.project}: #${t.id} stopped (${end.failure}) — retry ${t.attempts + 1}/${ladder().length} ${dueIn(again.retryAt - now())}`
+            : stopped
+            ? `${t.project}: #${t.id} ${end.summary}`
             : `${t.project}: #${t.id} failed`) + (left ? ` — left ${left} uncommitted file${left === 1 ? "" : "s"}` : "");
     const r = await release(t.folder, launcher() ?? l, true);
     const line = r.started
@@ -1479,7 +1498,9 @@ export function createTodoQueue(q: TodoQueueDeps): TodoQueue {
       ? `${t.project}: done side #${t.id} (${kind})`
       : again
         ? `${t.project}: side #${t.id} (${kind}) stopped (${end.failure}) — retry ${t.attempts + 1}/${ladder().length} ${dueIn(again.retryAt - now())}`
-        : `${t.project}: side #${t.id} (${kind}) failed`;
+        : end.failure === STOPPED_BY_OPERATOR
+          ? `${t.project}: side #${t.id} (${kind}) ${end.summary}`
+          : `${t.project}: side #${t.id} (${kind}) failed`;
     const tail = [
       merge ? `queued #${merge.id} to merge ${w!.branch} into ${w!.base}` : "",
       w && w.commits > 0 && t.laneKind === "pr" ? `${w.commits} commit${w.commits === 1 ? "" : "s"} on ${w.branch}, not pushed (a push asks you)` : "",
@@ -2229,6 +2250,14 @@ export function createTodoQueue(q: TodoQueueDeps): TodoQueue {
           if (t.lane === "main" && q.onFailure() === "pause" && !ledger.todoPaused(t.folder) && queued(t.folder).length > 0)
             ledger.setTodoPaused(t.folder, `#${t.id} cut short by a restart`, opts.now);
         };
+        // The operator stopped this run before the restart (ADR-0167): it stays stopped, whatever cut it off.
+        const asked = ledger.getOutcome(t.orderId ?? "")?.status === "done" ? undefined : operatorStopOf(t);
+        if (asked) {
+          ledger.updateTodo(t.id, { status: "failed", failure: STOPPED_BY_OPERATOR, result: stopLine(asked, opts.now), endedAt: opts.now, retryAt: null });
+          timing(t.id, "closed", opts.now, t.orderId);
+          refresh(launcher()?.deps, t.cause);
+          continue;
+        }
         const hold = recoveryHold(ledger, t, opts.autoReclaim);
         if (hold === "no_progress" || hold === "reclaim_held" || hold === "effect_unknown") {
           ledger.transaction(() => {
@@ -2339,7 +2368,7 @@ export function createTodoQueue(q: TodoQueueDeps): TodoQueue {
       return `cancelled #${id} for ${t.project}: ${todoLabel(t)}`;
     },
 
-    retry(id) {
+    retry(id, actor) {
       const t = ledger.todoById(id);
       if (!t) return `No todo #${id}.`;
       const hold = nativeHold(t.folder);
@@ -2367,6 +2396,13 @@ export function createTodoQueue(q: TodoQueueDeps): TodoQueue {
       }
       if (t.status !== "failed" && t.status !== "retry") return `#${id} is ${t.status} — only a failed, waiting-retry, limit-held or queued todo can be retried.`;
       const conflict = t.status === "failed" && t.failure === SESSION_CONFLICT_FAILURE;
+      const stopped = t.failure === STOPPED_BY_OPERATOR;
+      if (stopped && actor.by === "company") {
+        const at = operatorStopOf(t)?.at ?? t.endedAt ?? 0;
+        if (actor.operatorMessageAt === undefined || actor.operatorMessageAt <= at) {
+          return `#${id} was stopped by the operator — do not retry or dispatch it again unless the operator asks in a new message.`;
+        }
+      }
       ledger.transaction(() => {
         if (conflict && ledger.todoPaused(t.folder)?.reason === writerConflictPause(id)) {
           ledger.setTodoPaused(t.folder, null);
@@ -2374,7 +2410,9 @@ export function createTodoQueue(q: TodoQueueDeps): TodoQueue {
         if (t.status === "failed") {
           clearHelperProgress(ledger, id);
           // Ordinary retries join the end; ownership recovery reuses the exact failed item at head.
-          ledger.updateTodo(id, { status: "queued", attempts: 0, retryAt: null, ...(conflict ? { failure: null } : {}) });
+          ledger.updateTodo(id, { status: "queued", attempts: 0, retryAt: null, ...(conflict || stopped ? { failure: null } : {}) });
+          // A later run under the same order id must not inherit the old stop (recovery reads this).
+          if (stopped) ledger.recordEvent("todo_retried", { folder: t.folder, orderId: t.orderId, data: { project: t.project, id, from: "stopped" }, cause: t.cause });
           ledger.moveTodo(id, conflict ? 1 : Number.MAX_SAFE_INTEGER);
         } else {
           ledger.updateTodo(id, { status: "queued", retryAt: null });
@@ -2470,7 +2508,7 @@ export function createLegQueue(queue: Pick<TodoQueue, "submit" | "retry" | "canc
         l.replyChat,
       );
     },
-    retry: (id) => queue.retry(id),
+    retry: (id) => queue.retry(id, { by: "operator" }),
     cancel: (id) => queue.cancel(id, { by: "changeset" }),
   };
 }

@@ -295,7 +295,7 @@ test("automatic retries keep the helper fingerprint, an explicit operator retry 
   expect(f.runs[1]!.interrupted).toBe(1);
   for (let i = 0; i < 50 && f.ledger.todoById(1)?.status === "running"; i++) await Bun.sleep(5);
   expect(f.ledger.todoById(1)?.status).toBe("failed");
-  f.queue.retry(1);
+  f.queue.retry(1, { by: "operator" });
   expect(f.ledger.getMeta("todo-helper:v1:1")).toBeUndefined();
 });
 
@@ -371,4 +371,30 @@ test("an orphaned best-of-N attempt closes its timing without starting a worker"
   expect(f.runs).toHaveLength(0);
   expect(f.ledger.todoById(t.id)?.status).toBe("cancelled");
   expect(readQueueTimeline(f.ledger, t.id, 1000)).toMatchObject({ phase: "closed", elapsedMs: 30, starts: 0 });
+});
+
+// --- a requested stop (ADR-0167) ---------------------------------------------------------------
+
+const stopEvent = (f: ReturnType<typeof fixture>, orderId: string, by: "operator" | "engine") =>
+  f.ledger.recordEvent("run_stop_requested", { orderId, folder: f.folder, at: 150, data: { by, code: by === "operator" ? "operator_stop" : "engine_reload", todo: 1 } });
+
+test("recovery: a todo cut after the operator's stop ends stopped_by_operator, not restart", async () => {
+  const f = fixture();
+  const t = f.ledger.addTodo({ project: "eticket-v3", folder: f.folder, brief: "work", workClass: "interactive", createdBy: "operator" }, 100);
+  f.ledger.updateTodo(t.id, { status: "running", orderId: "o-1", startedAt: 100 });
+  stopEvent(f, "o-1", "operator");
+  f.queue.recover({ now: 200 });
+  expect(f.ledger.todoById(t.id)).toMatchObject({ status: "failed", failure: "stopped_by_operator" });
+  expect(f.ledger.todoById(t.id)!.retryAt).toBeUndefined();
+});
+
+test("recovery: a stop of an earlier order, or an engine stop, gets the usual restart retry", async () => {
+  for (const [orderId, by] of [["o-old", "operator"], ["o-1", "engine"]] as const) {
+    const f = fixture();
+    const t = f.ledger.addTodo({ project: "eticket-v3", folder: f.folder, brief: "work", workClass: "interactive", createdBy: "operator" }, 100);
+    f.ledger.updateTodo(t.id, { status: "running", orderId: "o-1", startedAt: 100 });
+    stopEvent(f, orderId, by);
+    f.queue.recover({ now: 200 });
+    expect(f.ledger.todoById(t.id)).toMatchObject({ status: "retry", failure: "restart" });
+  }
 });

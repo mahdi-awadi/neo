@@ -211,7 +211,7 @@ test("normal queue commands cannot override a handoff or verify an uninspected e
   expect(f.command("take 1 claude src/api.ts")).toContain("paused");
   expect(queue.pause("sample")).toContain("native");
   expect(queue.resume("sample")).toContain("native");
-  expect(queue.retry(1)).toContain("native");
+  expect(queue.retry(1, { by: "operator" })).toContain("native");
   expect(queue.cancel(1)).toContain("native");
   expect(f.ledger.todoById(1)?.status).toBe("failed");
   f.commit();

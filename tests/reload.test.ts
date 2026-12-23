@@ -467,3 +467,17 @@ test("wrap-up texts never let a worker overwrite an existing WIP note", () => {
     expect(text).toContain("never replace");
   }
 });
+
+test("drainAndPersist records its hard interrupt as an engine reload stop (ADR-0167)", async () => {
+  const registry = createRegistry();
+  const ledger = openLedger(":memory:");
+  const s = registry.add(order("/home/slow"));
+  let seen: unknown;
+  registry.attachControl(s.id, { followUp: () => {}, interrupt: async (stop) => void (seen = stop) });
+
+  let t = 0;
+  await drainAndPersist({ registry, ledger, drainMs: 1_000, pollMs: 500, now: () => t, sleep: async (ms) => void (t += ms) });
+
+  expect(seen).toMatchObject({ by: { kind: "engine", reason: "engine reload" }, code: "engine_reload" });
+  expect(ledger.listEvents({ kind: "run_stop_requested", orderId: s.order.id })[0]?.data).toMatchObject({ by: "engine", code: "engine_reload" });
+});

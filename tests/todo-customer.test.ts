@@ -320,7 +320,7 @@ test("CH.19 reject then retry then end again keeps ONE customer-branch acceptanc
   const t = runningCodeTodo(s);
   await s.queue._finishForTest({ orderId: "o1", ok: true, summary: "made the change", lane });
   await s.queue.rejectTodo(t.id, 5_000);
-  s.queue.retry(t.id);
+  s.queue.retry(t.id, { by: "operator" });
   s.ledger.updateTodo(t.id, { status: "running", orderId: "o2", startedAt: 2 });
   await s.queue._finishForTest({ orderId: "o2", ok: true, summary: "again", lane });
   const r = s.ledger.todoById(t.id)!;

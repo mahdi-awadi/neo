@@ -67,6 +67,7 @@ import { CUSTOMER_CHAT } from "./chats";
 import { profileFor } from "./operator-profile";
 import { CORRECTIONS_DEFAULTS } from "./learn-cfg";
 import { recordFinishedOrder, recordStartedOrder } from "./run-heads";
+import { plainRunError, stopLine, strongerStop, type RunStop } from "./run-stop";
 import { createRunCommitsRecorder, runCommitsEnv } from "./run-commits";
 import { createPlanWatch } from "./plan-watch";
 import { DEFAULT_PLANS_CFG, headSha, onRunEndPlans, planDepsFrom, type EditPlanCard, type PostPlan } from "./plans";
@@ -1146,6 +1147,7 @@ function startSession(
   };
   let apiRetries = 0;
   let order = initialOrder;
+  registry.noteRun(registryId, { orderId: initialOrder.id });
   // A project's first sight: trusted by default when `trustNewProjects` is on (never re-trusts a
   // folder the operator turned off). Before the worker starts, so its first escalation sees it.
   noteProjectStart(deps, order);
@@ -1325,9 +1327,10 @@ function startSession(
       // Liveness pulse on ANY streamed SDK event — the authoritative clock the watchdog, the idle
       // sweep and every status line read. Without it a worker mid-generation (a long turn writing
       // one huge file) reads as silent and is alerted on / swept as idle (docs/adr/0003-…).
-      onHeartbeat: () => {
+      onHeartbeat: (progress) => {
         try {
           registry.noteHeartbeat(registryId, now());
+          if (progress) registry.noteProgress(registryId, now());
         } catch {
           // observer only — never break the worker path
         }
@@ -1468,8 +1471,14 @@ function startSession(
   runRef = run;
   // The operator's own message always wins over an armed checkpoint: it disarms the steer, and the
   // next settle decides afresh (with a full handoff turn if still needed).
+  // Kept here too, so the end rule holds for a run that reports no `stopped` of its own (ADR-0167).
+  let keptStop: RunStop | undefined;
   const control: SessionRun = {
     ...run,
+    interrupt: async (stop) => {
+      keptStop = strongerStop(keptStop, stop);
+      await run.interrupt(keptStop);
+    },
     followUp: (text: string, timing: FollowUpTiming, cause?: Cause) => {
       run.followUp(text, timing);
       watch?.disarm();
@@ -1587,10 +1596,17 @@ function startSession(
       // start fresh instead of feeding it an id it has never heard of.
       registry.setSdkSessionId(registryId, result.sessionId, result.provider ?? runDeps.provider);
     }
+    // The operator's own stop is its own outcome, never a failure (ADR-0167). A finished turn stays done.
+    const requested = strongerStop(keptStop, result.stopped);
+    const operatorStop = !result.ok && requested?.by.kind === "operator" ? requested : undefined;
+    const stoppedLine = operatorStop ? stopLine(operatorStop, now()) : undefined;
     recordFinishedOrder(ledger, order, {
-      status: result.ok ? "done" : "error", summary: result.summary,
+      status: operatorStop ? "stopped" : result.ok ? "done" : "error", summary: stoppedLine ?? result.summary,
       sessionId: result.sessionId, provider: result.provider ?? runDeps.provider,
     });
+    if (operatorStop && plainRunError(result.summary) !== result.summary) {
+      faults.guard("pipeline.runStopped", () => ledger.recordEvent("run_stopped", { orderId: order.id, folder: order.folder, data: { error: result.summary } }), ctx);
+    }
     // Keep the project listed as idle; drop the dead handle so the next follow-up resumes.
     detachFinished();
     // LEARNED cache-TTL observation: this was a resume (runDeps.resume set) — was the prompt
@@ -1630,7 +1646,9 @@ function startSession(
         workClass: "interactive" as WorkClass,
         notify,
       };
-      if (watch?.pending()) {
+      if (operatorStop) {
+        // The operator ended the run: no further turn starts on its behalf.
+      } else if (watch?.pending()) {
         // An SDK end while owned helpers still run cannot authorize a context reset.
       } else if (info && pc?.kind === "checkpoint") {
         // The worker wrote its note in its own context at the checkpoint — no extra handoff turn,
@@ -1666,7 +1684,7 @@ function startSession(
           .finally(() => {releaseAdmission();}) // also after a rejected handoff, so a failed handoff never leaves the folder's claim behind (#1427)
           .then(async () => {
             const entry = registry.get(registryId);
-            if (pc?.kind !== "checkpoint" || !entry || entry!==captured || deps.lifecycle?.draining()) return;
+            if (operatorStop || pc?.kind !== "checkpoint" || !entry || entry!==captured || deps.lifecycle?.draining()) return;
             if (pc.decision.reason === "absolute-checkpoint" && entry.sdkSessionId) return; // the durable note failed; retain ownership for a later resume
             if (registry.getControl(registryId) || resuming.has(registryId)) return; // the operator already reopened it
             await resumeSession(entry, continuationBrief(), chatId, deps, now, start);
@@ -1680,7 +1698,8 @@ function startSession(
     // The summary is the last turn's text, which the stream already showed. Posted again at a late close (an idle
     // sweep, a reload) it reads as a new message, e.g. a plan prompt long after its card was answered.
     const alreadyShown = result.ok && result.summary.trim() !== "" && result.summary.trim() === lastShownText;
-    if (!alreadyShown) faults.contain("pipeline.result", () => deps.reply(chatId, result.ok ? result.summary || "done" : result.summary || "failed", project, result.ok ? "done" : "alert", { cause: finalCause }), ctx);
+    const finalText = stoppedLine ?? (result.ok ? result.summary || "done" : plainRunError(result.summary) || "failed");
+    if (!alreadyShown) faults.contain("pipeline.result", () => deps.reply(chatId, finalText, project, result.ok || operatorStop ? "done" : "alert", { cause: finalCause }), ctx);
     sendPlans(finalCause);
     // The run is over: whatever it was given and never answered is answered now (spec §5).
     finishInputs();
@@ -1694,20 +1713,23 @@ function startSession(
       (closing ?? pendingClose)?.release();
       faults.guard("pipeline.releaseAdmission", releaseAdmission, ctx);
     }
+    const operatorStop = !receivedResult && keptStop?.by.kind === "operator" ? keptStop : undefined;
     if (!receivedResult) {
       initialUndelivered?.();
       initialUndelivered = undefined;
-      faults.guard("pipeline.rejectedRun", () => ledger.recordOutcome(order.id, "error", "Worker ended unexpectedly."), ctx);
+      faults.guard("pipeline.rejectedRun", () => ledger.recordOutcome(order.id, operatorStop ? "stopped" : "error", operatorStop ? stopLine(operatorStop, now()) : "Worker ended unexpectedly."), ctx);
     }
     const current = registry.get(registryId);
     if (current && (current !== captured || registry.getControl(registryId) !== (detached ? undefined : control))) return;
     const cause = runCause();
     if (current && !detached) detachFinished();
     finishInputs();
-    const text = receivedResult
+    const text = operatorStop
+      ? stopLine(operatorStop, now())
+      : receivedResult
       ? "The worker finished, but Neo could not save its result. Check the project before retrying."
       : "The worker ended unexpectedly. Some messages may not have run. Check the project before resending.";
-    faults.contain("pipeline.failureNotice", () => deps.reply(chatId, text, project, "alert", { cause }), ctx);
+    faults.contain("pipeline.failureNotice", () => deps.reply(chatId, text, project, operatorStop ? "done" : "alert", { cause }), ctx);
   });
   runEnded.set(registryId, endedQuietly);
   void endedQuietly.then(() => {

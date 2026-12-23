@@ -312,7 +312,7 @@ test("retry keeps the size; failed, waiting and side lines carry the tag", async
   await settle(60);
   expect(s.ledger.todoById(1)).toMatchObject({ status: "failed", size: "quick" });
   expect(s.queue.list()).toContain("✗ #1 [quick] failed — fix the picker (/todo retry 1)");
-  s.queue.retry(1);
+  s.queue.retry(1, { by: "operator" });
   await settle(60);
   expect(s.ledger.todoById(1)).toMatchObject({ size: "quick" });
   expect(s.runs[1]!.task).toStartWith("QUICK order");

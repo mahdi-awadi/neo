@@ -450,7 +450,7 @@ async function apply(deps: AttentionActionDeps, id: number, action: AttentionAct
       if (todoId === undefined) return { ok: false, text: `#${row.id} names no todo` };
       if (!deps.todo) return { ok: false, text: "the todo queue is unavailable — this tap needs it" };
       try {
-        const text = action === "todo_retry" ? deps.todo.retry(todoId) : deps.todo.cancel(todoId, { by: by ?? TAP_BY, reason: "cancelled from the stuck-todo card" });
+        const text = action === "todo_retry" ? deps.todo.retry(todoId, { by: "operator" }) : deps.todo.cancel(todoId, { by: by ?? TAP_BY, reason: "cancelled from the stuck-todo card" });
         // The card closes when the todo starts or is cancelled (settleWait); a retry that waits again keeps it.
         return { ok: true, text, drop: ledger.attentionById(row.id)?.resolvedAt !== undefined };
       } catch (e) {
@@ -660,7 +660,7 @@ async function toTodo(deps: AttentionActionDeps, row: AttentionRow): Promise<Att
   const existing = row.todoId !== undefined ? ledger.todoById(row.todoId) : undefined;
   if (existing && existing.status !== "failed" && existing.status !== "cancelled") return { ok: true, text: `already todo #${existing.id} (${existing.status})` };
   // A failed linked todo is re-run as the SAME row, never copied (ADR-0027).
-  if (existing?.status === "failed" && deps.todo) return { ok: true, text: deps.todo.retry(existing.id) };
+  if (existing?.status === "failed" && deps.todo) return { ok: true, text: deps.todo.retry(existing.id, { by: "operator" }) };
   const launcher = deps.todo?.launcher();
   if (!deps.todo || !launcher || !deps.trace) return { ok: false, text: "the todo queue is unavailable — → todo needs it" };
   const inc = row.source === "incident" ? incidentOf(ledger, row) : undefined;

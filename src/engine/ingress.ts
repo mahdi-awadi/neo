@@ -11,6 +11,7 @@ import type { SpendLabels } from "./spend-sink";
 import { faults } from "./fault";
 import type { Cause } from "./ledger";
 import { CUSTOMER_ENV, CUSTOMER_SANDBOX_REFUSAL, NO_DISPATCHER, customerSandbox, sandboxMissing } from "./customer-session";
+import { plainRunError, stopLine, strongerStop, type RunStop } from "./run-stop";
 import { mkdtempSync, rmSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { join, resolve } from "node:path";
@@ -158,7 +159,8 @@ export async function runCompanyBrief(
   const own = deps.registry.add(order, now(), { lane });
   // /kill reaches this session (ADR-0093): its control aborts the run.
   const abort = new AbortController();
-  deps.registry.attachControl(own.id, { followUp: () => {}, interrupt: async () => abort.abort(), close: () => abort.abort(), queued: () => 0, active: () => true });
+  let stopped: RunStop | undefined;
+  deps.registry.attachControl(own.id, { followUp: () => {}, interrupt: async (stop) => { stopped = strongerStop(stopped, stop); abort.abort(); }, close: () => abort.abort(), queued: () => 0, active: () => true });
 
   /** Customer-driven work is never the operator's own turn: booked as background (spec §4.5). */
   const spendLabels: SpendLabels = { source: "ingress", workClass: "background", project: company.name, orderId: order.id };
@@ -198,8 +200,11 @@ export async function runCompanyBrief(
           }),
     );
   } catch (e) {
-    deps.ledger.recordOutcome(order.id, "error", e instanceof Error ? e.message : String(e));
-    return `The company hit an error: ${e instanceof Error ? e.message : String(e)}`;
+    const message = e instanceof Error ? e.message : String(e);
+    // An aborted run throws: the operator's own stop is its own outcome, never an error (ADR-0167).
+    if (stopped?.by.kind === "operator") return recordStopped(deps.ledger, order, stopped, now(), message);
+    deps.ledger.recordOutcome(order.id, "error", message);
+    return `The company hit an error: ${plainRunError(message)}`;
   } finally {
     deps.registry.remove(own.id);
     rmSync(scratch, { recursive: true, force: true });
@@ -210,6 +215,17 @@ export async function runCompanyBrief(
   if (result.sessionId && !opts.tainted) {
     deps.ledger.recordSession(order.id, result.sessionId, deps.cfg.providers?.ownWork);
   }
+  const requested = strongerStop(stopped, result.stopped);
+  if (!result.ok && requested?.by.kind === "operator") return recordStopped(deps.ledger, order, requested, now(), result.summary);
   deps.ledger.recordOutcome(order.id, result.ok ? "done" : "error", result.summary ?? "");
-  return result.summary || (result.ok ? "Done." : "The company couldn't complete that.");
+  return plainRunError(result.summary ?? "") || (result.ok ? "Done." : "The company couldn't complete that.");
+}
+
+/** The end of a customer run the operator stopped: the raw text stays in the ledger (ADR-0167). */
+function recordStopped(ledger: IngressDeps["ledger"], order: Order, stop: RunStop, now: number, raw: string): string {
+  const line = stopLine(stop, now);
+  ledger.recordOutcome(order.id, "stopped", line);
+  // Only an SDK diagnostic: a customer run's own text stays out of the operator's ledger.
+  if (plainRunError(raw) !== raw) ledger.recordEvent("run_stopped", { orderId: order.id, folder: order.folder, data: { error: raw } });
+  return line;
 }

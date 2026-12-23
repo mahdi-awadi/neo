@@ -189,6 +189,7 @@ import { advisorLine, asksLongContext, LEADS_DEFAULTS, longCheckpointCfg, planne
 import { DEFAULT_SIZES_CFG, ORDER_SIZES, PLAN_WAITS_TEXT, SIZE_GUIDE, operatorUpLine, parseSizeOverride, resolveSize, sizeReason, sizeTag, type OrderSize, type SizesCfg, type SizeUp } from "./order-size";
 import { createSizeGuard, type SizeEnd, type SizeGuard } from "./size-guard";
 import { SUB_CHAT, CUSTOMER_CHAT, SIDE_CHAT, REPLAY_CHAT } from "./chats";
+import { plainRunError, STOPPED_BY_OPERATOR, stopLine as operatorStopLine, strongerStop, type RunStop } from "./run-stop";
 import { ANSWER_TOOL, ANSWER_DESCRIPTION, answerTarget, createAnswerPins, type AnswersCfg } from "./answer-pins";
 import { autonomousSandbox, autonomousSandboxRefusal, inAutonomousScope, type SandboxCfg } from "./autonomous-sandbox";
 
@@ -493,8 +494,8 @@ const guardKey = (g: { mode: string } | null): string => g?.mode ?? "none";
 /** How a dispatch run ended, as the todo queue hears it. `failure` is WHY a bad end happened, when the
  *  engine knows it as a fact (ADR-0027): `stall` (the liveness limit aborted it), `reload` (wrapped up
  *  for an engine reload), `checkpoint` (a context checkpoint could not complete), `launch` (the worker
- *  failed to start) or `api:<kind>` (the SDK's error kind). Absent on a bad end = the worker reported
- *  failure, or the operator stopped it. */
+ *  failed to start), `stopped_by_operator` (ADR-0167) or `api:<kind>` (the SDK's error kind). Absent on a
+ *  bad end = the worker reported failure. */
 export interface TodoEnd {
   attempt?: TodoAttempt;
   workspaceSource?: WorkspaceVerificationRef;
@@ -504,6 +505,8 @@ export interface TodoEnd {
   summary: string;
   continuation?: string;
   failure?: string;
+  /** Set when the operator's requested stop ended the run (ADR-0167). */
+  stopped?: RunStop;
   /** A `code` side lane's worktree end (ADR-0057): the queue merges or raises it. */
   lane?: LaneWorktreeEnd;
   /** A guarded run's end (ADR-0072): its final size, `requeue` (it ended in plan first with no plan of
@@ -1408,16 +1411,20 @@ export async function dispatchToProject(
   let sdkSettled = false;
   let abortVerification = (): void => {};
   let stoppingRun: Promise<void> | undefined;
-  const stopLiveRun = (): Promise<void> => {
+  // The stop that was asked for (ADR-0167). Dispatch keeps it itself: a wedged run may never report it.
+  let keptStop: RunStop | undefined;
+  let endStoppedRun = (): void => {};
+  const stopLiveRun = (stop?: RunStop): Promise<void> => {
+    keptStop = strongerStop(keptStop, stop);
     if (!liveRun) return Promise.resolve();
-    return stoppingRun ??= (async () => {
+    stoppingRun ??= (async () => {
       abortVerification();
       // Signal facade/helper cancellation before interrupting the SDK. Its final instruction
       // observer can itself be waiting for those operations, so settle both concurrently.
       const draining = privateRuntime?.drain('abort');
       let interrupted: Promise<unknown> = Promise.resolve();
       if (!sdkSettled) {
-        try {interrupted = Promise.resolve(liveRun!.interrupt());}
+        try {interrupted = Promise.resolve(liveRun!.interrupt(keptStop));}
         catch (error) {interrupted = Promise.reject(error);}
       }
       // A wedged worker may never settle `done` after an interrupt (that is exactly the stall case), so
@@ -1427,6 +1434,9 @@ export async function dispatchToProject(
       try { await Promise.race([Promise.allSettled([interrupted,liveRun!.done,draining]), bound]); }
       finally { clearTimeout(giveUp); }
     })();
+    // The operator's stop ends the dispatch even when the run never settles (a reload may have cut it first).
+    if (stop && keptStop?.by.kind === "operator") void stoppingRun.then(endStoppedRun, endStoppedRun);
+    return stoppingRun;
   };
   const associateTodo = (id: number): void => {
     const todo = deps.ledger.todoById(id);
@@ -1667,6 +1677,7 @@ export async function dispatchToProject(
   }
   let launchHookError: unknown;
   let launchHookFailed=false;
+  deps.registry.noteRun(session.id, { orderId: order.id, ...(todoId !== undefined ? { todoId } : {}) });
   try { hooks.onLaunched?.(order.id, "run", session.id); } catch(error) { if (!dispatchAttempt) throw error;launchHookFailed=true;launchHookError=error; }
   refreshThread(deps, cause?.threadId);
   if (!hooks.quietStart) acknowledge(`→ dispatching to ${name}${startTag}: ${task}`);
@@ -2360,6 +2371,7 @@ export async function dispatchToProject(
     type EarlyStop = { failure: "no_progress" | "effect_unknown" | "solo_hold" | "retry_refused"; summary: string };
     const early: { stop?: EarlyStop } = {};
     const stoppedRun = Promise.withResolvers<RunResult>();
+    endStoppedRun = () => stoppedRun.resolve({ ok: false, sessionId: "", summary: "", costUsd: 0 });
     const stopEarly = (failure: EarlyStop["failure"], summary: string): void => {
       if (early.stop) return;
       early.stop = { failure, summary };
@@ -2371,7 +2383,7 @@ export async function dispatchToProject(
     };
     const holdEffect = () => stopEarly("effect_unknown", "This attempt may already have applied a sensitive change. Check the work already done before retrying.");
     const sendFollowUp = (text: string, timing: FollowUpTiming) => {
-      if (early.stop || sdkSettled) return;
+      if (early.stop || sdkSettled || keptStop?.by.kind === "operator") return;
       try { runRef?.followUp(text, timing); }
       catch (error) {
         if (error instanceof SoloHold) stopEarly("solo_hold", error.message);
@@ -2530,9 +2542,10 @@ export async function dispatchToProject(
           lastActivityAt = now();
           noteRegistry(() => deps.registry.noteTurnActive(session.id, lastActivityAt));
         },
-        onHeartbeat: () => {
+        onHeartbeat: (progress) => {
           lastActivityAt = now();
           noteRegistry(() => deps.registry.noteHeartbeat(session.id, now()));
+          if (progress) noteRegistry(() => deps.registry.noteProgress(session.id, now()));
         },
         // An escalation SUSPENDS the worker mid-tool with no SDK events at all, so without marking
         // it the stall monitor would abort a worker that is doing exactly what it was told to do.
@@ -2811,8 +2824,8 @@ export async function dispatchToProject(
         }
       },
       held: () => planWatch?.held(),
-      interrupt: async () => {
-        await stopLiveRun();
+      interrupt: async (stop?: RunStop) => {
+        await stopLiveRun(stop);
       },
       closed: () => sdkSwitchRequested || run.closed?.() === true,
       switchProvider: () => {
@@ -2929,7 +2942,7 @@ export async function dispatchToProject(
           break;
         }
         timedOut = true;
-        await stopLiveRun();
+        await stopLiveRun({ by: { kind: "engine", reason: "no activity (stall limit)" }, code: "stall", at: now() });
         event("dispatch_abort", { orderId: order.id, folder, data: { project: name, workClass, limit } });
         const detail = `no activity for ${Math.round(stallMs / 60000)}m (stall limit)`;
         result = { ok: false, sessionId: "", summary: `timed out: ${detail} — asked to wrap up, then aborted`, costUsd: 0 };
@@ -2997,25 +3010,34 @@ export async function dispatchToProject(
     // Armed, but the checkpoint could not complete (work appeared after it): the worker was told to
     // stop part-way, so this is NOT a finished task — it ends as a failure that says why.
     const checkpointLost = !!armed && !atCheckpoint && result.ok && !timedOut && !reloading;
-    const ok = result.ok && !checkpointLost && !result.sessionConflict;
-    const stop = timedOut || !ok || reloading ? stopPoint() : undefined;
+    const clean = result.ok && !checkpointLost && !result.sessionConflict;
+    // Cause order (ADR-0167): an early stop, then success, then the operator's stop, then the chain below.
+    const requested = strongerStop(keptStop, result.stopped);
+    const operatorStop = !early.stop && !(clean && !timedOut && !reloading) && requested?.by.kind === "operator" ? requested : undefined;
+    const ok = clean && !operatorStop;
+    if (operatorStop && !result.sessionId && lastSessionId) result = { ...result, sessionId: lastSessionId };
+    const stop = !operatorStop && (timedOut || !ok || reloading) ? stopPoint() : undefined;
     // Why it ended badly, from facts only (ADR-0027) — the todo queue decides retry vs failed from this.
     const good = ok && !timedOut && !reloading;
     const finalObservationUnavailable = !!dispatchAttempt && result.instructionObservation === 'unavailable';
     const forkFailure = result.resumeMissing && forkResume
       ? pristineFork && !result.sessionId && !effectApproved && result.costUsd === 0 ? "resume_missing" : "effect_unknown"
       : undefined;
-    const failure = early.stop ? early.stop.failure : good
+    const failure = early.stop ? early.stop.failure : operatorStop ? STOPPED_BY_OPERATOR : good
       ? undefined
       : result.sessionConflict ? SESSION_CONFLICT_FAILURE : finalObservationUnavailable ? 'observation' : reloading ? "reload" : timedOut ? "stall" : checkpointLost ? "checkpoint" : !result.ok && result.apiError ? `api:${result.apiError}` : forkFailure;
     const sized = (text: string): string => (good && sizeEnd?.planWaits ? `${text}\n${PLAN_WAITS_TEXT}` : text);
-    const summary = atCheckpoint
+    // A raw SDK diagnostic is never the operator's sentence; the run-end event keeps it.
+    const said = plainRunError(result.summary);
+    const summary = operatorStop
+      ? `${operatorStopLine(operatorStop, now())}${todoId !== undefined ? ` — /todo retry ${todoId} runs it again` : ""}`
+      : atCheckpoint
       ? `handed off at a safe checkpoint (${Math.round(armed!.occupancy * 100)}% of the context window) — the task continues in a fresh session`
       : checkpointLost
         ? `stopped at a context checkpoint (${Math.round(armed!.occupancy * 100)}%) that could not complete — uncommitted changes appeared after it; Neo's handoff note may be partial, dispatch it again to continue`
         : reloading
-        ? `${result.summary || (result.ok ? "done" : "failed")} (wrapped up early for an engine reload — ${hooks.onEnd ? "its todo queue re-runs it" : "resume it after the restart"})`
-        : sized(result.summary);
+        ? `${said || (result.ok ? "done" : "failed")} (wrapped up early for an engine reload — ${hooks.onEnd ? "its todo queue re-runs it" : "resume it after the restart"})`
+        : sized(said);
     const stopLine = stop ? formatStopPoint(stop) : "";
     const line =
       (ok ? `${name} finished: ${summary || "done"}` : `${name}: ${summary || "failed"}`) +
@@ -3062,8 +3084,9 @@ export async function dispatchToProject(
     const silentEnd = verifying && verifyMode === "observe" && !!finish && !claimNow && (runEnd.kind === "settled" || runEnd.kind === "cut") &&
       (deps.verify?.cfg() ?? DEFAULT_VERIFY_CFG).observeUnreportedLine === true;
     const unreportedText = silentEnd ? `report: none — unreported${runEnd.kind === "cut" ? ` (run cut: ${runEnd.failure ?? "error"})` : ""}` : undefined;
-    const verifyTail = verdictText ? `\n${verdictText}${lintText ? `\n${lintText}` : ""}` : unreportedText ? `\n${unreportedText}` : "";
-    const badVerdict = !!todoVerdict && BAD_VERDICTS.includes(todoVerdict.verdict);
+    // The operator ended the run: a verdict on the unfinished work is recorded, not reported.
+    const verifyTail = operatorStop ? "" : verdictText ? `\n${verdictText}${lintText ? `\n${lintText}` : ""}` : unreportedText ? `\n${unreportedText}` : "";
+    const badVerdict = !operatorStop && !!todoVerdict && BAD_VERDICTS.includes(todoVerdict.verdict);
     // The run is over: every brief delivered into it is answered (spec §5). Read before the entry
     // may be removed below.
     const answered = new Set<number>(cause ? [cause.threadId] : []);
@@ -3074,7 +3097,7 @@ export async function dispatchToProject(
       const provider = result.provider ?? worker;
       if (result.sessionId) deps.registry.setSdkSessionId(session.id, result.sessionId, provider);
       const endObservation = recordFinishedOrder(deps.ledger, order, {
-        status: ok ? "done" : "error", summary: ok ? result.summary : summary,
+        status: operatorStop ? "stopped" : ok ? "done" : "error", summary: ok ? said : summary,
         sessionId: result.sessionId, provider, readHead: readPrivateHead,
         facts: verifying ? {
           ...(claimNow ? { claim: claimNow } : {}),
@@ -3099,17 +3122,18 @@ export async function dispatchToProject(
       } catch {
         note = undefined; // the queue's note is extra — the result itself must still be queued
       }
-      const report = dispatchResultText({ project: name, ok, summary, stop, ref: resultRef(deps, cause) }) + verifyTail;
+      const report = dispatchResultText({ project: name, ok, summary, stop, ref: resultRef(deps, cause) }) + verifyTail +
+        (operatorStop ? "\nThe operator stopped this run. Do not retry it or send the task again unless the operator asks." : "");
       recordDispatchEnd(deps.ledger, {
         orderId: order.id, sessionId: result.sessionId || undefined, folder, cause,
         // workClass + costUsd together are what lets the meter report interactive vs background spend.
-        data: { project: name, workClass, ok, timedOut, costUsd: result.costUsd, apiError: result.apiError, ...(result.tokens ? { tokens: result.tokens } : {}), ...(checkpointLost ? { checkpointLost: true } : {}), ...(enforceVerdict ? { verdict: enforceVerdict.verdict } : {}), ...(claimNow ? { claim: claimNow.status } : {}) },
+        data: { project: name, workClass, ok, timedOut, costUsd: result.costUsd, apiError: result.apiError, ...(result.tokens ? { tokens: result.tokens } : {}), ...(checkpointLost ? { checkpointLost: true } : {}), ...(said !== result.summary ? { error: result.summary } : {}), ...(enforceVerdict ? { verdict: enforceVerdict.verdict } : {}), ...(claimNow ? { claim: claimNow.status } : {}) },
       }, customer ? undefined : { project: name, text: note ? `${report}\n${note}` : report, at: now() });
     } catch (error) {
       faults.report("dispatch.report", error, { orderId: order.id });
     }
     try {
-      if (timedOut || !result.ok) {
+      if (operatorStop || timedOut || !result.ok) {
         // A dead run must not linger: an "error" session is invisible to findByFolder (never
         // reused) and to sweepIdle (never reaped), so it would sit as a zombie and force the next
         // dispatch to register "<name>-2", "-3", … Remove it; the ledger keeps the error outcome,
@@ -3129,7 +3153,7 @@ export async function dispatchToProject(
     // The run ended at a task boundary: hand the session off now, while its cache is warm, if it is
     // above the sweet spot — tracked, so the todo queue's next release waits for it (ADR-0021).
     let continuation: string | undefined = prepared && atCheckpoint ? continuationBrief(task) : undefined;
-    if (policy && !reloading && !timedOut) {
+    if (policy && !reloading && !timedOut && !operatorStop) {
       try {
         const entry = deps.registry.get(session.id);
         const sid = result.sessionId || lastSessionId;
@@ -3199,7 +3223,7 @@ export async function dispatchToProject(
             ...(todoVerdict ? { verdict: { verdict: todoVerdict.verdict, reason: todoVerdict.reason } } : {}), ...(claimNow ? { claim: claimNow } : {}),
             ...(vEnd?.last ? { last: vEnd.last } : {}), costUsd: result.costUsd, ...(result.tokens ? { tokens: result.tokens } : {}), ...(commitsMarked ? { commitsMarked } : {}) });
       faults.contain("dispatch.result", async () => {
-        await say(operatorLine + verifyTail + (evidenceNow ? `\n📎 ${evidenceNow.line}${evidenceNow.path ? " (file sent)" : ""}` : ""), ok && !badVerdict ? "result" : "alert", { kind: "result", cause });
+        await say(operatorLine + verifyTail + (evidenceNow ? `\n📎 ${evidenceNow.line}${evidenceNow.path ? " (file sent)" : ""}` : ""), (ok || operatorStop) && !badVerdict ? "result" : "alert", { kind: "result", cause });
         if (evidenceNow) await sendEvidenceFile(deps, replyChat, evidenceNow, folder);
         if (finished?.kind === "still" || finished?.kind === "unverified") await say(`⚠️ ${name}: ${commitFinishLine(finished)}`, "alert", { cause });
       }, { orderId: order.id });
@@ -3215,7 +3239,7 @@ export async function dispatchToProject(
     cleanScratch();
     // The result is recorded and delivery has begun. Release the next brief (ADR-0008).
     try {
-      await deliverEnd({ orderId: order.id, ok: good, summary, ...(continuation ? { continuation } : {}), ...(failure ? { failure } : {}), ...(laneEnd ? { lane: laneEnd } : {}), ...(sizeEnd ? { size: sizeEnd } : {}), ...(todoVerdict ? { verdict: todoVerdict } : {}), ...(ownDirty ? { ownDirty } : {}) });
+      await deliverEnd({ orderId: order.id, ok: good, summary, ...(continuation ? { continuation } : {}), ...(failure ? { failure } : {}), ...(operatorStop ? { stopped: operatorStop } : {}), ...(laneEnd ? { lane: laneEnd } : {}), ...(sizeEnd ? { size: sizeEnd } : {}), ...(todoVerdict ? { verdict: todoVerdict } : {}), ...(ownDirty ? { ownDirty } : {}) });
     } catch {
       // observer only
     }
@@ -3246,7 +3270,7 @@ export async function dispatchToProject(
       const observeWork = (async () => {
         const observed = await pending;
         const o = finalObservationUnavailable ? {...observed,verdict:{verdict:'blocked' as OrderVerdict,reason:'final engine observations unavailable',unavailable:true as const}} : observed;
-        observeLine(o);
+        if (!operatorStop) observeLine(o);
         // Plan v2 Q.1: the evidence goes out after the check, with the observed verdict.
         if (!customer && !replay) {
           const ev = await resultEvidence(deps, { orderId: order.id, ...(todoId !== undefined ? { todoId } : {}), project: name, workKind: opts.workKind ?? "feature", mode: "observe",
@@ -3267,10 +3291,11 @@ export async function dispatchToProject(
     // "running", so the project — and its whole queue — is wedged until a restart. Close it out as a
     // failed run through the same exits a normal end uses.
     if (privateRuntime) { try { await privateRuntime.drain('abort');await privateRuntime.refresh(); } catch {} }
-    const summary = `failed to start: ${e instanceof Error ? e.message : String(e)}`;
-    const failure = runProvider === "codex" && isCodexWriterConflict(summary) ? SESSION_CONFLICT_FAILURE : "launch";
+    const operatorStop = keptStop?.by.kind === "operator" ? keptStop : undefined;
+    const summary = operatorStop ? operatorStopLine(operatorStop, now()) : `failed to start: ${e instanceof Error ? e.message : String(e)}`;
+    const failure = operatorStop ? STOPPED_BY_OPERATOR : runProvider === "codex" && isCodexWriterConflict(summary) ? SESSION_CONFLICT_FAILURE : "launch";
     try {
-      recordFinishedOrder(deps.ledger, order, { status: "error", summary, readHead: readPrivateHead });
+      recordFinishedOrder(deps.ledger, order, { status: operatorStop ? "stopped" : "error", summary, readHead: readPrivateHead });
       recordDispatchEnd(deps.ledger, {
         orderId: order.id, folder, cause, data: { project: name, workClass, ok: false, timedOut: false, costUsd: 0 },
       }, customer ? undefined : {
@@ -3286,13 +3311,13 @@ export async function dispatchToProject(
     } catch {
       // observer only
     }
-    faults.contain("dispatch.launchAlert", () => say(`${name}: ${summary}`, "alert", { kind: "result", cause }), { orderId: order.id });
+    faults.contain("dispatch.launchAlert", () => say(`${name}: ${summary}`, operatorStop ? "result" : "alert", { kind: "result", cause }), { orderId: order.id });
     flushReports();
     for (const threadId of answered) refreshThread(deps, threadId);
     const laneEnd = closeWorktree();
     cleanScratch();
     try {
-      await deliverEnd({ orderId: order.id, ok: false, summary, failure, ...(laneEnd ? { lane: laneEnd } : {}) });
+      await deliverEnd({ orderId: order.id, ok: false, summary, failure, ...(operatorStop ? { stopped: operatorStop } : {}), ...(laneEnd ? { lane: laneEnd } : {}) });
     } catch {
       // observer only
     }
@@ -4192,6 +4217,12 @@ export function neoMcpServers(given: DispatchDeps | ConsultToolDeps, replyChat: 
       ),
     );
     const todo = deps.todo;
+    // A company retry carries the operator's message behind the live turn, if any (ADR-0167).
+    const companyRetry = (): { by: "company"; operatorMessageAt?: number } => {
+      const asked = operatorTurnMessage(deps.ledger, (opts.workCause ?? opts.cause)?.());
+      const at = asked ? deps.ledger.messageById(asked.id)?.at : undefined;
+      return { by: "company", ...(at !== undefined ? { operatorMessageAt: at } : {}) };
+    };
     if (todo) {
       tools.push(
         tool(
@@ -4248,7 +4279,7 @@ export function neoMcpServers(given: DispatchDeps | ConsultToolDeps, replyChat: 
                   return todo.cancel(args.id, { by: "company", ...(args.reason ? { reason: args.reason } : {}) });
                 case "retry":
                   if (args.id === undefined) return need("`id`");
-                  return todo.retry(args.id);
+                  return todo.retry(args.id, companyRetry());
                 case "verify":
                   if (!hub) return `unknown todo action: ${args.action}`;
                   if (args.id === undefined) return need("`id`");

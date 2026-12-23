@@ -3379,14 +3379,14 @@ export function openLedger(
         // lookback even if a folder has thousands of private or open orders.
         const recent = db.query(`SELECT p.key AS slot, o.created_at AS startedAt, x.at AS endedAt,
             CASE WHEN x.status = 'error' OR (x.status = 'done' AND x.verdict = 'failed') THEN 'failed'
-              ELSE x.status END AS status, o.work_kind AS kind, t.id AS todoId
+              WHEN x.status = 'stopped' THEN 'cancelled' ELSE x.status END AS status, o.work_kind AS kind, t.id AS todoId
           FROM json_each(?) p CROSS JOIN orders o JOIN outcomes x ON x.order_id = o.id
           LEFT JOIN project_todos t ON t.id = o.todo_id AND t.project = json_extract(p.value, '$.name')
             AND t.folder = o.folder AND t.order_id = o.id AND t.created_by IN ('operator','company')
           WHERE o.rowid IN (SELECT rowid FROM orders WHERE folder = json_extract(p.value, '$.folder')
                             ORDER BY created_at DESC LIMIT 8)
             AND o.source = 'neo' AND (o.todo_id IS NULL OR t.id IS NOT NULL) AND x.at >= o.created_at
-            AND x.status IN ('done','error','failed','cancelled','interrupted')
+            AND x.status IN ('done','error','failed','stopped','cancelled','interrupted')
           ORDER BY p.key, x.at DESC, o.rowid DESC`).all(input) as Array<{
             slot: number; startedAt: number; endedAt: number; status: WorkspaceFacts["recent"][number]["status"];
             kind: string | null; todoId: number | null;
@@ -3504,15 +3504,16 @@ export function openLedger(
         )
         .get(id) as { open_decisions: number; active_todos: number; closed: number | null };
       // The newest end among this thread's orders (their outcome) and todos. An order outcome is
-      // 'done' or 'error'; a todo ends 'done', 'failed' or 'cancelled' — a cancel is not a failure.
+      // 'done', 'error' or 'stopped'; a todo ends 'done', 'failed' or 'cancelled'. A cancel and the
+      // operator's own stop (ADR-0167) are not failures, and they do end what failed before them.
       // 'interrupted' (a restart cut it off, ADR-0054) is bookkeeping, not a result: it is skipped.
       const end = db
         .query(
           `SELECT ok FROM (
-             SELECT o.at AS at, o.status = 'done' AS ok FROM outcomes o JOIN orders ord ON ord.id = o.order_id
+             SELECT o.at AS at, o.status IN ('done','stopped') AS ok FROM outcomes o JOIN orders ord ON ord.id = o.order_id
              WHERE ord.thread_id = ?1 AND o.status != 'interrupted'
              UNION ALL
-             SELECT ended_at AS at, status != 'failed' AS ok FROM project_todos
+             SELECT ended_at AS at, (status != 'failed' OR failure IS 'stopped_by_operator') AS ok FROM project_todos
              WHERE thread_id = ?1 AND status IN ('done', 'failed', 'cancelled') AND ended_at IS NOT NULL
            ) ORDER BY at DESC LIMIT 1`,
         )

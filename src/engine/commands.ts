@@ -654,7 +654,7 @@ function todoCommand(args: string, todo: TodoQueue | undefined, ledger?: Ledger)
     case "up":
     case "retry":
       if (!(id > 0)) return TODO_USAGE;
-      return verb === "cancel" ? todo.cancel(id, { by: "operator", ...(reason ? { reason } : {}) }) : verb === "up" ? todo.up(id) : todo.retry(id);
+      return verb === "cancel" ? todo.cancel(id, { by: "operator", ...(reason ? { reason } : {}) }) : verb === "up" ? todo.up(id) : todo.retry(id, { by: "operator" });
     case "pause":
     case "resume":
       if (!arg) return TODO_USAGE;

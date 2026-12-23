@@ -1,3 +1,4 @@
+import { requestStop } from "../src/engine/run-stop";
 import { test, expect } from "bun:test";
 import { waitForObservation } from "./helpers/observe";
 import { sessionEvidence } from "../src/engine/session-status";
@@ -2860,4 +2861,99 @@ test("delivery of the launch notice cannot hold an admitted worker", async () =>
     await Promise.race([accepted, Bun.sleep(750)]);
     expect(order).toEqual(["notice", "start"]);
   } finally { notice.resolve(); await accepted; }
+});
+
+// --- a requested stop (ADR-0167) ---------------------------------------------------------------
+
+async function stoppable(done: Promise<RunResult> = new Promise<RunResult>(() => {})) {
+  const root = mkdtempSync(join(tmpdir(), "neo-stop-"));
+  mkdirSync(join(root, "proj"));
+  const { d, replies } = makeDeps();
+  d.dispatchGraceMs = 1;
+  const reports: string[] = [];
+  d.dispatcher = { async deliver(text) { reports.push(text); return true; } };
+  let handlers!: RunHandlers;
+  const stops: unknown[] = [];
+  const start = (_order: Order, h: RunHandlers) => {
+    handlers = h;
+    return { followUp() {}, queued: () => 0, close() {}, interrupt: async (stop?: unknown) => void stops.push(stop), done };
+  };
+  await dispatchToProject("proj", "task", d, 1, { root, start: start as never, now: () => 1_000 });
+  const session = d.registry.list()[0]!;
+  const control = () => d.registry.getControl(session.id)!;
+  const stop = (by: "operator" | "engine") => control().interrupt({ at: 1_000, ...(by === "operator"
+    ? { by: { kind: "operator", surface: "telegram" }, code: "operator_stop" }
+    : { by: { kind: "engine", reason: "reload" }, code: "engine_reload" }) });
+  const ended = () => waitForObservation("the dispatch end", () => reports.length > 0);
+  const outcome = () => d.ledger.listEvents({ kind: "dispatch_end" })[0];
+  return { d, replies, reports, session, stop, stops, ended, outcome, handlers: () => handlers };
+}
+
+test("an operator stop ends the dispatch as stopped even when the run never settles", async () => {
+  const s = await stoppable();
+  await s.stop("operator");
+  await s.ended();
+  expect(s.d.ledger.getOutcome(s.outcome()!.orderId!)?.status).toBe("stopped");
+  expect(s.stops[0]).toMatchObject({ code: "operator_stop" });
+  const said = s.replies.map((r) => r.text).join("\n");
+  expect(said).toContain("stopped by you from Telegram at 00:00 UTC");
+  expect(s.replies.filter((r) => r.priority === "alert")).toEqual([]);
+  expect(s.reports.join("\n")).toContain("Do not retry it or send the task again unless the operator asks.");
+});
+
+test("an operator stop wins over a reload stop that came first", async () => {
+  const s = await stoppable();
+  s.d.dispatchGraceMs = 30;
+  const reload = s.stop("engine");
+  await Promise.all([reload, s.stop("operator")]);
+  await s.ended();
+  expect(s.d.ledger.getOutcome(s.outcome()!.orderId!)?.status).toBe("stopped");
+});
+
+test("a diagnostic with no stop is an error with a plain sentence; the raw text stays in the run-end event", async () => {
+  const raw = "[ede_diagnostic] result_type=user last_content_type=n/a";
+  const s = await stoppable(Promise.resolve({ ok: false, sessionId: "s", summary: raw, costUsd: 0 }));
+  await s.ended();
+  expect(s.d.ledger.getOutcome(s.outcome()!.orderId!)?.status).toBe("error");
+  expect([...s.replies.map((r) => r.text), ...s.reports].join("\n")).not.toContain("ede_diagnostic");
+  expect(s.replies.map((r) => r.text).join("\n")).toContain("the SDK gave no reason");
+  expect(s.outcome()!.data?.error).toBe(raw);
+});
+
+test("a successful turn followed by a stop stays done", async () => {
+  const result = Promise.withResolvers<RunResult>();
+  const s = await stoppable(result.promise);
+  result.resolve({ ok: true, sessionId: "s", summary: "all green", costUsd: 0 });
+  await s.stop("operator");
+  await s.ended();
+  expect(s.d.ledger.getOutcome(s.outcome()!.orderId!)?.status).toBe("done");
+});
+
+test("only SDK progress moves lastProgressAt", async () => {
+  const s = await stoppable();
+  s.handlers().onHeartbeat?.(false);
+  expect(s.d.registry.get(s.session.id)!.lastProgressAt).toBeUndefined();
+  s.handlers().onHeartbeat?.(true);
+  expect(s.d.registry.get(s.session.id)!.lastProgressAt).toBe(1_000);
+});
+
+test("a stop on a reused idle session lands on the new run's order", async () => {
+  const root = mkdtempSync(join(tmpdir(), "neo-stop-"));
+  mkdirSync(join(root, "proj"));
+  const { d } = makeDeps();
+  d.dispatchGraceMs = 1;
+  d.dispatcher = { async deliver() { return true; } };
+  let calls = 0;
+  const orders: string[] = [];
+  const start = (order: Order) => {
+    orders.push(order.id);
+    const done = ++calls === 1 ? Promise.resolve({ ok: true, sessionId: "", summary: "done", costUsd: 0 }) : new Promise<RunResult>(() => {});
+    return { followUp() {}, queued: () => 0, close() {}, interrupt: async () => {}, done };
+  };
+  await dispatchToProject("proj", "first", d, 1, { root, start: start as never });
+  await waitForObservation("the first run to end", () => d.registry.list()[0]?.status === "idle");
+  await dispatchToProject("proj", "second", d, 1, { root, start: start as never });
+  await waitForObservation("the second run to start", () => !!d.registry.getControl(d.registry.list()[0]!.id));
+  await requestStop({ ledger: d.ledger, registry: d.registry, now: () => 5 }, d.registry.list()[0]!.id, { by: { kind: "operator", surface: "web" }, code: "operator_stop" });
+  expect(d.ledger.listEvents({ kind: "run_stop_requested" })[0]?.orderId).toBe(orders[1]!);
 });

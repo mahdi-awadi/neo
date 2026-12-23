@@ -138,6 +138,8 @@ export interface SessionInfo {
    *  under a different worker SDK (`/sdk claude` after a Codex run) must start fresh instead. */
   sdkProvider?: Provider;
   order: Order;
+  /** The order and todo of the latest run. A reused session keeps `order` on its first one. */
+  currentRun?: { orderId: string; todoId?: number };
   /** LIFECYCLE of this registry entry — `running` while a run is open, `idle` once it ends. NOT
    *  what the worker is doing: it stays `running` for the session's whole life, including while it
    *  sits between turns. Never report it to the operator; report `sessionState()` (liveness.ts). */

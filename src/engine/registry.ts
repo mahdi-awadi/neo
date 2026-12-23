@@ -55,6 +55,8 @@ export interface Registry {
   noteHeartbeat(id: string, now?: number): void;
   /** A pulse that is real progress: advances `lastProgressAt` and the activity clock (ADR-0167). */
   noteProgress(id: string, now?: number): void;
+  /** A run started in this entry: a stop is recorded on this order and todo (ADR-0167). */
+  noteRun(id: string, run: { orderId: string; todoId?: number }): void;
   /** The worker produced an operator-VISIBLE line. Advances the output clock AND the activity
    *  clock (output is activity); the reverse is deliberately not true. */
   noteOutput(id: string, now?: number): void;
@@ -312,6 +314,10 @@ export function createRegistry(): Registry {
     noteHeartbeat(id, now = Date.now()) {
       const s = sessions.get(id);
       if (s) s.lastActivityAt = now;
+    },
+    noteRun(id, run) {
+      const s = sessions.get(id);
+      if (s) s.currentRun = run;
     },
     noteProgress(id, now = Date.now()) {
       const s = sessions.get(id);

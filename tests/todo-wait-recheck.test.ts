@@ -286,7 +286,7 @@ test("todo retry on a queued waiting todo re-checks it now, never starts it whil
   const pump = queue.pump.bind(queue);
   let recheck: Promise<void> | undefined;
   queue.pump = () => recheck = pump();
-  const first = queue.retry(todo.id);
+  const first = queue.retry(todo.id, { by: "operator" });
   expect(first).not.toContain("only a failed");
   expect(first).toContain("git could not be read");
   expect(recheck).toBeDefined();
@@ -295,7 +295,7 @@ test("todo retry on a queued waiting todo re-checks it now, never starts it whil
   expect(ledger.todoById(todo.id)?.status).toBe("queued");
   unblock();
   recheck = undefined;
-  const second = queue.retry(todo.id);
+  const second = queue.retry(todo.id, { by: "operator" });
   expect(second).toContain("re-check");
   expect(recheck).toBeDefined();
   await recheck;
@@ -604,4 +604,16 @@ test("an unchanged transition keeps one claim and starts on the first successful
   expect(state.started).toBe(1);
   expect(claims()).toHaveLength(1);
   expect(readTodoWait(ledger, todo.id)).toBeUndefined();
+});
+
+test("a parked session with no close is retired with a queue_retire stop (ADR-0167)", async () => {
+  const { registry, queue, todo, state } = setup(true);
+  state.now = 100_000;
+  registry.setStatus("old-big", "running", state.now);
+  let seen: unknown;
+  registry.attachControl("old-big", { followUp() {}, interrupt: async (stop: unknown) => void (seen = stop), queued: () => 0, active: () => false, closed: () => false, held: () => undefined } as never);
+  await queue.pump();
+  state.now = 200_000;
+  await queue.pump(); await tick();
+  expect(seen).toMatchObject({ by: { kind: "engine" }, code: "queue_retire", todoId: todo.id });
 });

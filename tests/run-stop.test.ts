@@ -113,3 +113,13 @@ test("plainRunError replaces only the raw SDK diagnostic", () => {
   expect(plainRunError("tests failed: [ede_diagnostic] was in the log")).toBe("tests failed: [ede_diagnostic] was in the log");
   expect(plainRunError("interrupted")).toBe("interrupted");
 });
+
+test("a stop on a reused session is recorded on the order of its current run, not its first", async () => {
+  const deps = setup(); // the session's own order is o1
+  const todo = deps.ledger.addTodo({ project: "p", folder: order.folder, brief: "x", workClass: "interactive", createdBy: "operator" }, 1);
+  deps.ledger.updateTodo(todo.id, { orderId: "o2", status: "running" });
+  deps.registry.noteRun("o1", { orderId: "o2", todoId: todo.id });
+  deps.registry.attachControl("o1", fakeControl(() => {}));
+  await requestStop(deps, "o1", { by: operator.by, code: "operator_stop" });
+  expect(deps.ledger.listEvents({ kind: "run_stop_requested" })[0]).toMatchObject({ orderId: "o2", data: { todo: todo.id } });
+});

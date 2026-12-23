@@ -12,6 +12,7 @@ import type { Ledger, OpenSessionRow } from "./ledger";
 import { engineTimeouts, MAX_TIMER_MS, startLimitTimer } from "./limits";
 import type { Registry } from "./registry";
 import { FACTS_LINE, WIP_NOTE_LINE } from "./context-policy";
+import { requestStop } from "./run-stop";
 
 /** Gate shared by the pipeline and dispatch: once draining, no new orders/sub-runs start. */
 export interface Lifecycle {
@@ -137,7 +138,7 @@ export async function drainAndPersist(opts: {
   // Hard-interrupt stragglers; their runs settle and the resume id was persisted on each turn.
   const stuck = registry.list().filter((s) => s.status === "running");
   for (const s of stuck) {
-    try { await registry.getControl(s.id)?.interrupt(); }
+    try { await requestStop({ ledger, registry, now }, s.id, { by: { kind: "engine", reason: "engine reload" }, code: "engine_reload" }); }
     catch { faults.report("reload.interrupt", new Error("Could not interrupt a session at the drain deadline")); }
   }
 
