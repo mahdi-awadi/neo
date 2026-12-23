@@ -34,7 +34,7 @@ const WAIT_READ_ONLY = new Set([
   "[", "[[", "test", "grep", "egrep", "fgrep", "rg", "ls", "stat", "cat", "tail", "head", "wc", "pgrep", "pidof", "ps", "kill",
 ]);
 const WAIT_SLEEP = /^sleep\s+(?:\d+(?:\.\d+)?[smhd]?|\$\w+)$/;
-const OUTPUT_TOKEN = /[^\s"'`;|&<>()=]*\.output\b/g;
+const OUTPUT_TOKEN = /[^\s"'`;|&<>()=]{0,200}\.output\b/g;
 
 function conditionCommand(part: string): string {
   const word = part.replace(/^!\s*/, "").split(/\s+/)[0] ?? "";
