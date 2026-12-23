@@ -1,3 +1,4 @@
+import { stopTarget } from "../src/engine/run-stop";
 import { DEFAULT_WORKER_TOOL_OUTPUT } from "../src/engine/worker-tool-output";
 import { test, expect } from "bun:test";
 import { existsSync, mkdtempSync } from "node:fs";
@@ -227,7 +228,9 @@ test("killProject removes the session and emits a refreshed projects event", asy
   await ch.send(`/open ${dir2} b`);
 
   const id = eng.registry.list()[0].id;
-  ch.killProject(id);
+  expect(ch.killProject(id, "stale:target")).toEqual({ ok: false, code: "target_changed" });
+  expect(eng.registry.get(id)).toBeDefined();
+  expect(ch.killProject(id, stopTarget(eng.registry.get(id)!))).toEqual({ ok: true });
 
   expect(eng.registry.get(id)).toBeUndefined();
   const proj = events.filter((e) => e.type === "projects").pop() as { items: unknown[] } | undefined;

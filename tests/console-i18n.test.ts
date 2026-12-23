@@ -20,6 +20,7 @@ import { createSessionStore } from "../src/engine/web-session";
 import { openTrustStore } from "../src/engine/trust";
 import { DEFAULT_SIZES_CFG, ORDER_SIZES } from "../src/engine/order-size";
 import { SIZE_UP_KINDS } from "../src/frontends/web/todo-size";
+import { stopLabel } from "../src/frontends/web/stop-label";
 
 const WEB = join(import.meta.dir, "../src/frontends/web");
 const APP = readFileSync(join(WEB, "app.ts"), "utf8");
@@ -478,4 +479,19 @@ test("every feed row ends with a stamp: feedMsg appends stampOf(at), the stream 
   expect(APP).toContain("d.replaceChildren(consoleFragment(html + stampOf(at)));");
   expect(APP).toContain('"me", filterProject, undefined, e.at, id)');
   expect(APP).toContain('tx("time.at", { when })');
+});
+
+test("the stop control names what it stops, with #N as an LTR isolate in Arabic (ADR-0167)", () => {
+  const label = (lang: "en" | "ar", stop: { kind: "task" | "session"; todoId?: number }, state: string) => {
+    const i18n = createConsoleI18n(lang);
+    const [key, vars] = stopLabel({ target: "s:o", ...stop }, state);
+    return String(i18n.t(key, vars ?? {}));
+  };
+  expect(label("en", { kind: "task", todoId: 2260 }, "working")).toBe("Stop task #2260");
+  expect(label("en", { kind: "session" }, "working")).toBe("Stop this run");
+  expect(label("en", { kind: "session" }, "idle")).toBe("Close idle project");
+  expect(label("ar", { kind: "task", todoId: 2260 }, "working")).toContain("\u2066#2260\u2069");
+  expect(label("ar", { kind: "session" }, "idle")).not.toBe(label("en", { kind: "session" }, "idle"));
+  expect(en.projects.killConfirm).toContain("{{label}}");
+  expect(ar.projects.killConfirm).toContain("{{label}}");
 });

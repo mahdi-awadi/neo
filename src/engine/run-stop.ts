@@ -3,6 +3,7 @@
 import { resumeClock } from "./api-wait";
 import type { Ledger } from "./ledger";
 import type { Registry } from "./registry";
+import type { SessionInfo } from "../types";
 import type { Actor } from "./tool-control";
 
 export interface RunStop {
@@ -15,6 +16,22 @@ export interface RunStop {
 
 /** The todo failure code of the operator's own stop. */
 export const STOPPED_BY_OPERATOR = "stopped_by_operator";
+
+/** The order a stop of this session cuts: a reused session keeps `order` on its first one. */
+export const stopOrderId = (session: SessionInfo): string => session.currentRun?.orderId ?? session.order.id;
+
+/** What a console stop control names: it is refused once the session runs another order. */
+export const stopTarget = (session: SessionInfo): string => `${session.id}:${stopOrderId(session)}`;
+
+/** The operator's recorded stop of this order; a retry after it ends it. */
+export function recordedOperatorStop(ledger: Ledger, orderId: string): RunStop | undefined {
+  const stop = ledger.listEvents({ kind: "run_stop_requested", orderId, limit: 20 }).find((e) => e.data?.by === "operator");
+  if (!stop) return undefined;
+  const retried = ledger.listEvents({ kind: "todo_retried", orderId, limit: 1 })[0];
+  if (retried && (retried.id ?? 0) > (stop.id ?? 0)) return undefined;
+  const surface = stop.data?.surface === "telegram" || stop.data?.surface === "command" ? stop.data.surface : "web";
+  return { by: { kind: "operator", surface }, code: "operator_stop", at: stop.at };
+}
 
 /** The operator outranks the engine and the company; within one rank the first stop wins. */
 export function strongerStop(a: RunStop | undefined, b: RunStop | undefined): RunStop | undefined {
@@ -34,7 +51,7 @@ export async function requestStop(
   // A reused session keeps `session.order` on its first order: ask the current run.
   const run = session.currentRun;
   const todoId = stop.todoId ?? (run ? run.todoId : session.mainWorkspace?.currentTodoId);
-  const orderId = run?.orderId ?? session.order.id;
+  const orderId = stopOrderId(session);
   const todo = todoId !== undefined ? deps.ledger.todoById(todoId) : deps.ledger.todoByOrder(orderId);
   const full: RunStop = { ...stop, at: deps.now(), ...(todo ? { todoId: todo.id } : {}) };
   deps.ledger.recordEvent("run_stop_requested", {

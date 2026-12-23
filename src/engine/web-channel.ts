@@ -142,8 +142,9 @@ export interface WebChannel {
   subscribe(listener: (e: WebEvent, id: number) => void, opts?: { after?: number }): () => void;
   /** Make a project active from a clicked /list chip (the shared engine selectProject). */
   selectProject(id: string): void;
-  /** Kill a project from a clicked ✕ (the shared engine killProject), refreshing the list. */
-  killProject(id: string): void;
+  /** Kill a project from a clicked ✕ (the shared engine killProject), refreshing the list. `target` is the
+   *  run the control showed; when it changed, nothing is stopped. */
+  killProject(id: string, target: string | undefined): { ok: true } | { ok: false; code: "target_changed" };
   /** Start a project from the dashboard's New-work form (folder + task, not a typed command). */
   openProject(folder: string, task: string): Promise<void>;
   /** Run a named loop from a dashboard button. */
@@ -521,15 +522,16 @@ export function createWebChannel(opts: { desk?: EscalationDesk; cards?: CardActi
       });
       emit({ type: "projects", text: result.text, items: result.select ?? [] });
     },
-    killProject(id) {
+    killProject(id, target) {
       const result = engineKillProject(id, opts.chatId, {
         registry: opts.engine.registry,
         ledger: opts.engine.ledger,
         usage: opts.usage,
         trust: opts.engine.trust,
         windowTokensByModel: opts.engine.cfg.contextPolicy.windowTokensByModel,
-      });
+      }, { surface: "web", target });
       emit({ type: "projects", text: result.text, items: result.select ?? [] });
+      return result.code ? { ok: false, code: result.code } : { ok: true };
     },
     openProject(folder, task) {
       // The user used a form; we construct the order. Reuses the governed pipeline.

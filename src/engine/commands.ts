@@ -42,6 +42,8 @@ import { msgRef, renderTrace, type Trace } from "./trace";
 import { renderPlans } from "./plans";
 import { humanAge } from "./liveness";
 import { faults } from "./fault";
+import { requestStop, stopTarget } from "./run-stop";
+import type { Actor } from "./tool-control";
 import { requestMemoryTidy, type MemoryTidyFire } from "./producers/engine";
 import type { GitRead } from "./git-read";
 import { todoTitle } from "./todo-title";
@@ -606,18 +608,38 @@ export function selectProject(id: string, chatId: number, deps: CommandDeps): Co
   return renderList(deps, (deps.now ?? (() => Date.now()))(), chatId);
 }
 
+type StopSurface = Extract<Actor, { kind: "operator" }>["surface"];
+
+/** The operator's stop of one session: recorded with where it came from, then the run is cut (ADR-0167).
+ *  It goes before the removal: a run still starting keeps its stop only while it is listed as running. */
+function stopSession(id: string, surface: StopSurface, deps: Pick<CommandDeps, "registry" | "ledger" | "now">): void {
+  void requestStop(
+    { ledger: deps.ledger, registry: deps.registry, now: deps.now ?? (() => Date.now()) },
+    id,
+    { by: { kind: "operator", surface }, code: "operator_stop" },
+  ).catch((e) => faults.report("commands.requestStop", e));
+  deps.registry.setStatus(id, "done");
+  deps.registry.remove(id);
+}
+
 /** Kill a project by id (from a tapped ✕) and return the refreshed list. Shared by both
- * frontends; same effect as /kill <name>, but addressed by the stable session id. */
-export function killProject(id: string, chatId: number, deps: CommandDeps): CommandResult {
+ * frontends; same effect as /kill <name>, but addressed by the stable session id. The console also names
+ * the run it showed (`target`): when that changed or is absent, nothing is stopped. */
+export function killProject(
+  id: string,
+  chatId: number,
+  deps: CommandDeps,
+  stop: { surface: StopSurface; target?: string },
+): CommandResult & { code?: "target_changed" } {
   const now = (deps.now ?? (() => Date.now()))();
   if (deps.registry.getDefault()?.id === id) {
     return { text: "🔒 the company is always-on and can't be stopped.", select: renderList(deps, now, chatId).select };
   }
-  if (deps.registry.get(id)) {
-    void deps.registry.getControl(id)?.interrupt();
-    deps.registry.setStatus(id, "done");
-    deps.registry.remove(id);
+  const session = deps.registry.get(id);
+  if (stop.surface === "web" && (!session || stop.target !== stopTarget(session))) {
+    return { ...renderList(deps, now, chatId), code: "target_changed" };
   }
+  if (session) stopSession(id, stop.surface, deps);
   return renderList(deps, now, chatId);
 }
 
@@ -1209,9 +1231,7 @@ function killSession(name: string, deps: Pick<CommandDeps, "registry" | "ledger"
       { customer: session.customerDriven === true || session.order.source === "customer" },
     ),
   );
-  void registry.getControl(session.id)?.interrupt(); // ends the run; supervise records the outcome
-  registry.setStatus(session.id, "done");
-  registry.remove(session.id);
+  stopSession(session.id, "command", deps); // ends the run; supervise records the outcome
   return `Killed session ${name}`;
 }
 
@@ -1221,9 +1241,10 @@ function renderRecent(ledger: Ledger): string {
   return orders
     .map((o) => {
       const outcome = ledger.getOutcome(o.id);
-      const icon = !outcome ? "⏳" : outcome.status === "done" ? "✓" : "✗";
+      const stopped = outcome?.status === "stopped";
+      const icon = !outcome ? "⏳" : outcome.status === "done" ? "✓" : stopped ? "⊘" : "✗";
       const task = o.task.length > 40 ? `${o.task.slice(0, 40)}…` : o.task;
-      const status = outcome ? ` (${outcome.status})` : " (pending)";
+      const status = outcome ? ` (${stopped ? "stopped by you" : outcome.status})` : " (pending)";
       return `${icon} ${o.folder} — "${task}"${status}`;
     })
     .join("\n");

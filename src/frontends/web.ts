@@ -733,9 +733,9 @@ export function createWebApp(deps: WebAppDeps): WebApp {
     }
 
     if (req.method === "POST" && path === "/kill") {
-      const body = (await req.json().catch(() => ({}))) as { id?: unknown };
-      if (typeof body.id === "string") channel.killProject(body.id);
-      return Response.json({ ok: true });
+      const body = (await req.json().catch(() => ({}))) as { id?: unknown; target?: unknown };
+      if (typeof body.id !== "string") return Response.json({ ok: true });
+      return Response.json(channel.killProject(body.id, typeof body.target === "string" ? body.target : undefined));
     }
 
     // --- dashboard API: structured state + form-driven actions (no command typing) ---

@@ -431,3 +431,22 @@ test("U.2 the span is cfg.spend.viewDays and the fresh-start share is split per 
     { carrier: "brief", share: 0.1, starts: 1 },
   ]);
 });
+
+test("a project row names what its stop control stops (ADR-0167)", () => {
+  const registry = createRegistry();
+  const ledger = openLedger(":memory:");
+  const running = registry.add(order({ id: "r1", folder: "/p/alpha" }), 1000);
+  ledger.recordOrder(order({ id: "r1", folder: "/p/alpha" }));
+  const todo = ledger.addTodo({ project: "alpha", folder: "/p/alpha", brief: "b", workClass: "interactive", createdBy: "company" });
+  ledger.updateTodo(todo.id, { status: "running", orderId: "r1" });
+  const plain = registry.add(order({ id: "r2", folder: "/p/beta" }), 2000);
+  const done = registry.add(order({ id: "r3", folder: "/p/gamma" }), 3000);
+  ledger.recordOrder(order({ id: "r3", folder: "/p/gamma" }));
+  const old = ledger.addTodo({ project: "gamma", folder: "/p/gamma", brief: "b", workClass: "interactive", createdBy: "company" });
+  ledger.updateTodo(old.id, { status: "done", orderId: "r3" });
+  const rows = dashboardSnapshot({ registry, ledger, chatId: 0, reposRoot: "/nonexistent" }).projects;
+  const stopOf = (id: string) => rows.find((p) => p.id === id)!.stop;
+  expect(stopOf(running.id)).toEqual({ kind: "task", target: `${running.id}:r1`, todoId: todo.id });
+  expect(stopOf(plain.id)).toEqual({ kind: "session", target: `${plain.id}:r2` });
+  expect(stopOf(done.id)).toEqual({ kind: "session", target: `${done.id}:r3` });
+});

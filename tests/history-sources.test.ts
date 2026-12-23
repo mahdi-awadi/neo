@@ -89,6 +89,14 @@ describe("one extraction for each kind", () => {
     expect(withTodo.meta).toMatchObject({ todo: row.id, order: "d1" });
   });
 
+  test("result: a raw SDK diagnostic reads as the operator's sentence; the ledger keeps the raw text (ADR-0167)", () => {
+    const led = openLedger(":memory:");
+    led.recordOrder(order({ id: "e1", task: "Audit." }), { cause: { msgId: operatorThread(led), threadId: 1 } });
+    led.recordOutcome("e1", "error", "[ede_diagnostic] result_type=user last_content_type=n/a", 9_000);
+    expect(source(extract(led, "outcomes", "e1")).text).toBe("The worker's run ended in the middle of a step, and the SDK gave no reason.");
+    expect(led.getOutcome("e1")!.summary).toStartWith("[ede_diagnostic]");
+  });
+
   test("digest and operator message: the line, its first line as title, the line's or the thread's project", () => {
     const led = openLedger(":memory:");
     const t = operatorThread(led, "operator", "waselni");

@@ -319,7 +319,7 @@ test("killProject interrupts + removes the session and returns the refreshed lis
   registry.add(order({ folder: "/p/beta", chatId: 1 }), 2);
   let interrupted = false;
   registry.attachControl(a.id, { followUp: () => {}, interrupt: async () => void (interrupted = true) });
-  const res = killProject(a.id, 1, deps({ registry }));
+  const res = killProject(a.id, 1, deps({ registry }), { surface: "telegram" });
   expect(interrupted).toBe(true);
   expect(registry.get(a.id)).toBeUndefined();
   expect(res.select?.map((s) => s.label)).toEqual(["beta"]);
@@ -346,7 +346,7 @@ test("killProject refuses to kill the default company project", () => {
   registry.setDefault(o.id);
   const d = deps({ registry });
 
-  const result = killProject("company", 1, d);
+  const result = killProject("company", 1, d, { surface: "telegram" });
 
   expect(result.text).toContain("always-on");
   expect(registry.get("company")).toBeDefined(); // not removed
@@ -1172,4 +1172,79 @@ test("U.1 /usage leaves out lines with no data and falls back to today's output 
   expect(empty).toBe(plain);
   const broken = handleCommand("/usage", 1, { ...deps({ usage }), spendBook: { window: () => { throw new Error("x"); }, inLimitWindow: () => { throw new Error("x"); } } as never })!.text;
   expect(broken).toBe(plain);
+});
+
+// --- Stop controls (ADR-0167): every stop is recorded before the run is cut ---
+
+function stopFixture() {
+  const registry = createRegistry();
+  const ledger = openLedger(":memory:");
+  const o = order({ id: "ord-1", folder: "/p/alpha", chatId: 1 });
+  ledger.recordOrder(o);
+  const s = registry.add(o, 1);
+  const todo = ledger.addTodo({ project: "alpha", folder: "/p/alpha", brief: "b", workClass: "interactive", createdBy: "company" });
+  ledger.updateTodo(todo.id, { status: "running", orderId: o.id });
+  const got: unknown[] = [];
+  registry.attachControl(s.id, { followUp: () => {}, interrupt: async (stop) => void got.push(stop) });
+  return { registry, ledger, s, todo, got, d: deps({ registry, ledger }), events: () => ledger.listEvents({ kind: "run_stop_requested" }) };
+}
+
+test("/kill, a Telegram tap and a console tap each record their surface and the todo", () => {
+  const paths = [
+    ["command", (f: ReturnType<typeof stopFixture>) => handleCommand(`/kill ${f.s.name}`, 1, f.d)],
+    ["telegram", (f: ReturnType<typeof stopFixture>) => killProject(f.s.id, 1, f.d, { surface: "telegram" })],
+    ["web", (f: ReturnType<typeof stopFixture>) => killProject(f.s.id, 1, f.d, { surface: "web", target: `${f.s.id}:ord-1` })],
+  ] as const;
+  for (const [surface, stop] of paths) {
+    const f = stopFixture();
+    stop(f);
+    expect(f.events().map((e) => e.data)).toEqual([{ by: "operator", surface, code: "operator_stop", todo: f.todo.id }]);
+    expect(f.got).toMatchObject([{ code: "operator_stop", by: { kind: "operator", surface }, todoId: f.todo.id }]);
+    expect(f.registry.get(f.s.id)).toBeUndefined();
+  }
+});
+
+test("a stop of a run that is still starting reaches its control", () => {
+  const registry = createRegistry();
+  const s = registry.add(order({ folder: "/p/alpha" }), 1);
+  registry.setStatus(s.id, "running");
+  killProject(s.id, 1, deps({ registry }), { surface: "telegram" });
+  const got: unknown[] = [];
+  registry.attachControl(s.id, { followUp: () => {}, interrupt: async (stop) => void got.push(stop) });
+  expect(got).toMatchObject([{ code: "operator_stop" }]);
+});
+
+test("a console stop with a changed or absent target stops nothing", () => {
+  for (const target of [undefined, "other:ord-1"]) {
+    const f = stopFixture();
+    const res = killProject(f.s.id, 1, f.d, { surface: "web", target });
+    expect(res.code).toBe("target_changed");
+    expect(f.got).toEqual([]);
+    expect(f.events()).toEqual([]);
+    expect(f.registry.get(f.s.id)).toBeDefined();
+  }
+  // A new run in the same session is a new target; a session that is gone is too.
+  const f = stopFixture();
+  f.registry.get(f.s.id)!.currentRun = { orderId: "ord-2" } as never;
+  expect(killProject(f.s.id, 1, f.d, { surface: "web", target: `${f.s.id}:ord-1` }).code).toBe("target_changed");
+  expect(killProject("gone", 1, f.d, { surface: "web", target: "gone:ord-1" }).code).toBe("target_changed");
+  expect(f.got).toEqual([]);
+});
+
+test("a console stop of the company is still refused", () => {
+  const registry = createRegistry();
+  const s = registry.add(order({ id: "company", folder: "/home/neo/agent" }), 0);
+  registry.setDefault(s.id);
+  const res = killProject(s.id, 1, deps({ registry }), { surface: "web", target: `${s.id}:company` });
+  expect(res.text).toContain("always-on");
+  expect(res.code).toBeUndefined();
+  expect(registry.get(s.id)).toBeDefined();
+});
+
+test("/recent shows a stopped order as stopped by you", () => {
+  const ledger = openLedger(":memory:");
+  ledger.recordOrder(order({ id: "s1", folder: "/p/alpha", task: "build" }));
+  ledger.recordOutcome("s1", "stopped", "stopped by you from the console at 17:34 UTC");
+  const text = handleCommand("/recent", 1, deps({ ledger }))!.text;
+  expect(text).toBe('⊘ /p/alpha — "build" (stopped by you)');
 });

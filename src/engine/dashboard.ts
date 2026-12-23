@@ -17,7 +17,8 @@ import { attributedSource } from "./spend-sink";
 import { currentPace, type Pace } from "./pace";
 import { USAGE_DEFAULTS, type UsageCfg } from "./usage-cfg";
 import { SPEND_DEFAULTS, type WindowGuardMode } from "./efficiency-cfg";
-import type { Provider } from "../types";
+import type { Provider, SessionInfo } from "../types";
+import { stopOrderId, stopTarget } from "./run-stop";
 import { listLoops, type LoopInfo } from "./loops";
 import { basename } from "node:path";
 import { contextBand, lastContextReset, type BandCfg, type ContextBand } from "./context-policy";
@@ -56,6 +57,22 @@ export interface DashProject {
   lastReset?: { verdict: string; reason?: string; at: number };
   /** Non-resolved incidents of the project (WCCA W2 §8.3); absent when it has none. */
   incidents?: IncidentCounts;
+  /** What the row's stop control stops (ADR-0167): the console sends `target` back with the tap. */
+  stop: ProjectStop;
+}
+
+export interface ProjectStop {
+  kind: "task" | "session";
+  target: string;
+  todoId?: number;
+}
+
+/** "task" only while the run's todo is running: a finished one is not what a stop would cut. */
+function projectStop(ledger: Ledger, s: SessionInfo): ProjectStop {
+  const orderId = stopOrderId(s);
+  const todoId = s.currentRun ? s.currentRun.todoId : s.mainWorkspace?.currentTodoId;
+  const todo = todoId !== undefined ? ledger.todoById(todoId) : ledger.todoByOrder(orderId);
+  return todo?.status === "running" ? { kind: "task", target: stopTarget(s), todoId: todo.id } : { kind: "session", target: stopTarget(s) };
 }
 
 /** The project view's incident numbers (WCCA W2 §8.3): non-resolved incidents by state, how many are open (not yet
@@ -747,6 +764,7 @@ export function dashboardSnapshot(opts: {
       ...(ctxSuspect ? { ctxSuspect } : {}),
       lastReset,
       ...incidentsOf(opts.ledger, s.order.folder),
+      stop: projectStop(opts.ledger, s),
     };
   });
   const recent = opts.ledger.listRecent(8).map((o) => ({

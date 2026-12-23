@@ -8,6 +8,7 @@ import type { AttentionRow, Ledger, PinState, TodoRow } from "./ledger";
 import { waitingWork, type WaitingOwner } from "./waiting-work";
 import { explainAttention } from "./attention-explain";
 import { todoLabel } from "./todo-title";
+import { STOPPED_BY_OPERATOR } from "./run-stop";
 import { attentionStamp, planStamp } from "./card-actions";
 
 export type AttentionClass = "needs_you" | "housekeeping";
@@ -262,7 +263,10 @@ export function needsYou(d: NeedsYouDeps, now: number, open?: readonly Attention
       ...(plan ? { plan: { id: plan.id, version: plan.version }, stamp: planStamp(plan) } : {}),
     });
   }
-  for (const t of d.ledger.listTodos({ statuses: ["failed"] })) add(todoItem(t, pins.get(`todo:${t.id}`) === "pinned"));
+  // A todo the operator stopped is not a fault to look at (ADR-0167); his own pin still lists it below.
+  for (const t of d.ledger.listTodos({ statuses: ["failed"] })) {
+    if (t.failure !== STOPPED_BY_OPERATOR) add(todoItem(t, pins.get(`todo:${t.id}`) === "pinned"));
+  }
   // A "decision open 24h" reminder stands in for its decision only while that decision is open and not
   // already listed (the operator hid it); beside its decision, or once it is answered, it is moot (ADR-0071).
   const moot = (r: AttentionRow): boolean => r.kind === "decision_stale" && (seen.has(`dec:${r.key}`) || !staleDecisionOf(r, d.ledger));

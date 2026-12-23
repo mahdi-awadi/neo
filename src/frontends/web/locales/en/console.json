@@ -55,8 +55,11 @@
     "noneActive": "no active project",
     "active": "active · {{name}}",
     "openNoneActive": "{{count}} open · none active",
-    "kill": "kill",
-    "killConfirm": "kill?"
+    "stopTask": "Stop task #{{id}}",
+    "stopRun": "Stop this run",
+    "closeIdle": "Close idle project",
+    "killConfirm": "{{label}}?",
+    "targetChanged": "Nothing was stopped: this project moved on. Check it and tap again."
   },
   "ctx": {
     "chip": "ctx {{pct}}%",
@@ -275,7 +278,8 @@
       "resumed": "resumed",
       "fresh": "fresh start"
     },
-    "interrupted": "cut off by an engine restart"
+    "interrupted": "cut off by an engine restart",
+    "stopped": "stopped by you"
   },
   "inbox": {
     "titleEmpty": "Inbox — customer messages",
@@ -422,6 +426,7 @@
     "adopt": "adopt current",
     "ack": "acknowledge",
     "todo_retry": "retry now",
+    "todo_stop_holder": "stop what holds it",
     "todo_cancel": "cancel todo"
   },
   "pj": {

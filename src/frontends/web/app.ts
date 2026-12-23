@@ -15,6 +15,7 @@ import { takeShare } from "./share";
 import { CSRF, post, mainInput, attachComposer, type ComposerView } from "./composer";
 import { INSTALL_DISMISSED_KEY, installMode, isIos } from "./pwa";
 import { CONFIRM_WINDOW_MS, armedFor, confirmTap } from "./confirm";
+import { stopLabel } from "./stop-label";
 import { type DetailView, backAction, enterAction, popDetail, staleOnLoad } from "./nav";
 import { createCodeEnhancer } from "./code-blocks";
 import { linkMdPaths, mdFileHref } from "./md-links";
@@ -345,8 +346,8 @@ function ctxChip(p: Any): string {
   const tip = tx(`ctx.band.${b}`) + (p.lastReset ? " — " + tx("ctx.lastReset", { verdict }) : "");
   return `<span class="ctx ${esc(b)}" title="${esc(tip)}">${esc(text)}</span>`;
 }
-/** Armed kill buttons by project id → when armed (two-tap confirm, ./confirm.ts). */
-const killArms = new Map<string | number, number>();
+/** Armed stop buttons by stop target → when armed (two-tap confirm, ./confirm.ts). A new run is not armed. */
+const killArms = new Map<string, number>();
 function renderProjects(): void {
   const box = $("projects");
   $("pcount").textContent = S.projects.length || "";
@@ -373,34 +374,42 @@ function renderProjects(): void {
     const k = document.createElement("button");
     k.className = "kbtn";
     k.replaceChildren(consoleFragment(KILL_ICON));
-    k.title = tx("projects.kill");
-    k.setAttribute("aria-label", tx("projects.kill"));
+    const target: string = p.stop.target;
+    const label = tx(...stopLabel(p.stop, p.state));
+    k.title = label;
+    k.setAttribute("aria-label", label);
     // Two taps on every pointer (a destructive action; on a phone the button sits next to the row's own
     // tap target). The arm lives in killArms, so a re-render inside the window keeps it.
+    const disarm = (): void => {
+      killArms.delete(target);
+      k.classList.remove("arm");
+      k.replaceChildren(consoleFragment(KILL_ICON));
+      k.setAttribute("aria-label", label);
+    };
     const armed = (at: number): void => {
       k.classList.add("arm");
-      k.textContent = tx("projects.killConfirm");
-      k.setAttribute("aria-label", tx("projects.killConfirm"));
+      const question = tx("projects.killConfirm", { label });
+      k.textContent = question;
+      k.setAttribute("aria-label", question);
       setTimeout(() => {
-        if (killArms.get(p.id) !== at) return; // fired or re-armed since
-        killArms.delete(p.id);
-        k.classList.remove("arm");
-        k.replaceChildren(consoleFragment(KILL_ICON));
-        k.setAttribute("aria-label", tx("projects.kill"));
+        if (killArms.get(target) !== at) return; // fired or re-armed since
+        disarm();
       }, Math.max(0, at + CONFIRM_WINDOW_MS - Date.now()));
     };
-    const live = armedFor(killArms, p.id, Date.now());
+    const live = armedFor(killArms, target, Date.now());
     if (live !== undefined) armed(live);
     k.onclick = (ev) => {
       ev.stopPropagation();
       const now = Date.now();
-      if (confirmTap(armedFor(killArms, p.id, now), now) === "arm") {
-        killArms.set(p.id, now);
+      const tap = confirmTap(armedFor(killArms, target, now), now);
+      if (tap === "arm") {
+        killArms.set(target, now);
         armed(now);
-        return;
       }
-      killArms.delete(p.id);
-      void act(k, "/kill", { id: p.id }).then(loadState);
+      if (tap !== "fire") return;
+      disarm(); // a refused stop may leave the row as it was: no re-render would clear the question
+      void act(k, "/kill", { id: p.id, target }, undefined, (ok, text, data) =>
+        (data as { code?: unknown } | undefined)?.code === "target_changed" ? tx("projects.targetChanged") : text).then(loadState);
     };
     d.appendChild(k);
     box.appendChild(d);
@@ -849,9 +858,9 @@ function renderRecent(): void {
   if (!S.recent.length) h += `<div class="empty">${t("recent.empty")}</div>`;
   S.recent.forEach((o: Any) => {
     // `interrupted` (ADR-0054): a restart cut it off — not running, so never the ⏳ of pending work.
-    const ic = o.status === "done" ? "✓" : o.status === "error" ? "✗" : o.status === "interrupted" ? "⊘" : "⏳";
+    const ic = o.status === "done" ? "✓" : o.status === "error" ? "✗" : o.status === "interrupted" || o.status === "stopped" ? "⊘" : "⏳";
     const tip = o.status === "interrupted" ? ` title="${esc(tx("recent.interrupted"))}"` : "";
-    h += `<div class="rrow"><span${tip}>${ic}</span><div style="flex:1;min-width:0"><div>${esc(o.task)}</div><div class="rfo">${ltr(o.folder)}</div></div></div>`;
+    h += `<div class="rrow"><span${tip}>${ic}</span><div style="flex:1;min-width:0"><div>${esc(o.task)}</div><div class="rfo">${ltr(o.folder)}${o.status === "stopped" ? " · " + t("recent.stopped") : ""}</div></div></div>`;
   });
   v.replaceChildren(consoleFragment(h + "</div>" + renderContextEvents()));
 }
@@ -1635,14 +1644,15 @@ const csArms = new Map<number, number>();
 function csCancel(el: HTMLElement): void {
   const id = Number(el.dataset.id);
   const now = Date.now();
-  if (confirmTap(armedFor(csArms, id, now), now) === "arm") {
+  const tap = confirmTap(armedFor(csArms, id, now), now);
+  if (tap === "arm") {
     csArms.set(id, now);
     el.textContent = tx("cs.button.cancelConfirm");
     setTimeout(() => {
       if (el.isConnected && armedFor(csArms, id, Date.now()) === undefined) el.textContent = tx("cs.button.cancel");
     }, CONFIRM_WINDOW_MS + 50);
-    return;
   }
+  if (tap !== "fire") return;
   csArms.delete(id);
   void act(el, `/api/changesets/${id}/cancel`, {}).then(() => loadChangesets());
 }

@@ -943,7 +943,7 @@ export function createTelegramBot(
       const chatId = ctx.chat?.id ?? 0;
       const result = cb.startsWith("use:")
         ? selectProject(id, chatId, { registry, ledger, usage, trust, windowTokensByModel: cfg.contextPolicy.windowTokensByModel, contextPolicy: cfg.contextPolicy })
-        : killProject(id, chatId, { registry, ledger, usage, trust, windowTokensByModel: cfg.contextPolicy.windowTokensByModel, contextPolicy: cfg.contextPolicy });
+        : killProject(id, chatId, { registry, ledger, usage, trust, windowTokensByModel: cfg.contextPolicy.windowTokensByModel, contextPolicy: cfg.contextPolicy }, { surface: "telegram" });
       await ackCallback(ctx, cb.startsWith("use:") ? "switched" : "killed");
       try {
         await ctx.editMessageText(

@@ -516,3 +516,40 @@ test("gitState: a timeout, a signal or a spawn error inside a repo is unreadable
   const probe = (f: string, a: string[]) => (a[0] === "check-ignore" ? { status: null, stdout: "", stderr: "" } : gitRun(f, a));
   expect(gitState(d, probe)).toEqual({ kind: "unreadable" });
 });
+
+// --- Boot recovery of a run the operator stopped (ADR-0167) ---
+
+function stoppedRun(outcome?: "done" | "stopped") {
+  const ledger = openLedger(":memory:");
+  ledger.recordOrder({ id: "s1", source: "neo", folder: "/p", task: "x", chatId: SUB_CHAT, createdAt: 1 });
+  ledger.recordEvent("dispatch_start", { orderId: "s1", folder: "/p", data: { project: "p" }, at: 2 });
+  ledger.recordEvent("run_stop_requested", { orderId: "s1", folder: "/p", data: { by: "operator", surface: "web", code: "operator_stop" }, at: Date.UTC(2026, 11, 23, 17, 34) });
+  if (outcome) ledger.recordOutcome("s1", outcome, outcome === "done" ? "original result" : "stopped line", 3);
+  return ledger;
+}
+const recoverStopped = (ledger: ReturnType<typeof openLedger>) => {
+  recoverInterruptedDispatches(ledger, { now: Date.UTC(2026, 11, 23, 18, 0), windowMs: Date.UTC(2027, 0, 1), lastCommit: () => "head",
+    todoNote: () => "[todo] #1 is kept and re-runs by itself" });
+  return ledger.pendingDispatcherReports()[0]!.text;
+};
+
+test("recovery never tells the company to resume a run the operator stopped", () => {
+  for (const outcome of [undefined, "stopped"] as const) {
+    const ledger = stoppedRun(outcome);
+    const text = recoverStopped(ledger);
+    expect(text).toContain("stopped by you from the console at 17:34 UTC");
+    expect(text).toContain("Do not retry it or send the task again unless the operator asks");
+    expect(text).not.toContain("resume it");
+    expect(text).not.toContain("re-runs by itself");
+    const end = ledger.listEvents({ kind: "dispatch_end" })[0]!;
+    expect(end.data).toMatchObject({ ok: false, stopped: true });
+    expect(end.data?.interrupted).toBeUndefined();
+  }
+});
+
+test("a successful run with a later stop stays completed; a stop before a retry is ignored", () => {
+  expect(recoverStopped(stoppedRun("done"))).toContain("original result");
+  const retried = stoppedRun();
+  retried.recordEvent("todo_retried", { orderId: "s1", data: { from: "stopped" } });
+  expect(recoverStopped(retried)).toContain("re-runs by itself");
+});

@@ -13,6 +13,7 @@ import { splitCommands } from "./bash-walk";
 import { git, gitRun, gitRunAsync, uncommittedFrom, type GitRun, type GitRunner, type GitRunWithStatus } from "./git-read";
 import type { Cause, Ledger } from "./ledger";
 import type { Registry } from "./registry";
+import { recordedOperatorStop, stopLine } from "./run-stop";
 import type { Provider, SessionControl, SessionInfo } from "../types";
 import type { WorkClass } from "./budget";
 import { assertSoloWorker, soloEnabled, SoloHold } from "./solo-worker";
@@ -299,9 +300,12 @@ export function recoverInterruptedDispatches(
     const project = run.project ?? run.folder ?? "dispatch";
     const outcome = ledger.getOutcome(run.orderId);
     const completed = outcome?.status === "done";
+    // A run the operator stopped is over, not cut by the restart (ADR-0167): never resume or re-run it.
+    const stop = completed ? undefined : recordedOperatorStop(ledger, run.orderId);
+    const stopped = !completed && (stop !== undefined || outcome?.status === "stopped");
     const end = {
       orderId: run.orderId, folder: run.folder, at: opts.now, cause: run.cause,
-      data: { project, ok: completed, timedOut: false, ...(completed ? { recovered: true } : { interrupted: "engine restart" }) },
+      data: { project, ok: completed, timedOut: false, ...(completed ? { recovered: true } : stopped ? { stopped: true } : { interrupted: "engine restart" }) },
     };
     if (run.noDispatcher) {
       recordDispatchEnd(ledger, end);
@@ -309,12 +313,16 @@ export function recoverInterruptedDispatches(
     }
     // Read at boot, so it is the folder's HEAD NOW — a later run may have moved it past this one.
     const head = !completed && run.folder ? readCommit(run.folder) : undefined;
-    const kept = opts.todoNote?.(run.orderId);
+    const kept = stopped ? undefined : opts.todoNote?.(run.orderId);
+    const stoppedText = stopped
+      ? `${stop ? stopLine(stop, opts.now) : outcome!.summary}\nThe operator stopped this run. Do not retry it or send the task again unless the operator asks.`
+      : undefined;
     const text =
       dispatchResultText({
         project,
         ok: completed,
         summary: completed ? outcome.summary
+          : stoppedText ? stoppedText
           : kept ? "interrupted by an engine restart before it finished" : "interrupted by an engine restart before it finished — resume it from where it stopped",
       }) + (head ? `\nstopped at — folder HEAD now: ${head}` : "") + (kept ? `\n${kept}` : "");
     recordDispatchEnd(ledger, end, { project, text, at: opts.now });
