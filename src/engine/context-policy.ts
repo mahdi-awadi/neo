@@ -884,7 +884,7 @@ export function handoffDeferred(
 
 const REASON_TEXT: Record<ContextReason, (cfg: ContextPolicyCfg) => string> = {
   "absolute-checkpoint": (c) => `measured context reached the ${c.checkpointTokens} token checkpoint`,
-  "expired-session": () => "the completed session no longer has a local transcript",
+  "expired-session": () => "the finished session's transcript is missing or cannot be measured",
   "context-downgrade": () => "the next worker has a smaller context limit",
   "model-change": () => "the next order requires a different model",
   emergency: (c) => `EMERGENCY — past ${pct(c.emergencyPct)}`,
@@ -1144,6 +1144,8 @@ function lastAssistantTexts(folder: string, sessionId: string, n: number, projec
   });
 }
 
+export type EngineNoteCause = "write-failed" | "transcript-missing" | "transcript-unreadable";
+
 /** D9 (operator, 2026-11-19): the handoff note Neo writes itself after the old session failed to write one
  *  `failures` times, so a handoff never holds a queue for ever. A complete saved note is kept (marked); otherwise
  *  the note is built from the open order and the session's last messages. The engine facts block is added later
@@ -1151,15 +1153,17 @@ function lastAssistantTexts(folder: string, sessionId: string, n: number, projec
 export function engineHandoffNote(
   folder: string,
   sessionId: string | undefined,
-  o: { task?: string; failures: number; saved: string | undefined; projectsDir?: string },
+  o: { task?: string; failures: number; saved: string | undefined; projectsDir?: string; cause: EngineNoteCause },
 ): string {
-  const mark = o.failures === 0
-    ? `${ENGINE_NOTE_MARK} because the completed session's transcript is missing._`
+  const lost = o.cause === "write-failed" ? undefined : o.cause === "transcript-missing" ? "is missing" : "cannot be measured";
+  const mark = lost
+    ? `${ENGINE_NOTE_MARK} because the finished session's transcript ${lost}._`
     : `${ENGINE_NOTE_MARK}: the session failed to write one ${o.failures} times._`;
   if (o.saved && missingSections(handoffNoteBody(o.saved)).length === 0) {
     return `${mark} It keeps the last complete note the worker saved; check it against the engine facts below.\n\n${handoffNoteBody(o.saved)}`;
   }
-  const said = sessionId ? lastAssistantTexts(folder, sessionId, ENGINE_NOTE_TAIL, o.projectsDir ?? join(homedir(), ".claude", "projects")) : [];
+  // A transcript that is missing or refused is never read into the note.
+  const said = !lost && sessionId ? lastAssistantTexts(folder, sessionId, ENGINE_NOTE_TAIL, o.projectsDir ?? join(homedir(), ".claude", "projects")) : [];
   return [
     mark,
     "",
@@ -1170,7 +1174,7 @@ export function engineHandoffNote(
     said.length ? "Not confirmed by the worker. Its last messages:\n\n" + said.map((t) => t.split("\n").map((l) => `> ${l}`).join("\n")).join("\n\n") : "Not known: the transcript could not be read.",
     "",
     "## Next steps",
-    "1. Read the last messages above, `git log -5` and `git status`.\n2. Continue the open todo from there; do not repeat finished steps.",
+    `1. ${said.length ? "Read the last messages above, " : "Check "}\`git log -5\` and \`git status\`.\n2. Continue the open todo from there; do not repeat finished steps.`,
     "",
     "## Branch / commit",
     "See the engine facts below.",
@@ -1179,13 +1183,14 @@ export function engineHandoffNote(
     "Not known; check the project notes and open questions.",
     "",
     "## Gotchas",
-    o.failures === 0 ? "All recorded orders in this session ended successfully. Verify the current tree before continuing." :
+    lost ? "All recorded orders in this session have ended; some may have failed or been stopped, and Neo does not know what they finished. Verify the current tree before continuing." :
     `The old session could not write its own note (${o.failures} tries), so this note is less certain than usual.`,
   ].join("\n");
 }
 
-/** An absent measurement is not proof of expiry. Require a missing file, an accessible
- *  transcript store, completed orders and an idle operator session. Never guess a launch size. */
+/** Recover a finished session that no worker can hand off: its transcript is missing, or cannot be
+ *  measured (ADR-0141, ADR-0167). Require an accessible transcript store, ended operator orders and an
+ *  idle session. The old session is never resumed and its launch size is never guessed. */
 export function recoverExpiredSession(
   folder: string, chatId: number, sessionId: string, existing: SessionInfo | undefined,
   cfg: ContextPolicyCfg, deps: Pick<HandoffDeps, "ledger" | "registry" | "notify">,
@@ -1196,30 +1201,44 @@ export function recoverExpiredSession(
   if (existing && (existing.status === "running" || existing.blockedOn || existing.customerDriven ||
       existing.sdkSessionId !== sessionId || existing.order.chatId !== chatId)) return false;
   if (registry.list().some(s => s.order.folder === folder && s.status === "running")) return false;
-  if (!ledger.completedResume(folder, chatId, sessionId)) return false;
+  const siblings = registry.list().filter(s => s.order.folder === folder && s.order.chatId === chatId);
+  if (siblings.some(s => s.blockedOn || s.customerDriven)) return false;
+  if (ledger.lastSessionFor(folder, chatId, "subscription") !== sessionId || !ledger.endedResumes(folder, chatId)) return false;
   const projects = join(process.env.CLAUDE_CONFIG_DIR?.trim() || join(homedir(), ".claude"), "projects");
   if (!statSync(projects).isDirectory()) return false;
-  try {
-    lstatSync(join(projects, encodeCwd(folder), `${sessionId}.jsonl`));
-    return false; // includes empty, malformed and symlinked transcripts
-  } catch (e) {
-    if ((e as NodeJS.ErrnoException).code !== "ENOENT") return false;
-  }
+  const cause = lostTranscript(folder, sessionId, projects);
+  if (!cause) return false;
   if (gitUnreadable(folder)) return false;
   const session: SessionInfo = existing ?? {
     id: "", name: "", sdkSessionId: sessionId, status: "idle", startedAt: 0, lastActivityAt: 0,
     order: { id: "", source: "neo", folder, task: "", chatId, createdAt: 0 },
   };
-  return engineWrittenHandoff(session, cfg, {
+  const done = engineWrittenHandoff(session, cfg, {
     ...deps, boundary: "resume", decision: { verdict: "handoff", band: "healthy", reason: "expired-session" },
-  }, 0);
+  }, 0, cause);
+  // Every ledger ID is retired; no idle session in this chat may still hold an older one.
+  if (done) for (const s of siblings) if (s.sdkProvider !== "codex" && s.sdkSessionId) registry.setSdkSessionId(s.id, "");
+  return done;
+}
+
+/** Why the transcript cannot serve a handoff; undefined when it can, or when the store gives no clear answer. */
+function lostTranscript(folder: string, sessionId: string, projectsDir: string): EngineNoteCause | undefined {
+  try {
+    lstatSync(join(projectsDir, encodeCwd(folder), `${sessionId}.jsonl`));
+  } catch (e) {
+    return (e as NodeJS.ErrnoException).code === "ENOENT" ? "transcript-missing" : undefined;
+  }
+  // Zero usage records covers an empty, malformed or refused (not a regular file) transcript.
+  return sessionContext(folder, sessionId, { projectsDir }).turns === 0 ? "transcript-unreadable" : undefined;
 }
 
 /** Hand off with the engine's own note (D9). True when the handoff completed, as `completeHandoff` reports it. */
-export function engineWrittenHandoff(session: SessionInfo, cfg: ContextPolicyCfg, deps: HandoffDeps, failures: number): boolean {
+export function engineWrittenHandoff(
+  session: SessionInfo, cfg: ContextPolicyCfg, deps: HandoffDeps, failures: number, cause: EngineNoteCause = "write-failed",
+): boolean {
   const folder = session.order.folder;
   const saved = nodeNoteFs.read(neoNotePath(folder));
-  const reply = engineHandoffNote(folder, session.sdkSessionId, { task: session.order.task, failures, saved });
+  const reply = engineHandoffNote(folder, session.sdkSessionId, { task: session.order.task, failures, saved, cause });
   return completeHandoff(session, cfg, { ...deps, requireContinuity: true }, { before: noteStamp(folder), occupancy: 0, reply, writtenBy: "engine" });
 }
 
@@ -1386,7 +1405,7 @@ export function completeHandoff(
   if (reason === "expired-session") {
     if (!sessionId || !strict || opts.writtenBy !== "engine") return false;
     deps.ledger.transaction(() => {
-      deps.ledger.retireCompletedResume(folder, session.order.chatId, sessionId);
+      deps.ledger.retireEndedResumes(folder, session.order.chatId);
       record();
     });
     deps.registry.setSdkSessionId(session.id, "");

@@ -287,3 +287,28 @@ test("countEvents filters by kind, folder and since", () => {
   expect(l.countEvents({ kind: "tool_api", folder: "/a", since: 0 })).toBe(2);
   expect(l.countEvents({ kind: "tool_api", folder: "/c", since: 0 })).toBe(0);
 });
+
+test("ADR-0167: ended resumes need an outcome on every operator order, and retire together", () => {
+  const l = openLedger(":memory:");
+  const add = (id: string, sdk: string, extra: { source?: "neo" | "customer"; chatId?: number; provider?: "subscription" | "codex" } = {}) => {
+    l.recordOrder({ id, source: extra.source ?? "neo", folder: "/p", task: "t", chatId: extra.chatId ?? 1, createdAt: 1 });
+    l.recordSession(id, sdk, extra.provider ?? "subscription");
+  };
+  expect(l.endedResumes("/p", 1)).toBe(false);
+  add("a", "one");
+  add("b", "two");
+  add("other-chat", "three", { chatId: 2 });
+  add("codex", "four", { provider: "codex" });
+  l.recordOutcome("a", "done", "x");
+  expect(l.endedResumes("/p", 1)).toBe(false);
+  expect(() => l.retireEndedResumes("/p", 1)).toThrow();
+  l.recordOutcome("b", "error", "x");
+  expect(l.endedResumes("/p", 1)).toBe(true);
+  l.retireEndedResumes("/p", 1);
+  expect(l.lastSessionFor("/p", 1, "subscription")).toBeUndefined();
+  expect(l.lastSessionFor("/p", 1, "codex")).toBe("four");
+  expect(l.lastSessionFor("/p", 2)).toBe("three");
+  add("cust", "five", { source: "customer" });
+  l.recordOutcome("cust", "done", "x");
+  expect(l.endedResumes("/p", 1)).toBe(false);
+});

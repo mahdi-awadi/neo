@@ -7,7 +7,7 @@ import { mkdtempSync, mkdirSync, readFileSync, rmSync, statSync, symlinkSync, wr
 import { dirname, join } from "node:path";
 import { tmpdir } from "node:os";
 import { loadConfig } from "../src/config";
-import { runHandoff, recordSessionContextLaunch, handoffFailureBlock, HANDOFF_SECTIONS, engineHandoffNote, missingSections, neoNotePath, setNeoNotesDir, finalizeHandoffNote, handoffPreamble, noteStamp } from "../src/engine/context-policy";
+import { runHandoff, recordSessionContextLaunch, handoffFailureBlock, HANDOFF_SECTIONS, engineHandoffNote, missingSections, neoNotePath, setNeoNotesDir, finalizeHandoffNote, handoffPreamble, noteStamp, recoverExpiredSession } from "../src/engine/context-policy";
 import { encodeCwd } from "../src/engine/encode-cwd";
 import { profileDeps } from "../src/engine/worker-profile";
 import { createTodoQueue } from "../src/engine/todo-queue";
@@ -183,13 +183,13 @@ test("the engine note keeps a complete saved note and builds one from the transc
   const projectsDir = join(root, "projects"); mkdirSync(join(projectsDir, encodeCwd(folder)), { recursive: true });
   const line = (text: string) => JSON.stringify({ type: "assistant", message: { role: "assistant", content: [{ type: "text", text }] } });
   writeFileSync(join(projectsDir, encodeCwd(folder), "s1.jsonl"), [line("first step done"), line("tests green, next: wire the card")].join("\n") + "\n");
-  const built = engineHandoffNote(folder, "s1", { task: "build the card", failures: 2, projectsDir, saved: undefined });
+  const built = engineHandoffNote(folder, "s1", { task: "build the card", failures: 2, projectsDir, saved: undefined, cause: "write-failed" });
   expect(missingSections(built)).toEqual([]);
   expect(built).toContain("build the card");
   expect(built).toContain("tests green, next: wire the card");
   expect(built).toContain("written by Neo");
   const saved = note.replace("owned progress and next step", "real worker state");
-  const kept = engineHandoffNote(folder, "s1", { task: "build the card", failures: 2, projectsDir, saved });
+  const kept = engineHandoffNote(folder, "s1", { task: "build the card", failures: 2, projectsDir, saved, cause: "write-failed" });
   expect(kept).toContain("real worker state");
   expect(kept).toContain("written by Neo");
   expect(missingSections(kept)).toEqual([]);
@@ -205,7 +205,7 @@ test("the fallback handoff cannot import a redirected transcript or traverse out
     writeFileSync(other, JSON.stringify({ type: "assistant", message: { content: [{ type: "text", text: "not from here" }] } }));
     symlinkSync(other, join(home, "linked.jsonl"));
     for (const sid of ["linked", "../other"]) {
-      const built = engineHandoffNote(folder, sid, { task: "this project", failures: 2, projectsDir, saved: undefined });
+      const built = engineHandoffNote(folder, sid, { task: "this project", failures: 2, projectsDir, saved: undefined, cause: "write-failed" });
       expect(built).not.toContain("not from here");
       expect(missingSections(built)).toEqual([]);
     }
@@ -219,7 +219,7 @@ test("a named pipe cannot block a fallback handoff for a queued project", async 
     mkdirSync(home);
     expect(Bun.spawnSync(["mkfifo", join(home, "pipe.jsonl")]).exitCode).toBe(0);
     const code = `import { engineHandoffNote, missingSections } from ${JSON.stringify(join(import.meta.dir, "../src/engine/context-policy"))};
-      const note = engineHandoffNote("/sample", "pipe", {projectsDir:${JSON.stringify(projectsDir)},failures:2,task:"queued"});
+      const note = engineHandoffNote("/sample", "pipe", {projectsDir:${JSON.stringify(projectsDir)},failures:2,task:"queued",saved:undefined,cause:"write-failed"});
       if (missingSections(note).length || !note.includes("queued")) process.exit(1);`;
     const child = Bun.spawn([process.execPath, "--no-env-file", "-e", code], { stdout: "ignore", stderr: "pipe" });
     const limit = setTimeout(() => child.kill(), 8_000);
@@ -238,7 +238,7 @@ test("the fallback keeps the latest three texts across large records, damaged li
       line("omit-old"), line("first-text"), line("مرحبا ".repeat(60000)), "invalid",
       JSON.stringify({ type: "user", message: { content: "x".repeat(300000) } }), line("last-text"),
     ].join("\r\n"));
-    const built = engineHandoffNote("/sample", "s", { projectsDir, failures: 3, saved: undefined });
+    const built = engineHandoffNote("/sample", "s", { projectsDir, failures: 3, saved: undefined, cause: "write-failed" });
     expect(built).not.toContain("omit-old");
     expect(built).toContain("first-text");
     expect(built).toContain("مرحبا");
@@ -303,16 +303,11 @@ test("no context evidence without a completed order never authorizes a fresh lau
   expect(ledger.pendingHandoff(folder)).toBeUndefined();
 });
 
-for (const obstacle of ["unreadable-store", "existing-transcript", "partial-session", "failed-record"] as const) {
+for (const obstacle of ["unreadable-store", "partial-session", "failed-record"] as const) {
   test("expired resume preserves the old id on " + obstacle, async () => {
     const { folder, ledger, queue, state, config } = legacyRig();
     ledger.recordOutcome("old-big", "done", "completed earlier work");
     if (obstacle === "unreadable-store") process.env.CLAUDE_CONFIG_DIR = join(config, "absent");
-    if (obstacle === "existing-transcript") {
-      const dir = join(config, "projects", encodeCwd(folder));
-      mkdirSync(dir);
-      writeFileSync(join(dir, "big-original.jsonl"), "incomplete");
-    }
     if (obstacle === "partial-session") {
       ledger.recordOrder({ id: "partial", source: "neo", folder, task: "pending", chatId: SUB_CHAT, createdAt: 2 });
       ledger.recordSession("partial", "big-original", "subscription");
@@ -321,6 +316,133 @@ for (const obstacle of ["unreadable-store", "existing-transcript", "partial-sess
     await queue.pump();
     await tick();
     expect(state.started).toBe(0);
+    expect(ledger.lastSessionFor(folder, SUB_CHAT)).toBe("big-original");
+    expect(ledger.pendingHandoff(folder)).toBeUndefined();
+  });
+}
+
+const usageRecord = (text: string) => JSON.stringify({ type: "assistant", timestamp: "2026-12-01T00:00:00Z",
+  message: { id: "m1", model: "claude-sonnet", usage: { input_tokens: 10 }, content: [{ type: "text", text }] } });
+type Transcript = "missing" | "empty" | "malformed" | "symlink" | "measurable";
+
+/** A legacy rig whose one old order ended, with the named transcript on disk. */
+function endedRig(kind: Transcript, status: string | null = "done") {
+  const r = legacyRig();
+  if (status) r.ledger.recordOutcome("old-big", status, "earlier result");
+  const dir = join(r.config, "projects", encodeCwd(r.folder));
+  mkdirSync(dir);
+  const file = join(dir, "big-original.jsonl");
+  if (kind === "empty") writeFileSync(file, "");
+  if (kind === "malformed") writeFileSync(file, "incomplete");
+  if (kind === "measurable") writeFileSync(file, usageRecord("work") + "\n");
+  if (kind === "symlink") {
+    const target = join(r.config, "secret.jsonl");
+    writeFileSync(target, usageRecord("TARGET-SECRET") + "\n");
+    symlinkSync(target, file);
+  }
+  const recover = (chatId = SUB_CHAT, existing = r.registry.get("old-big")) =>
+    recoverExpiredSession(r.folder, chatId, "big-original", existing, r.policy, { ledger: r.ledger, registry: r.registry });
+  return { ...r, dir, recover };
+}
+
+for (const kind of ["missing", "empty", "malformed", "symlink"] as const) {
+  test(`ADR-0167: a finished session with a ${kind} transcript is released`, () => {
+    const { folder, ledger, recover } = endedRig(kind);
+    expect(recover()).toBe(true);
+    expect(ledger.lastSessionFor(folder, SUB_CHAT)).toBeUndefined();
+    const body = readFileSync(neoNotePath(folder), "utf8");
+    expect(missingSections(body)).toEqual([]);
+    expect(body).toContain(kind === "missing" ? "transcript is missing" : "transcript cannot be measured");
+    expect(body).not.toContain("TARGET-SECRET");
+  });
+}
+
+test("ADR-0167: a finished session whose last order failed is released and the note claims no success", () => {
+  const { folder, ledger, recover } = endedRig("missing", "error");
+  expect(recover()).toBe(true);
+  expect(ledger.lastSessionFor(folder, SUB_CHAT)).toBeUndefined();
+  const body = readFileSync(neoNotePath(folder), "utf8");
+  expect(body).not.toContain("ended successfully");
+  expect(body).not.toContain("completed session");
+  expect(body).toContain("may have failed");
+});
+
+function twoIds() {
+  const r = endedRig("empty");
+  r.ledger.recordOrder({ id: "older", source: "neo", folder: r.folder, task: "older", chatId: SUB_CHAT, createdAt: 0 });
+  r.ledger.recordSession("older", "older-id", "subscription");
+  r.ledger.recordOutcome("older", "failed", "no");
+  return r;
+}
+
+test("ADR-0167: every old resume id in the chat is retired, so none comes back", () => {
+  const { folder, ledger, recover } = twoIds();
+  expect(recover()).toBe(true);
+  expect(ledger.lastSessionFor(folder, SUB_CHAT)).toBeUndefined();
+});
+
+test("ADR-0167: a failed record keeps every old resume id", () => {
+  const { folder, ledger, recover } = twoIds();
+  ledger.recordContextEvent = () => { throw new Error("storage failed"); };
+  expect(() => recover()).toThrow("storage failed");
+  expect(ledger.lastSessionFor(folder, SUB_CHAT)).toBe("big-original");
+  expect(ledger.endedResumes(folder, SUB_CHAT)).toBe(true);
+  expect(ledger.pendingHandoff(folder)).toBeUndefined();
+  ledger.recordSession("old-big", "", "subscription"); // uncover the older row: the rollback kept it too
+  expect(ledger.lastSessionFor(folder, SUB_CHAT)).toBe("older-id");
+});
+
+function sibling(registry: ReturnType<typeof endedRig>["registry"], folder: string) {
+  const s = registry.add({ id: "sibling", source: "neo", folder, task: "older", chatId: SUB_CHAT, createdAt: 0 }, 0);
+  registry.setStatus(s.id, "idle");
+  registry.setSdkSessionId(s.id, "older-id", "subscription");
+  return s;
+}
+
+test("ADR-0167: an idle sibling session loses its old resume id too", () => {
+  const { folder, registry, recover } = twoIds();
+  const s = sibling(registry, folder);
+  expect(recover()).toBe(true);
+  expect(registry.get(s.id)?.sdkSessionId).toBeFalsy();
+});
+
+test("ADR-0167: a blocked sibling session keeps the folder held", () => {
+  const { folder, ledger, registry, recover } = twoIds();
+  const s = sibling(registry, folder);
+  registry.get(s.id)!.blockedOn = { kind: "approval" } as never;
+  expect(recover()).toBe(false);
+  expect(registry.get(s.id)?.sdkSessionId).toBe("older-id");
+  expect(ledger.lastSessionFor(folder, SUB_CHAT)).toBe("big-original");
+});
+
+test("ADR-0167: the queue starts a fresh worker when the finished transcript is unreadable", async () => {
+  const { folder, ledger, queue, state } = endedRig("malformed");
+  await queue.pump();
+  await tick();
+  expect(state.started).toBe(1);
+  expect(state.handoffs).toBe(0);
+  expect(ledger.lastSessionFor(folder, SUB_CHAT)).toBeUndefined();
+});
+
+test("ADR-0167: a symlinked transcript's target never reaches the engine note", () => {
+  const { folder, config } = endedRig("symlink");
+  const note = engineHandoffNote(folder, "big-original", { failures: 0, saved: undefined, cause: "transcript-unreadable", projectsDir: join(config, "projects") });
+  expect(missingSections(note)).toEqual([]);
+  expect(note).not.toContain("TARGET-SECRET");
+  expect(note).not.toContain("Read the last messages above");
+});
+
+for (const hold of ["usage record", "no outcome", "customer order", "another chat", "running session", "unreadable git"] as const) {
+  test(`ADR-0167: a session stays held with ${hold}`, () => {
+    const { folder, ledger, registry, recover } = endedRig(hold === "usage record" ? "measurable" : "empty", hold === "no outcome" ? null : "done");
+    if (hold === "customer order") {
+      ledger.recordOrder({ id: "cust", source: "customer", folder, task: "mail", chatId: SUB_CHAT, createdAt: 0 });
+      ledger.recordSession("cust", "cust-id", "subscription");
+      ledger.recordOutcome("cust", "done", "x");
+    }
+    if (hold === "running session") registry.add({ id: "live", source: "neo", folder, task: "now", chatId: 5, createdAt: 3 }, 3);
+    if (hold === "unreadable git") rmSync(join(folder, ".git"), { recursive: true, force: true });
+    expect(hold === "another chat" ? recover(99, undefined) : recover()).toBe(false);
     expect(ledger.lastSessionFor(folder, SUB_CHAT)).toBe("big-original");
     expect(ledger.pendingHandoff(folder)).toBeUndefined();
   });

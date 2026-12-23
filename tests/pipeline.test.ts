@@ -813,6 +813,31 @@ test("operator reopen uses the same durable recovery for an expired completed se
   }
 });
 
+test("ADR-0167: operator reopen releases a failed session with an empty transcript", async () => {
+  const dir = scratch();
+  const prior = process.env.CLAUDE_CONFIG_DIR;
+  try {
+    process.env.CLAUDE_CONFIG_DIR = scratch();
+    mkdirSync(join(process.env.CLAUDE_CONFIG_DIR, "projects"));
+    expect(Bun.spawnSync(["git", "init", "-q", dir]).success).toBe(true);
+    const transcripts = join(process.env.CLAUDE_CONFIG_DIR, "projects", encodeCwd(dir));
+    mkdirSync(transcripts);
+    writeFileSync(join(transcripts, "empty-id.jsonl"), "");
+    const f = fakeStart();
+    const h = harness({ start: f.start });
+    h.ledger.recordOrder({ id: "prior", source: "neo", folder: dir, task: "earlier", chatId: 7, createdAt: 1 });
+    h.ledger.recordSession("prior", "empty-id", "subscription");
+    h.ledger.recordOutcome("prior", "error", "failed");
+    const run = await handleMessage(`/open ${dir} continue`, 7, h.base);
+    expect(run).toBeTruthy();
+    expect(f.resumeSeen()).toBeFalsy();
+    expect(h.ledger.listContextEvents({ folder: dir }).some(e => e.reason === "expired-session")).toBe(true);
+  } finally {
+    if (prior === undefined) delete process.env.CLAUDE_CONFIG_DIR;
+    else process.env.CLAUDE_CONFIG_DIR = prior;
+  }
+});
+
 test("worker output touches the session so producing output counts as activity", async () => {
   let handlers: RunHandlers | undefined;
   const fs = fakeStart({ onStart: (h) => (handlers = h) });
