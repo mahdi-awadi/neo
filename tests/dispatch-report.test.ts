@@ -420,7 +420,10 @@ test("async checkout discovery rejects timed-out Git and over-limit UTF-8 output
 test("async checkout discovery preserves restricted Git environments without blocking other commands", async () => {
   const d = gitRepo();
   const settings = { GIT_CONFIG_NOSYSTEM: "1", GIT_ALLOW_PROTOCOL: "", GIT_CEILING_DIRECTORIES: d, GIT_TERMINAL_PROMPT: "1", GIT_OPTIONAL_LOCKS: "1" };
-  const before = Object.keys(settings).map(k => [k, process.env[k]] as const);
+  // Ambient GIT_* variables (e.g. GIT_EDITOR) make the reader fall back to the sync path by design; isolate them.
+  const ambient = Object.keys(process.env).filter(k => k.startsWith("GIT_") && !(k in settings));
+  const before = [...Object.keys(settings), ...ambient].map(k => [k, process.env[k]] as const);
+  for (const k of ambient) delete process.env[k];
   let progressed = false;
   const timer = setImmediate(() => { progressed = true; });
   try {

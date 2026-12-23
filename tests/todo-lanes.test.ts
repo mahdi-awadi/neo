@@ -144,7 +144,7 @@ test("Codex main work runs beside a governed Claude read-only side check with th
   const run = s.runs[1]!.deps;
   const side = s.ledger.listTodos({ lane: "side" })[0]!;
   expect(run).toMatchObject({
-    provider: "subscription", model: "claude-sonnet-5-5", taskBudgetTokens: 12_000,
+    provider: "subscription", model: "sonnet", taskBudgetTokens: 12_000,
     lane: { kind: "read-only", projectFolder: join(s.root, "eticket-v3"), todoId: side.id },
     spend: { labels: { source: "dispatch", workClass: "interactive", project: "eticket-v3-side-read-only", todoId: side.id } },
   });

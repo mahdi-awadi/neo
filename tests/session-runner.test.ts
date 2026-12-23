@@ -740,7 +740,7 @@ test("runConfig forwards model/skills/maxTurns and merges env over process.env",
   const c = runConfig({ model: "haiku", skills: [], maxTurns: 12, env: { NEO_TEST_FLAG: "1" } });
   // The bare tier alias is pinned to its real id on the way out (ADR-0005): an alias means
   // "whatever that family points at now", so the SDK must never be handed one.
-  expect(c.model).toBe("claude-haiku-4-5");
+  expect(c.model).toBe("haiku");
   expect(c.skills).toEqual([]);
   expect(c.maxTurns).toBe(12);
   const env = c.env as Record<string, string | undefined>;
@@ -852,7 +852,7 @@ test("public read-only Codex requests use governed Claude before either SDK init
     const result = live ? await startOrder(order(), handlers, deps).done : await runOrder(order(), handlers, deps);
     expect(codexCalls).toBe(0);
     expect(result.provider).toBe("subscription");
-    expect(seen.model).toMatch(/^claude-/);
+    expect(seen.model).toBe("opus");
     expect(seen.resume).toBeUndefined();
     expect(seen.forkSession).toBeUndefined();
     expect(seen.sandbox.network.allowedDomains).toEqual(["*"]);

@@ -83,21 +83,20 @@ const PROVIDER_KEYS: Record<string, WorkerModelProvider> = {
 
 export const READ_ONLY_DENY_TOOLS = ["Write", "Edit", "NotebookEdit", "Bash"] as const;
 
-/** The pinned Claude model id for each tier — the ONE place a model id is written in the engine.
- *  `config.ts` seeds `DEFAULTS.models` from here and `config.json` can override it, so a tier
- *  upgrade is a config edit with a record, never an ambient release change (ADR-0005).
+/** The Claude model for each tier — the ONE place a tier is mapped in the engine.
  *
- *  Why ids and not the bare aliases `opus`/`sonnet`/`haiku`/`fable`: the alias means "whatever that
- *  family currently points at", so it moves under us silently. The SDK's own allowlist validator
- *  says the same thing — "it names a different model depending on the release and settings. Name
- *  the model instead, for example claude-opus-5-5".
+ *  ALWAYS LATEST (operator order, 2026-12-23; supersedes the pin rule of ADR-0005): each tier is the
+ *  SDK's own family alias (`opus`, `sonnet`, `haiku`, `fable`), which the installed SDK/CLI resolves
+ *  to the newest model of that family. A new model release therefore needs no edit here; the daily
+ *  updater keeps the SDK current (updates.holdBreaking is off). `config.json` `models.*` can still
+ *  pin an exact id for one tier when the operator wants to.
  *
- *  Context capability is selected per query, independently of these model pins. */
+ *  Context capability is selected per query, independently of these tiers. */
 export const CLAUDE_TIER_MODELS = {
-  opus: "claude-opus-5-5",
-  sonnet: "claude-sonnet-5-5",
-  haiku: "claude-haiku-4-5",
-  fable: "claude-fable-5-1",
+  opus: "opus",
+  sonnet: "sonnet",
+  haiku: "haiku",
+  fable: "fable",
 } as const;
 
 /** Shared default lives beside its pins so low-level SDK routing never imports daemon config. */

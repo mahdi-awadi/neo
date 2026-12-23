@@ -178,7 +178,7 @@ export interface SearcherCfg {
 
 export const SEARCHER_DEFAULTS: Readonly<SearcherCfg> = Object.freeze({
   enabled: false,
-  model: "claude-haiku-5-5",
+  model: "haiku",
   effort: "low",
   autoCompactWindow: 100000,
   tools: [

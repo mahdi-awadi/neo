@@ -290,20 +290,17 @@ test("worker profiles: shipped cost defaults stay out of explicit configured ove
   expect(cfg.workerEnv).toEqual({});
 });
 
-test("models: the default is PINNED to a real id — never an inherited SDK default, never a bare alias", () => {
+test("models: tiers follow the SDK family alias, so the latest model is used without an edit (operator 2026-12-23)", () => {
   const m = loadConfig(dir()).models;
   // The defect this fixes: no model key anywhere meant every worker took whatever the
   // subscription happened to default to, with no config change and no record (ADR-0005).
-  expect(m.default).toBe("claude-opus-5-5");
+  expect(m.default).toBe("opus");
   expect(m.aliases).toEqual({
-    opus: "claude-opus-5-5",
-    sonnet: "claude-sonnet-5-5",
-    haiku: "claude-haiku-4-5",
-    fable: "claude-fable-5-1",
+    opus: "opus",
+    sonnet: "sonnet",
+    haiku: "haiku",
+    fable: "fable",
   });
-  // A bare alias is release-dependent, so it must never BE the pinned value.
-  expect(Object.values(m.aliases)).not.toContain("opus");
-  expect(m.default.startsWith("claude-")).toBe(true);
 });
 
 test("models: config.json overrides the pinned default and merges a single alias", () => {
@@ -315,7 +312,7 @@ test("models: config.json overrides the pinned default and merges a single alias
   const m = loadConfig(d).models;
   expect(m.default).toBe("claude-sonnet-5-5");
   expect(m.aliases.opus).toBe("claude-opus-5");          // file override wins for that tier
-  expect(m.aliases.sonnet).toBe("claude-sonnet-5-5");    // untouched tiers keep the pinned default
+  expect(m.aliases.sonnet).toBe("sonnet");    // untouched tiers keep the pinned default
 });
 
 test("models: NEO_WORKER_MODEL env beats config.json (env > file > defaults)", () => {
