@@ -9,6 +9,7 @@ import type { BlockedOn, Order, Provider, SessionControl, SessionInfo } from "..
 import type { SessionLane } from "./lanes";
 import type { MainWorkspaceExecution } from "./main-workspace-types";
 import { customerSessionName } from "./customer-session";
+import { strongerStop, type RunStop } from "./run-stop";
 
 /** Statuses for a session that is still live (followable / killable). */
 const OPEN: ReadonlySet<SessionInfo["status"]> = new Set(["running", "idle"]);
@@ -52,6 +53,8 @@ export interface Registry {
    *  nothing else — the label is left alone, so "what is it doing" stays meaningful while
    *  "is it alive" stays fresh. This is the ONLY signal wedged/stall/idle decisions read. */
   noteHeartbeat(id: string, now?: number): void;
+  /** A pulse that is real progress: advances `lastProgressAt` and the activity clock (ADR-0167). */
+  noteProgress(id: string, now?: number): void;
   /** The worker produced an operator-VISIBLE line. Advances the output clock AND the activity
    *  clock (output is activity); the reverse is deliberately not true. */
   noteOutput(id: string, now?: number): void;
@@ -65,6 +68,9 @@ export interface Registry {
   noteSpinning(id: string, mark: { label: string; since: number } | undefined): void;
   /** Attach the live control handle so follow-up / kill / idle-close can reach it. */
   attachControl(id: string, control: SessionControl): void;
+  /** Keep a requested stop for a run that is starting and has no control yet; `attachControl` passes
+   *  it on, even when the session was removed meanwhile. Returns the stop that is kept. */
+  holdStop(id: string, stop: RunStop): RunStop;
   /** Drop the control handle when a run ends, keeping the session (now resumable, not live). */
   detachControl(id: string): void;
   getControl(id: string): SessionControl | undefined;
@@ -156,6 +162,7 @@ export function createRegistry(): Registry {
       }
     };
   };
+  const pendingStops = new Map<string, RunStop>();
   let defaultId: string | undefined; // the always-on default project (fallback target)
 
   function uniqueName(base: string): string {
@@ -202,6 +209,7 @@ export function createRegistry(): Registry {
         lastOutputAt: now,
       };
       sessions.set(session.id, session);
+      pendingStops.delete(session.id);
       return session;
     },
     get: (id) => sessions.get(id),
@@ -243,11 +251,21 @@ export function createRegistry(): Registry {
       // Defensive against F5: /kill during a pending gate can remove the session before the
       // (possibly async) caller reaches attachControl. Storing it then would leak an orphan
       // control no one will ever detach/interrupt via the registry again.
+      const stop = pendingStops.get(id);
+      pendingStops.delete(id);
       if (!sessions.has(id)) {
-        void control.interrupt?.();
+        void control.interrupt?.(stop);
         return;
       }
       controls.set(id, control);
+      if (stop) void control.interrupt(stop);
+    },
+    holdStop(id, stop) {
+      // Only a starting run: a stop kept on an idle session would cut its next run.
+      if (sessions.get(id)?.status !== "running") return stop;
+      const kept = strongerStop(pendingStops.get(id), stop)!;
+      pendingStops.set(id, kept);
+      return kept;
     },
     detachControl: (id) => void controls.delete(id),
     getControl: (id) => controls.get(id),
@@ -272,7 +290,10 @@ export function createRegistry(): Registry {
       if (!s) return;
       const resumed = status === "running" && s.status !== "running";
       s.status = status;
-      if (resumed) noteTurnActive(id, now);
+      if (resumed) {
+        pendingStops.delete(id); // a stop held for the earlier run must not cut this one
+        noteTurnActive(id, now);
+      }
       // Only a running session can wait on an approval; a decision block outlives the run (ADR-0038).
       if (status !== "running" && s.blockedOn?.kind === "approval") s.blockedOn = undefined;
     },
@@ -291,6 +312,12 @@ export function createRegistry(): Registry {
     noteHeartbeat(id, now = Date.now()) {
       const s = sessions.get(id);
       if (s) s.lastActivityAt = now;
+    },
+    noteProgress(id, now = Date.now()) {
+      const s = sessions.get(id);
+      if (!s) return;
+      s.lastProgressAt = now;
+      s.lastActivityAt = now;
     },
     noteOutput(id, now = Date.now()) {
       const s = sessions.get(id);

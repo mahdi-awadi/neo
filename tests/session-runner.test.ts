@@ -4,6 +4,8 @@ import { configureWorkerNetwork, readWorkerNetworkCfg } from "../src/engine/work
 afterEach(() => configureWorkerNetwork(undefined));
 import { runOrder, startOrder, runConfig, type RunResult } from "../src/engine/session-runner";
 import type { Order } from "../src/types";
+import type { RunStop } from "../src/engine/run-stop";
+import { createRegistry } from "../src/engine/registry";
 import { DEFAULT_VERIFY_CFG } from "../src/engine/verify-cfg";
 import { existsSync, readFileSync } from "node:fs";
 import type { BookInput } from "../src/engine/spend-sink";
@@ -2767,4 +2769,120 @@ test("a failed Claude launch immediately closes its input channel", async () => 
   });
   await expect(run.done).rejects.toThrow("failed open");
   expect(run.closed()).toBe(true);
+});
+
+// --- ADR-0167: a requested stop is typed; only interrupt(stop) makes a result "stopped" ---
+const OPERATOR_STOP: RunStop = { by: { kind: "operator", surface: "web" }, code: "operator_stop", at: 2 };
+const ENGINE_STOP: RunStop = { by: { kind: "engine", reason: "reload" }, code: "engine_reload", at: 1 };
+const EDE = "[ede_diagnostic] result_type=user stop_reason=tool_use";
+const quiet: Parameters<typeof startOrder>[1] = { onMessage: () => {}, onEscalation: async () => "deny" };
+
+function edeQuery() {
+  let release!: () => void;
+  const gate = new Promise<void>((r) => (release = r));
+  const q = () => Object.assign((async function* () {
+    yield { type: "system", subtype: "init", session_id: "s" };
+    await gate;
+    yield { type: "result", subtype: "error_during_execution", is_error: true, errors: [EDE], total_cost_usd: 0, session_id: "s" };
+  })(), { interrupt: async () => release() });
+  return { q: q as never, release };
+}
+
+test("a requested stop marks the run stopped, and the summary stays raw", async () => {
+  const turns: RunResult[] = [];
+  const run = startOrder(order(), { ...quiet, onTurnComplete: (r) => void turns.push(r) }, { query: edeQuery().q });
+  await run.interrupt(OPERATOR_STOP);
+  const result = await run.done;
+  expect(result.stopped).toBe(OPERATOR_STOP);
+  expect(result.ok).toBe(false);
+  expect(result.summary).toBe(EDE);
+  expect(turns[0]?.stopped).toBe(OPERATOR_STOP);
+});
+
+test("the same result with no requested stop is not stopped", async () => {
+  const f = edeQuery();
+  const run = startOrder(order(), quiet, { query: f.q });
+  f.release();
+  run.close?.();
+  const result = await run.done;
+  expect(result.stopped).toBeUndefined();
+  expect(result.ok).toBe(false);
+});
+
+test("a turn that succeeded before the stop stays ok", async () => {
+  const f = fakeStreaming();
+  let settled!: () => void;
+  const turn = new Promise<void>((r) => (settled = r));
+  const run = startOrder(order(), { ...quiet, onTurnComplete: () => settled() }, { query: f.q });
+  await turn;
+  await run.interrupt(OPERATOR_STOP);
+  const result = await run.done;
+  expect(result.ok).toBe(true);
+  expect(result.stopped).toBe(OPERATOR_STOP);
+});
+
+test("an operator stop replaces an earlier engine stop on the result", async () => {
+  const run = startOrder(order(), quiet, { query: edeQuery().q });
+  await run.interrupt(ENGINE_STOP);
+  await run.interrupt(OPERATOR_STOP);
+  await run.interrupt();
+  expect((await run.done).stopped).toBe(OPERATOR_STOP);
+});
+
+test("a stopped run is not started again after a rejected resume", async () => {
+  let opened = 0;
+  const q = () => {
+    opened++;
+    return Object.assign((async function* () {
+      yield { type: "result", subtype: "error_during_execution", is_error: true, errors: ["No conversation found with session ID: x"], total_cost_usd: 0, session_id: "" };
+    })(), { interrupt: async () => {} });
+  };
+  const run = startOrder(order(), quiet, { query: q as never, resume: "x" });
+  await run.interrupt(OPERATOR_STOP);
+  const result = await run.done;
+  expect(opened).toBe(1);
+  expect(result.stopped).toBe(OPERATOR_STOP);
+  expect(result.resumeMissing).toBeUndefined();
+});
+
+test("a stopped Codex run carries the stop", async () => {
+  const f = fakeCodexFactory({ turns: () => [] });
+  const run = startOrder(order(), quiet, { provider: "codex", codexFactory: f.factory as never });
+  await run.interrupt(OPERATOR_STOP);
+  expect((await run.done).stopped).toBe(OPERATOR_STOP);
+});
+
+test("tool_progress does not move lastProgressAt", async () => {
+  const registry = createRegistry();
+  registry.add(order(), 0);
+  let clock = 0;
+  const seen: Array<[number | undefined, number]> = [];
+  const q = () => (async function* () {
+    for (const msg of [
+      { type: "assistant", message: { content: [] } },
+      { type: "tool_progress", tool_use_id: "t", tool_name: "Bash", elapsed_time_seconds: 30 },
+      { type: "assistant", parent_tool_use_id: "agent-1", message: { content: [] } },
+    ]) {
+      clock += 10;
+      yield msg;
+      const s = registry.get("o1")!;
+      seen.push([s.lastProgressAt, s.lastActivityAt]);
+    }
+    yield { type: "result", subtype: "success", result: "done", total_cost_usd: 0, session_id: "s" };
+  })();
+  await runOrder(order(), {
+    ...quiet,
+    onHeartbeat: (progress) => (progress ? registry.noteProgress("o1", clock) : registry.noteHeartbeat("o1", clock)),
+  }, { query: q as never });
+  expect(seen).toEqual([[10, 10], [10, 20], [30, 30]]);
+});
+
+test("a stop during startup keeps the brief from the SDK", async () => {
+  const f = fakeStreaming();
+  const run = startOrder(order("do it"), quiet, { query: f.q });
+  await run.interrupt(OPERATOR_STOP);
+  const result = await run.done;
+  expect(f.received).toEqual([]);
+  expect(result.ok).toBe(false);
+  expect(result.stopped).toBe(OPERATOR_STOP);
 });

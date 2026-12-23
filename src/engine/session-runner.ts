@@ -59,6 +59,7 @@ import {
   type WebSearchMode as CodexWebSearchMode,
 } from "@openai/codex-sdk";
 import type { Order, OrderSource, Provider, SessionControl } from "../types";
+import { strongerStop, type RunStop } from "./run-stop";
 import { TURN_IDLE_GRACE_MS_DEFAULT } from "./liveness";
 import type { RateLimitInfo } from "./usage";
 import { decide, type GovernorCtx, type OutOfFolderWrites, ProjectFence } from "./governor";
@@ -175,7 +176,7 @@ export interface RunHandlers {
    *  system, result), regardless of whether it produces an operator message. The dispatch stall
    *  monitor bumps its last-activity clock here so a worker mid-generation (e.g. writing a huge
    *  file — one long turn with no completed message) is never counted as silent (BUG 1). */
-  onHeartbeat?: () => void;
+  onHeartbeat?: (progress?: boolean) => void;
   /** Reports the context window the SDK gives for each model at a result (ADR-0013), keyed by the
    *  canonical model id — the id the transcript names. The engine wires it to the ledger. */
   onContextWindow?: (model: string, tokens: number, sessionId?: string) => void;
@@ -450,6 +451,8 @@ function resultErrorText(msg: SdkMessage): string {
 }
 
 export interface RunResult {
+  /** The stop that was requested for this run (ADR-0167). Set only from `interrupt(stop)`; `ok` is unchanged. */
+  stopped?: RunStop;
   /** Final engine facts could not be refreshed. This is not a provider/API failure. */
   instructionObservation?: "unavailable";
   /** The Claude billing mode actually captured for this run. */
@@ -1200,7 +1203,8 @@ async function consumeStream(queryObj: QueryObject, handlers: RunHandlers, deps:
       // Liveness first: ANY streamed event proves the worker is alive and producing — reset the
       // stall clock before dispatching on type, so a long single generation (partial deltas only,
       // no completed turn) or a long tool execution never reads as silence (BUG 1).
-      handlers.onHeartbeat?.();
+      // `tool_progress` proves the process is alive, not that the worker moves on (ADR-0167).
+      handlers.onHeartbeat?.(msg.type !== "tool_progress");
       if (typeof msg.session_id === "string") sessionId = msg.session_id;
       if (sessionId && !launchReported) {
         launchReported = true;
@@ -1436,6 +1440,10 @@ function createInputChannel(first: SdkUserMessage, onDeliver?: (msg: SdkUserMess
       closed = true;
       wake?.();
       wake = null;
+    },
+    /** Drop what the SDK has not pulled yet: a requested stop must not run it. */
+    discard() {
+      queue.length = 0;
     },
     queued() {
       return queue.length;
@@ -1744,7 +1752,7 @@ async function consumeCodexTurn(
   try {
     const { events } = await thread.runStreamed(input, signal ? { signal } : undefined);
     for await (const event of events) {
-      handlers.onHeartbeat?.();
+      handlers.onHeartbeat?.(true);
       if (event.type === "thread.started") {
         sessionId = event.thread_id;
         startup?.("ready");
@@ -2170,10 +2178,12 @@ function heldResult(summary: string): RunResult {
   return { ok: false, sessionId: "", summary, costUsd: 0 };
 }
 function heldSession(summary: string): SessionRun {
+  const result = heldResult(summary);
   return {
-    followUp: () => {}, interrupt: async () => {}, close: () => {},
+    followUp: () => {}, close: () => {},
+    interrupt: async (stop) => { if (stop) result.stopped = strongerStop(result.stopped, stop); },
     queued: () => 0, active: () => false, closed: () => true,
-    done: Promise.resolve(heldResult(summary)),
+    done: Promise.resolve(result),
   };
 }
 
@@ -2447,6 +2457,8 @@ function startClaudeOrder(
   let queryObj: QueryObject;
   let closeRequested = false;
   let ended = false; // the run is over: its query has no session left to ask
+  let stopped: RunStop | undefined; // set only by interrupt(stop), ADR-0167
+  const withStop = (result: RunResult): RunResult => (stopped ? { ...result, stopped } : result);
 
   const open = async (d: RunDeps) => {
     handlers.onEvent?.("session_start", { folder: order.folder, resume: !!d.resume });
@@ -2465,7 +2477,7 @@ function startClaudeOrder(
       if (closeRequested) return heldResult("interrupted");
     }
     queryObj = query({ prompt: channel.iterator, options });
-    return consumeStream(queryObj, tracked, d);
+    return consumeStream(queryObj, { ...tracked, onTurnComplete: (result) => tracked.onTurnComplete?.(withStop(result)) }, d);
   };
 
   const done = (async () => {
@@ -2478,6 +2490,8 @@ function startClaudeOrder(
     // session was given into a fresh channel and start cold ONCE — otherwise each new message
     // resumes the same dead id and the project can never be reached again.
     noteResumeMissing(handlers, order, deps.resume);
+    // A stopped run is not started again.
+    if (stopped) return { ...first, resumeMissing: undefined };
     const replay = channel.history();
     const [head, ...rest] = replay.length > 0 ? replay : [userMessage(order.task)];
     channel = createInputChannel(head!, onDeliver);
@@ -2496,7 +2510,7 @@ function startClaudeOrder(
     clearIdleGrace();
     ended = true;
     observe(() => handlers.onTurnEnd?.());
-  });
+  }).then(withStop);
 
   return {
     // The SDK drains this channel eagerly, so a follow-up reaches the CLI as soon as it is pushed.
@@ -2510,8 +2524,10 @@ function startClaudeOrder(
       channel.push(msg);
     },
     steersMidTurn: true,
-    interrupt: async () => {
+    interrupt: async (stop) => {
+      stopped = strongerStop(stopped, stop);
       closeRequested = true;
+      if (stop) channel.discard(); // a plain interrupt still drains what was accepted
       channel.close();
       try {
         await queryObj?.interrupt?.();
@@ -2592,6 +2608,7 @@ function startCodexOrder(
   let turnSince = 0;
   let interruptRequested = false;
   let closeRequested = false;
+  let stopped: RunStop | undefined; // set only by interrupt(stop), ADR-0167
   // A turn is in flight only while consumeCodexTurn runs (Codex processes one turn at a time); idle
   // otherwise. Same `active()` contract as the Claude path so dispatch's busy/idle decision is
   // provider-neutral.
@@ -2680,11 +2697,12 @@ function startCodexOrder(
       return { ...final, summary: "interrupted" };
     }
     return final;
-  })().finally(closeQueue);
+  })().finally(closeQueue).then((result): RunResult => (stopped ? { ...result, stopped } : result));
 
   return {
     followUp: (text) => { assertSoloWorker(order, deps); queue.push(text); }, // Codex runs one turn per input: the timing does not apply
-    interrupt: async () => {
+    interrupt: async (stop) => {
+      stopped = strongerStop(stopped, stop);
       interruptRequested = true;
       closeQueue();
       currentAbort?.abort();

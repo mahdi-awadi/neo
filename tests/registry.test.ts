@@ -324,3 +324,24 @@ test("a stale rollback cannot withdraw an input belonging to a replacement sessi
   expect(reg.lastCauseOf(o.id)).toBe(cause);
   expect(reg.pendingCauses(o.id)).toEqual([cause]);
 });
+
+test("noteProgress moves both clocks; noteHeartbeat moves only activity", () => {
+  const reg = createRegistry();
+  const s = reg.add(order(), 1);
+  expect(s.lastProgressAt).toBeUndefined();
+  reg.noteProgress(s.id, 5);
+  reg.noteHeartbeat(s.id, 9);
+  expect(reg.get(s.id)).toMatchObject({ lastProgressAt: 5, lastActivityAt: 9 });
+  reg.noteProgress("gone", 10);
+});
+
+test("a held stop is dropped when the session starts a later run", () => {
+  const reg = createRegistry();
+  const s = reg.add(order(), 1);
+  reg.holdStop(s.id, { by: { kind: "operator", surface: "web" }, code: "operator_stop", at: 2 });
+  reg.setStatus(s.id, "idle");
+  reg.setStatus(s.id, "running");
+  let calls = 0;
+  reg.attachControl(s.id, { followUp: () => {}, interrupt: async () => void calls++ });
+  expect(calls).toBe(0);
+});

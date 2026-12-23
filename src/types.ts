@@ -1,4 +1,5 @@
 // Shared types for the Neo engine.
+import type { RunStop } from "./engine/run-stop";
 import type { SessionLane } from "./engine/lanes";
 import type { MainWorkspaceExecution } from "./engine/main-workspace-types";
 import type { BlockedOn } from "./engine/liveness";
@@ -76,7 +77,8 @@ export interface SessionControl {
   /** True when a "steer" follow-up reaches the worker at its next step mid-turn (Claude); absent/false
    *  when it waits for the current turn to finish (Codex runs one turn per input). */
   steersMidTurn?: boolean;
-  interrupt(): Promise<void>;
+  /** Cut the run. `stop` marks it as a requested stop (ADR-0167); it reaches `RunResult.stopped`. */
+  interrupt(stop?: RunStop): Promise<void>;
   /** Gracefully stop accepting input after draining already accepted turns. */
   close?(): void;
   /** Drain accepted work before switching the platform SDK. */
@@ -145,6 +147,9 @@ export interface SessionInfo {
    *  SDK event, including partial generation deltas that produce no operator-visible line. Wedged /
    *  stall / idle-close decisions read this and nothing else (docs/adr/0003-…). */
   lastActivityAt: number;
+  /** Last real progress of the worker: like `lastActivityAt`, but the SDK's `tool_progress` heartbeat,
+   *  which continues while a command hangs, does not move it (ADR-0167). */
+  lastProgressAt?: number;
   /** Bounds silence for the current turn even when the previous turn's output is hours old. */
   turnStartedAt?: number;
   /** End of this turn's last tool approval hold. Time spent waiting is not worker time. */
