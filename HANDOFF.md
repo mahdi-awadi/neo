@@ -18,6 +18,13 @@ next restart (ADR-0054). No push, no CI/CD.
 - Recorded result: 1882 tests in 70 files passed and `tsc` was clean; the full suite was not run. The deep scan
   had no new blocking finding in the files of this work (see the plan's Result section).
 
+## Open: Codex-to-Claude fallback picks Opus · found 2026-12-24
+
+Not fixed; a code change is needed. `governedClaudeModel` (`src/engine/model-resolver.ts`) keeps only ids that
+start with `claude-`. Since `488ed991` the tiers are bare aliases, so `sonnet` and `haiku` fall back to `opus`
+on a run that asks for Codex and is routed to Claude. Reproduced by calling the function. The commit is in the
+running build (boot head `8a5754b2`).
+
 ## Stale plan-approval block and SDK 0.3.356 · 2026-12-23
 
 `1ec59890` (neo #2188), built on `dev`, not live until the next restart: the plan-approval block is released when the plan is answered on any surface, so a

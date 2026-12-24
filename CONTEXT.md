@@ -181,9 +181,10 @@ so the brief is not done.
 _Avoid_: finished, done (for a single turn)
 
 **Stall limit**:
-The only automatic abort of a dispatch: true silence (no streamed SDK event) for
-`dispatchStallMs`, not counting time spent waiting on the operator or in an API backoff. A
-dispatch has no wall-clock limit (ADR-0007).
+The silence abort of a dispatch: true silence (no streamed SDK event) for `dispatchStallMs`
+(off by default), not counting time spent waiting on the operator or in an API backoff. A
+dispatch has no wall-clock limit (ADR-0007). One other guard can stop a silent run: after it stops
+a hung command in front of a queued todo, it also stops a run that stays silent (ADR-0167).
 _Avoid_: timeout, ceiling
 
 **Commit finish**:
@@ -600,23 +601,22 @@ _Avoid_: model, model name, version
 
 **Tier alias**:
 A family word — `opus`, `sonnet`, `haiku`, `fable` — that stands for "the current model of that
-family". Convenient to write and **release-dependent by design**, so it is a spelling the operator
-may use, never a value the engine sends. Every alias is expanded to a **model id** before it reaches
-a worker.
+family". **Release-dependent by design**: the installed SDK resolves it. By default the engine sends
+the alias as it is, so a new release needs no edit (operator order, 2026-12-23; amends ADR-0005).
 _Avoid_: model, shorthand, tier
 
 **Pinned model**:
-The model id the engine actually sends, named in `config.models`. Pinned because the engine chose
-it, not because a release did: the operator can read it, diff it, and roll it back. The opposite of
-an **inherited model** — whatever the subscription happened to default to, which no config records
-and no reload makes visible.
+An exact **model id** that `config.models` sets for a tier or for the default. The engine then sends
+that id: the operator can read it, diff it, and roll it back. By default nothing is pinned. Not the
+same as an **inherited model**: whatever the subscription happened to default to, because the engine
+named none.
 _Avoid_: default model, configured model
 
 **Worker profile**:
-The per-launch-path override of the pinned model and its run settings (`model`, `effort`, `skills`,
+The per-launch-path override of the model and its run settings (`model`, `effort`, `skills`,
 `maxTurns`), one per path — `company`, `project`, `dispatch`, `loop`, `judge`, `ingress`, `handoff`,
-`secretary`. A path only names a model to *differ* from the pinned default; saying nothing means the
-default, not "whatever the SDK picks".
+`secretary`. A path only names a model to *differ* from the role, size or `models.default` choice;
+saying nothing means that choice, not "whatever the SDK picks".
 _Avoid_: worker config, path settings
 
 ### How full a session is
