@@ -32,7 +32,7 @@ ones in `.env` (`chmod 600`).
 | `GATEWAY_SEND_URL` | env or `config.json` | *(empty)* | Customer-reply gateway `/send` endpoint. Off when empty. |
 | `MEETING_LINK` | env or `config.json` | *(empty)* | Booking link for the customer-reply CTA. |
 | `BUSINESS_NAME` | env or `config.json` | *(empty)* | Name customer replies sign off as (never "Neo"). |
-| `NEO_WORKER_MODEL` | env or `config.json` (`models.default`) | `claude-opus-5-5` | The model fallback for unsized work; configured size/path and shipped size/role models take precedence. A deployment escape hatch — the normal home for this is `models.default` in `config.json`. See "Worker models". |
+| `NEO_WORKER_MODEL` | env or `config.json` (`models.default`) | `opus` | The model fallback for unsized work; configured size/path and shipped size/role models take precedence. A deployment escape hatch — the normal home for this is `models.default` in `config.json`. See "Worker models". |
 | `CODEBASE_MEMORY_BIN` | env or `config.json` | *(empty)* | Path to the codebase-memory MCP binary (code intelligence). Off when empty. |
 | `WORK_ROOT` | env or `config.json` | `/home` | Root holding your project repos (picker / dispatch / loop fence). |
 | `COMPANY_FOLDER` | env or `config.json` | `<repo>/agent` | The always-on "company" workspace folder. |
@@ -125,7 +125,7 @@ Non-secret tuning, read only from `config.json` (copy `config.example.json`). Al
 | `replay.hermes.*` | see ADR-0123 | The Hermes Agent race harness (`readHermesCfg`), restart-gated, a bad value keeps its default. Off: `enabled` `false`. It runs only in the weekly `hermes-race` loop (off by default) or a golden batch that names the reserved candidate `hermes`, and only with the operator's API-credit key (`claudeAuth.apiKeyEnv`, default `NEO_CLAUDE_API_KEY`); no key = refused "unavailable", never the subscription. `docker` `"docker"`; `image` `"neo-hermes-race:v0.23.2"` (built from `tools/replay/hermes/Dockerfile`, base pinned by digest; never pulled); `cron` `"45 3 * * 0"` (the weekly race); `weekTokens` `0` (tokens Hermes runs of the cohort may spend in 7 days; 0 = every run refused; a timed-out run of unknown spend in the window also holds it); `timeoutMinutes` `60` (the containers are removed after it); `models` `{}` (Neo's model alias → full API model id, e.g. `{"sonnet": "claude-sonnet-…"}`; an alias with no id is refused); `toolsets` `["terminal","file","code_execution","todo","delegation"]`; `egressAllow` `["api.anthropic.com:443"]` (the only `host:port` the egress proxy tunnels to); `memoryMb` `4096`, `pids` `512`, `cpus` `2` (agent container caps); `maxTurns` `0` (Hermes default). `replay.candidates.hermes` is refused (reserved name). |
 | `changeGate.mode` | `"auto"` | ADR-0114: `auto` (warn until a baseline exists, then block), `warn`, `off`. A bad value is `auto`. Restart-gated. |
 | `history` | on, see "Task history" | ADR-0067: the task history — hybrid (meaning + words + exact) search over past work. Its keys are in the section "Task history (`history`)" below. |
-| `planner` | `{ model: "opus", effort: "max" }` | ADR-0063: the `planner` subagent every dispatch, project and loop run gets for its DESIGN phase and final review. `model` is a tier alias (pinned to its id through `models.aliases`, ADR-0005) or an id; `effort` is one of `low`, `medium`, `high`, `xhigh`, `max`. A blank model or unknown effort keeps the default. |
+| `planner` | `{ model: "opus", effort: "max" }` | ADR-0063: the `planner` subagent every dispatch, project and loop run gets for its DESIGN phase and final review. `model` is a tier alias (resolved through `models.aliases`) or an id; `effort` is one of `low`, `medium`, `high`, `xhigh`, `max`. A blank model or unknown effort keeps the default. |
 | `implementer` | `{ model: "sonnet", effort: "medium" }` | ADR-0083: the `implementer` subagent the same runs get. The main worker (the lead, using its resolved role/size policy) plans, verifies and commits; it hands each build step to this subagent, so code-writing tokens run on the cheaper model. Same value rules as `planner`. Set `model: "opus"` to undo. |
 | `projectMessage` | `{ maxChars: 500, perProjectPerHour: 6 }` | ADR-0061: the chief of staff's `project_message` — a message longer than `maxChars` is refused (new work goes through dispatch), and at most `perProjectPerHour` messages are delivered to one project in an hour. A value that is not a positive whole number keeps its default. |
 | `apiLimitWakeJitterMs` | `30000` | ADR-0060: each early-woken run first waits a random 0..this ms, so they do not all re-send at once. A negative or non-number keeps the default. |
@@ -205,8 +205,8 @@ Non-secret tuning, read only from `config.json` (copy `config.example.json`). Al
 | `incidents` | `{ enabled: false, readEveryMs: 3600000, observeDays: 7, reopenGraceMs: 600000, actionGraceDays: 3, sources: [], engineFaults: { excludeComponents: ["ingress","inbox"], lookbackDays: 7 }, sweep: { topN: 3, maxTodosPerDay: 3, halfLifeDays: 2, retryAfterDays: 7, maxAttempts: 2, size: "standard" }, projects: {} }` | Incident tracking (W2 spec §11). `sources` entries are `{ project, kind: "engine-faults"\|"command"\|"tracker", env: "dev"\|"prod", command?: string[], timeoutMs? (60000), maxItems? (200), url?, org?, trackerProject?, tokenEnv? }`; a `tracker` entry (GlitchTip, ADR-0087) needs an http(s) `url`, an `org` and a `trackerProject` slug (the tracker's own project; `project` stays Neo's) and `tokenEnv`, the NAME of the engine env variable that holds a read-only token (scrubbed from workers; the body limit is `observability.adapter.maxBodyBytes`); on `prod` a tracker issue's title is built from its error type and culprit route only (structured fields, never the tracker's title or exception text). An entry with a missing project, an unknown kind, another `env`, `command` without a non-empty string array, or a tracker entry missing a field is dropped and logged. `projects.<name>.sweep` is a partial override merged field by field over `sweep`. Restart-gated. |
 | `observability` | `{ prodTelemetry: "never", enabled: false, adapter: { kind: "grafana", lokiUrl: "", tempoUrl: "", tokenEnv: "", timeoutMs: 10000, maxBodyBytes: 1048576 }, projects: {}, allowLabels: ["level","service","route"], maxLines: 200, countFreshMs: 600000, maxRangeMs: 86400000, maxLineChars: 400, maxSpans: 200, maxFrames: 30, piiPatterns: [email, phone] }` | Telemetry tools and the data-policy gate (W2 spec §6.2, ADR-0087, operator decision 5: Grafana with Loki and Tempo; the tracker is GlitchTip). `enabled` false = no `telemetry_count`, `telemetry_logs`, `telemetry_trace`. `adapter.tokenEnv` names the engine env variable with the read-only backend token (scrubbed from workers; never in a reply, event or log). `projects.<name>` = `{ env: "dev"\|"prod", matchers: { label: value }, tenant? }`: the fixed matchers the engine puts on every query (a project without a valid profile is dropped and logged; a worker session gets the tools only for a project with a profile). Only `allowLabels` names may come from arguments, values as literals; a raw query is never accepted. `telemetry_logs` needs a `telemetry_count` of the same query within `countFreshMs` with at most `maxLines`. `prodTelemetry`: `never` (default) refuses every `prod` project and `prod` incident source; `redacted` lets a `prod` project answer **structured fields only** (error type, route, status, counts, stack frames of file/function/line, span ids and timing): message bodies, free-text attributes and exception messages are dropped, not redacted, and `contains` is refused. A `dev` log line passes the secret check and `piiPatterns` (regular expression sources; a hit is withheld and counted). Restart-gated; the operator flips `prodTelemetry`. |
 | `bisect` | `{ guard: false, oracleMaxBytes: 65536 }` | Bisect helper (W2 spec §11): `guard` turns the bisect guard on; `oracleMaxBytes` is the largest oracle script (bytes) the guard reads and lints; a larger file is refused. Restart-gated. |
-| `workers.review` | `{}` | The model and effort of the verification review pass (like any other `workers.<path>`); empty keeps the pinned model. |
-| `workers.tester`, `workers.review-vote` | `{}` | The P1 tester run and the review vote passes (like any other `workers.<path>`). Empty keeps the role model: pinned Sonnet at `high`. A configured model or effort wins. |
+| `workers.review` | `{}` | The model and effort of the verification review pass (like any other `workers.<path>`); empty keeps the role model. |
+| `workers.tester`, `workers.review-vote` | `{}` | The P1 tester run and the review vote passes (like any other `workers.<path>`). Empty keeps the role model: Sonnet at `high`. A configured model or effort wins. |
 | `verify.observeUnreportedLine` | `false` | P1 (ADR-0115 1.6): in `observe`, a run that ends with no claim gets `report: none — unreported` (and a cut run its failure) under the result line and in the dispatcher report, and no second 🔎 line. Enforce already does this. |
 | `verify.scorecard` | `{ enabled: false, days: 7 }` | P1 (ADR-0115): when on, `/usage` adds one `verdicts …` line under each verified project line, and the console project view and `/project` show the scorecard, over the last `days` days (`docs/metrics.md`). `/verify score [project] [days]` prints the card on demand without the knob; its days default to `days`. |
 | `verify.acceptance` | `{ workerItems: false, minSize: "off", workerHuman: false, lateCounts: false }` | P1 acceptance contract. `minSize` is `off`, `standard` or `big`. `projects.<folder>.acceptance` (a partial object) wins per field. Late items make a contract only when `lateCounts` is true. |
@@ -224,7 +224,7 @@ Non-secret tuning, read only from `config.json` (copy `config.example.json`). Al
 | `reloadWaitMaxMs` | `1800000` (30m) | ADR-0129: `/reload` waits for running todos and in-turn sessions (the queue starts nothing new meanwhile), then reloads; past this wait it drains anyway. `/reload now` drains at once. |
 | `alertRepeatMs` | `900000` (15m) | Minimum interval for repeat fault and long-turn alerts. A silent live command gets one notice until its evidence changes. |
 | `contextPolicy` | `{ sweetSpotPct: 0.4, checkpointPct: 0.6, checkpointTokens: 200000, emergencyPct: 0.9, handoffNoteMaxChars: 20000, handoffOrientationMaxSteps: 70, maxTurns: 100, maxAgeMs: 604800000, handoffTimeoutMs: 180000, handoffFailureLimit: 2, handoffFailureWindowMs: 1800000, staleResumePct: 0.35, cacheTtlFallbackMs: 3600000, cacheTtlMinObservations: 5, cacheObsWindow: 50 }` | Session context lifecycle. `maxTurns` is 100 since ADR-0090: the policy now counts responses, where before it counted transcript lines (about two per response), so the rule fires at about the same point; an explicit value wins. `handoffTimeoutMs` (engine guard, default `180000`) bounds the handoff turn, so a stuck handoff cannot hold the folder: `0` starts no interrupt timer, and the "folder is handing off" hold is then unbounded too (it is 2x a positive value). A bad value is `180000`. `handoffFailureLimit` (default `2`, `0` = off) and `handoffFailureWindowMs` (default `1800000`): a required worker-transition handoff that wrote no note this many times on one session is not started again by itself; the todo waits with a plain message, and `todo retry` or the window allows one more try. See "Context sweet spot" below for the band and the handoff knobs, and "Context policy: learned cache TTL + per-model window" for `staleResumePct`/`cacheTtlFallbackMs`/`cacheTtlMinObservations`/`cacheObsWindow`/`windowTokensByModel`. |
-| `models` | `{ default: "claude-opus-5-5", aliases: { opus: "claude-opus-5-5", sonnet: "claude-sonnet-5-5", haiku: "claude-haiku-4-5", fable: "claude-fable-5-1" } }` | Which model workers run. `default` is the unsized fallback after size/role choices; `aliases` maps a tier word to a pinned id. See "Worker models" below. |
+| `models` | `{ default: "opus", aliases: { opus: "opus", sonnet: "sonnet", haiku: "haiku", fable: "fable" } }` | Which model workers run. `default` is the unsized fallback after size/role choices; `aliases` maps a tier word to a model (by default the SDK family alias). See "Worker models" below. |
 | `workers` | `{ company: {}, project: {}, dispatch: {}, loop: {}, judge: {}, ingress: {}, handoff: {}, secretary: {}, consult: {}, review: {}, tester: {}, "review-vote": {} }` | Configured per-launch-path overrides start empty. Role/size defaults are resolved separately: company/ingress effort is `low`, sized quick/standard leads use Sonnet, big leads and review use Opus; an unsized model fallback uses `models.default`. See "Worker profiles" below for precedence. |
 | `sandbox` | `{ autonomous: "off", allowedDomains: [], extraWritable: [] }` | Plan v2 S.1 (ADR-0117): `autonomous: "on"` runs every autonomous Claude run (a loop, the secretary loop, a background dispatch: replays, golden runs, sweeps, PR and dependency rounds) in the Agent SDK OS sandbox: its shell writes only in the run folder (a worktree also its branch's git directories), the system temp folder and `extraWritable` (absolute paths); its shell reaches only `allowedDomains` (a strict allowlist). Reads are not limited. With the knob on and the sandbox missing (`bwrap` or `socat` not installed), a loop fire ends with the reason and a dispatch is refused (`sandbox_missing`); nothing runs unsandboxed. Interactive operator orders, the operator's own sessions, customer work (its own sandbox, ADR-0093) and Codex runs are unchanged. The SDK sandbox confines Bash only; file tools stay under the governor. `"off"` = today's behaviour. A bad value keeps its default with a warning. |
 | `unknownToolJudge` | `{ enabled: false, model: "sonnet", maxPerRun: 3, inputChars: 2000 }` | Plan v2 S.3 (D6 c, ADR-0095 amendment): a second opinion on a loop's unknown-tool deny. On a loop every escalation is denied; with `enabled`, an escalation whose reason is exactly the governor's `unrecognized tool: X` (not one joined with another rule) is shown to a judge run (the `judge` worker profile on `model`, zero tools, no MCP, at most `inputChars` of the call's input). The judge answers ASK or DENY; only a last line of exactly `ASK` raises an operator approval card (the escalation desk, with the usual reminders and timeout); anything else, an error, `maxPerRun` judge runs already made in this fire, or no card channel keeps the deny. The judge never allows: only the operator's tap does. Every opinion is an `unknown_tool_judge` event (`opinion`: `agree`, `card` with the operator's answer, `error`, `capped`, `no_channel`): the agreement stats. Never used for customer work, background dispatches (they already ask) or replays. `false` = today's behaviour. |
@@ -251,28 +251,27 @@ requires fresh operator restart permission; this configuration does not authoriz
 
 ```json
 "models": {
-  "default": "claude-opus-5-5",
+  "default": "opus",
   "aliases": {
-    "opus": "claude-opus-5-5",
-    "sonnet": "claude-sonnet-5-5",
-    "haiku": "claude-haiku-4-5",
-    "fable": "claude-fable-5-1"
+    "opus": "opus",
+    "sonnet": "sonnet",
+    "haiku": "haiku",
+    "fable": "fable"
   }
 }
 ```
 
 | Key | Default | Purpose |
 | --- | --- | --- |
-| `models.default` | `claude-opus-5-5` | The unsized model fallback after configured path/size and shipped size/role choices. Also settable with the `NEO_WORKER_MODEL` env var, which wins over `config.json`. |
-| `models.aliases` | the four tiers above | Tier word → pinned model id. Entries **merge** over the built-in pins, so overriding one tier leaves the others alone. |
+| `models.default` | `opus` | The unsized model fallback after configured path/size and shipped size/role choices. Also settable with the `NEO_WORKER_MODEL` env var, which wins over `config.json`. |
+| `models.aliases` | the four tiers above | Tier word → model. Set an exact id to pin one tier. Entries **merge** over the built-in values, so overriding one tier leaves the others alone. |
 
-**Pin ids, not tier aliases.** A bare tier alias (`opus`, `sonnet`, `haiku`, `fable`) means "whatever
-that family points at now", so it changes under you on a release. The SDK's own allowlist validator
-says the same: *"it names a different model depending on the release and settings. Name the model
-instead, for example `claude-opus-5-5`."* Tier aliases stay supported as a **spelling** — a profile or
-a brief may write `opus`, or `opus[1m]` for the 1M form — and the engine expands them to a pinned id
-before the SDK sees it, so no bare **tier** alias reaches a worker. The `[1m]` tag is carried onto the
-pinned id, so `sonnet[1m]` becomes `claude-sonnet-5-5[1m]` on a permitted big query. The 200k launch policy strips this tag on ordinary queries.
+**Always the latest model** (operator order, 2026-12-23; replaces the pin rule of ADR-0005). Each tier
+is the SDK's family alias (`opus`, `sonnet`, `haiku`, `fable`). The installed SDK resolves it to the newest
+model of that family, so a new release needs no edit here. To pin one tier, set an exact id in
+`models.aliases`. A profile or a brief may write `opus`, or `opus[1m]` for the 1M form. The `[1m]` tag is
+carried onto the resolved value, so `sonnet[1m]` stays `sonnet[1m]` (or becomes `<pinned id>[1m]`) on a
+permitted big query. The 200k launch policy strips this tag on ordinary queries.
 
 Two Claude names are **not** tiers and are deliberately left alone: `best` (pick the best model
 available) and `opusplan` (switch model by phase). They depend on the release *and* the settings, so
@@ -422,15 +421,15 @@ the selected size's effort, and an effort-only override keeps its selected model
 
 | Role / size | Shipped model | Shipped effort |
 | --- | --- | --- |
-| Quick dispatch / project / loop | pinned Sonnet | medium |
-| Standard dispatch / project / loop | pinned Sonnet | high |
-| Big dispatch / project / loop | pinned Opus | high |
-| Planner / final planner review | configured planner, pinned Opus by default | max |
-| Fresh verification review | pinned Opus | high |
-| Tester / review vote pass | pinned Sonnet | high |
+| Quick dispatch / project / loop | Sonnet | medium |
+| Standard dispatch / project / loop | Sonnet | high |
+| Big dispatch / project / loop | Opus | high |
+| Planner / final planner review | configured planner, Opus by default | max |
+| Fresh verification review | Opus | high |
+| Tester / review vote pass | Sonnet | high |
 | Company / ingress | existing configured model policy | low |
 | Judge / handoff / secretary / consult / unsized work | existing configured model policy | high |
-| Implementer | configured implementer, pinned Sonnet by default | medium |
+| Implementer | configured implementer, Sonnet by default | medium |
 
 Unknown size retains the existing model policy and a 200k capability. Helpers retain the
 context targets documented above. Every Claude query states effort explicitly, including
@@ -456,7 +455,7 @@ activity for that long ends as "no answer: stall" and frees its slot.
 
 Eligible paths only (their output is not project work product): `handoff`, `judge`, `ingress`.
 Example: `"workers": { "handoff": { "model": "claude-haiku-4-5", "effort": "low" }, "judge": { "model": "claude-haiku-4-5", "effort": "low" } }`.
-(The tier word `"haiku"` also works and resolves to the same pinned id — see "Worker models" above.)
+(The tier word `"haiku"` also works and resolves to the same model — see "Worker models" above.)
 `CLAUDE_CODE_SUBAGENT_MODEL` is the same trade for subagents inside workers — set it only after
 reading the guardrail. Guardrail: watch ledger loop `goal-met` rate, iterations-to-green, and
 whether resumed sessions recover from handoff notes without re-asking, for two weeks; any
@@ -533,7 +532,7 @@ message/activity/event hooks. Compatibility is table-driven in `src/engine/model
 
 | Run/profile setting | `subscription` (Claude Agent SDK) | `codex` (OpenAI Codex SDK) |
 | --- | --- | --- |
-| `model` | A tier alias (`haiku`, `sonnet`, `opus`, `fable`) is expanded to its pinned id; a full model id is forwarded unchanged. No bare alias reaches the SDK. | Provider-native model IDs pass through. A Claude tier — alias **or** pinned id — maps to Codex default model plus effort (`haiku`→`low`, `sonnet`→`medium`, `fable`→`medium`, `opus`→`high`). |
+| `model` | A tier alias (`haiku`, `sonnet`, `opus`, `fable`) resolves to `models.aliases` (by default the SDK family alias itself); a full model id is forwarded unchanged. | Provider-native model IDs pass through. A Claude tier — alias **or** pinned id — maps to Codex default model plus effort (`haiku`→`low`, `sonnet`→`medium`, `fable`→`medium`, `opus`→`high`). |
 | `effort` | Forwarded to the Claude adapter. | Forwarded as Codex reasoning effort (`max` becomes Codex `xhigh`). |
 | `skills` / `maxTurns` | Forwarded to Claude Code. | Dropped from worker profiles and omitted from Codex launch config; direct `RunDeps` usage records `worker_compat_warning`. |
 | `agents` / dispatch team mode | Forwarded to Claude Code; team dispatch adds the lead-agent preamble. | The native Codex planner role is available when configured below. Claude-style `agents` definitions and Neo's team-dispatch translation remain unsupported and are reported. |
@@ -729,7 +728,7 @@ keeps today's behaviour: nothing is drafted, gated, loaded or reviewed until a s
 | `learn.skills.propose` | `false` | L.1: after a verified order, a fresh drafter run (zero tools) writes a skill draft. The engine checks and writes it; customer and replayed orders never qualify. |
 | `learn.skills.minApiCalls` | `40` | A todo qualifies only when its orders booked more model API calls than this (`spend.api_calls`). |
 | `learn.skills.lookbackHours` | `24` | How far back the tick looks for verified orders. |
-| `learn.skills.model` | `sonnet` | The drafter model (an alias is pinned through `models`). |
+| `learn.skills.model` | `sonnet` | The drafter model (an alias resolves through `models`). |
 | `learn.skills.summaryChars` / `draftMaxChars` | `12000` / `8000` | What the drafter sees; the largest draft the engine accepts. |
 | `learn.skills.maxPerTick` | `1` | Drafts per heartbeat pass; `0` = no limit. |
 | `learn.skills.dir` | `.neo/skills/proposed` | Where drafts go, relative to the project (kept out of git by the local exclude). |

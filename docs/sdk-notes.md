@@ -28,7 +28,8 @@ canonical id (`c.replace(/\[1m\]$/i,"")`), so `claude-opus-5-5[1m]` is a valid s
 
 An alias is **release-dependent** and the SDK says so itself when one is used in an allowlist: *"it
 names a different model depending on the release and settings. Name the model instead, for example
-`claude-opus-5-5`."* That is why Neo pins ids — see ADR-0005 and `docs/CONFIG.md` "Worker models".
+`claude-opus-5-5`."* Neo pinned ids for this reason (ADR-0005) until 23 December 2026. It now passes the family alias
+(`CLAUDE_TIER_MODELS`, commit `488ed991`); see `docs/CONFIG.md` "Worker models".
 
 `claude-opus-5-5`, `claude-opus-5-5[1m]`, `claude-sonnet-5-5` and `claude-fable-5-1` were each run
 against the live API on 2026-10-01 and accepted. The `[1m]` request reports `message.model` as

@@ -8,14 +8,14 @@
   "// providers.ownWork": "May also be \"codex\" to run operator work through the OpenAI Codex SDK.",
   "subscriptionInteractiveReservePct": 0.2,
 
-  "// models": "Which model workers run. PIN REAL IDS, not the tier aliases: an alias means \"whatever that family points at now\" and moves under you on a release. Aliases below are only a spelling — the engine expands them to ids before the SDK sees them. `default` is the unsized fallback; configured size/path and shipped size/role models take precedence. NEO_WORKER_MODEL overrides that fallback. `[1m]` is the 1M-context tag.",
+  "// models": "Which model workers run. The defaults are the SDK family aliases, so each tier uses the newest model of its family. Set an exact id to pin one tier. `default` is the unsized fallback; configured size/path and shipped size/role models take precedence. NEO_WORKER_MODEL overrides that fallback. `[1m]` is the 1M-context tag.",
   "models": {
-    "default": "claude-opus-5-5",
+    "default": "opus",
     "aliases": {
-      "opus": "claude-opus-5-5",
-      "sonnet": "claude-sonnet-5-5",
-      "haiku": "claude-haiku-4-5",
-      "fable": "claude-fable-5-1"
+      "opus": "opus",
+      "sonnet": "sonnet",
+      "haiku": "haiku",
+      "fable": "fable"
     }
   },
 

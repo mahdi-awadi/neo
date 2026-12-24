@@ -20,13 +20,14 @@ next restart (ADR-0054). No push, no CI/CD.
 
 ## Stale plan-approval block and SDK 0.3.356 · 2026-12-23
 
-`1ec59890` (neo #2188): the plan-approval block is released when the plan is answered on any surface, so a
+`1ec59890` (neo #2188), built on `dev`, not live until the next restart: the plan-approval block is released when the plan is answered on any surface, so a
 queued build no longer waits on a parked session. Blocks that the running build already holds stay until it
-restarts. `8a5754b2`: Claude Agent SDK 0.3.328 → 0.3.356. Both built on `dev`, not live until the next restart.
+restarts.
+`8a5754b2`: Claude Agent SDK 0.3.328 → 0.3.356. Live: the running daemon started on 23 Dec at 06:21:59 UTC, after it.
 
 ## False "Approve & build" prompt after a reload · 2026-12-23
 
-Note #1464, todo #2239. Local commit, built on `dev`, not live until the next restart (ADR-0054). No push, no CI/CD.
+Note #1464, todo #2239. Local commit, live since the 23 Dec 06:21:59 UTC start of the daemon. No push, no CI/CD.
 Cause (checked in the ledger): at 07:24 the `/reload` closed the idle neo session, and the run end in `pipeline.ts`
 posted the session's last turn text again as a `result` line. That text was the 05:35 "press Approve & build" line;
 the plan (#7752) was approved at 05:53. Every session end repeats its last answer this way (at least 26 cases in the
@@ -38,8 +39,8 @@ the screenshot, which closed the alert. No code change for it. Side effect: such
 
 ## Wait-loop guard · 2026-12-23
 
-ADR-0166, plan `docs/superpowers/plans/2026-12-23-background-wait-loop-guard.md`. Built on `dev`, not live until
-the next restart (ADR-0054). No push, no CI/CD. Cause (aqela, 22 Dec): a helper ran a backgrounded
+ADR-0166, plan `docs/superpowers/plans/2026-12-23-background-wait-loop-guard.md`. Live since the 23 Dec
+06:21:59 UTC start of the daemon. No push, no CI/CD. Cause (aqela, 22 Dec): a helper ran a backgrounded
 `until grep -qE "passed|failed|error" <task>.output; do sleep 3; done` on a task that had already ended (its log
 said `FAILED`, lowercase pattern). It ran 22.5 h. `bgWaitCeilingMs` is `0` by your order, `tool_control` read
 only foreground calls, the stall monitor counts any live background task as life, and the watchdog only alerts.
