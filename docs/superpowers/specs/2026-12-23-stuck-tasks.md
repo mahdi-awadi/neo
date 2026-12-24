@@ -43,7 +43,7 @@ export function plainRunError(raw: string): string;                // the operat
 ```ts
 // src/engine/queue-holder.ts (new)
 export interface HolderRef { kind: "todo" | "session" | "claim" | "handoff" | "commit"; key: string; todoId?: number; orderId?: string; sessionId?: string; since: number }
-export type HolderState = "working" | "approval" | "plan" | "background" | "silent" | "hung" | "idle" | "stopping" | "leftover";
+export type HolderState = "working" | "approval" | "plan" | "background" | "silent" | "hung" | "idle" | "stopping" | "limit" | "leftover";
 export interface HolderView extends HolderRef { state: HolderState; lastActivityAt?: number; command?: string; ends: string; you: string }
 export function readHolder(ref: HolderRef, deps: HolderDeps, now: number): HolderView;
 export function holderText(v: HolderView, audience: "operator" | "worker"): string;
@@ -66,6 +66,7 @@ export function holderText(v: HolderView, audience: "operator" | "worker"): stri
 | no live run or claim backs it | `leftover` | released by the queue, else `todoWaitAlertMs` | - |
 | a stop or close is in progress | `stopping` | `longTurnAlertMs` | - |
 | waits on a tool approval / on a plan | `approval` / `plan` | its own card | never |
+| waits for an API limit to reset | `limit` | never (it goes on by itself) | never |
 | between turns, task in the background | `background` | `longTurnAlertMs` | never (ADR-0166 for wait loops) |
 | between turns, nothing running | `idle` | retired by the queue, else `todoWaitAlertMs` | - |
 | progress inside `wedgedAfterMs` | `working` | never | never |
@@ -87,7 +88,8 @@ export function createHungHolderGuard(deps: HungHolderDeps): { sweep(): Promise<
 - The alert times are in the table. Alert time is measured on the wait and, for `longTurnAlertMs`, on the holder's state.
 - The card gets the action `todo_stop_holder` ("Stop what holds it"). The server checks that the holder is still the
   same, then acts by state: `hung` or `silent` with a command stops that command; `background` stops that task (both
-  with `controlTool`, so the holder's todo goes on); anything else is an operator stop of the run. The reply says which.
+  with `controlTool`, so the holder's todo goes on). A limit wait, and a holder that works again or waits for
+  the operator, are refused. Anything else is an operator stop of the run. The reply says which.
 - One sampler in the guard reads CPU on every daemon tick for silent holders, also when the knob is `0`. `ProcFs`
   gains `cpuTicks?(pid)` (own plus reaped-child time). It covers the command's process tree and the processes of
   its `docker exec` calls (the lookup `controlTool` already uses). A changed total or a changed set of processes

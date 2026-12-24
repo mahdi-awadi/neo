@@ -2,6 +2,9 @@
 
 Accepted for local development on 2026-12-19.
 
+Amended by ADR-0167: recovery also accepts a transcript that cannot be measured (empty, malformed or not a
+regular file), orders that ended badly, and more than one old resume ID in the same chat.
+
 The ledger can retain a resume ID longer than the SDK retains its transcript. Sessions created
 before launch tracking can also lack a worker selection. Repeating the same admission check cannot
 recover either record. A worker cannot write a handoff when its transcript is gone.

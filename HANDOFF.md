@@ -6,6 +6,24 @@ eticket-v3; local edits/tests/commits only in this task. See `docs/release-polic
 Do not push, trigger/retry workflows, publish artifacts, deploy or alter remote CI configuration on the
 strength of an old handoff or automatic main-release workflow. Preserve work and safe migration handling.
 
+## Stuck and unexplained task stops · 2026-12-23
+
+ADR-0167, neo #2261, plan `docs/superpowers/plans/2026-12-23-stuck-tasks.md`. Built on `dev`, not live until the
+next restart (ADR-0054). No push, no CI/CD.
+- An operator stop ends as `stopped`, not `failed`: no retry, no attention item, no queue pause.
+- Every queue wait names its holder, its state and what ends it. The `todo_wait` card can stop what holds it.
+- A silent command that uses no CPU in front of a queued todo is stopped after `queueHungHolderMs` (60 min;
+  `0` = alert only). Remote, database and migration work is only alerted.
+- A finished session that cannot be measured is replaced instead of holding the queue.
+- Recorded result: 1882 tests in 70 files passed and `tsc` was clean; the full suite was not run. The deep scan
+  had no new blocking finding in the files of this work (see the plan's Result section).
+
+## Stale plan-approval block and SDK 0.3.356 · 2026-12-23
+
+`1ec59890` (neo #2188): the plan-approval block is released when the plan is answered on any surface, so a
+queued build no longer waits on a parked session. Blocks that the running build already holds stay until it
+restarts. `8a5754b2`: Claude Agent SDK 0.3.328 → 0.3.356. Both built on `dev`, not live until the next restart.
+
 ## False "Approve & build" prompt after a reload · 2026-12-23
 
 Note #1464, todo #2239. Local commit, built on `dev`, not live until the next restart (ADR-0054). No push, no CI/CD.

@@ -284,8 +284,8 @@ _Avoid_: soft failure, flaky
 **Requested stop** (ADR-0167):
 A run that ended because someone asked for it: the operator (from the console, Telegram or a command) or the
 engine (with its reason). The request is recorded before the run is cut: who, from where, which todo, why. An
-operator's stop is not a failure: no attention item, no automatic retry, and only the operator puts the todo
-back. An engine's stop keeps its own rule (a reload or a stall is a **transient end**). Known from the request
+operator's stop is not a failure: no attention item, no automatic retry, and no queue pause. The operator puts
+the todo back, or the company does while it answers a later operator message. An engine's stop keeps its own rule (a reload or a stall is a **transient end**). Known from the request
 itself, never from the text the SDK leaves behind. A stop that arrives after the turn succeeded changes nothing.
 _Avoid_: kill (as an outcome), aborted, thread failed, cancelled (a todo that never ran)
 
@@ -350,7 +350,9 @@ What keeps a queued todo from starting: a running todo, an open session, a claim
 run, or a pending handoff. The decision that refuses the start returns its holder, and every surface shows that
 same one: what it is, its state, since when, its last activity, and what ends it. A holder whose run is gone is a
 **leftover** and is released, not waited for. A holder that is silent, has a running command and uses no CPU is
-**hung**. A wait with no holder (a pause, a cooldown) says its own reason.
+**hung**. A command that may run on a server (a remote or database client, an open TCP connection) or a
+migration is never called hung and never stopped for this. A wait with no holder (a pause, a cooldown) says its
+own reason.
 _Avoid_: exclusive run, blocker, owner, lock (to the operator)
 
 **Release**:
@@ -362,7 +364,7 @@ _Avoid_: dequeue, pop, next
 
 **Failure policy**:
 What a project's todo queue does when a todo ends `failed` (a task failure, or a transient end
-whose retries are used up): `continue` with the next todo and report the failure, or `pause` the
+whose retries are used up; never an operator's stop): `continue` with the next todo and report the failure, or `pause` the
 queue until someone resumes it. A todo that waits as `retry` has not ended, so the policy does not
 apply to it. Never a silent start of the next todo.
 _Avoid_: retry policy, on-error
@@ -756,14 +758,16 @@ _Avoid_: job, process, task (the SDK's word for a backgrounded call)
 
 **Wait loop** (ADR-0166):
 A shell command that only polls: `until|while <read-only test>; do sleep N; done`. It does no work, so the engine
-bounds it: it is stopped when every task log it names has ended, or after `toolControl.waitLoopMaxMs`. Foreground
-or backgrounded. A loop with other work in its body is not a wait loop.
+bounds it: it is stopped when every task log its condition names has ended, or after `toolControl.waitLoopMaxMs`.
+A condition with `||`, or with a part that names no task log, has only the time limit. Foreground or backgrounded.
+A loop with other work in its body is not a wait loop.
 _Avoid_: background task (a wait loop is one kind of it), hung command
 
 **Stop (a tool call)** (ADR-0058):
-The operator ends ONE running tool call and nothing else: its process tree on the host, and the
-processes its `docker exec` calls started inside containers. The worker gets a result saying the
-operator stopped it and not to retry; the session goes on. Not `/kill`, which ends the session.
+The operator, or the engine (a wait loop, ADR-0166; a hung holder, ADR-0167), ends ONE running tool call and
+nothing else: its process tree on the host, and the processes its `docker exec` calls started inside containers.
+The worker is told who stopped it (after an operator's stop, not to retry); the session goes on. Not `/kill`,
+which ends the session.
 _Avoid_: kill (for one call), abort, cancel
 
 **Send to background** (ADR-0058):
@@ -1076,7 +1080,7 @@ _Avoid_: alert, issue, warning, notification
 
 **Needs you**:
 Something only the operator can move: a plan awaiting approval, an open decision card or alert they
-own, a failed todo, or an attention item whose kind is classed needs-you (a failed run, a secret leak,
+own, a failed todo (not one the operator stopped, unless the operator pinned it), or an attention item whose kind is classed needs-you (a failed run, a secret leak,
 a site down; an unknown kind counts as needs-you). Only needs-you items drive a project's ATTENTION
 badge and its count. Classed by kind in code, never by the producer's severity (ADR-0065).
 _Avoid_: urgent, high, important, action required

@@ -1,8 +1,13 @@
 # Claude Agent SDK — verified notes (Phase 0 spike)
 
-The runtime dependency is pinned to `@anthropic-ai/claude-agent-sdk@0.3.286` in `package.json`.
+The runtime dependency is pinned to `@anthropic-ai/claude-agent-sdk@0.3.356` in `package.json`.
 The Phase 0 observations below were originally verified against `0.3.183` on 2026-06-19 by running
 `src/spike.ts` (now deleted). Phase 1 builds on those observations.
+
+The 0.3.356 bundle (read 2026-12-24) also contains `claude-sonnet-5-6`, `claude-opus-5-6`,
+`claude-fable-5-2` and `claude-haiku-5-5`. These ids were not run against the live API in this check.
+The bump commit from 0.3.328 (`8a5754b2`) changed only `package.json` and `bun.lock`. The list and the
+pinning remarks below are the older 0.3.286 reading.
 
 ## Model ids exposed by the bundle (0.3.286, read 2026-10-01)
 

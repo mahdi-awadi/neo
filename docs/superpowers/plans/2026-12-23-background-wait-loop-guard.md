@@ -47,6 +47,9 @@ command text, so match by the `.output` file NAME (task ids are unique), not by 
 
 ## Decision (ADR-0166)
 
+As built (`d8040287`), two points differ from step 1: `kill` is not in the read-only list, and names come only
+from the condition. See ADR-0166.
+
 A **wait-loop guard** in code. Real work (tests, builds, deploys) is never bounded, as the operator ordered.
 Only a shell that does nothing but poll is bounded: `until|while <pure test> ; do sleep N; done`.
 

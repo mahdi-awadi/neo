@@ -2,6 +2,9 @@
 
 Status: accepted (operator order, bug fix, 17 Dec 2026). Build: todo on `dev`, restart-gated (ADR-0054).
 
+Amended by ADR-0167: when a wait names its holder, the holder's state decides the alert, so a live but
+silent holder no longer keeps it quiet. A wait with no named holder still uses the liveness check below.
+
 ## Context
 
 The console showed "Needs you 3": `#2065`, `#2061` and `#2046` "has waited N min and has not started".

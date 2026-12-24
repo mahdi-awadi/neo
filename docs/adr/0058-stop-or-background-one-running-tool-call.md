@@ -6,6 +6,9 @@
 limit), ADR-0050 §5 (steer follow-ups), ADR-0055 (long checks run in the background), ADR-0057 (side
 lanes).
 
+**Amended by ADR-0166 and ADR-0167:** the engine can also stop one call (a finished or too-long wait
+loop, or a hung command in front of a queued todo).
+
 ## Context
 
 On 2026-10-28 an eticket-v3 worker ran `git push origin dev`. Its pre-push security scan (semgrep,

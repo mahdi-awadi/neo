@@ -1,7 +1,7 @@
 # ADR-0167. A requested stop is its own outcome, and every queue wait names its holder
 
 Accepted on 23 December 2026 (neo #2261): the operator approved
-`docs/superpowers/plans/2026-12-23-stuck-tasks.md`. Amends ADR-0007, ADR-0058, ADR-0128 and ADR-0141.
+`docs/superpowers/plans/2026-12-23-stuck-tasks.md`. Amends ADR-0007, ADR-0027, ADR-0058, ADR-0128 and ADR-0141.
 
 ## Context
 
@@ -32,10 +32,11 @@ this. The engine's own stops keep their present codes (`reload`, `stall`). A tur
 since), stored with the wait. Its state, last activity and command are read when it is shown. One function
 renders it for the wait line, `/todo`, sessions, the dispatch reply and the alert.
 
-**No silent hold.** The long-wait alert is quiet only for a holder that is really working or already has its own
-card (an approval, a plan). It fires for a silent holder, a leftover, and a background task older than
-`longTurnAlertMs`. The card names the holder and has a button that stops its
-command, or the run when no command is the cause.
+**No silent hold.** The long-wait alert is quiet for a holder that is really working, already has its own
+card (an approval, a plan), waits for an API limit, or is about to be retired by the queue. It fires for a
+silent holder, a hung one, a leftover, and, after `longTurnAlertMs`, a background task, a stopping run or a
+silent command that uses CPU. The card names the holder and has a button that stops its command, its
+background tasks, or the run when neither is the cause. The button refuses a limit wait.
 
 **Hung holder: the operator's choice.** `queueHungHolderMs`, default 60 minutes, `0` = alert only. The engine acts
 only when all of these are true: a todo waits behind the run; the run has had no activity for the whole time; it

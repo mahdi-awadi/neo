@@ -2,6 +2,9 @@
 
 **Status:** accepted (2026-10-04)
 
+**Amended by ADR-0167:** one silence case can now stop a run: a hung command in front of a queued todo,
+when the run stays silent after Neo stops that command. There is still no wall-clock limit.
+
 A dispatch had two limits. One was a wall-clock ceiling: 15 min by default, raised per call by
 `timeoutMinutes`, and capped at 2 h. The other was a stall limit: 5 min with no streamed SDK
 event. The operator's order (2026-10-04) was: "we don't need any limits, some tasks take hours;

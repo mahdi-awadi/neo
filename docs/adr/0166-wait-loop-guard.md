@@ -27,8 +27,9 @@ hold a project with nothing to end it:
 Bound the cause, not the symptom. A **wait loop** is `until|while <read-only test>; do sleep N; done`: a shell
 that does no work itself. The engine stops it when:
 
-- **ended-task**: every task log it names is from a task that has ended, `waitLoopEndedGraceMs` (60 s) after
-  the later of the loop's start and the task's end. The file cannot grow, so the loop cannot end.
+- **ended-task**: every task log its condition names is from a task that has ended, `waitLoopEndedGraceMs`
+  (60 s) after the later of the loop's start and the task's end. The file cannot grow, so the loop cannot end.
+  A condition with `||`, or with a part that names no task log, gets only the time limit below.
 - **too-long**: it has polled for `waitLoopMaxMs` (2 h). A loop may wait on CI or a deploy that no SDK wake
   covers, so this limit is long, and the operator can set it.
 

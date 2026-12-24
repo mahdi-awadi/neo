@@ -1,6 +1,6 @@
 # Release the stale plan-approval block (aqela #7603, eticket-v3 #7597)
 
-Status: the code and tests below are already written in the working tree (uncommitted). Neo asks for approval before the commit and the live clean-up.
+Status: committed as `1ec59890` (built on `dev`, live after a restart, ADR-0054). The text below is the plan as it was when Neo asked for approval.
 
 ## Problem
 

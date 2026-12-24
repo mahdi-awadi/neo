@@ -4,6 +4,9 @@
 `session_conflict`: hold the project queue and require targeted same-todo recovery after
 ownership inspection, rather than automatic transient backoff or default continuation.
 
+**Amendment:** ADR-0167 makes an operator's stop (`/kill` included) a requested stop, not a task failure:
+no automatic retry, no queue pause and no attention item.
+
 **Status:** accepted (2026-10-08) · amends ADR-0008 (the todo queue): its "re-run the interrupted
 todo at boot — rejected" option and its failure policy.
 
