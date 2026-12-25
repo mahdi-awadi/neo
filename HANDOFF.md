@@ -6,6 +6,17 @@ eticket-v3; local edits/tests/commits only in this task. See `docs/release-polic
 Do not push, trigger/retry workflows, publish artifacts, deploy or alter remote CI configuration on the
 strength of an old handoff or automatic main-release workflow. Preserve work and safe migration handling.
 
+## "database is locked" in ledger transactions · 2026-12-25
+
+neo #2276. Built on branch `fix/ledger-write-lock`, not merged into `dev`, not live. No push, no CI/CD.
+- Cause (reproduced on a scratch database): a deferred transaction that reads and then writes fails at once when
+  another connection writes; `busy_timeout` does not apply.
+- Fix: every writing transaction in `ledger.ts` takes the write lock at its start (`writeTx`); read-only handles
+  and the pure read `workspaceFacts` stay deferred. Use `writeTx`, not `db.transaction`, for new ones.
+- Not verified: which writer collided in the live fault of 00:02:04Z.
+- Other stores (`history/store.ts`, `connection-store.ts`) use the same deferred pattern; not checked or changed.
+- Already red on `dev`: 2 tests in `tests/token-diet-searcher.test.ts` expect `claude-haiku-5-5`, get `haiku`.
+
 ## Stuck and unexplained task stops · 2026-12-23
 
 ADR-0167, neo #2261, plan `docs/superpowers/plans/2026-12-23-stuck-tasks.md`. Built on `dev`, not live until the

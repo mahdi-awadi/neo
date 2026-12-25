@@ -2254,10 +2254,17 @@ export function openLedger(
   const current = opts.readonly || opts.noMigrate
     ? { version: LATEST_LEDGER_VERSION, label: "ledger", readonly: opts.readonly } : undefined;
   const db = openSqlite(path, { busyTimeoutMs: opts.busyTimeoutMs, current });
+  // Every writing transaction takes the write lock at BEGIN: a deferred one that reads first fails at
+  // once with "database is locked" when another connection commits, and busy_timeout does not apply.
+  // A read-only handle cannot take that lock, so it stays deferred.
+  const writeTx = <A extends unknown[], T>(fn: (...args: A) => T): ((...args: A) => T) => {
+    const t = db.transaction(fn);
+    return opts.readonly ? t : t.immediate;
+  };
   const routeKeep = opts.routeKeep ?? ROUTE_KEEP;
   // Select only the excess (normally zero or one), not all 20,000 retained ids.
   // Keep the write and eviction on one commit, even for cross-chat bindings.
-  const writeRoute = db.transaction((write: () => void) => {
+  const writeRoute = writeTx((write: () => void) => {
     write();
     if (routeKeep >= 0) db.query(
       `DELETE FROM message_routes WHERE rowid IN (
@@ -2554,7 +2561,7 @@ export function openLedger(
   };
    const ledger: Ledger = {
     completeWorkspaceConsumerReverify(input) {
-      return db.transaction(() => {
+      return writeTx(() => {
         const { token, pinnedRevision, expectedTodo, expectedOrder, mode, by, verificationId, verdict, at } = input;
         const c = consumerToken(token);
         if (!c || c.kind !== "reverify" || c.state !== "finalizing" || c.container || !c.revision || c.revision !== pinnedRevision)
@@ -2594,7 +2601,7 @@ export function openLedger(
       })();
     },
     continueWorkspaceConsumerPlan(token, next, at) {
-        return db.transaction(() => {
+        return writeTx(() => {
             const c = consumerToken(token);
             if (!c || c.kind !== 'plan-source')
                 throw Error('plan consumer unavailable');
@@ -2632,7 +2639,7 @@ export function openLedger(
     },
     reserveWorkspaceConsumer(input) {
         try {
-            return db.transaction(() => {
+            return writeTx(() => {
                 if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(input.id) || input.id.length !== 36 || !Number.isSafeInteger(input.at) || input.at < 0 ||
                     !isAbsolute(input.storageRoot) || resolve(input.storageRoot) !== input.storageRoot || input.storageRoot === '/' || input.storageRoot.includes('\0') ||
                     ![input.rootTodoId, input.sourceTodoId, input.sourceGeneration, input.requestedTodoId].every(n => Number.isSafeInteger(n) && n > 0))
@@ -2692,7 +2699,7 @@ export function openLedger(
         }
     },
     activateWorkspaceConsumer(token, revision, at) {
-        return db.transaction(() => {
+        return writeTx(() => {
             const c = consumerToken(token);
             if (!c || !consumerSource(c) || (c.expectedSourceState === 'released' && consumerSource(c)?.importedSha !== revision) || !/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(revision) || ![40, 64].includes(revision.length) || (c.state !== 'reserved' && c.state !== 'active') || (c.revision !== undefined && c.revision !== revision))
                 return false;
@@ -2701,7 +2708,7 @@ export function openLedger(
         })();
     },
     beginWorkspaceConsumerFinalization(token, at) {
-        return db.transaction(() => {
+        return writeTx(() => {
             const c = consumerToken(token);
             if (!c || !['reserved', 'active', 'quarantined', 'finalizing'].includes(c.state) || (c.state === 'quarantined' && c.container))
                 return false;
@@ -2710,7 +2717,7 @@ export function openLedger(
         })();
     },
     quarantineWorkspaceConsumer(token, at) {
-        return db.transaction(() => {
+        return writeTx(() => {
             const c = consumerToken(token);
             if (!c || c.state === 'released')
                 return false;
@@ -2719,7 +2726,7 @@ export function openLedger(
         })();
     },
     releaseWorkspaceConsumer(token, result, at) {
-        return db.transaction(() => {
+        return writeTx(() => {
             const c = consumerToken(token);
             if (!c || !['complete', 'unavailable', 'cancelled'].includes(result))
                 return false;
@@ -2742,7 +2749,7 @@ export function openLedger(
         })();
     },
     reserveWorkspaceConsumerContainer(token, opId, name, at) {
-        return db.transaction(() => {
+        return writeTx(() => {
             const c = consumerToken(token);
             if (!c || !consumerSource(c) || !['reserved', 'active'].includes(c.state) || c.container || !validIdentity(opId) || !validIdentity(name))
                 return false;
@@ -2751,7 +2758,7 @@ export function openLedger(
         })();
     },
     transitionWorkspaceConsumerContainer(token, opId, expected, next, containerId) {
-        return db.transaction(() => {
+        return writeTx(() => {
             const c = consumerToken(token), r = c?.container;
             if (!c || c.state === 'released' || !r || r.opId !== opId || r.state !== expected || !containerEdges[expected]?.includes(next))
                 return false;
@@ -2767,7 +2774,7 @@ export function openLedger(
         })();
     },
     adoptWorkspaceConsumerContainerForCleanup(token, opId, expected, name, containerId) {
-      return db.transaction(() => {
+      return writeTx(() => {
         const c = consumerToken(token), resource = c?.container;
         if (!c || c.state === "released" || !resource || resource.opId !== opId || resource.name !== name ||
             resource.state !== expected || (expected !== "reserved" && expected !== "unknown") ||
@@ -2780,7 +2787,7 @@ export function openLedger(
       })();
     },
     clearWorkspaceConsumerContainer(token, opId) {
-        return db.transaction(() => {
+        return writeTx(() => {
             const c = consumerToken(token);
             if (!c || c.state === 'released' || c.container?.opId !== opId || c.container.state !== 'removed')
                 return false;
@@ -2798,7 +2805,7 @@ export function openLedger(
     },
     reserveMainWorkspace(input) {
       try {
-        return db.transaction(() => {
+        return writeTx(() => {
           if(openConsumer(input.rootTodoId)) throw Error("workspace held by consumer");
           const old = db.query(`SELECT * FROM todo_workspaces WHERE root_todo_id = ?`).get(input.rootTodoId) as WorkspaceDbRow | null;
           if (old && (["reserved", "running", "finalizing", "quarantined"].includes(old.state) ||
@@ -2854,7 +2861,7 @@ export function openLedger(
     },
     setMainWorkspace(attempt, expected, patch) {
       try {
-        return db.transaction(() => {
+        return writeTx(() => {
           const bound = "workspace" in attempt ? attempt : undefined;
           const identity = bound?.workspace ?? attempt as WorkspaceAttempt;
           const row = workspaceByRoot(identity.rootTodoId);
@@ -2884,7 +2891,7 @@ export function openLedger(
       }
     },
     reserveWorkspaceContainer(attempt, opId, name, at) {
-      return db.transaction(() => {
+      return writeTx(() => {
         const w = resourceWorkspace(attempt);
         if (!w || openConsumer(w.rootTodoId) || w.container || w.pendingImportSha || !validIdentity(opId) || !validIdentity(name) || !["reserved", "running", "finalizing"].includes(w.state))
           return false;
@@ -2896,7 +2903,7 @@ export function openLedger(
       })();
     },
     transitionWorkspaceContainer(attempt, opId, expected, next, containerId) {
-      return db.transaction(() => {
+      return writeTx(() => {
         const w = resourceWorkspace(attempt);
         const c = w?.container;
         const edges = containerEdges;
@@ -2916,7 +2923,7 @@ export function openLedger(
       })();
     },
     clearWorkspaceContainer(attempt, opId) {
-      return db.transaction(() => {
+      return writeTx(() => {
         const w = resourceWorkspace(attempt);
         if (!w || w.container?.opId !== opId || w.container.state !== "removed")
           return false;
@@ -2925,7 +2932,7 @@ export function openLedger(
       })();
     },
     beginWorkspaceImport(attempt, expected, next, at) {
-      return db.transaction(() => {
+      return writeTx(() => {
         const w = boundWorkspace(attempt);
         if (!w || openConsumer(w.rootTodoId) ||
           !["running", "finalizing", "quarantined"].includes(w.state) ||
@@ -2939,7 +2946,7 @@ export function openLedger(
       })();
     },
     completeWorkspaceImport(attempt, sha, at) {
-      return db.transaction(() => {
+      return writeTx(() => {
         const w = boundWorkspace(attempt);
         if (!w || openConsumer(w.rootTodoId) || w.container || !["running", "finalizing", "quarantined"].includes(w.state))
           return false;
@@ -2960,7 +2967,7 @@ export function openLedger(
       return rows.map(mapWorkspace).filter(w => (!filter.projectFolder || w.projectFolder === filter.projectFolder) && (!filter.states || filter.states.includes(w.state)));
     },
     admitDispatchBatch(input, at) {
-      return db.transaction(() => {
+      return writeTx(() => {
         const requestHash = admissionDigest(input);
         const found = db.query(`SELECT id,request_hash,synthesis_todo_id FROM dispatch_batches WHERE parent_order_id=? AND request_key=?`).get(input.caller.parentOrderId, input.requestKey) as {
           id: number;
@@ -2993,10 +3000,10 @@ export function openLedger(
       })();
     },
     continueTodo(oldId, next, at, attempt) {
-      return db.transaction(()=>continueTodo(oldId,next,at,attempt))();
+      return writeTx(()=>continueTodo(oldId,next,at,attempt))();
     },
     requireTodoFinalization(attempt, _at) {
-        return db.transaction(() => {
+        return writeTx(() => {
             const workspace = ledger.mainWorkspaceForTodo(attempt.todoId);
             if (workspace && openConsumer(workspace.rootTodoId))
                 return false;
@@ -3009,7 +3016,7 @@ export function openLedger(
         })();
     },
     finalizeTodoAttempt(attempt, result, at) {
-      return db.transaction(() => {
+      return writeTx(() => {
         const o = db.query(`SELECT finalization_todo_id,finalization_required,finalization_result,finalization_workspace_root,finalization_workspace_generation FROM orders WHERE id=?`).get(attempt.orderId) as {
           finalization_todo_id: number | null;
           finalization_required: number;
@@ -3117,7 +3124,7 @@ export function openLedger(
       });
     },
     settleWorkspacePreparation(attempt, expected, disposition, at) {
-      return db.transaction(() => {
+      return writeTx(() => {
         // Preparation has no order/verification lifetime. Never use this path
         // to retire a bound attempt or to transfer a continuation's identity.
         const w = workspaceByRoot(attempt.rootTodoId);
@@ -3141,7 +3148,7 @@ export function openLedger(
       })();
     },
     settleWorkspaceAttempt(attempt, disposition, at) {
-      return db.transaction(() => {
+      return writeTx(() => {
         const w = workspaceByRoot(attempt.workspace.rootTodoId);
         if (!w || openConsumer(w.rootTodoId) ||
           w.currentTodoId !== attempt.todoId ||
@@ -3166,7 +3173,7 @@ export function openLedger(
       })();
     },
     releaseDispatchBatch(id, outcomes, brief, at) {
-      return db.transaction(() => {
+      return writeTx(() => {
         const batch = batchById(id);
         if (!batch ||
           batch.state !== "waiting" ||
@@ -3224,7 +3231,7 @@ export function openLedger(
     },
     dispatchBatchById: batchById,
     cancelDispatchBatch(id, parentOrderId, at, queuedChildren = true) {
-      return db.transaction(() => {
+      return writeTx(() => {
         const b = batchById(id);
         if (!b || b.caller.parentOrderId !== parentOrderId) return { ok: false as const, reason: "batch unavailable for this caller" };
         const synthesis = todoById(b.synthesisTodoId);
@@ -3544,7 +3551,7 @@ export function openLedger(
     },
     closeThread(threadId, reason, at) {
       const closedIds: string[] = [];
-      const result = db.transaction(() => {
+      const result = writeTx(() => {
         const t = db.query(`SELECT closed_by_operator FROM threads WHERE id = ?`).get(threadId) as { closed_by_operator: number | null } | null;
         if (!t) return { closed: false, missing: true, decisions: 0, todosCancelled: [], stillActive: [] };
         const stillActive = (db.query(`SELECT id FROM project_todos WHERE thread_id = ? AND status IN ('queued', 'running', 'retry') ORDER BY id`).all(threadId) as Array<{ id: number }>).map((r) => r.id);
@@ -3807,7 +3814,7 @@ export function openLedger(
       return db.query(`SELECT ref, state, at FROM pins ORDER BY at DESC, ref`).all() as PinRow[];
     },
     recordBoot(b) {
-      db.transaction(() => {
+      writeTx(() => {
         db.query(`INSERT OR REPLACE INTO engine_boots (at, head_sha, branch, sdk_version, config_hash) VALUES (?, ?, ?, ?, ?)`).run(
           b.at, b.headSha, b.branch, b.sdkVersion ?? null, b.configHash ?? null,
         );
@@ -3876,7 +3883,7 @@ export function openLedger(
       ).map(mapAttentionRow);
     },
     markNotesDelivered(ids, at) {
-      return db.transaction(() => {
+      return writeTx(() => {
         const done: number[] = [];
         const q = db.query(`UPDATE attention_items SET delivered_at = ? WHERE id = ? AND delivered_at IS NULL`);
         for (const id of ids) if (q.run(at, id).changes > 0) done.push(id);
@@ -4497,7 +4504,7 @@ export function openLedger(
       const ins = db.query(
         `INSERT OR REPLACE INTO card_posts (chat_id, message_id, row, subject, actions, kind, posted_at, settled_at) VALUES (?, ?, ?, ?, ?, ?, ?, NULL)`,
       );
-      db.transaction(() => {
+      writeTx(() => {
         p.rows.forEach((r, i) => ins.run(p.chatId, p.messageId, i, r.subject, JSON.stringify(r.actions), p.kind, p.at));
       })();
     },
@@ -4520,7 +4527,7 @@ export function openLedger(
       return row ? mapDecisionRow(row) : undefined;
     },
     supersedeDecision(id, reason, at = Date.now(), opts = {}) {
-      const { changed, todosCancelled } = db.transaction(() => {
+      const { changed, todosCancelled } = writeTx(() => {
         const r = db.query(`UPDATE decisions SET status = 'superseded', answer = ?, answered_at = ?, answered_via = 'engine', answered_by = NULL WHERE id = ? AND status = 'open'`).run(reason, at, id);
         if (r.changes === 0) return { changed: false, todosCancelled: [] };
         if (opts.moveParkedTo) {
@@ -4554,7 +4561,7 @@ export function openLedger(
     ping() {
       db.query("SELECT 1").get();
     },
-    transaction: (fn) => db.transaction(fn)(),
+    transaction: (fn) => writeTx(fn)(),
     bookSpend(r) {
       const t = r.spent;
       const total = t.input + t.output + t.cacheRead + t.cacheCreation;
@@ -4905,7 +4912,7 @@ export function openLedger(
       );
     },
     queueDispatcherReport(project, text, at = Date.now(), cause) {
-      return db.transaction(() => {
+      return writeTx(() => {
         const r = db
           .query(`INSERT INTO dispatcher_inbox (project, text, at, cause_msg_id, thread_id) VALUES (?, ?, ?, ?, ?) RETURNING id`)
           .get(project, text, at, cause?.msgId ?? null, cause?.threadId ?? null) as { id: number };
@@ -5027,7 +5034,7 @@ export function openLedger(
           .query(`SELECT id, evidence FROM verifications WHERE ended_at < ? AND evidence LIKE '%"excerpt"%'`)
           .all(cutoff) as Array<{ id: number; evidence: string }>;
         const upd = db.query(`UPDATE verifications SET evidence = ? WHERE id = ?`);
-        db.transaction(() => {
+        writeTx(() => {
           for (const row of old) {
             const ev = parseJson<Array<Record<string, unknown>>>(row.evidence);
             if (!ev) continue;
@@ -5077,7 +5084,7 @@ export function openLedger(
         `INSERT INTO review_findings (verification_id, order_id, todo_id, project, folder, profile, pass, kept, severity, file, line, text, norm, head_sha, created_at)
          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       );
-      db.transaction(() => {
+      writeTx(() => {
         for (const r of rows) {
           ins.run(verificationId, v.order_id, v.todo_id, v.project, v.folder, r.profile, r.pass ?? 0, r.kept === false ? 0 : 1,
             r.severity, r.file ?? null, r.line ?? null, r.text, r.norm, r.headSha, at);
@@ -5099,7 +5106,7 @@ export function openLedger(
     resolveFindings(updates) {
       const upd = db.query(`UPDATE review_findings SET status = ?, resolved_by = ?, resolved_at = ? WHERE id = ? AND status = 'open'`);
       let n = 0;
-      db.transaction(() => { for (const u of updates) n += upd.run(u.status, u.by, u.at, u.id).changes; })();
+      writeTx(() => { for (const u of updates) n += upd.run(u.status, u.by, u.at, u.id).changes; })();
       return n;
     },
     findingStats({ since, until, folder }) {
@@ -5171,7 +5178,7 @@ export function openLedger(
       return rows.map(mapTodoRow);
     },
     updateTodo(id, patch) {
-        return db.transaction(() => {
+        return writeTx(() => {
             // Only a new order binding or launch can conflict with a consumer. The partial
             // index rules out the common empty case before walking the continuation chain.
             const launch = patch.status === 'running' || patch.status === 'retry' || patch.status === 'queued';
@@ -5217,7 +5224,7 @@ export function openLedger(
       return rows.map(mapTodoRow);
     },
     closeSupersededTodos(threadId, folder, byId, at) {
-      return db.transaction(() => {
+      return writeTx(() => {
         const rows = db.query(
           `UPDATE project_todos
              SET status = 'done', ended_at = ?1, retry_at = NULL,
@@ -5260,7 +5267,7 @@ export function openLedger(
       const at = Math.max(0, Math.min(rest.length, position - 1));
       const ids = rest.slice(0, at).concat(moving, rest.slice(at));
       const q = db.query(`UPDATE project_todos SET position = ? WHERE id = ?`);
-      db.transaction(() => ids.forEach((x, i) => {
+      writeTx(() => ids.forEach((x, i) => {
         if (previous.get(x) !== i + 1) q.run(i + 1, x);
       }))();
     },
@@ -5305,7 +5312,7 @@ export function openLedger(
 
     // ---- Find the bug (WCCA W2, ledger v20) ----
     recordCause(c, at) {
-      return db.transaction(() => {
+      return writeTx(() => {
         const prev = (c.todoId !== undefined
           ? db.query(`SELECT COALESCE(MAX(revision), 0) AS m FROM causes WHERE todo_id = ?`).get(c.todoId)
           : db.query(`SELECT COALESCE(MAX(revision), 0) AS m FROM causes WHERE order_id = ?`).get(c.orderId)) as { m: number };
@@ -5345,7 +5352,7 @@ export function openLedger(
       return r !== null;
     },
     upsertIncidentFromSource(i, at) {
-      return db.transaction(() => {
+      return writeTx(() => {
         const found = db.query(`SELECT id FROM incidents WHERE project = ? AND fingerprint = ?`).get(i.project, i.fingerprint) as { id: number } | null;
         if (found) {
           db.query(
@@ -5412,7 +5419,7 @@ export function openLedger(
         `INSERT OR IGNORE INTO run_commits (folder, sha, order_id, todo_id, thread_id, msg_id, committed_at, trailers, trailers_ok, at)
          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING 1 AS added`,
       );
-      return db.transaction(() => {
+      return writeTx(() => {
         let added = 0;
         for (const r of rows) {
           // `changes` would count the feed trigger's row too; RETURNING gives a row only when this insert happened.
@@ -5595,7 +5602,7 @@ export function openLedger(
       return out;
     },
     insertProposal(d, at) {
-      return db.transaction(() => {
+      return writeTx(() => {
         const open = db
           .query(`SELECT * FROM deploys WHERE project = ? AND env = ? AND state IN ${DEPLOY_OPEN_SQL}`)
           .all(d.project, d.env) as Array<Record<string, unknown>>;
@@ -5665,7 +5672,7 @@ export function openLedger(
       return (db.query(`SELECT * FROM catalog_versions WHERE project = ? ORDER BY seen_at DESC, rowid DESC`).all(project) as Array<Record<string, unknown>>).map(mapCatalogVersion);
     },
     revisitCatalogVersion(project, hash, at) {
-      return db.transaction(() => {
+      return writeTx(() => {
         const row = db.query(`SELECT rowid AS rid, accepted_at FROM catalog_versions WHERE project = ? AND hash = ?`).get(project, hash) as { rid: number; accepted_at: number | null } | null;
         if (!row) return false as const;
         const latest = db.query(`SELECT rowid AS rid FROM catalog_versions WHERE project = ? AND accepted_at IS NOT NULL ORDER BY accepted_at DESC, rowid DESC LIMIT 1`).get(project) as { rid: number } | null;
@@ -5704,7 +5711,7 @@ export function openLedger(
       return answerCatalog(db, "rejected", project, hash, by, at);
     },
     insertChangeset(c, legs, at) {
-      return db.transaction(() => {
+      return writeTx(() => {
         const same = db.query(`SELECT id FROM changesets WHERE plan_hash = ? AND state IN ${CHANGESET_OPEN_SQL} ORDER BY id LIMIT 1`).get(c.planHash) as { id: number } | null;
         if (same) return { existing: same.id };
         const apis = JSON.stringify(c.apis);
@@ -5796,7 +5803,7 @@ export function openLedger(
       return r ? mapTodoRow(r) : undefined;
     },
     moveLegLink(fromTodoId, toTodoId) {
-      db.transaction(() => {
+      writeTx(() => {
         const r = db.query(`SELECT changeset_leg_id AS id FROM project_todos WHERE id = ?`).get(fromTodoId) as { id: number | null } | null;
         if (r?.id === null || r?.id === undefined) return;
         db.query(`UPDATE project_todos SET changeset_leg_id = NULL WHERE id = ?`).run(fromTodoId);
@@ -5877,13 +5884,13 @@ export function openLedger(
       const ins = db.query(
         `INSERT OR IGNORE INTO policy_rules (rule_key, origin, matcher, effect, project, note, created_by, created_at) VALUES (?, 'builtin', ?, ?, ?, ?, 'engine', ?)`,
       );
-      db.transaction(() => { for (const r of rows) ins.run(r.ruleKey, JSON.stringify(r.matcher), r.effect, r.project ?? null, r.note ?? null, at); })();
+      writeTx(() => { for (const r of rows) ins.run(r.ruleKey, JSON.stringify(r.matcher), r.effect, r.project ?? null, r.note ?? null, at); })();
     },
     setRuleEffect(key, effect, by, at) {
       return db.query(`UPDATE policy_rules SET effect = ?, updated_by = ?, updated_at = ? WHERE rule_key = ?`).run(effect, by, at, key).changes === 1;
     },
     addOperatorRule(r, at) {
-      return db.transaction(() => {
+      return writeTx(() => {
         const tmp = `op-pending-${crypto.randomUUID()}`;
         const row = db
           .query(`INSERT INTO policy_rules (rule_key, origin, matcher, effect, project, note, created_by, created_at) VALUES (?, 'operator', ?, ?, ?, ?, ?, ?) RETURNING id`)
@@ -6004,7 +6011,7 @@ export function openLedger(
       const ins = db.query(
         `INSERT OR IGNORE INTO pr_events (link_id, key, kind, head_sha, author, association, state, reason, seen_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       );
-      return db.transaction(() => {
+      return writeTx(() => {
         const fresh: string[] = [];
         for (const d of drafts) {
           const r = ins.run(linkId, d.key, d.kind, d.headSha ?? null, d.author ?? null, d.association ?? null, d.state, d.reason ?? null, at);
@@ -6018,7 +6025,7 @@ export function openLedger(
       return (db.query(`SELECT * FROM pr_events WHERE link_id = ?${q} ORDER BY rowid`).all(linkId, ...(states ?? [])) as PrEventDbRow[]).map(mapPrEvent);
     },
     queueRound(linkId, at, maxRounds) {
-      return db.transaction(() => {
+      return writeTx(() => {
         const link = db.query(`SELECT state, rounds, rounds_base FROM pr_links WHERE id = ?`).get(linkId) as { state: string; rounds: number; rounds_base: number } | null;
         if (!link || link.state !== "open") return undefined;
         const n = (db.query(`SELECT count(*) AS n FROM pr_events WHERE link_id = ? AND state = 'new'`).get(linkId) as { n: number }).n;
@@ -6034,7 +6041,7 @@ export function openLedger(
       })();
     },
     releasePrRound(linkId, round, at) {
-      db.transaction(() => {
+      writeTx(() => {
         db.query(`UPDATE pr_events SET state = 'new', round = NULL WHERE link_id = ? AND state = 'queued' AND round = ?`).run(linkId, round);
         db.query(`UPDATE pr_links SET rounds = ?, delivered_round = MIN(delivered_round, ?), updated_at = ? WHERE id = ? AND rounds = ?`).run(round - 1, round - 1, at, linkId, round);
         db.query(`UPDATE project_todos SET pr_cont = 1 WHERE pr_link_id = ? AND pr_round = ? AND pr_cont IS NULL`).run(linkId, round);
