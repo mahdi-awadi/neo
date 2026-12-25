@@ -8,7 +8,8 @@ strength of an old handoff or automatic main-release workflow. Preserve work and
 
 ## "database is locked" in ledger transactions · 2026-12-25
 
-neo #2276. Built on branch `fix/ledger-write-lock`, not merged into `dev`, not live. No push, no CI/CD.
+neo #2276. Merged into `dev` on 25 Dec with the operator's approval (`f2f15503`), not live until the next restart
+(ADR-0054). No push, no CI/CD.
 - Cause (reproduced on a scratch database): a deferred transaction that reads and then writes fails at once when
   another connection writes; `busy_timeout` does not apply.
 - Fix: every writing transaction in `ledger.ts` takes the write lock at its start (`writeTx`); read-only handles
