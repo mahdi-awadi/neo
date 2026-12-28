@@ -74,9 +74,9 @@
   "// telegramPlanEditRetryMs": "Backoff before one retry of an idempotent plan-card caption edit after Telegram 502/503/504. Invalid values use the dev-safe default of 250 ms.",
   "telegramPlanEditRetryMs": 250,
 
-  "// codexOwnWork": "Ordinary writable Codex own-work defaults to no native approval prompts, direct development networking, and this local Docker socket when available. Missing automatic Docker permits non-Docker work. Privileged daemon/network access does not authorize publication or other-project writes. Set enabled:false to disable this policy; relaunch workers on the intended engine build to activate changes.",
+  "// codexOwnWork": "Ordinary eligible Codex own-work defaults to the native :danger-full-access profile and approval never, including stale on-request input. Full execution has no Codex OS workspace/project boundary; assigned-project scope remains a workflow rule, with host/admin restrictions intact. Explicit scoped settings and project/global opt-outs retain constraints. Docker uses this local endpoint when available and clears inherited contexts; absence does not downgrade full execution. Publication and restart require separate specific approvals; new turns must use the intended engine build.",
   "codexOwnWork": { "enabled": true, "dockerSocket": "/var/run/docker.sock" },
-  "// projects.<name>.codexDockerSocket": "Optional strict local socket override; invalid or inaccessible explicit paths fail launch. Omit to use the shared default, or set false to disable Docker and retain constrained managed networking. Malformed project settings also disable Docker/direct networking. Ambient remote Docker hosts and contexts never supply the automatic endpoint.",
+  "// projects.<name>.codexDockerSocket": "Optional strict local socket override; invalid or inaccessible explicit paths fail launch. Omit for the shared full-execution default, or set false to retain scoped execution with constrained managed networking and no Docker grant. Malformed project settings also opt out. Docker client routing remains pinned locally; inherited remote Docker hosts and contexts never supply a fallback.",
   "projects": {
     "example-project": { "codexDockerSocket": false }
   },

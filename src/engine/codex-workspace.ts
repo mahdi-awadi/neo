@@ -1,5 +1,5 @@
-// Exact Codex sandbox permissions for one writable or read-only worker turn. Supplied as SDK
-// config overrides, never written into the operator's Codex config (ADR-0074).
+// Native Codex full/scoped permissions for one worker turn. Supplied as SDK config overrides,
+// never written into the operator's Codex config (ADRs 0074/0170).
 import { accessSync, chmodSync, constants, mkdirSync, mkdtempSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { discoverGit } from "./git-read";
 import { isAbsolute, join } from "node:path";
@@ -24,7 +24,7 @@ export interface CodexLaunchWrapper {
 }
 
 export interface CodexWorkspaceOptions {
-  sandboxMode: "read-only" | "workspace-write";
+  sandboxMode: "read-only" | "workspace-write" | "danger-full-access";
   network: WorkerNetworkMode;
   /** Authorized ordinary development access; independent of whether Docker is installed. */
   directNetwork?: boolean;
@@ -35,7 +35,8 @@ export interface CodexWorkspaceOptions {
 const DEFAULT_WORKSPACE_OPTIONS: CodexWorkspaceOptions = { sandboxMode: "workspace-write", network: "public" };
 
 function checkedWorkspaceOptions(options: CodexWorkspaceOptions, dockerSocket?: string): CodexWorkspaceOptions {
-  if (!["read-only", "workspace-write"].includes(options.sandboxMode) || !["public", "disabled", "restricted"].includes(options.network)) {
+  if (!["read-only", "workspace-write", "danger-full-access"].includes(options.sandboxMode) || !["public", "disabled", "restricted"].includes(options.network) ||
+      (options.sandboxMode === "danger-full-access" && options.network !== "public")) {
     throw new Error("Invalid Codex workspace network or filesystem policy");
   }
   if (options.sandboxMode === "workspace-write" && options.network === "disabled" && dockerSocket) {
@@ -93,13 +94,13 @@ function checkedDockerSocket(path: string): string {
   return socket;
 }
 
-/** Prepare exact Git/socket permissions; ordinary development intent can also request direct networking. */
+/** Prepare local Docker routing and either the full built-in or exact scoped Git/socket permissions. */
 export async function prepareCodexWorkspace(folder: string, dockerSocket?: string, _networkDomains?: readonly string[], options: CodexWorkspaceOptions = DEFAULT_WORKSPACE_OPTIONS, inspectSocket: (path: string) => string = checkedDockerSocket): Promise<CodexWorkspace> {
   const policy = checkedWorkspaceOptions(options, dockerSocket);
-  const gitDirs = policy.sandboxMode === "read-only" ? [] : await gitMetadataDirectories(folder);
+  const gitDirs = policy.sandboxMode === "workspace-write" ? await gitMetadataDirectories(folder) : [];
   let socket: string | undefined;
   const diagnostics: CodexWorkspaceDiagnostic[] = [];
-  if (dockerSocket && policy.sandboxMode === "workspace-write" && policy.network === "public") {
+  if (dockerSocket && policy.sandboxMode !== "read-only" && policy.network === "public") {
     try {
       socket = inspectSocket(dockerSocket);
     } catch (error) {
@@ -109,13 +110,15 @@ export async function prepareCodexWorkspace(folder: string, dockerSocket?: strin
     }
   }
   // Retain unavailable automatic LOCAL intent too: an ambient Docker context may target production.
-  const routedSocket = socket ?? (policy.optionalDockerSocket && policy.sandboxMode === "workspace-write" && policy.network === "public" ? dockerSocket : undefined);
+  const routedSocket = socket ?? (policy.optionalDockerSocket && policy.sandboxMode !== "read-only" && policy.network === "public" ? dockerSocket : undefined);
   return { config: codexPermissionProfile(gitDirs, socket, undefined, policy), env: routedSocket ? { DOCKER_HOST: `unix://${routedSocket}`, DOCKER_CONTEXT: "" } : {}, ...(diagnostics.length ? { diagnostics } : {}) };
 }
 
 /** Pure policy encoder: keeps all path serialization testable without a host Docker daemon. */
 export function codexPermissionProfile(gitDirs: readonly string[], socket?: string, _networkDomains?: readonly string[], options: CodexWorkspaceOptions = DEFAULT_WORKSPACE_OPTIONS): NonNullable<CodexOptions["config"]> {
   const policy = checkedWorkspaceOptions(options, socket);
+  // Select the native built-in itself: it cannot be extended or combined with a scoped profile.
+  if (policy.sandboxMode === "danger-full-access") return { default_permissions: ":danger-full-access", features: { network_proxy: false } };
   const privilegedSocket = policy.sandboxMode === "workspace-write" && policy.network === "public" ? socket : undefined;
   const directNetwork = policy.sandboxMode === "workspace-write" && policy.network === "public" && policy.directNetwork === true;
   const profile = "neo-project";

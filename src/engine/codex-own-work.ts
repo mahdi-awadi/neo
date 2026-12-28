@@ -1,5 +1,5 @@
 // Engine-owned Codex development policy. The launch seam, not a project prompt or ambient
-// SDK config, selects ordinary own-work authority (ADR-0169).
+// SDK config, selects ordinary own-work authority (ADRs 0169/0170).
 import { isAbsolute } from "node:path";
 import type { Order } from "../types";
 import type { RunDeps } from "./session-runner";
@@ -32,6 +32,7 @@ export function configureCodexOwnWork(cfg: CodexOwnWorkCfg | undefined): void { 
 
 export interface CodexOwnWorkPolicy {
   enabled: boolean;
+  fullAccess: boolean;
   directNetwork: boolean;
   dockerSocket?: string;
   /** Always a local endpoint; pins the Docker client away from inherited remote contexts. */
@@ -45,15 +46,15 @@ const CODING_PATHS = new Set(["dispatch", "project", "company", "loop"]);
 export function codexOwnWorkPolicy(order: Pick<Order, "source">, deps: RunDeps): CodexOwnWorkPolicy {
   if (!configured.enabled || order.source !== "neo" || deps.codexOwnWorkDenied || deps.mainWorkspace || deps.lane || soloEnabled() ||
       (deps.workerPath !== undefined && !CODING_PATHS.has(deps.workerPath)) || effectiveWorkerNetwork(order, deps) !== "public" ||
-      requiresReadOnlyWorker(deps) || (deps.codexSandboxMode !== undefined && deps.codexSandboxMode !== "workspace-write")) {
-    return { enabled: false, directNetwork: false, optionalDockerSocket: false };
+      requiresReadOnlyWorker(deps) || (deps.codexSandboxMode !== undefined && deps.codexSandboxMode !== "workspace-write" && deps.codexSandboxMode !== "danger-full-access")) {
+    return { enabled: false, fullAccess: false, directNetwork: false, optionalDockerSocket: false };
   }
   const override = deps.codexDockerSocket;
   // A malformed engine-supplied override is also a deny, never an automatic fallback.
   const dockerDenied = override === false || (override !== undefined && !isLocalDockerSocketPath(override));
   const candidate = typeof override === "string" && !dockerDenied ? override : configured.dockerSocket;
   return {
-    enabled: true, directNetwork: !dockerDenied, approvalPolicy: "never",
+    enabled: true, fullAccess: !dockerDenied && deps.codexSandboxMode !== "workspace-write", directNetwork: !dockerDenied, approvalPolicy: "never",
     ...(dockerDenied ? {} : { dockerSocket: candidate }), dockerRoutingSocket: candidate,
     optionalDockerSocket: override === undefined,
   };

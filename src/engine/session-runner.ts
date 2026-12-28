@@ -1478,9 +1478,10 @@ function codexEffort(effort: EffortLevel | undefined): CodexReasoningEffort | un
 function codexThreadOptions(order: Order, deps: RunDeps): CodexThreadOptions {
   const model = resolveModelSelection("codex", deps);
   const sideReadOnly = codexSandboxMode(deps) === "read-only";
+  const ownWork = codexOwnWorkPolicy(order, deps);
   const c: CodexThreadOptions = {
     workingDirectory: order.folder,
-    approvalPolicy: sideReadOnly ? "never" : deps.codexApprovalPolicy ?? codexOwnWorkPolicy(order, deps).approvalPolicy ?? "on-request",
+    approvalPolicy: sideReadOnly || ownWork.fullAccess ? "never" : deps.codexApprovalPolicy ?? ownWork.approvalPolicy ?? "on-request",
     skipGitRepoCheck: deps.codexSkipGitRepoCheck ?? true,
   };
   if (!deps.codexWorkspaceProfile) c.sandboxMode = codexSandboxMode(deps);
@@ -1525,14 +1526,15 @@ function hasStatusBroker(deps: RunDeps) {
 }
 
 async function prepareCodexTurn(order: Order, deps: RunDeps, handlers: RunHandlers): Promise<{ deps: RunDeps; close(): Promise<void> }> {
-  const sandboxMode = codexSandboxMode(deps);
-  if (sandboxMode !== "workspace-write" && sandboxMode !== "read-only") throw new Error("Codex worker requires a restricted filesystem sandbox");
+  const ownWork = codexOwnWorkPolicy(order, deps);
+  if (deps.codexSandboxMode === "danger-full-access" && !ownWork.fullAccess) throw new Error("Full Codex execution is not authorized for this worker");
+  const sandboxMode = ownWork.fullAccess ? "danger-full-access" : codexSandboxMode(deps);
+  if (sandboxMode !== "workspace-write" && sandboxMode !== "read-only" && sandboxMode !== "danger-full-access") throw new Error("Invalid Codex worker sandbox mode");
   const network = effectiveWorkerNetwork(order, deps);
   const readOnly = sandboxMode === "read-only";
   if (readOnly) deps = { ...deps, codexWorkspaceConfig: undefined, codexWorkspaceProfile: false,
     codexPathOverride: undefined, codexPlannerConfig: undefined, codexDockerSocket: undefined };
   const prepare = deps.codexWorkspaceFactory ?? prepareCodexWorkspace;
-  const ownWork = codexOwnWorkPolicy(order, deps);
   const workspace = await prepare(order.folder, ownWork.dockerSocket, deps.codexNetworkDomains, { sandboxMode, network,
     directNetwork: ownWork.directNetwork, optionalDockerSocket: ownWork.optionalDockerSocket });
   for (const diagnostic of workspace.diagnostics ?? []) {
@@ -1550,7 +1552,7 @@ async function prepareCodexTurn(order: Order, deps: RunDeps, handlers: RunHandle
       codexDockerEnv: dockerEnv,
       ...(role ? { codexPlannerConfig: role.config } : {}),
     };
-    if (!workspace.config && !soloEnabled() && !hasStatusBroker(deps) && !codexCodebaseMemory(order, deps)) return { deps: withWorkspaceEnv, close: async () => { await role?.close(); } };
+    if (!workspace.config && !ownWork.fullAccess && !soloEnabled() && !hasStatusBroker(deps) && !codexCodebaseMemory(order, deps)) return { deps: withWorkspaceEnv, close: async () => { await role?.close(); } };
     if (deps.codexFactory) return {
       deps: { ...withWorkspaceEnv, codexWorkspaceConfig: workspace.config, codexWorkspaceProfile: true },
       close: async () => { await role?.close(); },
@@ -2104,6 +2106,9 @@ function governedRunDeps(order: Order, deps: RunDeps, handlers: RunHandlers): Ru
     d.skills = [];
     d.mcpServers = {};
     delete d.agents;
+  }
+  if (requested === "codex" && d.codexSandboxMode === "danger-full-access" && !codexOwnWorkPolicy(order, d).fullAccess) {
+    throw new Error("Full Codex execution is not authorized for this worker");
   }
   return d;
 }

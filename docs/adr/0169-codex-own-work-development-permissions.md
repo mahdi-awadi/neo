@@ -4,6 +4,11 @@
 per-project-only Docker default and ADR-0106's managed-proxy default for eligible
 ordinary writable Codex development work. Restricted/read-only lineage stays unchanged.
 
+**Superseded in part by [ADR-0170](0170-codex-own-work-full-execution.md):** the operator clarified
+that ordinary eligible Codex work requires the native full-execution built-in and approval `never`,
+including stale `on-request` input. The workspace-only interpretation below is historical;
+explicit scoped opt-outs, restricted lineage, local Docker routing and publication approvals remain.
+
 Repeated Adminli orders stopped because an unconfigured project receives no Docker
 grant, and the managed proxy blocks ordinary local development traffic. Apply one
 engine-configured own-work policy at the shared Codex launch seam: no routine native

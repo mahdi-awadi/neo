@@ -2,7 +2,7 @@ import { stopHookTimeoutS } from "../src/engine/limits";
 import { test, expect, afterEach } from "bun:test";
 import { configureWorkerNetwork, readWorkerNetworkCfg } from "../src/engine/worker-network";
 afterEach(() => configureWorkerNetwork(undefined));
-import { runOrder, startOrder, runConfig, type RunResult } from "../src/engine/session-runner";
+import { runOrder, startOrder, runConfig, type RunResult, type RunDeps } from "../src/engine/session-runner";
 import type { Order } from "../src/types";
 import type { RunStop } from "../src/engine/run-stop";
 import { createRegistry } from "../src/engine/registry";
@@ -824,7 +824,7 @@ test("all writable own-work Codex paths prepare the central public native profil
     });
     const development = workerPath === undefined || ["company", "project", "dispatch", "loop"].includes(workerPath);
     expect(prepared?.[1]).toBe(development ? "/var/run/docker.sock" : undefined);
-    expect(prepared?.[3]).toEqual({ sandboxMode: "workspace-write", network: "public", directNetwork: development, optionalDockerSocket: development });
+    expect(prepared?.[3]).toEqual({ sandboxMode: development ? "danger-full-access" : "workspace-write", network: "public", directNetwork: development, optionalDockerSocket: development });
     expect(f.starts[0]).not.toHaveProperty("sandboxMode");
     expect(f.starts[0]).not.toHaveProperty("networkAccessEnabled");
   }
@@ -1055,7 +1055,7 @@ test("writable Codex project network policy reaches profile preparation without 
       return { config: { default_permissions: "neo-project", "permissions.neo-project.network.enabled": true, "permissions.neo-project.network.domains.\"github.com\"": "allow" }, env: {} };
     },
   });
-  expect(prepared).toEqual(["/tmp", "/var/run/docker.sock", ["github.com"], { sandboxMode: "workspace-write", network: "public", directNetwork: true, optionalDockerSocket: true }]);
+  expect(prepared).toEqual(["/tmp", "/var/run/docker.sock", ["github.com"], { sandboxMode: "danger-full-access", network: "public", directNetwork: true, optionalDockerSocket: true }]);
   expect(config["permissions.neo-project.network.enabled"]).toBe(true);
   expect(config['permissions.neo-project.network.domains."github.com"']).toBe("allow");
   expect(f.starts[0]).not.toHaveProperty("sandboxMode");
@@ -1233,13 +1233,16 @@ test("a disabled-network Codex side lane preserves filesystem and tool restricti
   configureWorkerNetwork({ ownWork: "disabled" });
   const f = fakeCodexFactory({ turns: () => [{ type: "turn.completed", usage: null }] });
   let clientConfig: Record<string, unknown> = {};
-  await runOrder(order(), { onMessage: () => {}, onEscalation: async () => "deny" }, {
+  const deps: RunDeps = {
     provider: "codex", codexFactory: async (opts) => { clientConfig = opts.config as Record<string, unknown>; return f.factory(); },
     lane: { kind: "read-only", projectFolder: "/tmp" },
     codexSandboxMode: "danger-full-access", codexApprovalPolicy: "on-request", codexNetworkAccessEnabled: true,
     codexNetworkDomains: ["github.com"], codexDockerSocket: "/run/docker.sock",
     codexWorkspaceProfile: true, codexWorkspaceConfig: { default_permissions: "unrestricted" },
-  });
+  };
+  await expect(runOrder(order(), { onMessage: () => {}, onEscalation: async () => "deny" }, deps)).rejects.toThrow("Full Codex execution is not authorized");
+  expect(f.starts).toHaveLength(0);
+  await runOrder(order(), { onMessage: () => {}, onEscalation: async () => "deny" }, { ...deps, codexSandboxMode: "read-only" });
   expect(f.starts[0]).toMatchObject({ approvalPolicy: "never", webSearchMode: "disabled" });
   expect(f.starts[0]).not.toHaveProperty("sandboxMode");
   expect(f.starts[0]).not.toHaveProperty("networkAccessEnabled");
@@ -1424,8 +1427,8 @@ test("each writable Codex follow-up receives a newly prepared workspace profile"
 
   expect(prepared).toEqual(["turn-1", "turn-2"]);
   expect(networks).toEqual([
-    { sandboxMode: "workspace-write", network: "public", directNetwork: true, optionalDockerSocket: true },
-    { sandboxMode: "workspace-write", network: "public", directNetwork: true, optionalDockerSocket: true },
+    { sandboxMode: "danger-full-access", network: "public", directNetwork: true, optionalDockerSocket: true },
+    { sandboxMode: "danger-full-access", network: "public", directNetwork: true, optionalDockerSocket: true },
   ]);
   expect(f.resumes).toHaveLength(2);
   expect(f.resumes.map((call) => (call.options as { sandboxMode?: string }).sandboxMode)).toEqual([undefined, undefined]);

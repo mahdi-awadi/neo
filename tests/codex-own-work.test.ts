@@ -1,11 +1,15 @@
 import { afterEach, expect, test } from "bun:test";
 import { createSdkMcpServer, tool } from "@anthropic-ai/claude-agent-sdk";
 import type { CodexOptions } from "@openai/codex-sdk";
+import { mkdtempSync, rmSync } from "node:fs";
+import { join } from "node:path";
+import { tmpdir } from "node:os";
+import { spawnSync } from "node:child_process";
 import { runOrder, startOrder, type RunDeps } from "../src/engine/session-runner";
 import { codexPermissionProfile, prepareCodexWorkspace, type CodexWorkspaceOptions } from "../src/engine/codex-workspace";
 import { configureWorkerNetwork } from "../src/engine/worker-network";
 import { codexOwnWorkPolicy, configureCodexOwnWork, readCodexOwnWorkCfg, DEFAULT_CODEX_OWN_WORK_CFG } from "../src/engine/codex-own-work";
-import { registerCodexMcpTools } from "../src/engine/codex-mcp-bridge";
+import { codexBinaryPath, registerCodexMcpTools } from "../src/engine/codex-mcp-bridge";
 import { READ_ONLY_DENY_TOOLS } from "../src/engine/model-resolver";
 import type { Order } from "../src/types";
 
@@ -34,21 +38,80 @@ async function captured(extra: RunDeps = {}) {
   return { result, threadOptions, options: options!, preparation: preparation! };
 }
 
-test("ordinary Codex own-work defaults to no native approval prompts across coding paths", async () => {
+test("ordinary Codex own-work defaults to full native execution without approval prompts across coding paths", async () => {
   for (const workerPath of [undefined, "dispatch", "project", "company", "loop"] as const) {
     const seen = await captured({ workerPath });
     expect(seen.result.ok).toBe(true);
     expect(seen.threadOptions.approvalPolicy).toBe("never");
     expect(seen.threadOptions.sandboxMode).toBeUndefined();
+    expect(seen.threadOptions.networkAccessEnabled).toBeUndefined();
+    expect(seen.options.config).toEqual({ default_permissions: ":danger-full-access", features: { network_proxy: false } });
   }
-  expect((await captured({ codexApprovalPolicy: "on-request" })).threadOptions.approvalPolicy).toBe("on-request");
+  expect((await captured({ codexApprovalPolicy: "on-request" })).threadOptions.approvalPolicy).toBe("never");
 });
 
 test("ordinary Codex prepares automatic local Docker and direct development network independently", async () => {
   const seen = await captured();
   expect(seen.preparation.socket).toBe("/var/run/docker.sock");
-  expect(seen.preparation.policy).toMatchObject({ sandboxMode: "workspace-write", network: "public", directNetwork: true, optionalDockerSocket: true });
-  expect(seen.options.config).toMatchObject({ features: { network_proxy: false }, "permissions.neo-project.extends": ":workspace" });
+  expect(seen.preparation.policy).toMatchObject({ sandboxMode: "danger-full-access", network: "public", directNetwork: true, optionalDockerSocket: true });
+  expect(seen.options.config).toEqual({ default_permissions: ":danger-full-access", features: { network_proxy: false } });
+});
+
+test("explicit workspace-write stays scoped while authorized explicit full mode forces no prompts", async () => {
+  const scoped = await captured({ codexSandboxMode: "workspace-write", codexApprovalPolicy: "on-request" });
+  expect(scoped.preparation.policy?.sandboxMode).toBe("workspace-write");
+  expect(scoped.options.config).toMatchObject({ default_permissions: "neo-project", "permissions.neo-project.extends": ":workspace" });
+  expect(scoped.threadOptions.approvalPolicy).toBe("on-request");
+  const full = await captured({ codexSandboxMode: "danger-full-access", codexApprovalPolicy: "on-request" });
+  expect(full.options.config).toEqual({ default_permissions: ":danger-full-access", features: { network_proxy: false } });
+  expect(full.threadOptions.approvalPolicy).toBe("never");
+});
+
+test("raw full intent is refused when an opt-out or restricted lineage lacks full authority", async () => {
+  for (const extra of [{ codexDockerSocket: false }, { codexOwnWorkDenied: true }, { restrictedWorkerNetwork: true }, { workerPath: "consult" }] as RunDeps[]) {
+    await expect(captured({ codexSandboxMode: "danger-full-access", ...extra })).rejects.toThrow("Full Codex execution is not authorized");
+  }
+  configureCodexOwnWork({ ...DEFAULT_CODEX_OWN_WORK_CFG, enabled: false });
+  await expect(captured({ codexSandboxMode: "danger-full-access" })).rejects.toThrow("Full Codex execution is not authorized");
+});
+
+test("authorized full execution retains the finite codebase-memory reads alongside Neo tools", async () => {
+  const neo = createSdkMcpServer({ name: "neo", version: "1", tools: [tool("probe", "probe", {}, async () => ({ content: [] }))] });
+  registerCodexMcpTools(neo, ["probe"]);
+  const seen = await captured({ codexSandboxMode: "danger-full-access", codebaseMemoryBin: "/configured/codebase-memory", mcpServers: { neo } });
+  const servers = seen.options.config?.mcp_servers as any;
+  expect(servers["codebase-memory"]?.enabled_tools).toEqual(["search_graph", "search_code", "get_architecture", "get_code_snippet", "trace_path", "query_graph", "detect_changes"]);
+  expect(servers.neo.tools.probe.approval_mode).toBe("approve");
+});
+
+test("native helpers inherit full execution without a scoped filesystem overlay", async () => {
+  const seen = await captured({ codexPlanner: { model: "gpt-6-astra", effort: "high", instructions: "Plan." } });
+  expect(seen.options.config).toMatchObject({ default_permissions: ":danger-full-access", "features.multi_agent": true });
+  expect(typeof seen.options.config?.["agents.planner.config_file"]).toBe("string");
+  expect(Object.keys(seen.options.config!).some(key => key.startsWith("permissions."))).toBe(false);
+});
+
+test("full workspace preparation selects the built-in without Git or socket permission tables", async () => {
+  const workspace = await prepareCodexWorkspace("/no-such-project", "/run/candidate.sock", undefined, {
+    sandboxMode: "danger-full-access", network: "public", directNetwork: true, optionalDockerSocket: true,
+  }, () => { throw Object.assign(new Error("absent"), { code: "ENOENT" }); });
+  expect(workspace.config).toEqual({ default_permissions: ":danger-full-access", features: { network_proxy: false } });
+  expect(workspace.env).toEqual({ DOCKER_HOST: "unix:///run/candidate.sock", DOCKER_CONTEXT: "" });
+  expect(workspace.diagnostics).toEqual(["docker_socket_unavailable"]);
+});
+
+test("the installed Codex configuration parser accepts the full built-in without executing a shell", () => {
+  const home = mkdtempSync(join(tmpdir(), "neo-full-parser-"));
+  try {
+    const config = codexPermissionProfile([], undefined, undefined, { sandboxMode: "danger-full-access", network: "public" });
+    const result = spawnSync(codexBinaryPath(), [
+      "-c", `default_permissions=${JSON.stringify(config.default_permissions)}`, "-c", "features.network_proxy=false",
+      "-c", 'mcp_servers.parser_fixture.command="/bin/false"', "mcp", "get", "parser_fixture", "--json",
+    ], { env: { PATH: process.env.PATH, CODEX_HOME: home }, encoding: "utf8" });
+    // `mcp get` reads configuration only: no MCP server, model or full-access executor starts.
+    expect(result.status).toBe(0);
+    expect(JSON.parse(result.stdout).transport).toMatchObject({ type: "stdio", command: "/bin/false" });
+  } finally { rmSync(home, { recursive: true, force: true }); }
 });
 
 test("automatic local Docker intent replaces inherited remote Docker routing even when unavailable", async () => {
@@ -129,7 +192,7 @@ test("restricted lineage never receives automatic Docker or direct networking", 
     { sandbox: { network: { deniedDomains: ["*"] } } },
     ...["ingress", "consult", "judge", "review", "tester", "handoff", "secretary"].map(workerPath => ({ workerPath } as RunDeps)),
   ];
-  for (const deps of overlays) expect(codexOwnWorkPolicy(order(), { codexDockerSocket: "/run/requested.sock", ...deps })).toEqual({ enabled: false, directNetwork: false, optionalDockerSocket: false });
+  for (const deps of overlays) expect(codexOwnWorkPolicy(order(), { codexDockerSocket: "/run/requested.sock", ...deps })).toEqual({ enabled: false, fullAccess: false, directNetwork: false, optionalDockerSocket: false });
   expect(codexOwnWorkPolicy({ source: "customer" }, {} as RunDeps).enabled).toBe(false);
   configureWorkerNetwork({ ownWork: "disabled" });
   expect(codexOwnWorkPolicy(order(), {}).enabled).toBe(false);
@@ -175,4 +238,5 @@ test("follow-up Codex turns retain the same own-work policy and thread", async (
   expect(resumes).toEqual(["own-work-thread"]);
   expect(approvals).toEqual(["never", "never"]);
   expect(policies.map(value => value.directNetwork)).toEqual([true, true]);
+  expect(policies.map(value => value.sandboxMode)).toEqual(["danger-full-access", "danger-full-access"]);
 });

@@ -224,12 +224,14 @@ _Avoid_: checkpoint
 The governor rule that keeps a dispatched or loop worker, and its helper agents, inside its own
 project. A write, a branch or a commit in another top-level folder under the work root (`/home`) is a
 fenced escalation; reading it, and writing outside the work root, are allowed (ADR-0031).
+Full-execution Codex workers retain assigned-project scope as a workflow rule, without a Codex OS
+filesystem boundary enforcing that scope (ADR-0170).
 _Avoid_: path fence (that is the older "inside the session folder" rule, ADR-0011)
 
 **Codex workspace grant**:
-The narrow filesystem capability Neo gives a writable Codex turn in addition to its project folder:
-only Git's resolved metadata directories, plus one exact available local Docker socket for
-eligible ordinary own-work turns by default. It never means a grant to a work root or `/var/run`.
+The narrow filesystem capability Neo gives an explicitly scoped writable Codex turn in addition to
+its project folder: Git's resolved metadata directories and any exact Docker socket grant.
+Ordinary full-execution turns need no workspace or Git exemption (ADR-0170).
 _Avoid_: sandbox bypass, broad mount, host access
 
 **Git metadata grant**:
@@ -238,25 +240,24 @@ locks, refs and objects. Git itself resolves them; Neo never guesses by parsing 
 _Avoid_: repository mount, Git workaround
 
 **Docker socket grant**:
-One exact local Unix socket in a native Codex permission profile, selected by the shared own-work
-policy or a named project override. Ordinary writable own-work uses an available configured local
-socket by default; an explicit project opt-out disables Docker and direct networking, and a
-global policy disable turns off the new permissions. The grant carries the Docker daemon
-authority host policy permits; filesystem rules cannot confine daemon operations (ADR-0169).
+Local Docker daemon authority selected by the shared own-work policy or a named project override.
+Scoped turns use an exact native socket rule; full execution needs no such exemption. The configured
+local endpoint routes the Docker client and is not an OS isolation boundary. Explicit project or
+global opt-outs retain constrained execution. Host policy still governs daemon authority (ADR-0170).
 _Avoid_: Docker sandbox, Docker permission fix
 
 **Host DAC**:
 The operating system's UID, GID, supplementary-group and socket-mode check, which remains in force
-after Codex's sandbox profile allows a path. A profile cannot make an unreadable Docker socket
+after Codex's selected profile allows a path. A profile cannot make an unreadable Docker socket
 usable (ADR-0074).
 _Avoid_: sandbox permission, Docker configuration
 
 **Effective Codex profile**:
 The one native permission profile that remains after Neo excludes ambient Codex user configuration
-for a profile-backed turn. It is run-scoped and contains only that turn's workspace, Git metadata
-and any Docker socket grant. Eligible ordinary own-work also defaults to direct development
-networking independently of socket availability and no native SDK approval prompts; restricted
-lineage retains its existing policy. Publication requires its separate explicit approval (ADR-0169).
+for a turn. Ordinary own-work defaults to the full-execution built-in with no native SDK approval
+prompts; explicit scoped settings and restricted lineage retain their constrained profile. Full
+execution removes Codex's OS workspace boundary; host DAC and administrator restrictions still apply.
+Publication requires its separate explicit approval (ADR-0170).
 _Avoid_: user config, global sandbox mode
 
 **Shared browser**:

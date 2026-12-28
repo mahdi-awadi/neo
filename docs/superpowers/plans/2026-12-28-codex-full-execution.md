@@ -20,22 +20,22 @@ Interface: fullAccess boolean on the shared policy; add danger-full-access to
 CodexWorkspaceOptions.sandboxMode. Resolve eligibility before selecting effective
 mode. Raw full input is not authority. Full preparation emits no scoped tables.
 
-- [ ] Read spec, ADR-0170 and existing policy/profile/runner tests.
-- [ ] Write failing tests: all ordinary paths/direct callers select full; stale
+- [x] Read spec, ADR-0170 and existing policy/profile/runner tests.
+- [x] Write failing tests: all ordinary paths/direct callers select full; stale
   on-request cannot restore prompts; explicit workspace-write stays scoped;
   false/disabled/restricted lineage never selects full; unauthorized explicit full
   is refused. Record expected failures before implementation.
-- [ ] Cover initial/resumed turns, absence of legacy sandbox/network options and
+- [x] Cover initial/resumed turns, absence of legacy sandbox/network options and
   scoped tables, and preservation of helper config and seven codebase-memory reads.
   Reuse previous Docker/environment tests.
-- [ ] Implement policy/profile changes; skip Git metadata discovery for full mode,
+- [x] Implement policy/profile changes; skip Git metadata discovery for full mode,
   retain Docker diagnostics/local routing and post-scrub environment. Select the
   full built-in directly, proxy false, without altering the current executor.
-- [ ] Keep preparation, thread options and optional MCP eligibility consistent.
+- [x] Keep preparation, thread options and optional MCP eligibility consistent.
   Full forces never; scoped mode retains explicit approval behavior.
-- [ ] Verify installed CLI parsing through an existing no-model configuration-read
+- [x] Verify installed CLI parsing through an existing no-model configuration-read
   command if available; do not execute a full-access shell.
-- [ ] Run only focused changed tests and report exact results/limitations.
+- [x] Run only focused changed tests and report exact results/limitations.
 
 ## Task 2: Correct documented semantics
 
@@ -43,22 +43,48 @@ Owner implementer-docs: CONTEXT.md, docs/CONFIG.md, config.example.json only if 
 descriptions need correction, and a short supersession note in ADR-0169. Run in
 parallel with Task 1; ownership does not overlap.
 
-- [ ] Replace workspace-only ordinary-work claims with the full native default;
+- [x] Replace workspace-only ordinary-work claims with the full native default;
   describe explicit scoped opt-outs and unchanged config shape.
-- [ ] State that full workers have no Codex OS project boundary; assigned-project
+- [x] State that full workers have no Codex OS project boundary; assigned-project
   scope/publication approvals remain workflow/engine rules, with host/admin limits.
-- [ ] Preserve Docker endpoint safeguards, exclusions, finite MCP scope and
+- [x] Preserve Docker endpoint safeguards, exclusions, finite MCP scope and
   activation requirements. Add no new permission question or deployment claim.
-- [ ] Review the prose diff and report it; no tests for prose.
+- [x] Review the prose diff and report it; no tests for prose.
 
 ## Completion
 
 - [ ] Lead checks both diffs and reports, requests owner fixes and commits.
 - [ ] Run typecheck once after integration, then required commit-scope/security checks.
-- [ ] Obtain one final planner review and resolve findings.
+- [x] Obtain one final planner review and resolve findings.
 - [ ] Report source/check completion separately from activation. No push, restart,
   nested full-access executor or real Docker bypass.
 
 Review focus: raw full intent on restricted lineage; competing SDK/profile flags;
 on-request leaking into full mode; existing memory reads lost; Docker absence
 changing filesystem authority. Task 1 covers these. No full-suite/golden/performance work.
+
+## Verification record
+
+Initial focused execution tests showed nine passes and seven expected failures
+before implementation (`/tmp/neo-full-native-red.log`). A separate authorized-full
+compatibility regression failed before its narrow existing-tool eligibility fix.
+No memory entries or memory feature was reviewed or changed.
+
+- Focused execution and existing-tool compatibility: 26 passed, no failures
+  (`/tmp/neo-full-native-green.log`).
+- Installed CLI configuration-only parser check: one passed, no shell execution
+  (`/tmp/neo-full-native-parser.log`).
+- Selected existing Codex runner cases: 47 passed
+  (`/tmp/neo-full-native-runner-final.log`), using the existing supported temporary
+  launcher-directory setting; generated role fixtures were cleaned.
+- `bunx tsc --noEmit`: exit 0, no diagnostics (`/tmp/neo-full-typecheck.log`).
+- Final planner review approved with no blocking correctness/security findings.
+  The built-in `/security-review` is unavailable in this tool registry; the planner
+  supplied the independent manual permission/lineage review.
+
+The runner's old read-only/full-input fixture now asserts that unauthorized full
+intent is rejected before a client starts, then checks every original restriction
+using explicit read-only input. No checks, timeouts, baseline or hooks were weakened.
+Only focused tests ran. No model, nested full-access executor, real Docker probe,
+restart, publication or live activation was performed. The current managed sandbox
+was not changed. Commit and scan results follow separately.
