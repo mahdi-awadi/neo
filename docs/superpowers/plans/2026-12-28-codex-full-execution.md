@@ -53,10 +53,10 @@ parallel with Task 1; ownership does not overlap.
 
 ## Completion
 
-- [ ] Lead checks both diffs and reports, requests owner fixes and commits.
-- [ ] Run typecheck once after integration, then required commit-scope/security checks.
+- [x] Lead checks both diffs and reports, requests owner fixes and commits.
+- [x] Run typecheck once after integration, then required commit-scope/security checks.
 - [x] Obtain one final planner review and resolve findings.
-- [ ] Report source/check completion separately from activation. No push, restart,
+- [x] Report source/check completion separately from activation. No push, restart,
   nested full-access executor or real Docker bypass.
 
 Review focus: raw full intent on restricted lineage; competing SDK/profile flags;
@@ -88,3 +88,18 @@ using explicit read-only input. No checks, timeouts, baseline or hooks were weak
 Only focused tests ran. No model, nested full-access executor, real Docker probe,
 restart, publication or live activation was performed. The current managed sandbox
 was not changed. Commit and scan results follow separately.
+
+Implementation checkpoint: `4bd7225d`. Pre-commit security reported zero new
+findings; `.security/reports/commit-20261228-143610.json` has zero counts and an
+empty incomplete list. No hooks, baseline or check configuration changed.
+
+The requested post-commit scope command and forced-deep scan of
+`c50d5e1e..4bd7225d` both completed with exit 0 but skipped with `docker unavailable —
+security scan skipped`. Deep scanner coverage is unverified. Complete logs:
+`/tmp/neo-full-scope.log` and `/tmp/neo-full-security.log`. No extra security test
+command was configured, and no check remains running or unread.
+
+The source now selects `:danger-full-access` with approval `never`, rather than the
+workspace-only interpretation. No engine reload or live activation was performed
+or verified. Adminli note #1511 was updated with the clarified source and this
+activation limit; actual Docker/tenant-alert verification remains pending.
