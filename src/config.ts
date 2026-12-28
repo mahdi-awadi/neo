@@ -64,6 +64,7 @@ import { readUsageCfg, type UsageCfg } from "./engine/usage-cfg";
 import { DEFAULT_ENGINE_TIMEOUTS, DEFAULT_UPDATE_TIMEOUTS, nonNegMs, readEngineTimeoutsCfg, readUpdateTimeoutsCfg, type EngineTimeoutsCfg, type UpdateTimeoutsCfg } from "./engine/limits";
 import { DEFAULT_RUN_COMMAND_CFG, readRunCommandCfg, type RunCommandCfg } from "./engine/run-command";
 import { DEFAULT_WORKER_NETWORK_CFG, readWorkerNetworkCfg, type WorkerNetworkCfg } from "./engine/worker-network";
+import { DEFAULT_CODEX_OWN_WORK_CFG, readCodexOwnWorkCfg, type CodexOwnWorkCfg } from "./engine/codex-own-work";
 import { readSandboxCfg, type SandboxCfg } from "./engine/autonomous-sandbox";
 import { readUnknownToolJudgeCfg, type UnknownToolJudgeCfg } from "./engine/unknown-tool-judge";
 import { readGithubCfg, type GithubCfg } from "./engine/producers/github";
@@ -468,6 +469,8 @@ export interface NeoConfig {
   runCommand?: RunCommandCfg;
   /** Public networking for own-work workers; customer and restricted workers remain isolated. */
   workerNetwork?: WorkerNetworkCfg;
+  /** Ordinary operator Codex development permissions; restricted lineage remains excluded. */
+  codexOwnWork?: CodexOwnWorkCfg;
   /** Autonomous runs in the OS sandbox (plan v2 S.1, ADR-0117). Optional; `loadConfig` always fills it (off). */
   sandbox?: SandboxCfg;
   /** The unknown-tool second opinion on loops (plan v2 S.3). Optional; `loadConfig` always fills it (off). */
@@ -687,6 +690,7 @@ const DEFAULTS = {
   claudeAuth: { ...DEFAULT_CLAUDE_AUTH },
   runCommand: DEFAULT_RUN_COMMAND_CFG,
   workerNetwork: DEFAULT_WORKER_NETWORK_CFG,
+  codexOwnWork: DEFAULT_CODEX_OWN_WORK_CFG,
   engineTimeouts: DEFAULT_ENGINE_TIMEOUTS,
   providers: { ownWork: "subscription" as Provider, customerWork: "gemini" as Provider },
   subscriptionInteractiveReservePct: 0.2,
@@ -1032,6 +1036,7 @@ export function loadConfig(dir: string = process.cwd()): NeoConfig {
     restart: readRestartCfg(fileCfg.restart),
     runCommand: readRunCommandCfg(fileCfg.runCommand),
     workerNetwork: readWorkerNetworkCfg(fileCfg.workerNetwork, (message) => console.warn(message)),
+    codexOwnWork: readCodexOwnWorkCfg(fileCfg.codexOwnWork, (message) => console.warn(message)),
     sandbox: readSandboxCfg(fileCfg.sandbox, (message) => console.warn(message)),
     unknownToolJudge: readUnknownToolJudgeCfg(fileCfg.unknownToolJudge, (message) => console.warn(message)),
     engineTimeouts: readEngineTimeoutsCfg(fileCfg.engineTimeouts),

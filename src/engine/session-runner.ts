@@ -32,6 +32,7 @@ import { rateLimitSampleSink, spendSink, type SpendLabels, type SpendSink } from
 import { claimPlanUsage, planUsageTimeoutMs, readPlanUsage, type PlanUsageQuery } from "./plan-usage";
 import { codexBinaryPath, codexMcpDisableOverrides, discoverCodexMcpServers, registeredCodexMcpTools, startCodexMcpBridge } from "./codex-mcp-bridge";
 import { codexCodebaseMemory } from "./codex-codebase-memory";
+import { codexOwnWorkPolicy } from "./codex-own-work";
 import { createCodexIgnoreUserConfigWrapper, prepareCodexWorkspace, type CodexWorkspace, type CodexWorkspaceOptions } from "./codex-workspace";
 import { effectiveWorkerNetwork, effectiveWorkerProvider, requiresReadOnlyWorker } from "./worker-network";
 import { createCodexPlannerRole } from "./codex-planner";
@@ -385,9 +386,13 @@ export interface RunDeps {
   codexPlanner?: { model: string; effort: CodexReasoningEffort; instructions: string };
   /** Native role overrides, created and removed with one Codex CLI process. */
   codexPlannerConfig?: NonNullable<CodexOptions["config"]>;
-  /** The named project's explicit Docker socket opt-in. Launch paths select this from the project
-   * identity, never from a folder-prefix inference (ADR-0074). */
-  codexDockerSocket?: string;
+  /** Named-project local Docker override; false retains managed networking/no Docker grant.
+   * Absence selects the configured own-work candidate only on eligible turns (ADR-0169). */
+  codexDockerSocket?: string | false;
+  /** Monotone engine-selected denial, including replay/private/status-broker lineage. */
+  codexOwnWorkDenied?: boolean;
+  /** Turn-derived local Docker routing, reapplied after credential/environment scrubbing. */
+  codexDockerEnv?: { DOCKER_HOST: string; DOCKER_CONTEXT: "" };
   /** Test seam around the turn-scoped Git/Docker capability (ADR-0074). */
   codexWorkspaceFactory?: (folder: string, dockerSocket?: string, networkDomains?: readonly string[], options?: CodexWorkspaceOptions) => Promise<CodexWorkspace>;
   /** Internal native Codex permission-profile overlay for one CLI process. */
@@ -1475,7 +1480,7 @@ function codexThreadOptions(order: Order, deps: RunDeps): CodexThreadOptions {
   const sideReadOnly = codexSandboxMode(deps) === "read-only";
   const c: CodexThreadOptions = {
     workingDirectory: order.folder,
-    approvalPolicy: sideReadOnly ? "never" : deps.codexApprovalPolicy ?? "on-request",
+    approvalPolicy: sideReadOnly ? "never" : deps.codexApprovalPolicy ?? codexOwnWorkPolicy(order, deps).approvalPolicy ?? "on-request",
     skipGitRepoCheck: deps.codexSkipGitRepoCheck ?? true,
   };
   if (!deps.codexWorkspaceProfile) c.sandboxMode = codexSandboxMode(deps);
@@ -1519,7 +1524,7 @@ function hasStatusBroker(deps: RunDeps) {
   return !!neo && registeredCodexMcpTools(neo)?.includes("connection_status") === true;
 }
 
-async function prepareCodexTurn(order: Order, deps: RunDeps): Promise<{ deps: RunDeps; close(): Promise<void> }> {
+async function prepareCodexTurn(order: Order, deps: RunDeps, handlers: RunHandlers): Promise<{ deps: RunDeps; close(): Promise<void> }> {
   const sandboxMode = codexSandboxMode(deps);
   if (sandboxMode !== "workspace-write" && sandboxMode !== "read-only") throw new Error("Codex worker requires a restricted filesystem sandbox");
   const network = effectiveWorkerNetwork(order, deps);
@@ -1527,12 +1532,22 @@ async function prepareCodexTurn(order: Order, deps: RunDeps): Promise<{ deps: Ru
   if (readOnly) deps = { ...deps, codexWorkspaceConfig: undefined, codexWorkspaceProfile: false,
     codexPathOverride: undefined, codexPlannerConfig: undefined, codexDockerSocket: undefined };
   const prepare = deps.codexWorkspaceFactory ?? prepareCodexWorkspace;
-  const workspace = await prepare(order.folder, network === "restricted" ? undefined : deps.codexDockerSocket, deps.codexNetworkDomains, { sandboxMode, network });
+  const ownWork = codexOwnWorkPolicy(order, deps);
+  const workspace = await prepare(order.folder, ownWork.dockerSocket, deps.codexNetworkDomains, { sandboxMode, network,
+    directNetwork: ownWork.directNetwork, optionalDockerSocket: ownWork.optionalDockerSocket });
+  for (const diagnostic of workspace.diagnostics ?? []) {
+    handlers.onEvent?.("worker_capability_unavailable", { provider: "codex", capability: "docker", reason: diagnostic });
+    observe(() => handlers.onMessage(`Codex: automatic Docker socket unavailable (${diagnostic}); continuing local development work.`, "tool"));
+  }
   const role = !readOnly && network !== "restricted" && deps.codexPlanner ? createCodexPlannerRole(deps.codexPlanner) : undefined;
   try {
+    const dockerEnv = ownWork.dockerRoutingSocket ? {
+      DOCKER_HOST: workspace.env.DOCKER_HOST ?? `unix://${ownWork.dockerRoutingSocket}`, DOCKER_CONTEXT: "" as const,
+    } : undefined;
     const withWorkspaceEnv: RunDeps = {
       ...deps,
-      env: { ...(deps.env ?? {}), ...workspace.env },
+      env: { ...(deps.env ?? {}), ...dockerEnv, ...workspace.env },
+      codexDockerEnv: dockerEnv,
       ...(role ? { codexPlannerConfig: role.config } : {}),
     };
     if (!workspace.config && !soloEnabled() && !hasStatusBroker(deps) && !codexCodebaseMemory(order, deps)) return { deps: withWorkspaceEnv, close: async () => { await role?.close(); } };
@@ -1591,7 +1606,7 @@ async function makeCodexClient(deps: RunDeps, order: Order, handlers: RunHandler
   const factory = deps.codexFactory ?? ((options: CodexOptions) => new Codex(options));
   const options = codexClientOptions(deps);
   const servers = Object.assign({}, codexCodebaseMemory(order, deps), ...bridges.map((bridge) => bridge.codexConfig.mcp_servers));
-  const env = { ...mergedSdkEnv("codex", deps.env ?? {}, deps.envScrub), ...Object.assign({}, ...bridges.map((bridge) => bridge.env)) };
+  const env = { ...mergedSdkEnv("codex", deps.env ?? {}, deps.envScrub), ...deps.codexDockerEnv, ...Object.assign({}, ...bridges.map((bridge) => bridge.env)) };
   let disabled: Record<string, string | boolean> = {};
   if (!deps.codexFactory) {
     const binary = deps.codexPathOverride ?? codexBinaryPath();
@@ -2044,6 +2059,7 @@ function governedRunDeps(order: Order, deps: RunDeps, handlers: RunHandlers): Ru
   // The worker gets a single host-owned broker, never an ambient MCP transport.
   // Codex applies its existing per-server disable overrides in makeCodexClient.
   if (hasStatusBroker(d)) {
+    d.codexOwnWorkDenied = true;
     delete d.codebaseMemoryBin;
     const blocked = d.codexDockerSocket || effectiveWorkerNetwork(order, d) !== "public" || requiresReadOnlyWorker(d) || d.lane || d.mainWorkspace ||
       order.source !== "neo" || d.workerPath === "ingress" || d.spend?.labels.workClass === "background";
@@ -2158,7 +2174,7 @@ async function runCodexOrder(
   const unsupported = codexUnsupportedFields(order, deps);
   if (unsupported.length) handlers.onEvent?.("worker_compat_warning", { provider: "codex", unsupported });
   reportCodexExternalMcp(order, deps, handlers);
-  const turn = await prepareCodexTurn(order, deps);
+  const turn = await prepareCodexTurn(order, deps, handlers);
   try {
     const bridges = await codexMcpBridges(turn.deps);
     try {
@@ -2641,7 +2657,7 @@ function startCodexOrder(
         preparingFollowUp = next.queuedAt !== undefined;
         // The Codex SDK starts a new CLI process for every turn. Each process initializes a new
         // MCP session, so its run-scoped servers need a fresh transport and capability each time.
-        const turnDeps = await prepareCodexTurn(order, deps);
+        const turnDeps = await prepareCodexTurn(order, deps, handlers);
         try {
           const bridges = await codexMcpBridges(turnDeps.deps);
           try {

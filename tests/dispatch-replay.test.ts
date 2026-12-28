@@ -130,6 +130,7 @@ test("a replay runs in a worktree at the recorded base on replay/<batch>-<todo>,
   expect(drive.ctl.seen).toEqual({ head: p.base, branch: "replay/b1-7", exists: true });
   expect(drive.ctl.order!.folder.startsWith(p.wtRoot)).toBe(true);
   expect(drive.ctl.order!.chatId).toBe(REPLAY_CHAT);
+  expect(drive.ctl.runDeps!.codexOwnWorkDenied).toBe(true);
   // the operator's folder: same head, same branch, no new files, no replay branch
   expect(sh(p.dir, "rev-parse", "HEAD")).toBe(p.head);
   expect(sh(p.dir, "rev-parse", "--abbrev-ref", "HEAD")).toBe("main");
@@ -565,6 +566,7 @@ test("T8: the session lane carries the sealed roots", async () => {
   await wait();
   const lane = drive.ctl.runDeps!.lane as SessionLane;
   expect(lane).toEqual({ kind: "code", projectFolder: p.dir, sealed: [p.dir] });
+  expect(drive.ctl.runDeps!.codexOwnWorkDenied).toBe(true);
   const ctx = { folder: clone.path, lane };
   expect(decide("Read", { file_path: join(p.dir, "later.ts") }, ctx)).toEqual({ deny: SEALED_DENY });
   expect(decide("Read", { file_path: join(clone.path, "a.ts") }, ctx)).not.toMatchObject({ deny: SEALED_DENY });

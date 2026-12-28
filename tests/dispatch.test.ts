@@ -318,7 +318,7 @@ test("a dispatch grants only the named project's configured Codex Docker socket"
     "eticket-v3": { codexDockerSocket: "/run/neo/eticket.sock" },
     other: { codexDockerSocket: "/run/neo/other.sock" },
   };
-  let socket: string | undefined;
+  let socket: string | false | undefined;
   const start = (_order: unknown, _handlers: unknown, runDeps?: import("../src/engine/session-runner").RunDeps) => {
     socket = runDeps?.codexDockerSocket;
     return { followUp() {}, queued: () => 0, interrupt: async () => {}, close() {}, done: Promise.resolve({ ok: true, sessionId: "s", summary: "", costUsd: 0 }) };
@@ -327,6 +327,21 @@ test("a dispatch grants only the named project's configured Codex Docker socket"
   await dispatchToProject("eticket-v3", "use Docker", d, 1, { start: start as never, now: () => 0, root });
 
   expect(socket).toBe("/run/neo/eticket.sock");
+});
+
+test("a dispatch preserves its named project's explicit Docker opt-out", async () => {
+  const root = mkdtempSync(join(tmpdir(), "neo-disp-docker-off-"));
+  mkdirSync(join(root, "gold"));
+  const { d } = makeDeps();
+  d.providers = { ownWork: "codex", customerWork: "gemini" };
+  d.projects = { gold: { codexDockerSocket: false } };
+  let seen: import("../src/engine/session-runner").RunDeps | undefined;
+  const start = (_o: unknown, _h: unknown, runDeps?: import("../src/engine/session-runner").RunDeps) => {
+    seen = runDeps;
+    return { followUp() {}, queued: () => 0, interrupt: async () => {}, close() {}, done: Promise.resolve({ ok: true, sessionId: "s", summary: "", costUsd: 0 }) };
+  };
+  await dispatchToProject("gold", "run local checks", d, 1, { start: start as never, now: () => 0, root });
+  expect(seen?.codexDockerSocket).toBe(false);
 });
 
 test("a dispatch carries only its named project's network policy without Docker", async () => {
@@ -345,25 +360,24 @@ test("a dispatch carries only its named project's network policy without Docker"
   expect(seen?.codexDockerSocket).toBeUndefined();
 });
 
-test("read-only and customer dispatches never receive a project network grant", async () => {
-  for (const customer of [false, true]) {
-    const root = mkdtempSync(join(tmpdir(), "neo-disp-network-boundary-"));
-    mkdirSync(join(root, "gold"));
-    const { d } = makeDeps();
-    d.customerSandboxCheck = () => undefined;
-    d.providers = { ownWork: "codex", customerWork: "gemini" };
-    d.projects = { gold: { codexNetworkDomains: ["github.com"] } };
-    let seen: import("../src/engine/session-runner").RunDeps | undefined;
-    const start = (_o: unknown, _h: unknown, runDeps?: import("../src/engine/session-runner").RunDeps) => {
-      seen = runDeps;
-      return { followUp() {}, queued: () => 0, interrupt: async () => {}, close() {}, done: Promise.resolve({ ok: true, sessionId: "s", summary: "", costUsd: 0 }) };
-    };
-    await dispatchToProject("gold", "inspect remote", d, customer ? CUSTOMER_CHAT : 1, {
-      start: start as never, now: () => 0, root, ...(customer ? {} : { lane: { kind: "read-only" as const } }),
-    });
-    expect(seen).toBeDefined();
-    expect(seen?.codexNetworkDomains).toBeUndefined();
-  }
+for (const customer of [false, true]) test(`${customer ? "customer" : "read-only"} dispatch never receives ordinary own-work permissions`, async () => {
+  const root = mkdtempSync(join(tmpdir(), "neo-disp-network-boundary-"));
+  mkdirSync(join(root, "gold"));
+  const { d } = makeDeps();
+  d.customerSandboxCheck = () => undefined;
+  d.providers = { ownWork: "codex", customerWork: "gemini" };
+  d.projects = { gold: { codexNetworkDomains: ["github.com"] } };
+  let seen: import("../src/engine/session-runner").RunDeps | undefined;
+  const start = (_o: unknown, _h: unknown, runDeps?: import("../src/engine/session-runner").RunDeps) => {
+    seen = runDeps;
+    return { followUp() {}, queued: () => 0, interrupt: async () => {}, close() {}, done: Promise.resolve({ ok: true, sessionId: "s", summary: "", costUsd: 0 }) };
+  };
+  await dispatchToProject("gold", "inspect remote", d, customer ? CUSTOMER_CHAT : 1, {
+    start: start as never, now: () => 0, root, ...(customer ? {} : { lane: { kind: "read-only" as const } }),
+  });
+  expect(seen).toBeDefined();
+  expect(seen?.codexNetworkDomains).toBeUndefined();
+  expect(seen?.codexOwnWorkDenied).toBe(true);
 });
 
 test("dispatch records dispatch_start then dispatch_end in the event log", async () => {

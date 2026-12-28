@@ -798,7 +798,7 @@ test("runOrder can execute through the Codex SDK adapter", async () => {
 
   expect(f.starts[0]).toMatchObject({
     workingDirectory: "/tmp",
-    approvalPolicy: "on-request",
+    approvalPolicy: "never",
     skipGitRepoCheck: true,
     model: "gpt-5.4",
     modelReasoningEffort: "high",
@@ -822,7 +822,9 @@ test("all writable own-work Codex paths prepare the central public native profil
       codexNetworkAccessEnabled: false, codexNetworkDomains: ["github.com"],
       codexWorkspaceFactory: async (...args) => { prepared = args; return { config: { default_permissions: "neo-project" }, env: {} }; },
     });
-    expect(prepared?.[3]).toEqual({ sandboxMode: "workspace-write", network: "public" });
+    const development = workerPath === undefined || ["company", "project", "dispatch", "loop"].includes(workerPath);
+    expect(prepared?.[1]).toBe(development ? "/var/run/docker.sock" : undefined);
+    expect(prepared?.[3]).toEqual({ sandboxMode: "workspace-write", network: "public", directNetwork: development, optionalDockerSocket: development });
     expect(f.starts[0]).not.toHaveProperty("sandboxMode");
     expect(f.starts[0]).not.toHaveProperty("networkAccessEnabled");
   }
@@ -1005,7 +1007,7 @@ test("disabled own-work networking config reaches Codex and cannot silently run 
     provider: "codex", codexFactory: f.factory,
     codexWorkspaceFactory: async (...args) => { prepared = args; return { config: { default_permissions: "neo-project" }, env: {} }; },
   });
-  expect(prepared?.[3]).toEqual({ sandboxMode: "workspace-write", network: "disabled" });
+  expect(prepared?.[3]).toEqual({ sandboxMode: "workspace-write", network: "disabled", directNetwork: false, optionalDockerSocket: false });
   let queries = 0;
   const query = (() => { queries++; return (async function* () { yield { type: "result", subtype: "success", result: "done", total_cost_usd: 0, session_id: "s" }; })(); }) as never;
   await expect(runOrder(order(), { onMessage: () => {}, onEscalation: async () => "deny" }, { query })).rejects.toThrow("requires an enabled Claude sandbox");
@@ -1053,7 +1055,7 @@ test("writable Codex project network policy reaches profile preparation without 
       return { config: { default_permissions: "neo-project", "permissions.neo-project.network.enabled": true, "permissions.neo-project.network.domains.\"github.com\"": "allow" }, env: {} };
     },
   });
-  expect(prepared).toEqual(["/tmp", undefined, ["github.com"], { sandboxMode: "workspace-write", network: "public" }]);
+  expect(prepared).toEqual(["/tmp", "/var/run/docker.sock", ["github.com"], { sandboxMode: "workspace-write", network: "public", directNetwork: true, optionalDockerSocket: true }]);
   expect(config["permissions.neo-project.network.enabled"]).toBe(true);
   expect(config['permissions.neo-project.network.domains."github.com"']).toBe("allow");
   expect(f.starts[0]).not.toHaveProperty("sandboxMode");
@@ -1069,7 +1071,10 @@ test("read-only public and customer restricted Codex turns have independent netw
       ...(customer ? {} : { disallowedTools: ["Write", "Edit", "NotebookEdit", "Bash"] }),
       codexWorkspaceFactory: async (...args) => { prepared = args; return { env: {} }; },
     });
-    if (customer) expect(prepared?.[3]).toEqual({ sandboxMode: "workspace-write", network: "restricted" });
+    if (customer) {
+      expect(prepared?.[1]).toBeUndefined();
+      expect(prepared?.[3]).toEqual({ sandboxMode: "workspace-write", network: "restricted", directNetwork: false, optionalDockerSocket: false });
+    }
     else expect(prepared).toBeUndefined();
   }
 });
@@ -1265,7 +1270,7 @@ test("a read-only Codex turn prepares a native profile without Docker or Git wri
     disallowedTools: ["Write", "Edit", "NotebookEdit", "Bash"],
     codexWorkspaceFactory: async (...args) => { prepared = args; return { config: { default_permissions: "neo-project", "permissions.neo-project.extends": ":read-only" }, env: {} }; },
   });
-  expect(prepared).toEqual(["/tmp", undefined, undefined, { sandboxMode: "read-only", network: "disabled" }]);
+  expect(prepared).toEqual(["/tmp", undefined, undefined, { sandboxMode: "read-only", network: "disabled", directNetwork: false, optionalDockerSocket: false }]);
   expect(f.starts[0]).not.toHaveProperty("sandboxMode");
   expect(f.starts[0]).toMatchObject({ approvalPolicy: "never", webSearchMode: "disabled" });
 });
@@ -1418,7 +1423,10 @@ test("each writable Codex follow-up receives a newly prepared workspace profile"
   await run.done;
 
   expect(prepared).toEqual(["turn-1", "turn-2"]);
-  expect(networks).toEqual([{ sandboxMode: "workspace-write", network: "public" }, { sandboxMode: "workspace-write", network: "public" }]);
+  expect(networks).toEqual([
+    { sandboxMode: "workspace-write", network: "public", directNetwork: true, optionalDockerSocket: true },
+    { sandboxMode: "workspace-write", network: "public", directNetwork: true, optionalDockerSocket: true },
+  ]);
   expect(f.resumes).toHaveLength(2);
   expect(f.resumes.map((call) => (call.options as { sandboxMode?: string }).sandboxMode)).toEqual([undefined, undefined]);
 });

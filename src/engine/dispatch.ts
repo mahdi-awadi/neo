@@ -1192,7 +1192,11 @@ export async function dispatchToProject(
     // Plan P2 2.1: a customer brief keeps today's waiting sentence, so it never gets the sleep-poll hint either.
     ...(customer ? { sleepPollHintAfter: 0 } : {}),
   });
-  if (customer || replay || prepared || sideKind) delete selectedRunDeps.codebaseMemoryBin;
+  if (customer || replay || prepared || sideKind) {
+    delete selectedRunDeps.codebaseMemoryBin;
+    // These lineages must not regain the shared own-work default after stripping a socket.
+    selectedRunDeps.codexOwnWorkDenied = true;
+  }
   // Plan v2 M.1: a customer brief never gets the engine's advisor (its own settings layer stays as today).
   if (customer) { delete selectedRunDeps.advisorModel; delete selectedRunDeps.advisorMaxCalls; }
   let transitionResume: string | undefined;

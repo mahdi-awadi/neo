@@ -13,6 +13,15 @@ explicit false, fail-closed invalid configuration, exact filesystem/Git grants a
 user-config isolation. A missing automatic socket permits non-Docker work to continue;
 a broken explicit project socket keeps its strict launch failure.
 
+Explicit project false or malformed project settings retain managed networking with
+no Unix-socket grant and local/private access off. Merely removing the named socket
+while keeping direct networking would not enforce that choice: direct mode can reach
+other host sockets. Thus this explicit opt-out retains the earlier constrained
+network profile too. Ordinary own-work pins the Docker client to the configured local
+candidate and clears its context even if that candidate is unavailable, preventing
+an inherited remote daemon/context from becoming an accidental fallback. No fake
+socket sentinel is introduced.
+
 Docker and local networking are independent, preventing the earlier mistake of
 using Docker availability as a network switch. Docker daemon access and direct
 networking are privileged: the native filesystem profile cannot constrain daemon

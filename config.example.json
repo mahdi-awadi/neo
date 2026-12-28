@@ -74,9 +74,11 @@
   "// telegramPlanEditRetryMs": "Backoff before one retry of an idempotent plan-card caption edit after Telegram 502/503/504. Invalid values use the dev-safe default of 250 ms.",
   "telegramPlanEditRetryMs": 250,
 
-  "// projects.<name>.codexDockerSocket": "Optional, explicit Docker access for a Codex worker in that named project. It is disabled by default; an absolute socket path grants Docker-daemon authority and direct network access for that project.",
+  "// codexOwnWork": "Ordinary writable Codex own-work defaults to no native approval prompts, direct development networking, and this local Docker socket when available. Missing automatic Docker permits non-Docker work. Privileged daemon/network access does not authorize publication or other-project writes. Set enabled:false to disable this policy; relaunch workers on the intended engine build to activate changes.",
+  "codexOwnWork": { "enabled": true, "dockerSocket": "/var/run/docker.sock" },
+  "// projects.<name>.codexDockerSocket": "Optional strict local socket override; invalid or inaccessible explicit paths fail launch. Omit to use the shared default, or set false to disable Docker and retain constrained managed networking. Malformed project settings also disable Docker/direct networking. Ambient remote Docker hosts and contexts never supply the automatic endpoint.",
   "projects": {
-    "example-project": { "codexDockerSocket": "/var/run/docker.sock" }
+    "example-project": { "codexDockerSocket": false }
   },
 
   "// workerNetwork": "Public internet for every new own-work coding-agent session, including company, read-only and resumed sessions. Public read-only work uses governed Claude when the preferred SDK cannot enforce remote-write restrictions. Filesystem/tool/customer/publication restrictions stay separate. Invalid settings fail closed. Reload the intended engine build safely, then relaunch workers.",

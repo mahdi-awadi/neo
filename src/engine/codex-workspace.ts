@@ -10,9 +10,13 @@ import type { WorkerNetworkMode } from "./worker-network";
 export interface CodexWorkspace {
   /** Per-process Codex permission profile overrides. Undefined means ordinary workspace-write. */
   config?: NonNullable<CodexOptions["config"]>;
-  /** Applied after the normal worker-env scrub; only a configured socket needs Docker client routing. */
+  /** Local Docker routing intent; an unavailable automatic candidate must not select an ambient context. */
   env: Record<string, string>;
+  /** Finite host-capability facts, never a secret-bearing endpoint or filesystem error. */
+  diagnostics?: readonly CodexWorkspaceDiagnostic[];
 }
+
+export type CodexWorkspaceDiagnostic = "docker_socket_unavailable" | "docker_socket_inaccessible" | "docker_socket_not_socket";
 
 export interface CodexLaunchWrapper {
   path: string;
@@ -22,6 +26,10 @@ export interface CodexLaunchWrapper {
 export interface CodexWorkspaceOptions {
   sandboxMode: "read-only" | "workspace-write";
   network: WorkerNetworkMode;
+  /** Authorized ordinary development access; independent of whether Docker is installed. */
+  directNetwork?: boolean;
+  /** A missing automatic candidate must not prevent non-Docker work. Explicit overrides stay strict. */
+  optionalDockerSocket?: boolean;
 }
 
 const DEFAULT_WORKSPACE_OPTIONS: CodexWorkspaceOptions = { sandboxMode: "workspace-write", network: "public" };
@@ -76,38 +84,47 @@ export async function gitMetadataDirectories(folder: string, timeoutMs?: number)
   }
 }
 
-/** Construct Codex's native permission profile. Git grants are exact. An explicit Docker opt-in
- * enables direct network access on Linux, including other reachable sockets; Docker itself already
- * grants daemon-level authority. `default_permissions` selects the profile for this process. */
-export async function prepareCodexWorkspace(folder: string, dockerSocket?: string, _networkDomains?: readonly string[], options: CodexWorkspaceOptions = DEFAULT_WORKSPACE_OPTIONS): Promise<CodexWorkspace> {
+/** Resolve the canonical local socket and the daemon's actual operating-system access. */
+function checkedDockerSocket(path: string): string {
+  const socket = realpathSync(path);
+  if (!statSync(socket).isSocket()) throw Object.assign(new Error("not a Unix socket"), { code: "ENOTSOCK" });
+  // A native policy cannot override the daemon's operating-system credentials.
+  accessSync(socket, constants.R_OK | constants.W_OK);
+  return socket;
+}
+
+/** Prepare exact Git/socket permissions; ordinary development intent can also request direct networking. */
+export async function prepareCodexWorkspace(folder: string, dockerSocket?: string, _networkDomains?: readonly string[], options: CodexWorkspaceOptions = DEFAULT_WORKSPACE_OPTIONS, inspectSocket: (path: string) => string = checkedDockerSocket): Promise<CodexWorkspace> {
   const policy = checkedWorkspaceOptions(options, dockerSocket);
   const gitDirs = policy.sandboxMode === "read-only" ? [] : await gitMetadataDirectories(folder);
   let socket: string | undefined;
+  const diagnostics: CodexWorkspaceDiagnostic[] = [];
   if (dockerSocket && policy.sandboxMode === "workspace-write" && policy.network === "public") {
     try {
-      socket = realpathSync(dockerSocket);
-      if (!statSync(socket).isSocket()) throw new Error("not a Unix socket");
-      // This is a DAC preflight, not an authority escalation. A daemon that cannot read/write the
-      // configured socket must fail before the worker starts rather than report a later Docker error.
-      accessSync(socket, constants.R_OK | constants.W_OK);
-    } catch {
-      throw new Error(`Configured Codex Docker socket is inaccessible or not a Unix socket (${dockerSocket})`);
+      socket = inspectSocket(dockerSocket);
+    } catch (error) {
+      if (!policy.optionalDockerSocket) throw new Error(`Configured Codex Docker socket is inaccessible or not a Unix socket (${dockerSocket})`);
+      const code = (error as NodeJS.ErrnoException)?.code;
+      diagnostics.push(code === "EACCES" || code === "EPERM" ? "docker_socket_inaccessible" : code === "ENOTSOCK" ? "docker_socket_not_socket" : "docker_socket_unavailable");
     }
   }
-  return { config: codexPermissionProfile(gitDirs, socket, undefined, policy), env: socket ? { DOCKER_HOST: `unix://${socket}`, DOCKER_CONTEXT: "" } : {} };
+  // Retain unavailable automatic LOCAL intent too: an ambient Docker context may target production.
+  const routedSocket = socket ?? (policy.optionalDockerSocket && policy.sandboxMode === "workspace-write" && policy.network === "public" ? dockerSocket : undefined);
+  return { config: codexPermissionProfile(gitDirs, socket, undefined, policy), env: routedSocket ? { DOCKER_HOST: `unix://${routedSocket}`, DOCKER_CONTEXT: "" } : {}, ...(diagnostics.length ? { diagnostics } : {}) };
 }
 
 /** Pure policy encoder: keeps all path serialization testable without a host Docker daemon. */
 export function codexPermissionProfile(gitDirs: readonly string[], socket?: string, _networkDomains?: readonly string[], options: CodexWorkspaceOptions = DEFAULT_WORKSPACE_OPTIONS): NonNullable<CodexOptions["config"]> {
   const policy = checkedWorkspaceOptions(options, socket);
   const privilegedSocket = policy.sandboxMode === "workspace-write" && policy.network === "public" ? socket : undefined;
+  const directNetwork = policy.sandboxMode === "workspace-write" && policy.network === "public" && policy.directNetwork === true;
   const profile = "neo-project";
   const config: NonNullable<CodexOptions["config"]> = {
     default_permissions: profile,
     // Linux's managed network proxy blocks direct Unix-socket connections, even for its socket
-    // allowlist. An explicit Docker opt-in therefore uses direct networking. This also gives that
-    // privileged worker access to other host-reachable sockets and network endpoints.
-    features: { network_proxy: !privilegedSocket },
+    // allowlist. A Docker grant or authorized ordinary development policy uses direct networking,
+    // including other host-reachable sockets and network endpoints (ADR-0169).
+    features: { network_proxy: !privilegedSocket && !directNetwork },
     [`permissions.${profile}.extends`]: policy.sandboxMode === "read-only" ? ":read-only" : ":workspace",
     [`permissions.${profile}.network.enabled`]: policy.network === "public",
   };
@@ -116,7 +133,7 @@ export function codexPermissionProfile(gitDirs: readonly string[], socket?: stri
   }
   if (privilegedSocket) {
     config[`permissions.${profile}.network.unix_sockets.${JSON.stringify(privilegedSocket)}`] = "allow";
-  } else if (policy.network === "public") {
+  } else if (policy.network === "public" && !directNetwork) {
     // Git's smart HTTP fetch/push uses POST; limited mode permits only read-style methods.
     // Full here selects proxy HTTP methods, retaining the exact destination rules and sandbox.
     config[`permissions.${profile}.network.mode`] = "full";

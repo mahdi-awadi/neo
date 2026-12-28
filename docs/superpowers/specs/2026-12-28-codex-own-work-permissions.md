@@ -48,10 +48,14 @@ For eligible runs, three independent results are resolved:
   authoritative. This suppresses SDK escalation prompts, not Neo's `ask_operator`.
 - Native networking is direct (`features.network_proxy=false`, network enabled),
   independently of Docker discovery, so ordinary localhost tests work without
-  a Docker installation. Keep the existing exact workspace/Git filesystem profile.
+  a Docker installation. Explicit project Docker opt-out or malformed project
+  settings retain the existing managed proxy instead, with no Unix grant and
+  `allow_local_binding=false`: direct mode cannot enforce a Docker socket opt-out.
+  Keep the existing exact workspace/Git filesystem profile.
 - Docker: a valid explicit project socket overrides the global candidate and keeps
   today's strict canonicalization/socket/DAC preflight. Extend project and RunDeps
-  `codexDockerSocket` to `string | false`: false means Docker off, absent means use
+  `codexDockerSocket` to `string | false`: false means the constrained managed-proxy
+  profile with Docker off, absent means use
   the global candidate. Malformed supplied project socket or invalid legacy network
   restriction becomes false, never omission that would enable a default.
 
@@ -60,8 +64,11 @@ not a socket, or inaccessible, give no Docker grant, emit a bounded factual
 diagnostic, and continue ordinary work. An explicitly configured project socket
 still fails launch when invalid/inaccessible. Reuse existing canonicalization and
 host-DAC checks; do not chmod sockets, join groups, start Docker or infer endpoints
-from another project. Available Docker sets the existing canonical `DOCKER_HOST`
-and clears `DOCKER_CONTEXT`. Global `enabled:false` prevents the new direct-network
+from another project. Ordinary own-work always pins `DOCKER_HOST` to the chosen local
+candidate and clears `DOCKER_CONTEXT`, including unavailable automatic sockets and
+project false (which uses the global local candidate). Canonicalize it when available;
+otherwise retain the configured absolute path. Never select an ambient remote endpoint
+or invent a sentinel socket. Global `enabled:false` prevents the new direct-network
 and automatic Docker grant, even when a caller supplies a project override.
 
 Keep `--ignore-user-config`, literal socket serialization and the absence of a
@@ -78,7 +85,9 @@ Native helper roles inherit this profile and never receive broader filesystem ru
 3. Eligible local development networking works independently of Docker availability;
    exact workspace and Git grants remain, without danger-full-access or parent roots.
 4. An available default or custom local socket produces the existing canonical
-   Docker grant/env. Explicit false and malformed project settings never fall back.
+   Docker grant/env. Explicit false and malformed project settings never fall back
+   and retain managed networking; missing automatic sockets cannot select an ambient
+   Docker endpoint or context.
 5. Missing/inaccessible automatic socket is reported without blocking non-Docker
    work; invalid explicit project socket remains a launch error.
 6. Every excluded authority/lineage stays excluded on initial and follow-up turns,

@@ -305,7 +305,7 @@ test("startScheduledLoop wires loopRunExtras' runDeps + context-policy resume ga
 });
 
 test("a named project loop receives only that project's explicit Codex Docker socket", async () => {
-  let socket: string | undefined;
+  let socket: string | false | undefined;
   await startScheduledLoop(remLoop("/home/eticket-v3"), {
     chatId: 1,
     reply: () => {},
@@ -317,6 +317,17 @@ test("a named project loop receives only that project's explicit Codex Docker so
     check: async () => ({ met: false, detail: "run once" }),
   });
   expect(socket).toBe("/run/neo/eticket-docker.sock");
+});
+
+test("a named project loop preserves an explicit Codex Docker opt-out", async () => {
+  let seen: RunDeps | undefined;
+  await startScheduledLoop(remLoop("/home/eticket-v3"), {
+    chatId: 1, reply: () => {},
+    cfg: loopCfg({ projects: { "eticket-v3": { codexDockerSocket: false } } }),
+    run: async (_order, _handlers, runDeps) => { seen = runDeps; return okRun(); },
+    check: async () => ({ met: false, detail: "run once" }),
+  });
+  expect(seen?.codexDockerSocket).toBe(false);
 });
 
 test("named project loop receives its network-only grant", async () => {

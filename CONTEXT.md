@@ -228,8 +228,8 @@ _Avoid_: path fence (that is the older "inside the session folder" rule, ADR-001
 
 **Codex workspace grant**:
 The narrow filesystem capability Neo gives a writable Codex turn in addition to its project folder:
-only Git's resolved metadata directories, plus one exact Docker socket when that project has
-explicitly opted in. It never means a grant to a work root or `/var/run`.
+only Git's resolved metadata directories, plus one exact available local Docker socket for
+eligible ordinary own-work turns by default. It never means a grant to a work root or `/var/run`.
 _Avoid_: sandbox bypass, broad mount, host access
 
 **Git metadata grant**:
@@ -238,9 +238,11 @@ locks, refs and objects. Git itself resolves them; Neo never guesses by parsing 
 _Avoid_: repository mount, Git workaround
 
 **Docker socket grant**:
-One exact project-configured Unix socket in a native Codex permission profile. It is disabled by
-default and does not make Docker itself unprivileged; a project that enables it has the Docker
-daemon authority its host policy permits (ADR-0074).
+One exact local Unix socket in a native Codex permission profile, selected by the shared own-work
+policy or a named project override. Ordinary writable own-work uses an available configured local
+socket by default; an explicit project opt-out disables Docker and direct networking, and a
+global policy disable turns off the new permissions. The grant carries the Docker daemon
+authority host policy permits; filesystem rules cannot confine daemon operations (ADR-0169).
 _Avoid_: Docker sandbox, Docker permission fix
 
 **Host DAC**:
@@ -252,7 +254,9 @@ _Avoid_: sandbox permission, Docker configuration
 **Effective Codex profile**:
 The one native permission profile that remains after Neo excludes ambient Codex user configuration
 for a profile-backed turn. It is run-scoped and contains only that turn's workspace, Git metadata
-and any explicit Docker socket grant (ADR-0074).
+and any Docker socket grant. Eligible ordinary own-work also defaults to direct development
+networking independently of socket availability and no native SDK approval prompts; restricted
+lineage retains its existing policy. Publication requires its separate explicit approval (ADR-0169).
 _Avoid_: user config, global sandbox mode
 
 **Shared browser**:

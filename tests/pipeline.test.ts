@@ -111,9 +111,9 @@ function fakeStart(opts: { onStart?: (h: RunHandlers) => void; steersMidTurn?: b
   let providerSeen: unknown;
   const followUps: string[] = [];
   const timings: string[] = [];
-  let codexDockerSocket: string | undefined;
+  let codexDockerSocket: string | false | undefined;
   let codexNetworkDomains: string[] | undefined;
-  const start = (_o: Order, h: RunHandlers, d?: { resume?: string; provider?: unknown; codexDockerSocket?: string; codexNetworkDomains?: string[] }): SessionRun => {
+  const start = (_o: Order, h: RunHandlers, d?: { resume?: string; provider?: unknown; codexDockerSocket?: string | false; codexNetworkDomains?: string[] }): SessionRun => {
     resumeSeen = d?.resume;
     providerSeen = d?.provider;
     codexDockerSocket = d?.codexDockerSocket;
@@ -220,6 +220,23 @@ test("a direct Codex project run receives only its exact named Docker opt-in", a
   await run!.done;
 });
 
+test("a direct Codex project preserves Docker opt-out across idle resume", async () => {
+  const dir = scratch();
+  const f = fakeStart();
+  const h = harness({ start: f.start });
+  h.base.cfg.providers.ownWork = "codex";
+  h.base.cfg.projects = { [basename(dir)]: { codexDockerSocket: false } };
+  const run = await handleMessage(`/open ${dir} run local checks`, 4, h.base);
+  expect(f.codexDockerSocket()).toBe(false);
+  f.finish({ ok: true, sessionId: "sdk-docker-off", summary: "done", costUsd: 0 });
+  await run!.done;
+  await new Promise((r) => setTimeout(r, 0));
+  h.registry.setFocus(4, h.registry.list()[0].id, "once");
+  await handleMessage("check again", 4, h.base);
+  expect(f.resumeSeen()).toBe("sdk-docker-off");
+  expect(f.codexDockerSocket()).toBe(false);
+});
+
 test("named project network policy reaches open and refreshed idle resume only", async () => {
   const dir = scratch();
   const f = fakeStart();
@@ -238,6 +255,35 @@ test("named project network policy reaches open and refreshed idle resume only",
   expect(f.resumeSeen()).toBe("sdk-network");
   expect(f.codexNetworkDomains()).toEqual(["api.github.com"]);
 });
+
+for (const socket of [false, "/run/neo/company.sock"] as const) {
+  test(`default company preserves its configured Docker ${socket === false ? "opt-out" : "override"} on launch and idle resume`, async () => {
+    const folder = scratch();
+    const f = fakeStart();
+    const h = harness({ start: f.start });
+    h.base.cfg.providers.ownWork = "codex";
+    h.base.cfg.companyFolder = folder;
+    // A name collision gives the company a display label distinct from its config identity.
+    h.registry.add({ id: "same-label", source: "neo", folder: join(scratch(), basename(folder)), task: "standby", chatId: -1, createdAt: 0 });
+    const company = h.registry.add({ id: "company-docker", source: "neo", folder, task: "standby", chatId: -1, createdAt: 1 });
+    h.registry.setDefault(company.id);
+    h.registry.setStatus(company.id, "idle");
+    expect(company.name).not.toBe(basename(folder));
+    h.base.cfg.projects = {
+      [basename(folder)]: { codexDockerSocket: socket },
+      [company.name]: { codexDockerSocket: "/run/neo/unrelated.sock" },
+    };
+    const run = await handleMessage("run local checks", 9, h.base);
+    expect(f.codexDockerSocket()).toBe(socket);
+    expect(f.resumeSeen()).toBeUndefined();
+    f.finish({ ok: true, sessionId: "sdk-company-docker", summary: "done", costUsd: 0 });
+    await run!.done;
+    await new Promise((r) => setTimeout(r, 0));
+    await handleMessage("check again", 9, h.base);
+    expect(f.resumeSeen()).toBe("sdk-company-docker");
+    expect(f.codexDockerSocket()).toBe(socket);
+  });
+}
 
 test("company resume does not inherit a same-named project network grant", async () => {
   const f = fakeStart();

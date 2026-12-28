@@ -1094,7 +1094,7 @@ function runConfigFor(
     ...(orderSize ? { orderSize } : {}),
     resume: sdkSessionId || undefined,
     restrictedWorkerNetwork: info?.customerDriven === true || info?.lane?.customer === true || info?.order.source === "customer",
-    codexDockerSocket: isCompany ? undefined : deps.cfg.projects?.[info?.name ?? ""]?.codexDockerSocket,
+    codexDockerSocket: deps.cfg.projects?.[isCompany ? basename(deps.cfg.companyFolder) : info?.name ?? ""]?.codexDockerSocket,
     codexNetworkDomains: isCompany || info?.customerDriven || info?.order.source === "customer" ? undefined : deps.cfg.projects?.[info?.name ?? ""]?.codexNetworkDomains,
     ...(workClass === "background" ? { spend: { labels: { source: "company" as const, workClass, folder, project: info?.name, orderId } } } : {}),
     mcpServers: neoMcpServers(dispatchDepsFrom(deps, chatId), chatId, { dispatch: isCompany, workClass, folder, projectName: info?.name, sessionId: id, orderId: orderId ?? info?.order.id, cause: turnCause(registry, id), workCause: () => registry.causeOf(id), stitch: true, stitchKey: deps.cfg.stitchApiKey, codebaseMemoryBin: deps.cfg.codebaseMemoryBin, playwright: true, answer: true, ...(neoToolsAlwaysLoad(deps.cfg.workers, isCompany) ? { alwaysLoad: true } : {}) }),

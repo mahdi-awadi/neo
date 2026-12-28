@@ -8,6 +8,7 @@ import { existsSync } from "node:fs";
 import { readEnvironmentsCfg, type RawEnvironment } from "../deploy-cfg";
 import { aheadOf, parseWorktrees, unbornBranch, uncommittedFrom, type GitRead } from "../git-read";
 import { normalizeCodexNetworkDomains } from "../codex-workspace";
+import { isLocalDockerSocketPath } from "../codex-own-work";
 
 export const GIT_KINDS = ["unpushed", "no_upstream", "dirty", "stale_branch", "drift", "worktree"] as const;
 export type GitKind = (typeof GIT_KINDS)[number];
@@ -30,9 +31,9 @@ export interface ProjectCfg {
   deployBranch?: string;
   /** Probed for the dashboard's health: its last probe failing makes the project "down". */
   healthUrl?: string;
-  /** Explicit Docker workflow opt-in for Codex workers. It becomes one exact native sandbox
-   * socket rule; absent means a Codex worker gets no Docker access (ADR-0074). */
-  codexDockerSocket?: string;
+  /** Overrides the shared own-work local Docker candidate. False retains the constrained native
+   * profile; absence uses the configured default (ADR-0169). */
+  codexDockerSocket?: string | false;
   /** Deprecated legacy host list, retained for conservative config validation. A warning names
    * its replacement; workerNetwork now selects networking and ignores this list (ADR-0106). */
   codexNetworkDomains?: string[];
@@ -205,11 +206,13 @@ export function readProjectsCfg(raw: unknown, warn: (m: string) => void = () => 
     const str = (x: unknown) => (typeof x === "string" && x ? x : undefined);
     const networkDomains = r.codexNetworkDomains === undefined ? undefined : normalizeCodexNetworkDomains(r.codexNetworkDomains);
     const invalidNetworkDomains = r.codexNetworkDomains !== undefined && networkDomains === undefined;
+    const invalidDockerSocket = r.codexDockerSocket !== undefined && r.codexDockerSocket !== false && !isLocalDockerSocketPath(r.codexDockerSocket);
     if (invalidNetworkDomains) {
-      warn(`config: projects.${name}.codexNetworkDomains ignored: expected an array of exact DNS hostnames${r.codexDockerSocket !== undefined ? "; codexDockerSocket disabled to prevent unrestricted-network fallback" : ""}`);
+      warn(`config: projects.${name}.codexNetworkDomains ignored: expected an array of exact DNS hostnames; codexDockerSocket disabled to prevent unrestricted-network fallback`);
     } else if (networkDomains !== undefined) {
       warn("config: projects.*.codexNetworkDomains is deprecated and ignored by workerNetwork; remove the legacy field");
     }
+    if (invalidDockerSocket) warn("config: projects.*.codexDockerSocket invalid; project Docker access disabled");
     out[name] = {
       ...(strings(r.trackedBranches) ? { trackedBranches: strings(r.trackedBranches) } : {}),
       ...(pairs ? { driftPairs: pairs } : {}),
@@ -221,7 +224,9 @@ export function readProjectsCfg(raw: unknown, warn: (m: string) => void = () => 
       ...(str(r.healthUrl) ? { healthUrl: str(r.healthUrl) } : {}),
       ...(str(r.depsBranch) ? { depsBranch: str(r.depsBranch) } : {}),
       ...(r.environments !== undefined ? { environments: readEnvironmentsCfg(r.environments, warn, name) } : {}),
-      ...(!invalidNetworkDomains && typeof r.codexDockerSocket === "string" && r.codexDockerSocket.startsWith("/") ? { codexDockerSocket: r.codexDockerSocket } : {}),
+      ...(invalidNetworkDomains || invalidDockerSocket || r.codexDockerSocket === false
+        ? { codexDockerSocket: false as const }
+        : isLocalDockerSocketPath(r.codexDockerSocket) ? { codexDockerSocket: r.codexDockerSocket } : {}),
       ...(networkDomains !== undefined ? { codexNetworkDomains: networkDomains } : {}),
     };
     if (out[name].environments !== undefined) {
