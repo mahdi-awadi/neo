@@ -31,6 +31,7 @@ import { dayKey } from "./local-day";
 import { rateLimitSampleSink, spendSink, type SpendLabels, type SpendSink } from "./spend-sink";
 import { claimPlanUsage, planUsageTimeoutMs, readPlanUsage, type PlanUsageQuery } from "./plan-usage";
 import { codexBinaryPath, codexMcpDisableOverrides, discoverCodexMcpServers, registeredCodexMcpTools, startCodexMcpBridge } from "./codex-mcp-bridge";
+import { codexCodebaseMemory } from "./codex-codebase-memory";
 import { createCodexIgnoreUserConfigWrapper, prepareCodexWorkspace, type CodexWorkspace, type CodexWorkspaceOptions } from "./codex-workspace";
 import { effectiveWorkerNetwork, effectiveWorkerProvider, requiresReadOnlyWorker } from "./worker-network";
 import { createCodexPlannerRole } from "./codex-planner";
@@ -249,6 +250,8 @@ export type EffortLevel = "low" | "medium" | "high" | "xhigh" | "max";
 
 /** Per-run dependencies/config: an injectable query (tests) and optional SDK options. */
 export interface RunDeps {
+  /** Trusted engine config for the finite native Codex project-index read capability (ADR-0168). */
+  codebaseMemoryBin?: string;
   /** Drain engine-owned operations and refresh confined facts after the SDK ends, before final observation. */
   beforeInstructionEnd?: () => Promise<void>;
   /** Engine-owned sealed execution binding; never read from model tool arguments. */
@@ -1532,7 +1535,7 @@ async function prepareCodexTurn(order: Order, deps: RunDeps): Promise<{ deps: Ru
       env: { ...(deps.env ?? {}), ...workspace.env },
       ...(role ? { codexPlannerConfig: role.config } : {}),
     };
-    if (!workspace.config && !soloEnabled() && !hasStatusBroker(deps)) return { deps: withWorkspaceEnv, close: async () => { await role?.close(); } };
+    if (!workspace.config && !soloEnabled() && !hasStatusBroker(deps) && !codexCodebaseMemory(order, deps)) return { deps: withWorkspaceEnv, close: async () => { await role?.close(); } };
     if (deps.codexFactory) return {
       deps: { ...withWorkspaceEnv, codexWorkspaceConfig: workspace.config, codexWorkspaceProfile: true },
       close: async () => { await role?.close(); },
@@ -1587,7 +1590,7 @@ async function makeCodexClient(deps: RunDeps, order: Order, handlers: RunHandler
   const cwd = order.folder;
   const factory = deps.codexFactory ?? ((options: CodexOptions) => new Codex(options));
   const options = codexClientOptions(deps);
-  const servers = Object.assign({}, ...bridges.map((bridge) => bridge.codexConfig.mcp_servers));
+  const servers = Object.assign({}, codexCodebaseMemory(order, deps), ...bridges.map((bridge) => bridge.codexConfig.mcp_servers));
   const env = { ...mergedSdkEnv("codex", deps.env ?? {}, deps.envScrub), ...Object.assign({}, ...bridges.map((bridge) => bridge.env)) };
   let disabled: Record<string, string | boolean> = {};
   if (!deps.codexFactory) {
@@ -1614,7 +1617,7 @@ async function makeCodexClient(deps: RunDeps, order: Order, handlers: RunHandler
   const sideRestrictions: NonNullable<CodexOptions["config"]> = deps.lane?.kind === "read-only" || hasStatusBroker(deps)
     ? { "features.hooks": false, "features.plugins": false, "features.multi_agent": false }
     : {};
-  options.config = { ...workspaceConfig, ...disabled, ...(deps.codexPlannerConfig ?? {}), ...sideRestrictions, ...(bridges.length ? { mcp_servers: servers } : {}) };
+  options.config = { ...workspaceConfig, ...disabled, ...(deps.codexPlannerConfig ?? {}), ...sideRestrictions, ...(Object.keys(servers).length ? { mcp_servers: servers } : {}) };
   if (soloEnabled()) {
     options.config = { ...options.config, forced_login_method: "chatgpt", model_provider: "openai",
       "features.multi_agent": false, "features.plugins": false, "features.hooks": false };
@@ -1625,10 +1628,11 @@ async function makeCodexClient(deps: RunDeps, order: Order, handlers: RunHandler
   return factory(options);
 }
 
-function codexUnsupportedFields(deps: RunDeps): string[] {
+function codexUnsupportedFields(order: Order, deps: RunDeps): string[] {
   const unsupported = unsupportedRunFields("codex", deps);
-  const servers = Object.values(deps.mcpServers ?? {});
-  const allBridged = servers.every((value) => {
+  const native = codexCodebaseMemory(order, deps);
+  const allBridged = Object.entries(deps.mcpServers ?? {}).every(([name, value]) => {
+    if (native && Object.hasOwn(native, name)) return true;
     const server = value as McpSdkServerConfigWithInstance | undefined;
     return !!server && server.type === "sdk" && !!registeredCodexMcpTools(server);
   });
@@ -1636,9 +1640,10 @@ function codexUnsupportedFields(deps: RunDeps): string[] {
   return typeof deps.taskBudgetTokens === "number" && deps.taskBudgetTokens > 0 ? [...kept, "taskBudgetTokens"] : kept;
 }
 
-function reportCodexExternalMcp(deps: RunDeps, handlers: RunHandlers): void {
+function reportCodexExternalMcp(order: Order, deps: RunDeps, handlers: RunHandlers): void {
+  const native = codexCodebaseMemory(order, deps);
   const unavailable = Object.entries(deps.mcpServers ?? {})
-    .filter(([, config]) => !!config && typeof config === "object" && (config as { type?: string }).type !== "sdk")
+    .filter(([name, config]) => !(native && Object.hasOwn(native, name)) && !!config && typeof config === "object" && (config as { type?: string }).type !== "sdk")
     .map(([name]) => name.replace(/[^a-zA-Z0-9_.-]/g, "?"));
   if (unavailable.length) {
     handlers.onEvent?.("worker_mcp_unavailable", { provider: "codex", servers: unavailable });
@@ -2039,6 +2044,7 @@ function governedRunDeps(order: Order, deps: RunDeps, handlers: RunHandlers): Ru
   // The worker gets a single host-owned broker, never an ambient MCP transport.
   // Codex applies its existing per-server disable overrides in makeCodexClient.
   if (hasStatusBroker(d)) {
+    delete d.codebaseMemoryBin;
     const blocked = d.codexDockerSocket || effectiveWorkerNetwork(order, d) !== "public" || requiresReadOnlyWorker(d) || d.lane || d.mainWorkspace ||
       order.source !== "neo" || d.workerPath === "ingress" || d.spend?.labels.workClass === "background";
     d.mcpServers = blocked ? {} : { neo:d.mcpServers!.neo };
@@ -2149,9 +2155,9 @@ async function runCodexOrder(
   assertCodexLane(deps);
   deps = resolvedRunDeps(deps, "codex", handlers);
   handlers.onEvent?.("session_start", { folder: order.folder, resume: !!deps.resume, provider: "codex" });
-  const unsupported = codexUnsupportedFields(deps);
+  const unsupported = codexUnsupportedFields(order, deps);
   if (unsupported.length) handlers.onEvent?.("worker_compat_warning", { provider: "codex", unsupported });
-  reportCodexExternalMcp(deps, handlers);
+  reportCodexExternalMcp(order, deps, handlers);
   const turn = await prepareCodexTurn(order, deps);
   try {
     const bridges = await codexMcpBridges(turn.deps);
@@ -2620,9 +2626,9 @@ function startCodexOrder(
 
   const done = (async () => {
     handlers.onEvent?.("session_start", { folder: order.folder, resume: !!deps.resume, provider: "codex" });
-    const unsupported = codexUnsupportedFields(deps);
+    const unsupported = codexUnsupportedFields(order, deps);
     if (unsupported.length) handlers.onEvent?.("worker_compat_warning", { provider: "codex", unsupported });
-    reportCodexExternalMcp(deps, handlers);
+    reportCodexExternalMcp(order, deps, handlers);
     let final: RunResult = { ok: false, sessionId: deps.resume ?? "", summary: "", costUsd: 0 };
     let threadId = deps.resume;
     const spend = createSpendRun("codex", deps, handlers); // one run across the session's turns

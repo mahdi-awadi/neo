@@ -147,6 +147,7 @@ import { APPROVAL_WAIT, clearDecisionBlock, describeSession, planApprovalBlock, 
 import { knownProjects, projectDeps, projectSummaries, summaryLine } from "./project-view";
 import { DEFAULT_LIVENESS_THRESHOLDS, type LivenessThresholds } from "./liveness";
 import type { CodebaseMemoryIndexer, IndexResult } from "./codebase-memory";
+import { codexCodebaseMemory } from "./codex-codebase-memory";
 import type { TodoQueue } from "./todo-queue";
 import { pinnedModel, profileDeps, searcherOn } from "./worker-profile";
 import { DEFAULT_INSTRUCTION_FILES_CFG, instructionGuardFor, type InstructionFilesCfg } from "./instruction-files";
@@ -450,6 +451,8 @@ export interface DispatchDeps {
    *  the governor denies subagents the index tools, so the worker can't self-index). Best-effort —
    *  a failure here never blocks the dispatch. Absent → the step is skipped. */
   codebaseMemory?: CodebaseMemoryIndexer;
+  /** Existing engine-configured binary, captured with the accepted worker profile (ADR-0168). */
+  codebaseMemoryBin?: string;
   /** The always-on company folder (config `companyFolder`). */
   companyFolder?: string;
   /** The per-project todo queue (ADR-0008). When set, the company's `dispatch` tool hands every
@@ -856,7 +859,7 @@ export async function dispatchToProject(
     workerShell: deps.workerShell,
   };
   const providerCfg: Pick<NeoConfig, "workers" | "workerEnv"> &
-    Partial<Pick<NeoConfig, "workerContext" | "workerToolOutput" | "providers" | "models" | "governor" | "workerShell" | "workRoot" | "handoffNotesDir" | "planner" | "implementer" | "subagents" | "briefs" | "leads">> = {
+    Partial<Pick<NeoConfig, "workerContext" | "workerToolOutput" | "providers" | "models" | "governor" | "workerShell" | "workRoot" | "handoffNotesDir" | "planner" | "implementer" | "subagents" | "briefs" | "leads" | "codebaseMemoryBin">> = {
     ...workerCfg,
     workerContext: deps.workerContext,
     workerToolOutput: deps.workerToolOutput,
@@ -871,6 +874,7 @@ export async function dispatchToProject(
     subagents: deps.subagents,
     briefs: deps.briefs,
     leads: deps.leads,
+    codebaseMemoryBin: deps.codebaseMemoryBin,
   };
   const leadsCfg = deps.leads ?? LEADS_DEFAULTS;
   // The worker SDK, read ONCE (ADR-0072): the size, the preamble, the guard and the run must all see the same
@@ -1188,6 +1192,7 @@ export async function dispatchToProject(
     // Plan P2 2.1: a customer brief keeps today's waiting sentence, so it never gets the sleep-poll hint either.
     ...(customer ? { sleepPollHintAfter: 0 } : {}),
   });
+  if (customer || replay || prepared || sideKind) delete selectedRunDeps.codebaseMemoryBin;
   // Plan v2 M.1: a customer brief never gets the engine's advisor (its own settings layer stays as today).
   if (customer) { delete selectedRunDeps.advisorModel; delete selectedRunDeps.advisorMaxCalls; }
   let transitionResume: string | undefined;
@@ -1745,8 +1750,8 @@ export async function dispatchToProject(
     let indexingPrefix: string | undefined;
     if (deps.codebaseMemory && !prepared && !sideKind && !replay) {
       let index: IndexResult = {};
-      // Codex has no codebase-memory MCP server. Do not start or wait for an unusable index.
-      if (worker !== "codex") {
+      // Prepare only an index the accepted worker can query. Missing capability keeps the file fallback.
+      if (worker !== "codex" || codexCodebaseMemory(order, selectedRunDeps)) {
         const indexStart = performance.now();
         try {
           index = await deps.codebaseMemory.ensureIndexed(folder, () =>

@@ -33,7 +33,7 @@ ones in `.env` (`chmod 600`).
 | `MEETING_LINK` | env or `config.json` | *(empty)* | Booking link for the customer-reply CTA. |
 | `BUSINESS_NAME` | env or `config.json` | *(empty)* | Name customer replies sign off as (never "Neo"). |
 | `NEO_WORKER_MODEL` | env or `config.json` (`models.default`) | `opus` | The model fallback for unsized work; configured size/path and shipped size/role models take precedence. A deployment escape hatch — the normal home for this is `models.default` in `config.json`. See "Worker models". |
-| `CODEBASE_MEMORY_BIN` | env or `config.json` | *(empty)* | Path to the codebase-memory MCP binary (code intelligence). Off when empty. |
+| `CODEBASE_MEMORY_BIN` | env or `config.json` | *(empty)* | Path to the codebase-memory MCP binary (code intelligence) for Claude and Codex operator project workers. Codex enables only the seven query tools; indexing stays engine-owned. Off when empty. |
 | `WORK_ROOT` | env or `config.json` | `/home` | Root holding your project repos (picker / dispatch / loop fence). |
 | `COMPANY_FOLDER` | env or `config.json` | `<repo>/agent` | The always-on "company" workspace folder. |
 | `NEO_LOOP_SCHEDULER` | env or `config.json` | `1` (on) | Set `0` to disable the loop scheduler. |
@@ -874,8 +874,12 @@ Point your proxy (Traefik/Caddy/nginx) at `WEB_HOST:WEB_PORT` and terminate TLS 
 
 **Enable the optional MCP servers.** If you have the binary installed, set `CODEBASE_MEMORY_BIN`
 (codebase-memory is Neo's one code-intelligence MCP — chosen by a measured head-to-head, see the
-2026-07-23 context-efficiency design spec) and `STITCH_API_KEY` for Stitch. They attach to operator
-workers only — never to the customer/ingress path.
+2026-07-23 context-efficiency design spec) and `STITCH_API_KEY` for Stitch. Codebase-memory works
+with Claude and Codex across operator projects. Codex uses native stdio with a finite query-tool
+allowlist (ADR-0168); it does not load ambient MCP settings or expose index-changing tools.
+The engine supplies the exact project-index name on dispatch, with a direct-file fallback when
+preparation fails. Customer/ingress, consult, restricted, read-only and isolated runs retain their
+existing exclusions. Stitch remains subject to its SDK support and configured authority.
 
 Operator workers also get a **Playwright browser MCP** (headless, isolated Chromium) for web/UI
 testing. This one needs no config — it attaches automatically on the operator path, never the

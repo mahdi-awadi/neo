@@ -274,6 +274,12 @@ test("replay deps classify the archive keys", () => {
   expect(REPLAY_DEPS_CLASS.contextCfg).toBe("kept");
 });
 
+test("codebase-memory native grant is stripped from replay tool dependencies", () => {
+  const { d } = makeDeps({ codebaseMemoryBin: "/tools/memory" });
+  const replay = replayToolDeps(d, { report() {}, intervention() {}, reply() {} });
+  expect(replay.codebaseMemoryBin).toBeUndefined();
+});
+
 // ---- the archive hooks ----
 
 function archiveDeps(over: { enabled?: boolean; localGc?: boolean } = {}): { archive: ArchiveDeps; calls: unknown[] } {

@@ -47,6 +47,38 @@ test("profileDeps threads the configured own-work SDK provider into every launch
   expect(d.provider).toBe("codex");
 });
 
+test("codebase-memory profiles carry the configured binary on every operator coding path", () => {
+  for (const codebaseMemoryBin of ["/tools/project-a-memory", "/tools/project-b-memory"]) {
+    const configured = { ...cfg, codebaseMemoryBin, providers: { ...cfg.providers, ownWork: "codex" as const } };
+    for (const path of ["dispatch", "project", "company", "loop"] as const) {
+      expect(profileDeps(configured, path).codebaseMemoryBin).toBe(codebaseMemoryBin);
+    }
+  }
+});
+
+test("codebase-memory profiles omit an absent or blank binary rather than inheriting an old grant", () => {
+  for (const codebaseMemoryBin of [undefined, "", "  \t"]) {
+    expect(profileDeps({ ...cfg, codebaseMemoryBin }, "project", { codebaseMemoryBin: "/old-memory" }).codebaseMemoryBin).toBeUndefined();
+  }
+});
+
+test("codebase-memory profiles strip the grant from excluded worker paths and authority", () => {
+  const configured = { ...cfg, codebaseMemoryBin: "/tools/memory", providers: { ...cfg.providers, ownWork: "codex" as const } };
+  for (const path of ["ingress", "consult", "judge", "handoff", "secretary", "review", "tester", "review-vote"] as const) {
+    expect(profileDeps(configured, path, { codebaseMemoryBin: "/old-memory" }).codebaseMemoryBin).toBeUndefined();
+  }
+  for (const restriction of [
+    { restrictedWorkerNetwork: true },
+    { codexSandboxMode: "read-only" as const },
+    { disallowedTools: ["Write", "Edit", "NotebookEdit", "Bash"] },
+    { lane: { kind: "read-only" as const, projectFolder: "/project" } },
+    { lane: { kind: "code" as const, customer: true as const, projectFolder: "/project" } },
+    { sandbox: { network: { deniedDomains: ["*"] } } },
+  ]) {
+    expect(profileDeps(configured, "project", { codebaseMemoryBin: "/old-memory", ...restriction }).codebaseMemoryBin).toBeUndefined();
+  }
+});
+
 test("worker profiles capture Claude billing config without sharing the mutable selection", () => {
   const claudeAuth = { mode: "api" as "subscription" | "api", apiKeyEnv: "NEO_TEST_CREDITS_KEY" };
   const d = profileDeps({ ...cfg, claudeAuth }, "project");

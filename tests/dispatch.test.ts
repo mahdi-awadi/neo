@@ -2797,17 +2797,38 @@ test('a switch during context handoff preserves the accepted SDK and drops the h
   expect(seen).toEqual({ provider: 'subscription', resume: undefined });
 });
 
-test('Codex dispatch is not instructed to use the unavailable codebase-memory server', async () => {
-  const root = mkdtempSync(join(tmpdir(), 'neo-codex-index-')); mkdirSync(join(root, 'project'));
-  const { d } = makeDeps(); d.providers = { ownWork: 'codex', customerWork: 'gemini' };
-  let indexCalls = 0;
-  d.codebaseMemory = { ensureIndexed: async () => { indexCalls++; return { project: 'sample-index' }; } };
-  let task = '';
-  await dispatchToProject('project', 'work', d, 1, { root, start: ((order: Order) => { task = order.task; return { followUp() {}, interrupt: async () => {}, close() {}, queued: () => 0, done: Promise.resolve({ ok: true, sessionId: 'new', summary: 'done', costUsd: 0 }) }; }) as never });
-  for (let n = 0; n < 100 && !task; n++) await new Promise(resolve => setTimeout(resolve, 5));
-  expect(indexCalls).toBe(0);
-  expect(task).toContain('read the files directly');
-  expect(task).not.toContain('REQUIRED — use the `codebase-memory` MCP FIRST');
+test('Codex codebase-memory dispatch prepares the exact index across operator projects', async () => {
+  const { dispatchDepsFrom } = await import('../src/engine/pipeline');
+  for (const project of ['project-a', 'project-b']) {
+    const root = mkdtempSync(join(tmpdir(), 'neo-codex-index-')); const folder = join(root, project); mkdirSync(folder);
+    const base = makeDeps().d;
+    const d = dispatchDepsFrom({ ...base, cfg: { providers: { ownWork: 'codex', customerWork: 'gemini' }, codebaseMemoryBin: '/tools/memory' } } as never);
+    const indexedFolders: string[] = [];
+    d.codebaseMemory = { ensureIndexed: async (folder) => { indexedFolders.push(folder); d.codebaseMemoryBin = ''; return { project: `actual-${project}` }; } };
+    let task = ''; let bin: string | undefined;
+    await dispatchToProject(project, 'work', d, 1, { root, start: ((order: Order, _handlers: RunHandlers, deps: import('../src/engine/session-runner').RunDeps) => { task = order.task; bin = deps.codebaseMemoryBin; return { followUp() {}, interrupt: async () => {}, close() {}, queued: () => 0, done: Promise.resolve({ ok: true, sessionId: 'new', summary: 'done', costUsd: 0 }) }; }) as never });
+    await waitForObservation('Codex dispatch with index', () => !!task);
+    expect(indexedFolders).toEqual([folder]);
+    expect(bin).toBe('/tools/memory'); // accepted launch configuration survives a later config edit
+    expect(task).toContain(`indexed as \`actual-${project}\``);
+    expect(task).toContain('REQUIRED — use the `codebase-memory` MCP FIRST');
+  }
+});
+
+test('Codex codebase-memory dispatch falls back without a configured binary or usable index', async () => {
+  for (const scenario of ['unset', 'blank', 'empty', 'failure'] as const) {
+    const root = mkdtempSync(join(tmpdir(), 'neo-codex-index-')); mkdirSync(join(root, 'project'));
+    const { d } = makeDeps(); d.providers = { ownWork: 'codex', customerWork: 'gemini' };
+    d.codebaseMemoryBin = scenario === 'unset' ? undefined : scenario === 'blank' ? '  ' : '/tools/memory';
+    let indexCalls = 0;
+    d.codebaseMemory = { ensureIndexed: async () => { indexCalls++; if (scenario === 'failure') throw Error('unavailable'); return {}; } };
+    let task = '';
+    await dispatchToProject('project', 'work', d, 1, { root, start: ((order: Order) => { task = order.task; return { followUp() {}, interrupt: async () => {}, close() {}, queued: () => 0, done: Promise.resolve({ ok: true, sessionId: 'new', summary: 'done', costUsd: 0 }) }; }) as never });
+    await waitForObservation('Codex dispatch fallback', () => !!task);
+    expect(indexCalls).toBe(scenario === 'unset' || scenario === 'blank' ? 0 : 1);
+    expect(task).toContain('read the files directly');
+    expect(task).not.toContain('REQUIRED — use the `codebase-memory` MCP FIRST');
+  }
 });
 
 test("ADR-0094 item 17: a handoff after an interactive dispatch has no guard; after a background one it is denied", async () => {

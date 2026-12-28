@@ -1033,6 +1033,7 @@ export function dispatchDepsFrom(deps: PipelineDeps, chatId?: number): DispatchD
     workers: deps.cfg.workers,
     models: deps.cfg.models,
     providers: deps.cfg.providers,
+    codebaseMemoryBin: deps.cfg.codebaseMemoryBin,
     governor: deps.cfg.governor,
     workerContext: deps.cfg.workerContext,
     workerToolOutput: deps.cfg.workerToolOutput,

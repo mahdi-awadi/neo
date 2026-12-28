@@ -35,58 +35,86 @@ its seven read names are one shared readonly constant. Callers must never pass
 ambient server contents. Use existing `Order`/`RunDeps` types without cycles at
 runtime. Decide exact helper signature locally; keep it small.
 
-- [ ] Write failing tests at `runOrder`/`startOrder` using fake Codex clients:
+- [x] Write failing tests at `runOrder`/`startOrder` using fake Codex clients:
   configured bin exposes exact reads and Neo bridge together; missing bin does not;
   unsupported external servers remain reported; restricted/customer/read-only or
   ineligible worker paths do not acquire the capability.
-- [ ] Add a follow-up-turn test using existing fixtures to ensure it persists, and
+- [x] Add a follow-up-turn test using existing fixtures to ensure it persists, and
   test the config-isolation condition for a same-name ambient server.
-- [ ] Run those tests and record the expected failure before implementation.
-- [ ] Implement native configuration and use the same resolver for unsupported-field
+- [x] Run those tests and record the expected failure before implementation.
+- [x] Implement native configuration and use the same resolver for unsupported-field
   and unavailable-server reporting. Force the existing ignore-user-config wrapper
   for an enabled capability. Preserve native helper config and bridge cleanup.
-- [ ] Verify native `enabled_tools` parsing with the installed CLI in an isolated
+- [x] Verify native `enabled_tools` parsing with the installed CLI in an isolated
   temporary config using a harmless fixture executable; do not run the real indexer
   or a model. Test finite invocation filtering if a local no-model CLI surface permits.
-- [ ] Run the focused changed tests and report commands, counts and limitations.
+- [x] Run the focused changed tests and report commands, counts and limitations.
+
+Task 1 verification: four regression failures preceded implementation.
+`bun --no-env-file test tests/codex-codebase-memory.test.ts` passed eight tests,
+including the installed CLI parser with an isolated home and `/bin/false`.
+No model or real indexer was started. The existing bridge test run was limited
+by sandbox loopback policy: its first request expected HTTP 401 and received 403.
+The blocked run was stopped; no test process remains. No check was weakened.
 
 ## Task 2: Shared profile wiring and dispatch preparation
 
 **Owner:** implementer-routing. Files: `src/engine/worker-profile.ts`,
 `src/engine/dispatch.ts`, `tests/worker-profile.test.ts`, `tests/dispatch.test.ts`,
+`src/engine/pipeline.ts`, `src/engine/replay.ts`, `tests/dispatch-replay.test.ts`,
 `docs/tools/codebase-memory.md`, `docs/CONFIG.md`.
 This can run beside Task 1; coordinate the agreed `RunDeps.codebaseMemoryBin` field.
 
 **Interface:** extend the profile config's optional pick with `codebaseMemoryBin`;
 set the trusted run field for `dispatch`, `project`, `company`, `loop` only.
+Carry the configured binary through `dispatchDepsFrom` and classify/strip the new
+grant in the replay adapter; its exhaustive dependency classification must stay complete.
 Clear/omit it where authority is excluded, including sealed replay's existing
 codebase-memory exclusion. Reuse existing eligibility facts instead of guessing
 from folder names. If a necessary replay adapter change is outside these files,
 tell the lead first so ownership stays explicit.
 
-- [ ] Write failing profile tests for all four paths, two different folders/configs,
+- [x] Write failing profile tests for all four paths, two different folders/configs,
   blank/unset config and excluded paths/authority. Confirm the failure.
-- [ ] Replace the Codex dispatch regression that pins skipping the index with a
+- [x] Assert the real pipeline-to-dispatch mapping and replay grant stripping through
+  their existing interfaces; record the failing tests before implementation.
+- [x] Replace the Codex dispatch regression that pins skipping the index with a
   configured-capability case asserting one index call and the exact returned name.
   Retain fallback coverage for absent capability, thrown indexer and empty result.
-- [ ] Implement profile wiring and remove only the obsolete Codex-only indexing
+- [x] Implement profile wiring and remove only the obsolete Codex-only indexing
   exclusion. Continue respecting prepared/side/replay paths and accepted SDK choice.
   Test eligibility against the launch-selected run dependencies, not config reread
   after an order's accepted provider/configuration has changed.
-- [ ] Update the tool card for both SDKs, the seven reads, the supplied index name
+- [x] Update the tool card for both SDKs, the seven reads, the supplied index name
   and direct-file fallback. Remove its conflicting `list_projects` suggestion.
   Update the existing CONFIG.md binary-setting description for both SDKs; no new knob.
-- [ ] Run only changed profile tests and relevant dispatch tests; report results.
+- [x] Run only changed profile tests and relevant dispatch tests; report results.
+
+Task 2 verification: the focused codebase-memory profile/dispatch red run showed
+five expected failures; replay grant stripping showed one expected failure.
+`bun --no-env-file test tests/worker-profile.test.ts tests/dispatch-replay.test.ts`
+passed 83 tests. `bun --no-env-file test tests/dispatch.test.ts --test-name-pattern
+'codebase-memory|indexes|indexed|indexing'` passed eight tests. No full-suite run.
 
 ## Completion
 
-- [ ] Lead inspects both diffs and their failing/passing test reports, resolves any
+- [x] Lead inspects both diffs and their failing/passing test reports, resolves any
   integration findings through the owning implementer, then commits checkpoints.
-- [ ] Run `bunx tsc --noEmit` once, with its own background log and foreground poll.
+- [x] Run `bunx tsc --noEmit`, with its own background log and foreground poll.
 - [ ] Perform required security review for the new capability/config handling.
   After the commit run the requested scan-scope command and follow its result.
-- [ ] Ask the planner for one final review against the spec and wait; fix findings
+- [x] Ask the planner for one final review against the spec and wait; fix findings
   through implementers. Report committed checks without claiming live rollout.
+
+Final planner review approved the implementation with no blocking correctness or
+security findings. It independently read the three passing logs (99 focused tests).
+Typecheck initially found a test-fixture literal widened to `boolean`; changing
+only its type annotation to `true as const` resolved it. The justified typecheck
+rerun exited 0 with no diagnostics. No behavioral test rerun was needed.
+Live native tool invocation and helper inheritance were not exercised.
+The built-in `/security-review` command is unavailable in this Codex tool registry;
+the planner performed the independent trust/authority review, and scanner checks
+remain required below. No publication or restart is authorized by this result.
 
 ## Review focus
 

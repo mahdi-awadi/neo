@@ -243,7 +243,7 @@ export const REPLAY_DEPS_CLASS: Record<keyof DispatchDeps, "kept" | "stripped" |
   lanes: "kept", customerSessions: "kept", customerSandboxCheck: "kept", sandbox: "kept", protectedFolders: "kept", toolControl: "kept",
   sizes: "kept", kinds: "kept", workerContext: "kept", workerToolOutput: "kept", workerEnv: "kept", lifecycle: "kept", subagents: "kept", leads: "kept", spendBook: "kept", archive: "kept", contextCfg: "kept", briefs: "kept", drainWindowMs: "kept", cooldown: "kept", apiWaits: "kept",
   apiLimitWakeEarly: "kept", apiLimitWakeJitterMs: "kept", projectMessage: "stripped", workRoot: "kept", projects: "kept",
-  github: "kept", neoFolder: "kept", codebaseMemory: "kept", companyFolder: "stripped", todo: "stripped", trace: "kept",
+  github: "kept", neoFolder: "kept", codebaseMemory: "kept", codebaseMemoryBin: "stripped", companyFolder: "stripped", todo: "stripped", trace: "kept",
 };
 
 function readOnlyHistory(h: TaskHistory, until?: number): TaskHistory {
@@ -291,6 +291,7 @@ export function replayToolDeps(deps: DispatchDeps, sink: ReplaySink, opts: { his
     replayHooks: { ask: () => replayAskStub(sink), plans: (count) => { for (let i = 0; i < count; i++) sink.intervention(); } },
     // A run searches the history but saves and forgets nothing.
     history: history && readOnlyHistory(history, opts.historyUntil),
+    codebaseMemoryBin: undefined,
     ...(opts.noCodebaseMemory ? { codebaseMemory: undefined } : {}),
     dispatcher: NO_DISPATCHER,
     // Stripped: the fence is not approvable (no standing write approval), and nothing reaches the operator.
