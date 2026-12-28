@@ -124,8 +124,8 @@ export function placeCustomerBrief(i: CustomerPlaceInput, cfg: CustomerSessionsC
   if (!CUSTOMER_KINDS.includes(kind)) {
     return { refuse: `a customer ${kind} session is not allowed: its shell commands could write outside its folder; customers may use only ${CUSTOMER_KINDS.join(" and ")}` };
   }
-  if (i.codex && kind !== "read-only") {
-    return { refuse: `a customer ${kind} session needs the Claude worker's governor; with Codex, customer work is read-only` };
+  if (i.codex) {
+    return { refuse: "customer sessions require isolation and cannot run on an unrestricted Codex worker" };
   }
   if (kind === "code" && !i.gitRepo) {
     return { refuse: "this project is not a git repository, so customer code work cannot get a worktree of its own; it never edits the operator's working tree" };
@@ -194,7 +194,7 @@ export function protectedTargetReason(folder: string, protectedFolders: Readonly
 }
 
 /** The two host facts every customer placement needs (ADR-0093): can the OS sandbox run, and is the target a
- *  folder of Neo's own. Codex uses its own read-only sandbox, so the Claude sandbox check is skipped for it.
+ *  folder of Neo's own. Placement refuses Codex before starting a worker, so only Claude needs the host check.
  *  One function for the dispatch seam and the todo queue's seam. */
 export function customerHostFacts(
   folder: string,

@@ -1,9 +1,8 @@
 // Engine-owned Codex development policy. The launch seam, not a project prompt or ambient
-// SDK config, selects ordinary own-work authority (ADRs 0169/0170).
+// SDK config, selects operator authority for each Codex turn (ADR-0172).
 import { isAbsolute } from "node:path";
 import type { Order } from "../types";
 import type { RunDeps } from "./session-runner";
-import { soloEnabled } from "./solo-worker";
 import { effectiveWorkerNetwork, requiresReadOnlyWorker } from "./worker-network";
 
 export interface CodexOwnWorkCfg { enabled: boolean; dockerSocket: string }
@@ -30,32 +29,24 @@ let configured: CodexOwnWorkCfg = { ...DEFAULT_CODEX_OWN_WORK_CFG };
 /** Copy at daemon boot, so mutating a caller's config cannot silently alter an accepted policy. */
 export function configureCodexOwnWork(cfg: CodexOwnWorkCfg | undefined): void { configured = readCodexOwnWorkCfg(cfg); }
 
-export interface CodexOwnWorkPolicy {
-  enabled: boolean;
-  fullAccess: boolean;
-  directNetwork: boolean;
-  dockerSocket?: string;
-  /** Always a local endpoint; pins the Docker client away from inherited remote contexts. */
-  dockerRoutingSocket?: string;
-  optionalDockerSocket: boolean;
-  approvalPolicy?: "never";
-}
-const CODING_PATHS = new Set(["dispatch", "project", "company", "loop"]);
+export type CodexOwnWorkPolicy =
+  | { fullAccess: false }
+  | { fullAccess: true; dockerSocket: string; optionalDockerSocket: boolean };
 
-/** Resolve intent only. Existing workspace preparation performs filesystem/socket/DAC checks. */
+const WRITABLE_PATHS = new Set(["dispatch", "project", "company", "loop", "handoff", "secretary"]);
+
+/** Codex runs unsandboxed or does not start. Never upgrade restricted work to satisfy a launch.
+ * A legacy workspace-write option is obsolete for authorized writable work. Read-only intent
+ * is still used for provider selection. Solo admission, login and billing checks are separate. */
 export function codexOwnWorkPolicy(order: Pick<Order, "source">, deps: RunDeps): CodexOwnWorkPolicy {
-  if (!configured.enabled || order.source !== "neo" || deps.codexOwnWorkDenied || deps.mainWorkspace || deps.lane || soloEnabled() ||
-      (deps.workerPath !== undefined && !CODING_PATHS.has(deps.workerPath)) || effectiveWorkerNetwork(order, deps) !== "public" ||
-      requiresReadOnlyWorker(deps) || (deps.codexSandboxMode !== undefined && deps.codexSandboxMode !== "workspace-write" && deps.codexSandboxMode !== "danger-full-access")) {
-    return { enabled: false, fullAccess: false, directNetwork: false, optionalDockerSocket: false };
-  }
   const override = deps.codexDockerSocket;
-  // A malformed engine-supplied override is also a deny, never an automatic fallback.
-  const dockerDenied = override === false || (override !== undefined && !isLocalDockerSocketPath(override));
-  const candidate = typeof override === "string" && !dockerDenied ? override : configured.dockerSocket;
-  return {
-    enabled: true, fullAccess: !dockerDenied && deps.codexSandboxMode !== "workspace-write", directNetwork: !dockerDenied, approvalPolicy: "never",
-    ...(dockerDenied ? {} : { dockerSocket: candidate }), dockerRoutingSocket: candidate,
-    optionalDockerSocket: override === undefined,
-  };
+  if (!configured.enabled || order.source !== "neo" || deps.codexOwnWorkDenied || deps.mainWorkspace || deps.lane ||
+      deps.blockOutsideWrites || deps.sandbox?.enabled === true ||
+      (deps.workerPath !== undefined && !WRITABLE_PATHS.has(deps.workerPath)) ||
+      effectiveWorkerNetwork(order, deps) !== "public" || requiresReadOnlyWorker(deps) ||
+      (deps.codexSandboxMode !== undefined && deps.codexSandboxMode !== "workspace-write" && deps.codexSandboxMode !== "danger-full-access") ||
+      (override !== undefined && !isLocalDockerSocketPath(override))) {
+    return { fullAccess: false };
+  }
+  return { fullAccess: true, dockerSocket: override ?? configured.dockerSocket, optionalDockerSocket: override === undefined };
 }

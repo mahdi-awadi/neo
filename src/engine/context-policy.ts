@@ -1387,7 +1387,7 @@ export function completeHandoff(
       { ...git, ...withNotLive(folder), occupancy: opts.occupancy, at: now(), boundary, reason },
       {
         before: opts.before,
-        // No file written (Codex's sandbox, a denied out-of-folder write): a reply that IS a note wins.
+        // If a write is denied, a reply containing the note itself wins.
         fallback: () => (opts.reply && missingSections(opts.reply).length < HANDOFF_SECTIONS.length ? opts.reply.trim() : idleStateNote(session, now(), "the handoff turn wrote no note")),
       },
     );

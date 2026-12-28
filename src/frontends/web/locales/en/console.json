@@ -11,7 +11,7 @@
       "usage": "Usage: /trust [<project-or-folder>] [on|off]",
       "notFound": "Project or folder not found: {{target}}",
       "noTarget": "No active project to trust.",
-      "codexNote": "For Codex, trust does not change the active turn's native permissions. Each next turn uses the running engine's policy. Docker access remains unverified until that worker completes a read-only Docker server check."
+      "codexNote": "Trust does not change the active turn. The running engine starts Codex workers without the Codex sandbox. Verify Docker access with a read-only server check from the worker."
     }
   },
   "meta": {

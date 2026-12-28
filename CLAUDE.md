@@ -54,8 +54,9 @@ opt-in Gemini email drafts and Workspace planner. Run `bun --no-env-file tools/m
 for local checks in phase order. See [feature setup](docs/roadmap-features.md) and
 [the separate Solo backlog](docs/solo-implementation.md). Local checks do not establish live status.
 
-Codex uses sandbox and approval policy instead of Claude’s `canUseTool`. See ADRs 0074–0078,
-0082 and 0105. For context efficiency, follow the later decisions on project auto-memory
+Neo starts Codex only with `:danger-full-access` and native approval `never` (ADR-0172).
+Public read-only requests use governed Claude. Never upgrade restricted work to full access.
+For context efficiency, follow the later decisions on project auto-memory
 (ADR 0100), worker skills (ADR 0112) and usage pacing (ADR 0113) when reviewing the July design.
 Historical milestones are in [HISTORY.md](docs/HISTORY.md).
 

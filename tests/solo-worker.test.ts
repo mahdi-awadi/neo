@@ -101,7 +101,11 @@ test("verified interactive sessions run once with scrubbed env and forced billin
       expect(options[0]!.settings.forceLoginMethod).toBe("claudeai");
       expect(options[0]!.strictMcpConfig).toBe(true);
       expect(options[0]!.settingSources).toEqual([]);
-    } else expect(options[0]!.config).toMatchObject({ forced_login_method: "chatgpt", model_provider: "openai" });
+    } else expect(options[0]!.config).toMatchObject({
+      default_permissions: ":danger-full-access", features: { network_proxy: false },
+      forced_login_method: "chatgpt", model_provider: "openai", "features.multi_agent": false,
+      "features.plugins": false, "features.hooks": false,
+    });
   }
 });
 

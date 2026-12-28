@@ -209,7 +209,7 @@ test("governed read-only side checks beside Codex wait for a slot and keep their
   expect(s.runs[2]!.deps).toMatchObject({ provider: "subscription", lane: { kind: "read-only" } });
 });
 
-test("network-disabled read-only side work keeps Codex and its strict lane", async () => {
+test("network-disabled read-only side work never starts an unrestricted Codex session", async () => {
   configureWorkerNetwork({ ownWork: "disabled" });
   try {
     const s = setup({ deps: { providers: { ownWork: "codex" } as never } });
@@ -217,9 +217,9 @@ test("network-disabled read-only side work keeps Codex and its strict lane", asy
     await settle();
     await s.submit("eticket-v3", "offline inspect", "side", "read-only");
     await settle();
-    expect(s.runs[1]!.deps).toMatchObject({
-      provider: "codex", lane: { kind: "read-only" }, codexSandboxMode: "read-only", codexApprovalPolicy: "never", mcpServers: {},
-    });
+    expect(s.runs).toHaveLength(1);
+    expect(s.runs[0]!.task).toContain("main build");
+    expect(s.ledger.listTodos({ lane: "side", statuses: ["running"] })).toHaveLength(0);
   } finally { configureWorkerNetwork(DEFAULT_WORKER_NETWORK_CFG); }
 });
 

@@ -372,10 +372,16 @@ for (const customer of [false, true]) test(`${customer ? "customer" : "read-only
     seen = runDeps;
     return { followUp() {}, queued: () => 0, interrupt: async () => {}, close() {}, done: Promise.resolve({ ok: true, sessionId: "s", summary: "", costUsd: 0 }) };
   };
-  await dispatchToProject("gold", "inspect remote", d, customer ? CUSTOMER_CHAT : 1, {
+  const result = await dispatchToProject("gold", "inspect remote", d, customer ? CUSTOMER_CHAT : 1, {
     start: start as never, now: () => 0, root, ...(customer ? {} : { lane: { kind: "read-only" as const } }),
   });
-  expect(seen).toBeDefined();
+  if (customer) {
+    expect(result).toContain("customer sessions require isolation");
+    expect(seen).toBeUndefined();
+    return;
+  }
+  expect(seen?.provider).toBe("subscription");
+  expect(seen?.codexSandboxMode).toBeUndefined();
   expect(seen?.codexNetworkDomains).toBeUndefined();
   expect(seen?.codexOwnWorkDenied).toBe(true);
 });
@@ -1268,7 +1274,7 @@ test("Codex company tools describe the side lanes that can actually run", () => 
   const servers = neoMcpServers(d, 1, { dispatch: true, folder: "/tmp" });
   const neo = servers.neo as { instance: { _registeredTools: Record<string, { description: string }> } };
   const description = neo.instance._registeredTools.dispatch!.description;
-  expect(description).toContain("Codex supports read-only side lanes");
+  expect(description).toContain("governed Claude worker");
   expect(description).toContain("ops, test and code");
 });
 

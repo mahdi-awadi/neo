@@ -31,8 +31,8 @@ export interface ProjectCfg {
   deployBranch?: string;
   /** Probed for the dashboard's health: its last probe failing makes the project "down". */
   healthUrl?: string;
-  /** Overrides the shared own-work local Docker candidate. False retains the constrained native
-   * profile; absence uses the configured default (ADR-0169). */
+  /** Overrides the shared own-work local Docker candidate. False blocks a full-access Codex launch.
+   * Absence uses the configured default (ADR-0172). */
   codexDockerSocket?: string | false;
   /** Deprecated legacy host list, retained for conservative config validation. A warning names
    * its replacement; workerNetwork now selects networking and ignores this list (ADR-0106). */

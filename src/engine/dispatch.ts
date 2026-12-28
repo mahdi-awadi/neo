@@ -1002,13 +1002,13 @@ export async function dispatchToProject(
     }
     opts = { ...opts, lane: { kind: placed.start.kind, ...(opts.lane?.todoId !== undefined ? { todoId: opts.lane.todoId } : {}), customer: true } };
   }
-  // Codex can enforce the read-only side lane with its OS sandbox. Other lane kinds need the
-  // Claude governor's per-command controls and must remain queued.
+  // Public read-only side work has already selected governed Claude. Never put a remaining
+  // side lane on the unrestricted Codex adapter, even when the network policy changes.
   const sideKind = opts.lane?.kind;
-  if (sideKind && sideKind !== "read-only" && ownWork === "codex") {
+  if (sideKind && ownWork === "codex") {
     event("dispatch_refused", { data: { project, workClass, reason: "lane_unsupported", kind: sideKind } });
     hooks.onRefused?.("lane_unsupported");
-    return `This side lane needs the Claude worker SDK's governor; Codex supports read-only side lanes. Queue this brief instead (lane "queue").`;
+    return "This side lane requires a governed worker. Neo cannot run it with full Codex access.";
   }
   const orderId = crypto.randomUUID();
   // A `code` side lane works in its own temporary worktree on `side/<key>` — never in the main folder.
@@ -1348,7 +1348,7 @@ export async function dispatchToProject(
       const cwd = laneWt?.path ?? folder;
       return autonomousSandbox({ cwd, writable: [cwd], cfg: deps.sandbox });
     }
-    if (!customer || ownWork === "codex") return undefined;
+    if (!customer) return undefined;
     if (laneWt) {
       const git = laneGitWritePaths(laneWt);
       if (!git) throw new Error("cannot find the git directories of the customer worktree");
@@ -2014,8 +2014,8 @@ export async function dispatchToProject(
       if (deps.ledger.todoById(prepared.currentTodoId)?.orderId !== order.id || deps.ledger.mainWorkspaceForTodo(prepared.currentTodoId)?.orderId !== order.id) throw Error('private association changed before SDK launch');
     }
 
-    // Verified done (WCCA W1, spec §6.1): the start facts, the frozen policy and the brief's sections. A Codex read-only
-    // lane has no tools at all, so it gets no `report` and no verdict.
+    // Verified done (WCCA W1, spec §6.1): the start facts, the frozen policy and the brief's sections. A read-only lane
+    // routed from Codex has no MCP tools, so it gets no `report` and no verdict.
     const workKind: WorkKind = opts.workKind ?? "feature";
     const acceptance = opts.acceptance ?? [];
     const codexReadOnly = requestedOwnWork === "codex" && sideKind === "read-only";
@@ -2040,7 +2040,7 @@ export async function dispatchToProject(
       }), { folder });
     }
     // The bug flow (WCCA W2, spec §2.1): a `bug` order (a `code` lane keeps its kind; read-only/ops/test lanes are
-    // `investigate`) in observe or enforce, on a project whose `bugFor` is true. A Codex read-only lane never verifies.
+    // `investigate`) in observe or enforce, on a project whose `bugFor` is true. A read-only lane routed from Codex never verifies.
     const bugHub = bugHubOf(verifyHub);
     const bugCfg = verifying ? verifyHub?.cfg() : undefined;
     const bugOn = !!bugHub && !!bugCfg && workKind === "bug" && (!sideKind || sideKind === "code") && bugHub.bugFor(verifyProject);
@@ -2806,7 +2806,7 @@ export async function dispatchToProject(
         // Instruction and memory files (ADR-0094): interactive -> none, background -> ask, customer chat -> deny.
         instructionFiles: runInstructionGuard,
         ...(causeGate ? { causeGate } : {}),
-        codexDockerSocket: worker === "codex" && sideKind === "read-only" ? undefined : deps.projects?.[name]?.codexDockerSocket,
+        codexDockerSocket: customer || sideKind ? undefined : deps.projects?.[name]?.codexDockerSocket,
         codexNetworkDomains: customer || sideKind === "read-only" ? undefined : deps.projects?.[name]?.codexNetworkDomains,
         restrictedWorkerNetwork: customer,
         // Attach the in-process "neo" MCP server so a dispatched sub-project worker gets the same
@@ -2817,7 +2817,6 @@ export async function dispatchToProject(
         // dispatch's work class, so a sub-dispatch would follow the same originating trigger (inert
         // while recursive dispatch stays off — the invariant holds by construction, not by memory).
         mcpServers: requestedOwnWork === "codex" && sideKind === "read-only" ? {} : neoMcpServers(deps, replyChat, { dispatch: false, ...(sideKind ? { deploySide: true } : {}), workClass, folder, projectName: name, sessionId: session.id, orderId: order.id, cause: liveCause, ...(finish ? { verify: { mode: verifyMode as "observe" | "enforce", frozen, headFolder: order.folder, ...(bugOn && bugCfg ? { ...(todoId !== undefined ? { todoId } : {}), bug: { testGlobs: bugTestGlobs, scratchGlobs: bugCfg.scratchGlobs, maxBytes: bugCfg.bug.causeFileMaxBytes } } : {}), ...(accCfg.workerItems && todoId !== undefined ? { acceptance: { todoId, workKind, ...(verifyBase ? { baseSha: verifyBase } : {}) } } : {}) } } : {}) }),
-        ...(worker === "codex" && sideKind === "read-only" ? { codexSandboxMode: "read-only" as const, codexApprovalPolicy: "never" as const } : {}),
         ...(teamAgents ? { agents: { ...selectedRunDeps.agents, ...teamAgents } } : {}),
         // The governor denies what this side lane's kind may not do (ADR-0057).
         ...(sessionLane ?? replayLane ? { lane: (sessionLane ?? replayLane)! } : {}),

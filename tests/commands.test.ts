@@ -392,7 +392,8 @@ for (const mode of ["on", "off", ""] as const) {
     expect(text).toContain("active turn");
     expect(text).toContain("running engine");
     expect(text).toContain("Docker");
-    expect(text).toContain("unverified");
+    expect(text).toContain("without the Codex sandbox");
+    expect(text).not.toContain("remains unverified");
     expect(text).not.toContain("actions will prompt again");
     expect(d.trust.isTrusted(session.order.folder)).toBe(mode === "on");
     expect(calls).toEqual([]);

@@ -54,8 +54,7 @@ test("Codex codebase-memory clears the unsupported-MCP warning for the supported
 test("Codex codebase-memory requires a configured binary and an eligible authority profile", async () => {
   const excluded: RunDeps[] = [
     { codebaseMemoryBin: undefined }, { codebaseMemoryBin: " \t" }, { workerPath: undefined },
-    { workerPath: "consult" }, { workerPath: "ingress" }, { restrictedWorkerNetwork: true },
-    { sandbox: { network: { strictAllowlist: true, allowedDomains: [] } } },
+    { workerPath: "handoff" }, { workerPath: "secretary" },
     { codexSandboxMode: "read-only" }, { disallowedTools: [...READ_ONLY_DENY_TOOLS] },
   ];
   for (const overlay of excluded) {
@@ -73,11 +72,11 @@ test("Codex codebase-memory does not grant query authority to customer orders or
   const neo = createSdkMcpServer({ name: "neo", version: "1", tools: [tool("connection_status", "status", {}, async () => ({ content: [] }))] });
   registerCodexMcpTools(neo, ["connection_status"]);
   for (const [source, mcpServers] of [["customer", undefined], ["neo", { neo }]] as const) {
-    let options: CodexOptions | undefined;
-    await runOrder({ ...order(), source }, { onMessage() {}, onEscalation: async () => "deny" }, {
-      ...configured(), mcpServers, codexFactory: async value => { options = value; return client() as never; },
-    });
-    expect((options!.config?.mcp_servers as any)?.["codebase-memory"]).toBeUndefined();
+    let calls = 0;
+    await expect(runOrder({ ...order(), source }, { onMessage() {}, onEscalation: async () => "deny" }, {
+      ...configured(), mcpServers, codexFactory: async () => { calls++; return client() as never; },
+    })).rejects.toThrow("Full Codex execution is not authorized");
+    expect(calls).toBe(0);
   }
 });
 

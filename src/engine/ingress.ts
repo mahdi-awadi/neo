@@ -117,8 +117,8 @@ export async function runCompanyBrief(
   deps: IngressDeps,
   opts: { tainted?: boolean } = {},
 ): Promise<string> {
-  // Codex's read-only sandbox still permits tools. Customer-tainted text requires a true
-  // zero-tool worker, so do not run or silently fall back to the other operator SDK.
+  // Customer-tainted text requires a zero-tool worker. Full-access Codex cannot enforce
+  // that restriction. Never silently switch the operator SDK.
   if (opts.tainted && (deps.cfg.providers?.ownWork ?? "subscription") !== "subscription") {
     throw new TaintedIsolationUnavailable();
   }
@@ -184,7 +184,7 @@ export async function runCompanyBrief(
         : profileDeps(deps.cfg, "ingress", {
             spend: { labels: spendLabels },
             // Never resume: a customer session is always fresh (ADR-0093).
-            // The Codex read-only lane cannot attach MCP tools, so the run-level lane is for Claude only.
+            // Only the Claude governor enforces this lane. Codex admission refuses ingress.
             ...((deps.cfg.providers?.ownWork ?? "subscription") === "subscription" ? { lane } : {}),
             env: CUSTOMER_ENV,
             blockOutsideWrites: true,

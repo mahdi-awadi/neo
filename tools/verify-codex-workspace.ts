@@ -1,12 +1,13 @@
 // Reproducible native-policy host smoke for ADR-0074/0106, not an SDK-agent activation check.
 // Creates a disposable Git worktree. External read-only probes run only with explicit targets.
 // Exit 77 means an executor/runtime/fixture prerequisite is unavailable; no complete smoke is claimed.
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { execFileSync, spawn } from "node:child_process";
 import { createServer, type Server } from "node:net";
 import { isAbsolute, join } from "node:path";
 import { codexBinaryPath } from "../src/engine/codex-mcp-bridge";
-import { normalizeCodexNetworkDomains, prepareCodexWorkspace } from "../src/engine/codex-workspace";
+import { discoverGit } from "../src/engine/git-read";
+import { checkedDockerSocket, normalizeCodexNetworkDomains } from "../src/engine/codex-workspace";
 
 export interface VerifyOptions {
   readOnly: boolean;
@@ -75,6 +76,46 @@ export function verificationScript(options: VerifyOptions, worktree: string, doc
     lines.push(`if ! git -c protocol.version=2 -c http.lowSpeedLimit=1 -c http.lowSpeedTime=${probeSeconds} ls-remote ${quote(options.gitUrl!)} >/dev/null 2>&1; then echo 'FAIL: read-only Git remote probe' >&2; exit 1; fi`, "echo GIT_REMOTE_PASS");
   }
   return `${lines.join("\n")}\n`;
+}
+
+/** Resolve Git's mutable metadata directories. Codex makes `.git` read-only even within the
+ * workspace, so ordinary checkouts need an explicit exact-path permission too. */
+export async function gitMetadataDirectories(folder: string, timeoutMs?: number): Promise<string[]> {
+  try {
+    const root = realpathSync(folder);
+    const out = await discoverGit(root, "metadata", timeoutMs);
+    // Require both complete lines from one checkout. Preserve spaces in paths.
+    if (!out?.endsWith("\n") || realpathSync(folder) !== root) return [];
+    const paths = out.slice(0, -1).split("\n");
+    if (paths.length !== 2 || !paths.every(isAbsolute)) return [];
+    const dirs = paths.map(path => realpathSync(path));
+    if (!dirs.every(dir => statSync(dir).isDirectory())) return [];
+    return [...new Set(dirs)].sort();
+  } catch {
+    return [];
+  }
+}
+
+/** Historical vendor CLI diagnostics only. Neo workers never import or select this profile. */
+export function diagnosticProfile(gitDirs: readonly string[], { readOnly, network, dockerSocket }: VerifyOptions): Record<string, unknown> {
+  if (dockerSocket && (readOnly || network !== "public")) throw new Error("Docker diagnostics need public, writable mode");
+  const config: Record<string, unknown> = {
+    default_permissions: "neo-project",
+    features: { network_proxy: !dockerSocket },
+    "permissions.neo-project.extends": readOnly ? ":read-only" : ":workspace",
+    "permissions.neo-project.network.enabled": network === "public",
+  };
+  if (!readOnly) {
+    for (const dir of gitDirs) config[`permissions.neo-project.filesystem.${JSON.stringify(dir)}`] = "write";
+  }
+  if (dockerSocket) {
+    config[`permissions.neo-project.network.unix_sockets.${JSON.stringify(dockerSocket)}`] = "allow";
+  } else if (network === "public") {
+    config["permissions.neo-project.network.mode"] = "full";
+    config["permissions.neo-project.network.allow_local_binding"] = false;
+    config['permissions.neo-project.network.domains."*"'] = "allow";
+  }
+  return config;
 }
 
 export function profileToml(config: Record<string, unknown>): string {
@@ -272,14 +313,12 @@ async function main(): Promise<void> {
     git(repo, ["commit", "-m", "seed"]);
     git(repo, ["worktree", "add", "-b", "codex-verify", worktree]);
     writeFileSync(join(worktree, "changed.txt"), "changed\n");
-    const policy = await prepareCodexWorkspace(worktree, options.dockerSocket, undefined, {
-      sandboxMode: options.readOnly ? "read-only" : "workspace-write", network: options.network,
-    });
-    if (!policy.config) throw new Error("verification worktree did not produce a native permission profile");
+    const dockerSocket = options.dockerSocket ? checkedDockerSocket(options.dockerSocket) : undefined;
+    const config = diagnosticProfile(options.readOnly ? [] : await gitMetadataDirectories(worktree), { ...options, dockerSocket });
     const home = join(root, "codex-home");
     mkdirSync(home, { mode: 0o700 });
-    writeFileSync(join(home, "config.toml"), profileToml(policy.config));
-    const env = { ...process.env, CODEX_HOME: home, ...policy.env };
+    writeFileSync(join(home, "config.toml"), profileToml(config));
+    const env = { ...process.env, CODEX_HOME: home, ...(dockerSocket ? { DOCKER_HOST: `unix://${dockerSocket}`, DOCKER_CONTEXT: "" } : {}) };
     const runNative = (args: string[], timeoutMs = budgets.probeMs) => runCommand(codexBinaryPath(), ["sandbox", "-C", worktree, "-P", "neo-project", "--", ...args], env, timeoutMs);
     const run = (name: string, script: string, timeoutMs = budgets.probeMs) => {
       const path = join(worktree, name);
@@ -309,7 +348,7 @@ async function main(): Promise<void> {
     if (denied.error || denied.status === null || denied.status === 0 || existsSync(sibling) || !/permission denied|read-only file system|operation not permitted/i.test(denied.stderr ?? "")) {
       throw new Error("native profile did not demonstrate an outside-workspace filesystem denial");
     }
-    console.log(await verifyProfileBoundaries(options, policy.config, {
+    console.log(await verifyProfileBoundaries(options, config, {
       fixtures: (use) => withBoundaryFixtures(root, use),
       run: (probe, sandbox) => sandbox ? runNative(probe.args) : runCommand(probe.args[0]!, probe.args.slice(1), env, budgets.probeMs),
     }));

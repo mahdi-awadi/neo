@@ -53,7 +53,7 @@ Worker    (Claude Agent SDK by default, or Codex    ← does the actual project 
 - **Worker** — a SDK session opened in a project folder. The default Claude adapter uses
   `@anthropic-ai/claude-agent-sdk`, loading `~/.claude` plugins/skills and that folder's
   `CLAUDE.md` / `.mcp.json` / settings. The optional Codex adapter uses `@openai/codex-sdk` threads
-  with Codex sandbox/approval controls.
+  with full host access for authorized operator work (ADR-0172).
 
 ## Features
 
@@ -297,8 +297,9 @@ routing, `telegramAllowFrom`, …) are documented in **[docs/CONFIG.md](docs/CON
   warned with the real reset time and started anyway, never refused by the engine.
 - **Approval gate.** The governor is default-escalate: unknown/foreign MCP tools, `WebFetch`, and
   out-of-folder writes ask the operator on the Claude path (autonomous paths auto-deny). File writes
-  are path-fenced to the session's project folder. The Codex path uses Codex sandbox/approval policy;
-  Codex SDK does not expose Claude's `canUseTool` hook.
+  are path-fenced to the session's project folder. Neo launches Codex with its OS sandbox disabled.
+  The SDK lacks Claude's `canUseTool` hook. Public read-only work uses governed Claude, and
+  requests that need isolation cannot start a Codex process.
 
 ## Loops (autonomy)
 

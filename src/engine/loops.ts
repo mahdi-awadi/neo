@@ -918,7 +918,7 @@ function loopRunExtras(
     // Plan P2 2.1: only a `preamble` loop's brief carries the waiting line, so only it may get the sleep-poll hint.
     const runDeps = profileDeps(cfg, loop.secretary ? "secretary" : "loop", { ...(loop.preamble ? {} : { sleepPollHintAfter: 0 }), ...(codexDockerSocket !== undefined ? { codexDockerSocket } : {}), ...(codexNetworkDomains ? { codexNetworkDomains } : {}) });
     // ADR-0117: with `sandbox.autonomous` on, a Claude loop worker's shell runs in the OS sandbox (its folder + scratch).
-    // The fire was already refused when the sandbox is missing (loop-fire.ts); Codex keeps its own sandbox.
+    // loop-fire.ts refuses a missing Claude sandbox. Codex launches have separate admission checks (ADR-0172).
     if (cfg.sandbox?.autonomous === "on" && runDeps.provider !== "codex" && inAutonomousScope({ path: loop.secretary ? "secretary" : "loop", customer: false, codex: false })) {
       runDeps.sandbox = autonomousSandbox({ cwd: loop.folder, writable: [loop.folder], cfg: cfg.sandbox });
     }

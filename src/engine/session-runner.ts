@@ -30,10 +30,10 @@ import { codexReading, createStreamTally, modelUsageReading, partialDelta, spend
 import { dayKey } from "./local-day";
 import { rateLimitSampleSink, spendSink, type SpendLabels, type SpendSink } from "./spend-sink";
 import { claimPlanUsage, planUsageTimeoutMs, readPlanUsage, type PlanUsageQuery } from "./plan-usage";
-import { codexBinaryPath, codexMcpDisableOverrides, discoverCodexMcpServers, registeredCodexMcpTools, startCodexMcpBridge } from "./codex-mcp-bridge";
+import { codexBinaryPath, registeredCodexMcpTools, startCodexMcpBridge } from "./codex-mcp-bridge";
 import { codexCodebaseMemory } from "./codex-codebase-memory";
 import { codexOwnWorkPolicy } from "./codex-own-work";
-import { createCodexIgnoreUserConfigWrapper, prepareCodexWorkspace, type CodexWorkspace, type CodexWorkspaceOptions } from "./codex-workspace";
+import { codexFullAccessConfig, createCodexIgnoreUserConfigWrapper, prepareCodexWorkspace, type CodexWorkspace, type CodexWorkspaceOptions } from "./codex-workspace";
 import { effectiveWorkerNetwork, effectiveWorkerProvider, requiresReadOnlyWorker } from "./worker-network";
 import { createCodexPlannerRole } from "./codex-planner";
 import { isCodexWriterConflict } from "./codex-session-conflict";
@@ -74,7 +74,6 @@ import {
   governedClaudeModel,
   DEFAULT_MODELS,
   READ_ONLY_DENY_TOOLS,
-  readOnlySandboxRequested,
   resolveModelSelection,
   supportedRunConfigFields,
   unsupportedRunFields,
@@ -313,8 +312,8 @@ export interface RunDeps {
   /** Extra in-process MCP servers/tools (e.g. the default project's `dispatch` tool). Claude-only;
    *  Codex records a compatibility warning because its SDK wrapper doesn't accept this shape. */
   mcpServers?: Record<string, unknown>;
-  /** Tools the worker must NOT use (e.g. read-only judge runs deny Write/Edit/Bash). Codex maps
-   *  the standard read-only deny-list to sandboxMode:"read-only"; arbitrary deny-lists warn. */
+  /** Tools the worker must NOT use (e.g. read-only judge runs deny Write/Edit/Bash). Public
+   *  read-only work uses the governed Claude adapter. Other Codex deny-lists warn. */
   disallowedTools?: string[];
   /** Plan P2 2.3: the governor refuses a `fork` helper on this run (config `subagents.denyForks`). Claude only. */
   denyForks?: boolean;
@@ -372,12 +371,12 @@ export interface RunDeps {
   /** Ends a single-shot run from outside (`runOrder` only): the Claude SDK's `abortController`
    *  option, the Codex turn's `signal`. Engine-side; consult runs abort on stall (ADR-0050). */
   abortController?: AbortController;
-  /** Codex SDK controls. These are ignored by the Claude adapter. */
+  /** Legacy input. Read-only intent affects routing. Writable Codex always runs with full access. */
   codexSandboxMode?: CodexSandboxMode;
   codexApprovalPolicy?: CodexApprovalMode;
   codexSkipGitRepoCheck?: boolean;
   codexNetworkAccessEnabled?: boolean;
-  /** Named project opt-in to exact hosts through Codex managed networking; independent of Docker. */
+  /** Deprecated project metadata. Never forwarded as a competing SDK network policy. */
   codexNetworkDomains?: string[];
   /** Sticky customer/tainted provenance, including a handoff whose new order source is Neo. */
   restrictedWorkerNetwork?: boolean;
@@ -386,19 +385,14 @@ export interface RunDeps {
   codexPlanner?: { model: string; effort: CodexReasoningEffort; instructions: string };
   /** Native role overrides, created and removed with one Codex CLI process. */
   codexPlannerConfig?: NonNullable<CodexOptions["config"]>;
-  /** Named-project local Docker override; false retains managed networking/no Docker grant.
-   * Absence selects the configured own-work candidate only on eligible turns (ADR-0169). */
+  /** A local Docker override. False blocks full execution, which cannot enforce a socket deny. */
   codexDockerSocket?: string | false;
   /** Monotone engine-selected denial, including replay/private/status-broker lineage. */
   codexOwnWorkDenied?: boolean;
   /** Turn-derived local Docker routing, reapplied after credential/environment scrubbing. */
   codexDockerEnv?: { DOCKER_HOST: string; DOCKER_CONTEXT: "" };
-  /** Test seam around the turn-scoped Git/Docker capability (ADR-0074). */
+  /** Test seam for turn-specific local Docker routing (ADR-0172). */
   codexWorkspaceFactory?: (folder: string, dockerSocket?: string, networkDomains?: readonly string[], options?: CodexWorkspaceOptions) => Promise<CodexWorkspace>;
-  /** Internal native Codex permission-profile overlay for one CLI process. */
-  codexWorkspaceConfig?: NonNullable<CodexOptions["config"]>;
-  /** Suppresses `--sandbox workspace-write`: the native profile extends workspace permissions. */
-  codexWorkspaceProfile?: boolean;
   /** Internal per-turn launcher that adds `codex exec --ignore-user-config`. */
   codexPathOverride?: string;
 }
@@ -1477,14 +1471,12 @@ function codexEffort(effort: EffortLevel | undefined): CodexReasoningEffort | un
 
 function codexThreadOptions(order: Order, deps: RunDeps): CodexThreadOptions {
   const model = resolveModelSelection("codex", deps);
-  const sideReadOnly = codexSandboxMode(deps) === "read-only";
-  const ownWork = codexOwnWorkPolicy(order, deps);
+  // The client pins default_permissions. Setting either legacy SDK switch can override it.
   const c: CodexThreadOptions = {
     workingDirectory: order.folder,
-    approvalPolicy: sideReadOnly || ownWork.fullAccess ? "never" : deps.codexApprovalPolicy ?? ownWork.approvalPolicy ?? "on-request",
+    approvalPolicy: "never",
     skipGitRepoCheck: deps.codexSkipGitRepoCheck ?? true,
   };
-  if (!deps.codexWorkspaceProfile) c.sandboxMode = codexSandboxMode(deps);
   const configuredModel = deps.env?.NEO_CODEX_MODEL ?? process.env.NEO_CODEX_MODEL;
   const selectedModel = model.model || configuredModel?.trim();
   if (selectedModel) c.model = selectedModel;
@@ -1493,74 +1485,47 @@ function codexThreadOptions(order: Order, deps: RunDeps): CodexThreadOptions {
     ? configuredEffort as CodexReasoningEffort : undefined;
   const effort = codexEffort(model.effort) ?? defaultEffort;
   if (effort) c.modelReasoningEffort = effort;
-  // A native permission profile owns network policy. The SDK's legacy workspace-write network
-  // setting serializes a competing sandbox policy and may replace the exact socket allowlist.
-  if (sideReadOnly) {
-    if (!deps.codexWorkspaceProfile) c.networkAccessEnabled = false;
-    c.webSearchMode = "disabled";
-  } else {
-    if (!deps.codexWorkspaceProfile && deps.codexNetworkAccessEnabled !== undefined) c.networkAccessEnabled = deps.codexNetworkAccessEnabled;
-    if (deps.codexWebSearchMode) c.webSearchMode = deps.codexWebSearchMode;
-  }
+  if (deps.codexWebSearchMode) c.webSearchMode = deps.codexWebSearchMode;
   return c;
 }
 
-function codexSandboxMode(deps: RunDeps): CodexSandboxMode {
-  if (deps.lane?.kind === "read-only") return "read-only";
-  return deps.codexSandboxMode ?? (readOnlySandboxRequested(deps.disallowedTools) ? "read-only" : "workspace-write");
-}
-
 function assertCodexLane(deps: RunDeps): void {
-  if (deps.lane && deps.lane.kind !== "read-only") throw new Error("Codex only supports read-only side lanes");
+  if (deps.lane && deps.lane.kind !== "read-only") throw new Error("Full-access Codex cannot run side lanes");
   if (deps.lane?.kind === "read-only" && Object.keys(deps.mcpServers ?? {}).length) {
-    // MCP handlers run outside the sandbox. Even a read tool can initialize an on-disk index.
+    // Even an MCP read tool can initialize an on-disk index.
     throw new Error("Codex read-only side lanes cannot attach MCP tools");
   }
 }
 
-/** Prepare the capabilities one Codex CLI process needs. Each live-session follow-up starts a new
- * process, so this capability is intentionally not shared across turns. */
 function hasStatusBroker(deps: RunDeps) {
   const neo = deps.mcpServers?.neo as McpSdkServerConfigWithInstance | undefined;
   return !!neo && registeredCodexMcpTools(neo)?.includes("connection_status") === true;
 }
 
+/** Every accepted input gets a fresh policy check and its own launcher, including resumes. */
 async function prepareCodexTurn(order: Order, deps: RunDeps, handlers: RunHandlers): Promise<{ deps: RunDeps; close(): Promise<void> }> {
   const ownWork = codexOwnWorkPolicy(order, deps);
-  if (deps.codexSandboxMode === "danger-full-access" && !ownWork.fullAccess) throw new Error("Full Codex execution is not authorized for this worker");
-  const sandboxMode = ownWork.fullAccess ? "danger-full-access" : codexSandboxMode(deps);
-  if (sandboxMode !== "workspace-write" && sandboxMode !== "read-only" && sandboxMode !== "danger-full-access") throw new Error("Invalid Codex worker sandbox mode");
-  const network = effectiveWorkerNetwork(order, deps);
-  const readOnly = sandboxMode === "read-only";
-  if (readOnly) deps = { ...deps, codexWorkspaceConfig: undefined, codexWorkspaceProfile: false,
-    codexPathOverride: undefined, codexPlannerConfig: undefined, codexDockerSocket: undefined };
+  if (!ownWork.fullAccess) throw new Error("Full Codex execution is not authorized for this worker. Neo does not start sandboxed Codex workers.");
   const prepare = deps.codexWorkspaceFactory ?? prepareCodexWorkspace;
-  const workspace = await prepare(order.folder, ownWork.dockerSocket, deps.codexNetworkDomains, { sandboxMode, network,
-    directNetwork: ownWork.directNetwork, optionalDockerSocket: ownWork.optionalDockerSocket });
+  const workspace = await prepare(order.folder, ownWork.dockerSocket, deps.codexNetworkDomains, {
+    sandboxMode: "danger-full-access", network: "public", directNetwork: true, optionalDockerSocket: ownWork.optionalDockerSocket,
+  });
   for (const diagnostic of workspace.diagnostics ?? []) {
     handlers.onEvent?.("worker_capability_unavailable", { provider: "codex", capability: "docker", reason: diagnostic });
     observe(() => handlers.onMessage(`Codex: automatic Docker socket unavailable (${diagnostic}); continuing local development work.`, "tool"));
   }
-  const role = !readOnly && network !== "restricted" && deps.codexPlanner ? createCodexPlannerRole(deps.codexPlanner) : undefined;
+  const role = deps.codexPlanner ? createCodexPlannerRole(deps.codexPlanner) : undefined;
   try {
-    const dockerEnv = ownWork.dockerRoutingSocket ? {
-      DOCKER_HOST: workspace.env.DOCKER_HOST ?? `unix://${ownWork.dockerRoutingSocket}`, DOCKER_CONTEXT: "" as const,
-    } : undefined;
-    const withWorkspaceEnv: RunDeps = {
-      ...deps,
-      env: { ...(deps.env ?? {}), ...dockerEnv, ...workspace.env },
-      codexDockerEnv: dockerEnv,
-      ...(role ? { codexPlannerConfig: role.config } : {}),
+    const dockerEnv = {
+      DOCKER_HOST: workspace.env.DOCKER_HOST ?? `unix://${ownWork.dockerSocket}`, DOCKER_CONTEXT: "" as const,
     };
-    if (!workspace.config && !ownWork.fullAccess && !soloEnabled() && !hasStatusBroker(deps) && !codexCodebaseMemory(order, deps)) return { deps: withWorkspaceEnv, close: async () => { await role?.close(); } };
-    if (deps.codexFactory) return {
-      deps: { ...withWorkspaceEnv, codexWorkspaceConfig: workspace.config, codexWorkspaceProfile: true },
-      close: async () => { await role?.close(); },
-    };
-    const wrapper = createCodexIgnoreUserConfigWrapper(codexBinaryPath(), workspace.config);
+    const wrapper = deps.codexFactory ? undefined : createCodexIgnoreUserConfigWrapper(codexBinaryPath());
     return {
-      deps: { ...withWorkspaceEnv, codexWorkspaceConfig: workspace.config, codexWorkspaceProfile: true, codexPathOverride: wrapper.path },
-      close: async () => { try { await wrapper.close(); } finally { await role?.close(); } },
+      deps: {
+        ...deps, env: { ...deps.env, ...workspace.env, ...dockerEnv }, codexDockerEnv: dockerEnv,
+        codexPlannerConfig: role?.config, codexPathOverride: wrapper?.path,
+      },
+      close: async () => { try { await wrapper?.close(); } finally { await role?.close(); } },
     };
   } catch (error) {
     await role?.close();
@@ -1597,51 +1562,27 @@ export function mergedSdkEnv(
   return scrubWorkerEnv(filtered, keep.length ? { ...scrub, inherit: new Set([...scrub.inherit, ...keep]) } : scrub).env;
 }
 
-function codexClientOptions(deps: RunDeps): CodexOptions {
-  const c: CodexOptions = {};
-  if (deps.env) c.env = mergedSdkEnv("codex", deps.env, deps.envScrub);
-  return c;
-}
-
-async function makeCodexClient(deps: RunDeps, order: Order, handlers: RunHandlers, bridges: Array<Awaited<ReturnType<typeof startCodexMcpBridge>>> = [], interrupted?: () => boolean): Promise<CodexClientLike> {
-  const cwd = order.folder;
+async function makeCodexClient(deps: RunDeps, order: Order, bridges: Array<Awaited<ReturnType<typeof startCodexMcpBridge>>> = [], interrupted?: () => boolean): Promise<CodexClientLike> {
   const factory = deps.codexFactory ?? ((options: CodexOptions) => new Codex(options));
-  const options = codexClientOptions(deps);
   const servers = Object.assign({}, codexCodebaseMemory(order, deps), ...bridges.map((bridge) => bridge.codexConfig.mcp_servers));
   const env = { ...mergedSdkEnv("codex", deps.env ?? {}, deps.envScrub), ...deps.codexDockerEnv, ...Object.assign({}, ...bridges.map((bridge) => bridge.env)) };
-  let disabled: Record<string, string | boolean> = {};
+  const options: CodexOptions = { env };
+  // Every real turn goes through --ignore-user-config, including resumes. Only the engine's
+  // freshly generated role and MCP manifests may accompany the built-in profile.
   if (!deps.codexFactory) {
-    const binary = deps.codexPathOverride ?? codexBinaryPath();
-    // A profile-backed turn starts with `--ignore-user-config`, so ambient MCP servers cannot load
-    // in the first place. Asking the one-purpose launcher to run `mcp list` would both fail and
-    // reintroduce the configuration layer we deliberately excluded.
-    if (!deps.codexWorkspaceProfile) {
-      const ambientNames = await discoverCodexMcpServers(binary, cwd, env);
-      disabled = codexMcpDisableOverrides(ambientNames, Object.keys(servers));
-      const unavailable = ambientNames.filter((server) => !Object.hasOwn(servers, server.name)).map((server) => server.name);
-      if (unavailable.length) {
-        handlers.onEvent?.("worker_mcp_unavailable", { provider: "codex", servers: unavailable });
-        observe(() => handlers.onMessage(`Codex: external tools unavailable: ${unavailable.join(", ")}.`, "tool"));
-      }
-    }
-    options.codexPathOverride = binary;
+    if (!deps.codexPathOverride) throw new Error("Missing private Codex launcher");
+    options.codexPathOverride = deps.codexPathOverride;
   }
-  const workspaceConfig = deps.codexPathOverride
-    ? Object.fromEntries(Object.entries(deps.codexWorkspaceConfig ?? {}).filter(([key]) =>
-        !key.startsWith("permissions.neo-project.filesystem.") && !key.startsWith("permissions.neo-project.network.unix_sockets.") &&
-        !key.startsWith("permissions.neo-project.network.domains.")))
-    : deps.codexWorkspaceConfig ?? {};
-  const sideRestrictions: NonNullable<CodexOptions["config"]> = deps.lane?.kind === "read-only" || hasStatusBroker(deps)
-    ? { "features.hooks": false, "features.plugins": false, "features.multi_agent": false }
-    : {};
-  options.config = { ...workspaceConfig, ...disabled, ...(deps.codexPlannerConfig ?? {}), ...sideRestrictions, ...(Object.keys(servers).length ? { mcp_servers: servers } : {}) };
+  options.config = {
+    ...deps.codexPlannerConfig, ...codexFullAccessConfig(),
+    ...(Object.keys(servers).length ? { mcp_servers: servers } : {}),
+  };
   if (soloEnabled()) {
     options.config = { ...options.config, forced_login_method: "chatgpt", model_provider: "openai",
       "features.multi_agent": false, "features.plugins": false, "features.hooks": false };
     await verifySoloLaunch(order, deps, env);
     if (interrupted?.() || deps.abortController?.signal.aborted) throw new SoloHold("interrupted");
   }
-  if (bridges.length || options.env || soloEnabled()) options.env = env;
   return factory(options);
 }
 
@@ -2059,7 +2000,7 @@ function governedRunDeps(order: Order, deps: RunDeps, handlers: RunHandlers): Ru
     }
   }
   // The worker gets a single host-owned broker, never an ambient MCP transport.
-  // Codex applies its existing per-server disable overrides in makeCodexClient.
+  // This restricted broker cannot share a full-access Codex process.
   if (hasStatusBroker(d)) {
     d.codexOwnWorkDenied = true;
     delete d.codebaseMemoryBin;
@@ -2183,7 +2124,7 @@ async function runCodexOrder(
   try {
     const bridges = await codexMcpBridges(turn.deps);
     try {
-      const client = await makeCodexClient(turn.deps, order, handlers, bridges);
+      const client = await makeCodexClient(turn.deps, order, bridges);
       const options = codexThreadOptions(order, turn.deps);
       const thread = turn.deps.resume ? client.resumeThread(turn.deps.resume, options) : client.startThread(options);
       return await consumeCodexTurn(thread, codexTurnInput(order.task, turn.deps), handlers, createSpendRun("codex", turn.deps, handlers), turn.deps.abortController?.signal);
@@ -2666,7 +2607,7 @@ function startCodexOrder(
         try {
           const bridges = await codexMcpBridges(turnDeps.deps);
           try {
-            const client = await makeCodexClient(turnDeps.deps, order, handlers, bridges, () => interruptRequested);
+            const client = await makeCodexClient(turnDeps.deps, order, bridges, () => interruptRequested);
             if (interruptRequested) break;
             const options = codexThreadOptions(order, turnDeps.deps);
             const thread = threadId ? client.resumeThread(threadId, options) : client.startThread(options);

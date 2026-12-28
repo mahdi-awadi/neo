@@ -228,22 +228,10 @@ Full-execution Codex workers retain assigned-project scope as a workflow rule, w
 filesystem boundary enforcing that scope (ADR-0170).
 _Avoid_: path fence (that is the older "inside the session folder" rule, ADR-0011)
 
-**Codex workspace grant**:
-The narrow filesystem capability Neo gives an explicitly scoped writable Codex turn in addition to
-its project folder: Git's resolved metadata directories and any exact Docker socket grant.
-Ordinary full-execution turns need no workspace or Git exemption (ADR-0170).
-_Avoid_: sandbox bypass, broad mount, host access
-
-**Git metadata grant**:
-The exact canonical `git-dir` and `git-common-dir` write rules a Codex worker needs for Git's index
-locks, refs and objects. Git itself resolves them; Neo never guesses by parsing a `.git` pointer.
-_Avoid_: repository mount, Git workaround
-
 **Docker socket grant**:
-Local Docker daemon authority selected by the shared own-work policy or a named project override.
-Scoped turns use an exact native socket rule; full execution needs no such exemption. The configured
-local endpoint routes the Docker client and is not an OS isolation boundary. Explicit project or
-global opt-outs retain constrained execution. Host policy still governs daemon authority (ADR-0170).
+The host permissions needed to talk to a local Docker daemon. Neo selects a local socket
+for Codex workers. A Docker socket setting directs the Docker client. It cannot restrict
+a full-access process. An explicit opt-out blocks that process (ADR-0172).
 _Avoid_: Docker sandbox, Docker permission fix
 
 **Host DAC**:
@@ -253,14 +241,11 @@ usable (ADR-0074).
 _Avoid_: sandbox permission, Docker configuration
 
 **Effective Codex profile**:
-The one native permission profile that remains after Neo excludes ambient Codex user configuration
-for a turn. Ordinary own-work defaults to the full-execution built-in with no native SDK approval
-prompts; explicit scoped settings and restricted lineage retain their constrained profile. Full
-execution removes Codex's OS workspace boundary; host DAC and administrator restrictions still apply.
-The profile belongs to one native process and does not change while that process runs. The next
-accepted turn selects the running engine's policy while keeping the session's SDK thread; changing
-Trust does not replace the active profile. Publication requires its separate explicit approval
-(ADRs 0170–0171).
+The native permissions of a particular CLI process. Neo launches Codex with full access,
+no native approval prompts and no managed network proxy. Host controls still apply.
+Each accepted turn gets a fresh launch check on the running build and resumes the same SDK
+thread. Trust affects governor approvals. It cannot change a running process or grant
+publication approval (ADRs 0170–0172).
 _Avoid_: user config, global sandbox mode
 
 **Shared browser**:
