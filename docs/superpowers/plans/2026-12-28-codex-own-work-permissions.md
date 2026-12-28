@@ -87,9 +87,9 @@ selection. Replay explicitly sets the denial marker on its dispatched run.
 
 ## Completion
 
-- [ ] Lead checks both diffs and reports; owners fix integration issues. Commit locally.
+- [x] Lead checks both diffs and reports; owners fix integration issues. Commit locally.
 - [x] Run typecheck using a background log and foreground polling. No full suite.
-- [ ] Review security-sensitive permission/lineage changes; run required post-commit
+- [x] Review security-sensitive permission/lineage changes; run required post-commit
   scan scope and the prescribed scan. Keep hooks/baseline unchanged.
 - [x] Planner performs final review against spec, including config downgrade,
   ambient isolation, restricted lineage, host-DAC limits and publication separation.
@@ -130,6 +130,23 @@ environment-limited failures were neither skipped nor weakened. Actual native
 Docker/localhost activation is unverified in this managed sandbox. The independent
 planner supplied security-review reasoning because the built-in `/security-review`
 is unavailable in this tool registry. Commit/scanner results follow separately.
+
+Implementation checkpoint: `1f619397`. The pre-commit scan reported no new findings;
+its report `.security/reports/commit-20261228-141730.json` has zero findings at every
+severity and an empty `incomplete` list. One existing fingerprint was baselined;
+the baseline and hooks were not changed.
+
+After the commit, the exact requested scope command and the forced-deep push scan
+of `406ce79e..1f619397` completed with exit 0 but both printed `docker unavailable —
+security scan skipped`. Post-commit deep scanner coverage is unverified. Complete
+logs are `/tmp/neo-permissions-scope.log` and `/tmp/neo-permissions-security.log`.
+No additional security test command was configured and no check remains running.
+
+Built locally on dev; no push, CI, restart, deployment or other-project edit.
+Activation needs the authorized updated engine build and fresh Codex sessions;
+this process did not relax its own managed sandbox. Adminli was informed through
+note #1511. Its alerts/Iraq Test verification and request #1506 remain pending;
+this source commit alone is not evidence that tenant notifications work.
 
 ## Review focus
 
