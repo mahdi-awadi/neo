@@ -101,7 +101,7 @@ passed 83 tests. `bun --no-env-file test tests/dispatch.test.ts --test-name-patt
 - [x] Lead inspects both diffs and their failing/passing test reports, resolves any
   integration findings through the owning implementer, then commits checkpoints.
 - [x] Run `bunx tsc --noEmit`, with its own background log and foreground poll.
-- [ ] Perform required security review for the new capability/config handling.
+- [x] Perform required security review for the new capability/config handling.
   After the commit run the requested scan-scope command and follow its result.
 - [x] Ask the planner for one final review against the spec and wait; fix findings
   through implementers. Report committed checks without claiming live rollout.
@@ -114,7 +114,18 @@ rerun exited 0 with no diagnostics. No behavioral test rerun was needed.
 Live native tool invocation and helper inheritance were not exercised.
 The built-in `/security-review` command is unavailable in this Codex tool registry;
 the planner performed the independent trust/authority review, and scanner checks
-remain required below. No publication or restart is authorized by this result.
+are recorded below. No publication or restart is authorized by this result.
+
+Implementation checkpoint: `1945a84f`. Its pre-commit report
+`.security/reports/commit-20261228-125717.json` records zero findings at every
+severity and an empty `incomplete` list. After that commit, the exact requested
+scope command and the forced-deep push scan of `32362350..1945a84f` both exited 0
+with `docker unavailable — security scan skipped`. They produced no report;
+post-commit deep scanner coverage remains unverified. Logs:
+`/tmp/neo-codex-memory-scope.log` and `/tmp/neo-codex-memory-security.log`.
+No hook, baseline, check or scanner configuration was changed to obtain this result.
+The implementation is built locally on dev and is not live until an authorized
+running-build update. Existing unrelated untracked files were preserved.
 
 ## Review focus
 
