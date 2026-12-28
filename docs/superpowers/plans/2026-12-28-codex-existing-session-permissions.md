@@ -77,3 +77,27 @@ duplicate worker, native sandbox bypass or live Docker success was performed.
 
 Commit/scanner results and the exact host activation/verification handback follow.
 Do not mark #2285 fixed or ready while the runtime acceptance is unmet.
+
+## Committed result and blocked host action
+
+Source checkpoint: `6c82797a`. Pre-commit security reported zero critical/high
+findings and two medium regex warnings in unchanged portions of commands.ts
+(lines 1517 and 1979), with no incomplete layers. No baseline or hook was changed.
+Post-commit scope and forced-deep scans of `0f7092a8..6c82797a` completed with
+exit 0 but skipped because Docker is unavailable to this executor; deep coverage
+remains unverified. Logs: `/tmp/neo-existing-session-{scope,security}.log`.
+
+The recorded boot was checked again after the source commit and is still
+8a5754b2. This does not independently establish a live PID. No live-control or
+host-execution tool is exposed here, and current Docker access is denied.
+The remaining action is host-owned: at a confirmed safe idle boundary, authorize
+and apply the checked Neo update containing 4bd7225d and 6c82797a through the
+supported controls; verify the active build; resume the existing Adminli session
+naturally and obtain its successful read-only Docker server-version result with
+identity/time. A timed reload must not interrupt active work or database changes.
+
+This is a service activation/verification action, not another request for ordinary
+Codex execution permission. CLAUDE.md lines 97–105 retain separate restart and
+publication authority. Until the host action and affected-worker check succeed,
+the overall issue remains blocked. No push, restart, duplicate worker or alert send
+was performed by this run; only pre-existing unrelated untracked files remain.
