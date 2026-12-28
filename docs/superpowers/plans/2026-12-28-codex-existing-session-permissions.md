@@ -9,40 +9,49 @@ Decision: ADR-0171. Small scope; do not rewrite the existing launch lifecycle.
 Owner implementer-commands: `src/engine/commands.ts`, `tests/commands.test.ts`,
 `src/frontends/web/locales/{en,ar}/console.json`.
 
-- Write failing focused tests for on/off/status responses separating governor
+- [x] Write failing focused tests for on/off/status responses separating governor
   trust from native Codex permissions. Preserve existing explicit/focused/company
   target tests; ensure the command does not touch worker controls or queue inputs.
-- Implement through existing catalogue/translator plumbing. Both language
+- [x] Implement through existing catalogue/translator plumbing. Both language
   catalogues complete; no new translation system or native execution authority.
-- Run only changed trust tests and report the red/green commands and results.
+- [x] Run only changed trust tests and report the red/green commands and results.
 
 ## Step 2: Preserve and demonstrate refresh at turn boundaries
 
 Owner implementer-runner-docs: `tests/codex-own-work.test.ts`, `CONTEXT.md`,
 `docs/CONFIG.md`. Run in parallel with Step 1; ownership does not overlap.
 
-- Add one deterministic held-turn/backlog regression for current behavior:
+- [x] Add one deterministic held-turn/backlog regression for current behavior:
   preparation/client once per input, same resumed thread, ordered delivery,
   no overlap and no abort. Use explicit promise barriers, not timing sleeps.
-- This invariant should already pass. Do not manufacture a red test or change
+- [x] This invariant should already pass. Do not manufacture a red test or change
   native production code merely to make existing behavior appear new.
-- Document Trust versus native launch policy, existing-session refresh and the
+- [x] Document Trust versus native launch policy, existing-session refresh and the
   activation/live Docker evidence requirement. No automatic reload feature.
-- Run only the focused runner regression and directly adjacent affected tests.
+- [x] Run only the focused runner regression and directly adjacent affected tests.
 
 ## Lead completion and live step
 
-- Review each diff and reported tests; do not rerun them. Typecheck once after
-  integration, commit locally, required scope/security scans and final review.
-- Read boot/build facts and the affected worker state through supported tools.
+- [x] Review each diff and reported focused tests without rerunning them.
+- [x] Typecheck once after integration, commit source locally and obtain the
+  source implementation's final planner review.
+- [x] Invoke the required scope/security scans and record their skipped result.
+- [ ] Complete actual Docker-based security coverage; invocation exit 0 with
+  Docker unavailable does not establish scan coverage.
+- [ ] Read active boot/build facts and the affected worker state through supported tools.
   Keep the live diagnosis separate from local HEAD or declared configuration.
-- If stale, prepare exact safe activation and ask for the specific restart and
-  downstream actions only after local work is concrete. Do not use timed reload
-  to interrupt migrations; preserve existing ownership and accepted messages.
-- Once an authorized containing build is live, deliver the read-only local
+- [x] Prepare the safe activation/verification handback after local work is
+  concrete and obtain the operator's host-action decision. The operator chose
+  "I'll apply and verify on host"; this is not evidence that activation occurred.
+- [ ] Verify whether activation is needed from the active build. If stale, apply
+  the containing build only through specifically authorized supported controls
+  at a confirmed safe boundary. Do not use timed reload to interrupt migrations;
+  preserve existing ownership and accepted messages. No restart is authorized
+  by this checklist update.
+- [ ] Once an authorized containing build is live, deliver the read-only local
   Docker server-version check through the affected Adminli session's next turn.
   Record sanitized actual result, identity and time. No other-project edits.
-- If activation or affected-worker execution is unavailable, report the exact
+- [x] If activation or affected-worker execution is unavailable, report the exact
   blocked external step. The overall issue remains open; configuration tests
   cannot substitute for the operator's required live Docker result.
 
@@ -101,3 +110,16 @@ Codex execution permission. CLAUDE.md lines 97–105 retain separate restart and
 publication authority. Until the host action and affected-worker check succeed,
 the overall issue remains blocked. No push, restart, duplicate worker or alert send
 was performed by this run; only pre-existing unrelated untracked files remain.
+
+## Checklist continuation: read-only results
+
+The saved boot remains `8a5754b2`; its active-process identity is still unverified.
+A fresh pinned-local Docker server-version query from this Neo worker exited 1
+with permission denied. It is not an Adminli worker result. Request #1515 remains
+open with the exact next-turn read-only check; the note records coordination and
+does not dispatch work. Tool discovery found no exposed live-control path, and
+Adminli/main consultations (#1514/#1516) could not answer because their provider's
+weekly allowance is exhausted. No test was rerun for this checklist-only edit.
+Active build verification, actual activation if needed, affected-worker Docker
+success and Docker-based security coverage remain unchecked. Overall #2285 stays
+blocked; no restart, publication, other-project write or alert send was performed.
