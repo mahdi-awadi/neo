@@ -20,7 +20,8 @@ current boot record before concluding that this remains the live cause.
 
 Investigation evidence: the latest recorded `engine_boots` row is at
 1798006923558, head `8a5754b28c2b630f49f7128c2f77dcafd5387866` on dev (Dec 23).
-The lead is checking commit ancestry. Binding that record to a live PID is not
+An ancestry check returned exit 1: the recorded build does not contain 4bd7225d.
+Binding that record to a live PID is not
 verified: systemd inspection is denied in this executor. This worker's read-only
 Docker server-version check exits 1 with local-socket permission denied. Available
 Neo tools expose no live session delivery/control/reload capability, and the

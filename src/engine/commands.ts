@@ -286,7 +286,7 @@ const COMMANDS: Command[] = [
   {
     name: "trust",
     usage: "/trust [<project-or-folder>] [on|off]",
-    summary: "auto-approve all actions for a project (no Allow/Deny prompts)",
+    summary: EN.commands.trust.summary,
     run: ({ deps, args, chatId }) => trustCommand(args.trim(), chatId, deps),
   },
   {
@@ -1078,28 +1078,30 @@ function inboxCommand(deps: CommandDeps): CommandResult {
 }
 
 function trustCommand(args: string, chatId: number, deps: CommandDeps): CommandResult {
+  const t = translator(EN);
   const parts = args.split(/\s+/).filter(Boolean);
   const last = parts.at(-1);
   const mode = last === "on" || last === "off" ? last : undefined;
   const targetArg = mode ? parts.slice(0, -1).join(" ") : parts.join(" ");
   const target = resolveTrustTarget(targetArg, chatId, deps.registry);
   if (!target) {
-    return { text: targetArg ? `Project or folder not found: ${targetArg}` : "No active project to trust." };
+    return { text: targetArg ? t("commands.trust.notFound", { target: targetArg }) : t("commands.trust.noTarget") };
   }
   const folder = target.folder;
   if (mode) {
     deps.trust.setTrust(folder, mode === "on");
     return {
-      text:
-        mode === "on"
-          ? `🔓 trusting ${target.name} (${folder}) — actions auto-approve; writes outside the folder follow governor.outOfFolderWrites, never trust.`
-          : `🔒 no longer trusting ${target.name} (${folder}) — actions will prompt again.`,
+      text: [t(`commands.trust.${mode}`, { name: target.name, folder }), t("commands.trust.codexNote")].join("\n"),
     };
   }
-  const here = deps.trust.isTrusted(folder) ? "🔓 trusted" : "🔒 not trusted";
+  const here = t(deps.trust.isTrusted(folder) ? "commands.trust.trusted" : "commands.trust.notTrusted");
   const all = deps.trust.list();
-  const list = all.length ? `\nTrusted: ${all.join(", ")}` : "";
-  return { text: `${target.name} (${folder}): ${here}\nUsage: /trust [<project-or-folder>] [on|off]${list}` };
+  return { text: [
+    t("commands.trust.status", { name: target.name, folder, state: here }),
+    t("commands.trust.usage"),
+    ...(all.length ? [t("commands.trust.list", { folders: all.join(", ") })] : []),
+    t("commands.trust.codexNote"),
+  ].join("\n") };
 }
 
 function resolveTrustTarget(targetArg: string, chatId: number, registry: Registry): TrustTarget | undefined {

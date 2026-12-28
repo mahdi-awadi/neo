@@ -257,7 +257,10 @@ The one native permission profile that remains after Neo excludes ambient Codex 
 for a turn. Ordinary own-work defaults to the full-execution built-in with no native SDK approval
 prompts; explicit scoped settings and restricted lineage retain their constrained profile. Full
 execution removes Codex's OS workspace boundary; host DAC and administrator restrictions still apply.
-Publication requires its separate explicit approval (ADR-0170).
+The profile belongs to one native process and does not change while that process runs. The next
+accepted turn selects the running engine's policy while keeping the session's SDK thread; changing
+Trust does not replace the active profile. Publication requires its separate explicit approval
+(ADRs 0170–0171).
 _Avoid_: user config, global sandbox mode
 
 **Shared browser**:
@@ -821,7 +824,9 @@ _Avoid_: pending restart, needs reload
 **Trust**:
 A per-folder operator setting. When a folder is trusted, an **escalation** in that folder is
 approved automatically instead of asking the operator. Trust never lifts a **fence escalation**,
-and it never applies to customer-sourced work (ADR-0011).
+and it never applies to customer-sourced work (ADR-0011). It does not select or refresh a native
+Codex execution profile, override a restricted worker, or establish that Docker is available
+(ADR-0171).
 _Avoid_: auto-approve mode, allowlist
 
 **Seen folder**:

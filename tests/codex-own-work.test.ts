@@ -240,3 +240,92 @@ test("follow-up Codex turns retain the same own-work policy and thread", async (
   expect(policies.map(value => value.directNetwork)).toEqual([true, true]);
   expect(policies.map(value => value.sandboxMode)).toEqual(["danger-full-access", "danger-full-access"]);
 });
+
+test("a held Codex turn preserves its native policy while queued inputs get fresh sequential launches", async () => {
+  const barrier = () => {
+    let resolve!: () => void;
+    const promise = new Promise<void>(done => { resolve = done; });
+    return { promise, resolve };
+  };
+  const enteredFirst = barrier();
+  const releaseFirst = barrier();
+  const policies: CodexWorkspaceOptions[] = [];
+  const clients: CodexOptions[] = [];
+  const approvals: string[] = [];
+  const inputs: unknown[] = [];
+  const resumes: string[] = [];
+  const signals: AbortSignal[] = [];
+  let active = 0;
+  let maxActive = 0;
+  let aborts = 0;
+  let starts = 0;
+  // This setter isolates engine-boot configuration in the fixture; it is not a production refresh API.
+  configureCodexOwnWork({ ...DEFAULT_CODEX_OWN_WORK_CFG, enabled: false });
+  const run = startOrder(order(), handlers, {
+    provider: "codex", workerPath: "project",
+    codexWorkspaceFactory: async (_folder, _socket, _domains, policy) => {
+      expect(active).toBe(0);
+      policies.push({ ...policy! });
+      return { config: codexPermissionProfile([], undefined, undefined, policy), env: {} };
+    },
+    codexFactory: async options => {
+      expect(active).toBe(0);
+      clients.push(options);
+      const process = (id: string | null, threadOptions: { approvalPolicy: string }) => {
+        approvals.push(threadOptions.approvalPolicy);
+        return { id, async runStreamed(input: unknown, options?: { signal?: AbortSignal }) {
+          return { events: (async function* () {
+            const index = inputs.length;
+            inputs.push(input);
+            active++;
+            maxActive = Math.max(maxActive, active);
+            if (options?.signal) {
+              signals.push(options.signal);
+              options.signal.addEventListener("abort", () => { aborts++; }, { once: true });
+            }
+            try {
+              if (!id) yield { type: "thread.started", thread_id: "held-thread" };
+              if (index === 0) { enteredFirst.resolve(); await releaseFirst.promise; }
+              yield { type: "turn.completed", usage: { input_tokens: 0, output_tokens: 0 } };
+            } finally { active--; }
+          })() };
+        } };
+      };
+      return {
+        startThread: (options: { approvalPolicy: string }) => { starts++; return process(null, options); },
+        resumeThread: (id: string, options: { approvalPolicy: string }) => { resumes.push(id); return process(id, options); },
+      } as never;
+    },
+  });
+  try {
+    await Promise.race([enteredFirst.promise, run.done.then(() => { throw new Error("session ended before the held turn"); })]);
+    expect(run.active?.()).toBe(true);
+    run.followUp("queued-first", "after-turn");
+    run.followUp("queued-second", "after-turn");
+    expect(run.queued()).toBe(2);
+    configureCodexOwnWork({ ...DEFAULT_CODEX_OWN_WORK_CFG });
+    expect(policies).toHaveLength(1);
+    expect(clients).toHaveLength(1);
+    expect(clients[0]!.config).toMatchObject({ default_permissions: "neo-project", features: { network_proxy: true } });
+    expect(approvals).toEqual(["on-request"]);
+    expect(signals[0]!.aborted).toBe(false);
+  } finally {
+    // Closing input acceptance drains the already accepted backlog without interrupting the held turn.
+    run.close();
+    releaseFirst.resolve();
+  }
+  const result = await run.done;
+  expect(result).toMatchObject({ ok: true, sessionId: "held-thread" });
+  expect(inputs).toEqual([order().task, "queued-first", "queued-second"]);
+  expect(starts).toBe(1);
+  expect(resumes).toEqual(["held-thread", "held-thread"]);
+  expect(policies.map(policy => policy.sandboxMode)).toEqual(["workspace-write", "danger-full-access", "danger-full-access"]);
+  expect(clients.map(client => client.config?.default_permissions)).toEqual(["neo-project", ":danger-full-access", ":danger-full-access"]);
+  expect(approvals).toEqual(["on-request", "never", "never"]);
+  expect(clients).toHaveLength(3);
+  expect(signals).toHaveLength(3);
+  expect(signals.every(signal => !signal.aborted)).toBe(true);
+  expect(aborts).toBe(0);
+  expect(maxActive).toBe(1);
+  expect(active).toBe(0);
+});

@@ -367,6 +367,40 @@ test("/trust on trusts the company when it is the fallback target, then /trust o
   expect(trust.isTrusted("/home/neo/agent")).toBe(false);
 });
 
+for (const mode of ["on", "off", ""] as const) {
+  test(`/trust ${mode || "status"} separates governor trust from active Codex permissions without touching its session`, () => {
+    const registry = createRegistry();
+    const session = registry.add(order({ folder: "/workspace/adminli", chatId: 5 }), 1);
+    registry.setSdkSessionId(session.id, "same-codex-thread", "codex");
+    registry.setFocus(5, session.id, "pinned");
+    const calls: string[] = [];
+    registry.attachControl(session.id, {
+      followUp() { calls.push("followUp"); },
+      async interrupt() { calls.push("interrupt"); },
+      close() { calls.push("close"); },
+      switchProvider() { calls.push("switchProvider"); },
+      queued() { calls.push("queued"); return 2; },
+      active() { calls.push("active"); return true; },
+    });
+    const before = structuredClone(registry.list());
+    const d = deps({ registry });
+    if (mode === "off") d.trust.setTrust(session.order.folder, true);
+
+    const text = handleCommand(`/trust ${mode}`, 5, d)!.text;
+
+    expect(text).toContain("governor");
+    expect(text).toContain("active turn");
+    expect(text).toContain("running engine");
+    expect(text).toContain("Docker");
+    expect(text).toContain("unverified");
+    expect(text).not.toContain("actions will prompt again");
+    expect(d.trust.isTrusted(session.order.folder)).toBe(mode === "on");
+    expect(calls).toEqual([]);
+    expect(registry.list()).toEqual(before);
+    expect(registry.getFocus(5)).toMatchObject({ session: { id: session.id }, mode: "pinned" });
+  });
+}
+
 test("/trust on then /trust toggles and reports trust when a project is explicitly selected", () => {
   const registry = createRegistry();
   const company = order({ id: "company", folder: "/home/neo/agent", chatId: -1 });

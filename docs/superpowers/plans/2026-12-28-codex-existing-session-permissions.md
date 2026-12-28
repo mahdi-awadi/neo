@@ -48,3 +48,32 @@ Owner implementer-runner-docs: `tests/codex-own-work.test.ts`, `CONTEXT.md`,
 
 No full suite, nested full-access shell, Docker bypass, remote publication,
 unapproved restart, Adminli implementation or alert send belongs to this build.
+
+## Local implementation and checks
+
+Both source steps are built. Trust target/storage behavior remains unchanged;
+messages use the existing translator and 11 complete EN/AR catalogue keys. No
+native process, registry control, queue or permission authority is mutated by trust.
+The runner itself was not changed: the barrier-based test demonstrates its existing
+fresh sequential preparation, stable thread, FIFO delivery and no overlap/abort.
+
+- Trust regression red: 3 expected failures, then 9 focused tests passed
+  (`/tmp/neo-trust-permissions-{red,green}.log`).
+- Existing boundary characterization and adjacent follow-up: 2 passed on the first
+  run (`/tmp/neo-existing-session-boundary.log`). No artificial failure was introduced.
+- `bunx tsc --noEmit`: exit 0, no diagnostics
+  (`/tmp/neo-existing-session-typecheck.log`).
+- Final planner review approved with no blocking source findings. No checks were
+  rerun by the lead and no full suite ran.
+
+Runtime acceptance remains blocked. Read-only boot metadata is
+`8a5754b28c2b630f49f7128c2f77dcafd5387866` at 1798006923558; checking whether
+4bd7225d is its ancestor returned exit 1. The live PID could not be independently
+bound because systemd access is denied. This worker's pinned-local Docker server
+version query exited 1 with permission denied. That is not successful verification
+from Adminli. Supported live-control/session-delivery tools are absent here; the
+main consultation was rate-limited (note #1512). No reload, forced interruption,
+duplicate worker, native sandbox bypass or live Docker success was performed.
+
+Commit/scanner results and the exact host activation/verification handback follow.
+Do not mark #2285 fixed or ready while the runtime acceptance is unmet.
