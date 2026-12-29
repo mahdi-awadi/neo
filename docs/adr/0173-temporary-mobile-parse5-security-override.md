@@ -1,6 +1,7 @@
 # ADR-0173 — Temporary mobile parse5 security override
 
-**Status:** proposed; adopt only after the compatibility checks below pass.
+**Status:** accepted; supported-runtime compatibility and committed dependency
+rescan conditions are met.
 
 ## Context
 
@@ -15,7 +16,7 @@ requests parse5 7.x, and the lead found no compatible parent release or 7.x
 security backport. The required correction crosses that parent's declared major
 version range and therefore needs an explicit compatibility decision.
 
-## Conditional decision
+## Decision
 
 Use the existing npm override facility to pin parse5 8.1.1 in the affected mobile
 test dependency graph, alongside an ordinary supported node-forge lock refresh.
@@ -48,3 +49,18 @@ parse5 version naturally. Recheck the same integration when removing it.
 The separate Trivy findings in untracked research files concern the installed
 scanner's publication scope (ADR-0104). This dependency decision does not suppress
 those reports, change shared checks, authorize publication or prove activation.
+
+
+## Acceptance evidence (2026-12-29)
+
+Commit `910cbcca` contains the mobile correction. Actual jsdom 26.1.0/Jest
+integration checks passed on checksum-verified Node 24.24.0, within the unchanged
+`>=24.3.0` requirement. Existing mobile device-screen checks (two), native checks
+(three), and mobile typecheck passed without changing scripts or expectations.
+The committed rescan `.security/reports/push-20261229-190123.json` confirms all
+three targeted OSV dependency findings are gone and reports `incomplete: []`.
+
+Acceptance of this dependency decision does not clear the remaining nine high
+Trivy findings in untracked research files. Shared-kit installation/acceptance
+decision `06d84fbe` and note #1551 remain open; the overall security gate remains
+blocked pending that authorized process.

@@ -59,10 +59,12 @@ compatibility validation waits for Step 1's installation to settle.
 - [x] Obtain final planner review against the spec and resolve concrete findings.
 - [x] Commit the owned model/SDK package and documentation checkpoint as
   `1d225cb1`; keep `config.json` gitignored and report it as local state.
-  The later mobile security correction has its own pending commit below.
-- [ ] Run required post-commit scope/security checks on the actual change range;
-  a new high/critical finding blocks. Never weaken a hook, baseline or test.
-- [ ] Record checked commit, exact stable SDK and effective configuration.
+  The reviewed mobile security correction is committed as `910cbcca` below.
+- [x] Run and report required post-commit scope/security checks on the actual
+  change range. Never weaken a hook, baseline or test.
+- [ ] Obtain security clearance: nine remaining high Trivy findings in untracked
+  research files still block; executing the scan does not clear its gate.
+- [x] Record checked commits, exact stable SDK and effective configuration.
   Explain that the running daemon needs the approved normal activation path
   to load changed config/SDK; do not restart or claim the new models are live.
 
@@ -88,10 +90,13 @@ compatibility. Do not change package scripts, test expectations or security chec
 - [x] Run relevant existing mobile checks, inspect fixed versions and report
   exact commands/results. No full application suite, scripts or check weakening.
 - [x] Have the planner review the dependency changes and compatibility evidence.
-- [ ] Commit the reviewed mobile correction and its decision record locally.
-- [ ] Rescan the committed correction and report any remaining shared-scanner
+- [x] Commit the reviewed mobile correction and its decision record locally as
+  `910cbcca`.
+- [x] Rescan the committed correction and report the remaining shared-scanner
   scope defect without suppression, rebaselining or unapproved check replacement.
-  Mark ADR-0173 accepted only after the dependency findings are confirmed gone.
+  All three targeted OSV dependency findings are gone; ADR-0173 is accepted.
+- [ ] Clear the remaining shared-scanner gate through the authorized process;
+  decision `06d84fbe` remains open and note #1551 remains open.
 
 The existing 98 Codex checks and integrated typecheck remain valid unless the
 mobile change alters their inputs; do not rerun them as an unrelated test layer.
@@ -124,8 +129,11 @@ initial required deep scan reported 12 high findings: three genuine mobile
 dependency findings and nine Trivy findings in confirmed untracked research files.
 No incomplete layers were reported. The scanner scope defect is recorded in note
 #1551; its report is not permission to change shared checks or treat the gate as
-passed. The mobile dependency correction is reviewed below; commit and rescan
-remain pending, including confirmation that all three dependency findings clear.
+passed. The mobile dependency correction is committed as `910cbcca`. The completed
+rescan report `.security/reports/push-20261229-190123.json` records zero critical,
+nine high, 18 medium and six low findings, with `incomplete: []`. All three
+targeted OSV dependency findings are gone. The remaining nine high Trivy findings
+in untracked research files still block security clearance.
 The configured/installed result is not yet a live activation: the running daemon
 must load the new configuration and SDK through its specifically approved normal
 reload path at a safe boundary. This update performs no reload or publication.
@@ -146,5 +154,22 @@ reload path at a safe boundary. This update performs no reload or publication.
   `/tmp/neo-model-sdk-mobile-native-postfix.log` and
   `/tmp/neo-model-sdk-mobile-typecheck-postfix.log`.
 - Final dependency review found no blocking compatibility or scope issue.
-  ADR-0173 remains conditional on the committed dependency rescan; this review
-  does not establish a passing security gate or live model/SDK activation.
+  The committed rescan confirmed all three targeted OSV findings are gone, so
+  ADR-0173 is accepted. This does not establish a passing overall security gate
+  or live model/SDK activation.
+
+
+## Remaining shared-kit decision
+
+Decision `06d84fbe` for shared-kit installation/acceptance is still **open**;
+read-only decision inspection confirmed `status: open` and `answered_via: null`.
+Note #1551 is also open. An instruction to execute this plan is not an answer to
+that specific decision. No repeated operator question, shared-check replacement,
+baseline edit or suppression is part of this continuation.
+
+A fresh registry check still identifies `@openai/codex-sdk` 0.180.0 as stable
+`latest`; the manifest and installed SDK also resolve 0.180.0. Stored settings
+remain `gpt-6.3-astra`/`high` for planning/final review and
+`gpt-6.2-sol`/`medium` for workers and default-inherited execution subagents.
+The running daemon still needs the specifically approved safe reload to load
+the updated configuration/SDK. No reload or publication was performed.
