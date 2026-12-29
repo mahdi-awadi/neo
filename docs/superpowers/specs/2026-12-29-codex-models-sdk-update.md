@@ -53,6 +53,21 @@ already loaded configuration or SDK. Report the checked commit and activation
 requirement separately. Do not restart, interrupt sessions, launch CI or publish.
 Do not claim the new models actually ran from configuration-only evidence.
 
+## Required security remediation discovered after the source commit
+
+Commit `1d225cb1` passed the focused model/SDK checks. Its required deep scan
+then reported high dependency findings in the tracked mobile lockfile. Resolve
+those genuine findings through the smallest compatible mobile manifest/lockfile
+change: a supported fixed node-forge release and, only after compatibility proof,
+a temporary parse5 8.1.1 npm override as described in ADR-0173. Do not change test
+scripts, expectations, scanner settings, baselines or unrelated dependencies.
+
+Run the relevant existing mobile checks and fixed-version verification. Reuse
+the already passing 98 Codex checks and integrated typecheck unless changes
+actually affect their inputs. The separate installed-scanner Trivy findings in
+untracked research files must be reported as a publication-scope defect under
+ADR-0104; do not silently replace shared checks or declare that gate passed.
+
 ## Acceptance criteria
 
 1. The existing local configuration contains the four exact requested values;
@@ -70,9 +85,13 @@ Do not claim the new models actually ran from configuration-only evidence.
    unrelated dirty work, other-project writes or machine config enters a commit.
 7. Final review and local commits complete; the report separates built/configured
    state from active runtime state and does not claim unauthorized activation.
+8. Genuine high mobile dependency findings resolve with supported versions and
+   verified compatibility. Any remaining scanner false positives are reported
+   explicitly; unresolved required gates keep the overall result blocked.
 
-No new ADR or glossary edit: this reversible SDK/configuration maintenance uses
+No new glossary edit: the reversible SDK/configuration maintenance uses
 ADR-0077's existing independent worker/planner seam and ADR-0172's launch policy.
+The later conditional mobile dependency override is recorded in ADR-0173.
 Rejected scope: hardcoded model defaults, extra custom roles, an automatic reload,
 live inference probes, benchmarks or broad model replacement in historical tests.
 

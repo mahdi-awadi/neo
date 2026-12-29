@@ -57,8 +57,9 @@ compatibility validation waits for Step 1's installation to settle.
 - [x] After installation and both steps settle, run `bunx tsc --noEmit` once;
   delegate the command with its own log. No full test suite or new test layer.
 - [x] Obtain final planner review against the spec and resolve concrete findings.
-- [ ] Commit only the owned tracked package/docs/adapter changes in logical
-  checkpoints; keep `config.json` gitignored and report it as local state.
+- [x] Commit the owned model/SDK package and documentation checkpoint as
+  `1d225cb1`; keep `config.json` gitignored and report it as local state.
+  The later mobile security correction has its own pending commit below.
 - [ ] Run required post-commit scope/security checks on the actual change range;
   a new high/critical finding blocks. Never weaken a hook, baseline or test.
 - [ ] Record checked commit, exact stable SDK and effective configuration.
@@ -69,6 +70,31 @@ Review focus: explicit model/effort precedence; no alpha dependency; native
 planner lifetime across resumed turns; preserved full-access/local Docker
 configuration; truthful distinction between stored defaults and live sessions.
 
+## Step 3: Required mobile dependency security remediation
+
+Discovered by the required deep scan after source commit `1d225cb1`. Owner
+implementer-mobile-security: `apps/mobile/package.json` and
+`apps/mobile/package-lock.json` only. Decision: ADR-0173, conditional on actual
+compatibility. Do not change package scripts, test expectations or security checks.
+
+- [x] Confirm advisory-fixed versions and the actual parent dependency chains;
+  distinguish these tracked dependency findings from the installed scanner's
+  unrelated untracked research-file Trivy findings.
+- [x] Validate the fixed parse5/jsdom integration on the supported mobile test
+  runtime before choosing the temporary npm override; preserve the existing
+  runtime requirement. A disposable Node fixture alone does not close this step.
+- [x] Refresh node-forge within its supported parent range and, only if compatible,
+  apply the narrow parse5 override. Regenerate only the affected lockfile entries.
+- [x] Run relevant existing mobile checks, inspect fixed versions and report
+  exact commands/results. No full application suite, scripts or check weakening.
+- [x] Have the planner review the dependency changes and compatibility evidence.
+- [ ] Commit the reviewed mobile correction and its decision record locally.
+- [ ] Rescan the committed correction and report any remaining shared-scanner
+  scope defect without suppression, rebaselining or unapproved check replacement.
+  Mark ADR-0173 accepted only after the dependency findings are confirmed gone.
+
+The existing 98 Codex checks and integrated typecheck remain valid unless the
+mobile change alters their inputs; do not rerun them as an unrelated test layer.
 
 ## Verified build results (2026-12-29)
 
@@ -93,7 +119,32 @@ configuration; truthful distinction between stored defaults and live sessions.
   and all unrelated fields. No explicit local worker model/effort override was
   found; explicit future call-site or custom-role overrides retain precedence.
 
-Final planner review, local commit and required security checks remain pending.
+The model/SDK final review completed and source commit `1d225cb1` exists. The
+initial required deep scan reported 12 high findings: three genuine mobile
+dependency findings and nine Trivy findings in confirmed untracked research files.
+No incomplete layers were reported. The scanner scope defect is recorded in note
+#1551; its report is not permission to change shared checks or treat the gate as
+passed. The mobile dependency correction is reviewed below; commit and rescan
+remain pending, including confirmation that all three dependency findings clear.
 The configured/installed result is not yet a live activation: the running daemon
 must load the new configuration and SDK through its specifically approved normal
 reload path at a safe boundary. This update performs no reload or publication.
+
+## Mobile security correction reviewed (2026-12-29)
+
+- The manifest adds only the temporary parse5 8.1.1 override. Lockfile package
+  changes are node-forge 1.4.5 to 1.6.0 (inside Expo's existing supported range),
+  parse5 7.3.0 to 8.1.1, and its required entities dependency 6.0.1 to 9.0.0.
+- A clean npm install materialized the exact corrected lockfile. Compatibility
+  ran on checksum-verified official Node 24.24.0, within the unchanged mobile
+  runtime requirement `>=24.3.0`; no test scripts or checks were changed.
+- Actual installed jsdom 26.1.0/Jest environment lifecycle, DOM parsing,
+  fragment serialization, malformed-surrogate handling and certificate
+  roundtrip checks passed (`/tmp/neo-model-sdk-mobile-actual.log`).
+- Existing scoped iOS device-screen checks: 2 passed; native checks: 3 passed;
+  mobile typecheck: exit 0. Logs are `/tmp/neo-model-sdk-mobile-jest-postfix.log`,
+  `/tmp/neo-model-sdk-mobile-native-postfix.log` and
+  `/tmp/neo-model-sdk-mobile-typecheck-postfix.log`.
+- Final dependency review found no blocking compatibility or scope issue.
+  ADR-0173 remains conditional on the committed dependency rescan; this review
+  does not establish a passing security gate or live model/SDK activation.
