@@ -1,5 +1,12 @@
 # ADR-0074: Give Codex workers exact Git and Docker permissions
 
+**Status:** superseded in part by [ADR-0169](0169-codex-own-work-development-permissions.md) and [ADR-0172](0172-codex-workers-without-sandbox.md).
+
+The scoped Git/socket profiles and per-project-only Docker default below are historical.
+ADR-0172 now requires full access and native approval `never` for every Codex launch;
+incompatible restrictions cause refusal. User-config isolation and separate publication
+approval remain applicable.
+
 ## Context
 
 Codex `workspace-write` makes only its `workingDirectory` writable. A linked Git worktree has a

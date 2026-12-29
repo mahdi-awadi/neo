@@ -171,7 +171,7 @@
     "N32": {
       "localResult": "passed",
       "status": "Isolated integration",
-      "note": "Claude and Codex accept a shared status tool for pinned, network-disabled, credential-free Docker images. Tests include revocation, scope, replay and cancellation. HTTPS stays operator-only. Real sessions and host isolation remain unverified."
+      "note": "Claude supports the scoped status tool for pinned, network-disabled, credential-free Docker images. Codex refuses scoped status-broker launches under ADR-0172. Historical integration tests include revocation, scope, replay and cancellation. HTTPS stays operator-only. Real sessions and host isolation remain unverified."
     },
     "N33": {
       "localResult": "passed",

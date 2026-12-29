@@ -1,5 +1,11 @@
 # ADR 0136. Offer a single scoped MCP status tool to both SDKs
 
+**Status:** superseded in part by [ADR-0172](0172-codex-workers-without-sandbox.md) for Codex status-broker execution; the Claude broker design remains applicable.
+
+The shared Codex status-tool path below is historical. Current status-broker runs
+are ineligible for full-access Codex execution and are refused before client creation.
+ADR-0172 does not permit upgrading that scoped authority to full access.
+
 ## Context
 
 Claude can receive native MCP definitions. Codex reaches Neo's in-process tools

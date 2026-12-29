@@ -1,13 +1,17 @@
 # Ordinary Codex own-work receives development permissions at the shared launch seam
 
-**Status:** accepted under the operator's 2026-12-28 order; supersedes ADR-0074's
+**Status:** superseded in part by [ADR-0170](0170-codex-own-work-full-execution.md) and [ADR-0172](0172-codex-workers-without-sandbox.md).
+
+Accepted under the operator's 2026-12-28 order; supersedes ADR-0074's
 per-project-only Docker default and ADR-0106's managed-proxy default for eligible
 ordinary writable Codex development work. Restricted/read-only lineage stays unchanged.
 
-**Superseded in part by [ADR-0170](0170-codex-own-work-full-execution.md):** the operator clarified
-that ordinary eligible Codex work requires the native full-execution built-in and approval `never`,
-including stale `on-request` input. The workspace-only interpretation below is historical;
-explicit scoped opt-outs, restricted lineage, local Docker routing and publication approvals remain.
+ADR-0170 replaced the workspace-only interpretation below with the native
+full-execution built-in and approval `never`, including stale `on-request` input.
+ADR-0172 subsequently removed scoped Codex launch alternatives: incompatible
+restrictions, including explicit Docker opt-outs, now cause refusal. Local Docker
+routing, user-config isolation and publication approvals remain applicable; the
+scoped opt-out behavior below is historical.
 
 Repeated Adminli orders stopped because an unconfigured project receives no Docker
 grant, and the managed proxy blocks ordinary local development traffic. Apply one

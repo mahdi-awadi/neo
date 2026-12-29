@@ -1,6 +1,12 @@
 # Select native full execution for ordinary Codex own-work
 
-**Status:** accepted under the operator's clarification of order #2285, 2026-12-28.
+**Status:** superseded in part by [ADR-0172](0172-codex-workers-without-sandbox.md) for scoped Codex launch alternatives.
+
+Full access, native approval `never`, local Docker routing and publication approval
+remain applicable. The scoped alternatives below are historical: ADR-0172 refuses
+incompatible restrictions instead of launching a restricted Codex worker.
+
+Accepted under the operator's clarification of order #2285, 2026-12-28.
 Supersedes ADR-0169's workspace-only interpretation for eligible ordinary Codex work.
 
 The operator explicitly wants full permissions. Select the native built-in

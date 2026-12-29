@@ -1285,8 +1285,10 @@ _Avoid_: tool prompt, tool instructions
 **External MCP capability**:
 A disabled-by-default Neo configuration record that names one Codex MCP server, its exact project
 scope, transport and approved tool names, plus only the NAMES of any authentication environment
-variables. It is the sole way a non-Neo MCP server reaches a Codex worker; an ambient user-configured
-server is not a capability (ADR-0075).
+variables (ADR-0075). General external capability grants remain unimplemented. The configured
+Codebase Memory binary has a separate engine-owned native manifest containing only seven query
+tools (ADR-0168). Ambient user-configured servers are ignored; unsupported supplied MCP definitions
+are reported unavailable.
 _Avoid_: plugin, global MCP, allowed server
 
 **MCP tool manifest**:
