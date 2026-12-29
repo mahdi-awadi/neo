@@ -567,6 +567,27 @@ Both models must be available to the signed-in Codex account. This is separate f
 `planner` setting. The planner inherits the parent's full execution profile. The Neo-owned MCP bridge
 and finite Codebase Memory reads remain separate from host permissions.
 
+The recommended Codex model split, also shown in `config.example.json`, is:
+
+```json
+{
+  "workerEnv": {
+    "NEO_CODEX_MODEL": "gpt-6.2-sol",
+    "NEO_CODEX_EFFORT": "medium",
+    "NEO_CODEX_PLANNER_MODEL": "gpt-6.3-astra",
+    "NEO_CODEX_PLANNER_EFFORT": "high"
+  }
+}
+```
+
+The native `planner` role uses Astra for both planning and final review. Execution
+subagents inherit the Sol worker's model and effort unless the caller or a custom
+role explicitly overrides them. These deployment choices live in local `config.json`;
+the example does not change engine defaults. A running daemon keeps its loaded
+configuration and SDK: apply the normal specifically approved reload at a safe
+boundary before claiming these settings are active. Existing turns retain their
+launch settings; subsequent turns use the running engine's loaded policy.
+
 Codex SDK auth is handled by Codex itself: use your local Codex login or provide `CODEX_API_KEY` in
 the process environment. Neo does not read or store that key directly.
 

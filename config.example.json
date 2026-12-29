@@ -88,6 +88,10 @@
   "workerContext": { "defaultTokens": 200000, "bigTokens": 1000000, "plannerTokens": 200000 },
   "workerToolOutput": { "enabled": true, "maxChars": 8000, "testSuccessLines": false, "artifactDir": ".neo/scratch/tool-results" },
   "workerEnv": {
+    "NEO_CODEX_MODEL": "gpt-6.2-sol",
+    "NEO_CODEX_EFFORT": "medium",
+    "NEO_CODEX_PLANNER_MODEL": "gpt-6.3-astra",
+    "NEO_CODEX_PLANNER_EFFORT": "high",
     "CLAUDE_AUTOCOMPACT_PCT_OVERRIDE": "70",
     "MAX_MCP_OUTPUT_TOKENS": "12000"
   },

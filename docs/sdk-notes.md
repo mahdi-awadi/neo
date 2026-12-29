@@ -229,7 +229,13 @@ Neo wrapper behavior:
   Codex planner role in a daemon-private temporary role file. The configured planner effort defaults
   to `high`; Neo deletes the file at the end of each turn. The main agent is instructed to invoke
   the planner for substantial planning and review; delegation remains an SDK/model decision. A real
-  SDK 0.166.0 run verified a GPT-6.1 Sol worker spawning a GPT-6 Astra planner on this account.
+  SDK 0.166.0 run verified a GPT-6.1 Sol worker spawning a GPT-6 Astra planner on this account
+  (historical verification). The 2026-12-29 deployment configuration selects
+  `gpt-6.2-sol` at `medium` effort for workers and inherited execution subagents, and
+  `gpt-6.3-astra` at `high` effort for the planner and final review. Explicit model/effort
+  overrides still win. Updating configuration and the installed SDK does not activate
+  them in the running daemon; use the approved normal reload path at a safe boundary.
+  Configuration checks alone do not claim a live inference run with the new pair.
 - Every new or resumed Neo Codex worker starts with `default_permissions = ":danger-full-access"`,
   `features.network_proxy = false` and `approvalPolicy: "never"` (ADR-0172). The private launcher
   adds `exec --ignore-user-config`. The SDK receives no legacy sandbox flags, filesystem grants or
