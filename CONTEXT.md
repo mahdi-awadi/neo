@@ -443,7 +443,8 @@ _Avoid_: size hint, size flag
 **Upgrade guard**:
 The deterministic check on every tool call of a quick or standard order. It moves the order up a size when the
 call touches a sensitive area (auth, money, migrations, secrets, deploy/CI, prod, a new module) or makes the
-change larger than its size allows (files, changed lines, services). It denies the call that crossed the line,
+change larger than its size allows (files, changed lines, services). A test, view or translation file does not
+move an order up by the words in its path or name; path and name rules and the limits still apply to it. It denies the call that crossed the line,
 tells the worker the rules of its new size and sends the operator one line. It never moves a size down, and it
 never allows a call that the governor denies.
 _Avoid_: size classifier, size escalation (an escalation asks the operator; the guard decides)

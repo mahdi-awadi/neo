@@ -46,8 +46,8 @@ test("pathWords splits at non-alphanumerics and camelCase, never at digits", () 
 // AC 7: [path or command, the rule that decides, the size it moves to].
 const POSITIVE: Array<[string, string, OrderSize, "path" | "created" | "command"]> = [
   ["services/common/authcontext/x.go", "auth", "big", "path"],
-  ["ui/admin-ui/src/components/users/RolePicker.jsx", "auth", "big", "path"],
-  ["ui/agency-ui/src/components/booking/PaymentMethodPicker.tsx", "money", "big", "path"],
+  ["services/core-service/internal/RolePolicy.go", "auth", "big", "path"],
+  ["services/core-service/internal/booking/paymentMethod.go", "money", "big", "path"],
   [".env.local", "secrets", "big", "path"],
   ["services/x/.env.local", "secrets", "big", "path"],
   ["docker-compose.prod.yml", "deploy", "big", "path"],
@@ -81,7 +81,9 @@ test("AC 7: each sensitive path or command moves a quick and a standard order to
 });
 
 test("AC 7: the negative cases stay quick", () => {
-  for (const p of ["author.ts", "authority.go", "docs/adr/0001-auth.md", "src/pipeline.ts", "src/components/ui/date-picker.tsx", ".env.example"]) {
+  for (const p of ["author.ts", "authority.go", "docs/adr/0001-auth.md", "src/pipeline.ts", "src/components/ui/date-picker.tsx", ".env.example",
+    // A view file is matched by path and name only: a money or login word in it is not the sensitive code.
+    "ui/admin-ui/src/components/users/RolePicker.jsx", "ui/agency-ui/src/components/booking/PaymentMethodPicker.tsx"]) {
     expect(judgeTouch("quick", EMPTY, onePath(p), RULES), p).toEqual({ kind: "ok" });
   }
   for (const c of ["grep -r prod src", "cat migrations/001.sql"]) {
@@ -226,6 +228,7 @@ test("operatorUpLine: one line with the project, the todo, the move and what hap
 
 test("SIZE_GUIDE tells the chief of staff the three sizes and that big is the default", () => {
   for (const s of ["`quick`", "`standard`", "`big`", "No size = `big`", "`/quick`", "never down"]) expect(SIZE_GUIDE).toContain(s);
+  expect(SIZE_GUIDE).toContain("A text, layout or style change on a money or login screen is not `big`.");
 });
 
 // ── Review fixes (ADR-0072 as built): rule gaps, and secrets/deploy before the ignore list ─────────────────────
@@ -327,4 +330,74 @@ test("riskRulesHit names auth for src/auth/login.ts, money for billing/, migrati
   expect(riskRulesHit(["src/auth/login.ts", "billing/a.ts"], RULES, names)).toEqual(["auth", "money"]);
   expect(riskRulesHit(["src/auth/login.ts"], RULES, ["money"])).toEqual([]);
   expect(riskRulesHit([], RULES, names)).toEqual([]);
+});
+
+// ── `sizes.guard.noWords`: tests, views and translations meet a rule by path and name, never by a word ───────────
+
+test("noWords: easy orders that only carry a sensitive word in a file name stay standard", () => {
+  for (const p of [
+    "ui/expo-app/screens/FundsCommission.test.ts",
+    "ui/src/components/admin/finance/DashboardTrialBalance.test.tsx",
+    "ui/src/components/wallet/BalancePill.tsx",
+    "ui/expo-app/screens/AuthChallenge.tsx",
+    "frontend/src/pages/Login.jsx",
+    "ui/src/components/vault/VaultDeliveryHistory.tsx",
+    "services/wasilni-service/priv/i18n/admin/ar/auth.json",
+    "src/engine/session-status.ts",
+    "tests/session-runner-config.test.ts",
+    "services/internal/catalog/infrastructure/postgres/discovery_repo.go",
+  ]) {
+    expect(judgeTouch("standard", EMPTY, onePath(p), RULES), p).toEqual({ kind: "ok" });
+  }
+});
+
+test("noWords: sensitive code, and sensitive paths and names inside test folders, still move to big", () => {
+  for (const [p, rule] of [
+    ["services/x/wallet_payout_code.go", "money"],
+    ["services/financial-service/domain/financefeed/store.go", "money"],
+    ["services/common/authcontext/x.go", "auth"],
+    ["tests/.env", "secrets"],
+    ["tests/migrations/1_x.sql", "migration"],
+    ["src/web/session.ts", "auth"],
+    ["infrastructure/main.tf", "deploy"],
+    ["deploy/tests/test_dev_stack_config.py", "deploy"],
+    ["docker-compose.prod.yml", "deploy"],
+  ] as const) {
+    const j = judgeTouch("standard", EMPTY, onePath(p), RULES);
+    expect(j.kind === "up" ? [j.to, j.up.rule] : j.kind, p).toEqual(["big", rule]);
+  }
+});
+
+test("a login-session file is auth by name; an agent-session file is not", () => {
+  for (const p of ["src/session.ts", "src/web/sessions.ts", "src/sessionStore.ts", "api/session_middleware.go", "app/session-cookie.py",
+    "src/engine/web-session.ts", "UserSession.ts", "src/admin_session.go", "internal/session/store.go", "pkg/sessions/redis.go", "src/web/session.ts"]) {
+    const j = judgeTouch("standard", EMPTY, onePath(p), RULES);
+    expect(j.kind === "up" ? j.up.rule : j.kind, p).toBe("auth");
+  }
+  for (const p of ["src/engine/session-status.ts", "src/engine/session-runner.ts", "tests/session-runner-config.test.ts"]) {
+    expect(judgeTouch("standard", EMPTY, onePath(p), RULES), p).toEqual({ kind: "ok" });
+  }
+});
+
+test("noWords files still count toward the limits", () => {
+  const before: ChangeSoFar = { files: new Map(Array.from({ length: 20 }, (_, i) => [`tests/payment_${i}.test.ts`, 1])), services: new Set() };
+  expect(judgeTouch("standard", before, onePath("tests/payment_20.test.ts"), RULES)).toEqual({
+    kind: "up", to: "big", up: { rule: "files", value: 21, max: 20 },
+  });
+});
+
+test("noWords reads from the config; a bad value keeps the default", () => {
+  const d = DEFAULT_SIZES_CFG.guard.noWords;
+  expect(readSizesCfg({ guard: { noWords: ["fixtures/**"] } }).guard.noWords).toEqual(["fixtures/**"]);
+  expect(readSizesCfg({ guard: { noWords: [] } }).guard.noWords).toEqual([]);
+  for (const bad of ["x", [1], [""], null]) expect(readSizesCfg({ guard: { noWords: bad } }).guard.noWords).toBe(d);
+  expect(readSizesCfg({}).guard.noWords).toBe(d);
+  const custom = compileSizeRules(readSizesCfg({ guard: { noWords: ["fixtures/**"] } }), "x", DEFAULT_PLAN_PATHS);
+  expect(judgeTouch("standard", EMPTY, onePath("fixtures/payment.ts"), custom)).toEqual({ kind: "ok" });
+  expect(judgeTouch("standard", EMPTY, onePath("ui/BalancePill.tsx"), custom).kind).toBe("up");
+});
+
+test("noWords does not change review voting: riskRulesHit still reads the words of a view or test file", () => {
+  expect(riskRulesHit(["ui/src/components/wallet/BalancePill.tsx"], RULES, ["auth", "money"])).toEqual(["money"]);
+  expect(riskRulesHit(["tests/login.test.ts"], RULES, ["auth", "money"])).toEqual(["auth"]);
 });

@@ -6,6 +6,15 @@ eticket-v3; local edits/tests/commits only in this task. See `docs/release-polic
 Do not push, trigger/retry workflows, publish artifacts, deploy or alter remote CI configuration on the
 strength of an old handoff or automatic main-release workflow. Preserve work and safe migration handling.
 
+## Fewer easy orders moved to BIG · 2026-12-29
+
+On `dev`, not live until the next restart (ADR-0054). No push, no CI/CD. ADR-0174 amends ADR-0072.
+- Cause: the size guard matched money/auth/secrets words in any file's name (tests, screens, translations).
+- Fix: `sizes.guard.noWords` (tests, views/styles, translation catalogues) meet rules by path and file name only;
+  "session" counts as auth only for login-session files and folders; `infrastructure/` counts as deploy at the
+  root only. Backend money/auth code, migrations, `.env`, compose/CI and prod commands still move to BIG.
+- Open (operator's policy): a prod `ssh` command moves an order to BIG even for a read-only check.
+
 ## "database is locked" in ledger transactions · 2026-12-25
 
 neo #2276. Merged into `dev` on 25 Dec with the operator's approval (`f2f15503`), not live until the next restart

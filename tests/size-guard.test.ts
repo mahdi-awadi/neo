@@ -241,6 +241,16 @@ test("at a commit point the guard measures with git: past the limits it moves up
   expect(sg.steer("Bash", { command: "git merge feature" })).toStartWith("STOP — Neo moved this order up from QUICK to BIG — it touches migration: migrations/310_x.sql.");
 });
 
+test("a standard order on a money screen and its test stays standard through the commit measure", () => {
+  const { sg, ups, git } = guard("standard");
+  expect(call(sg, "Write", write("ui/x/FundsCommission.tsx"))).toBeUndefined();
+  expect(call(sg, "Write", write("ui/x/FundsCommission.test.tsx"))).toBeUndefined();
+  git.diff = "1\t0\tui/x/FundsCommission.tsx\x001\t0\tui/x/FundsCommission.test.tsx\0";
+  expect(sg.steer("Bash", { command: "git commit -qm fix" })).toBeUndefined();
+  expect(sg.size()).toBe("standard");
+  expect(ups).toHaveLength(0);
+});
+
 test("a failed measure denies the commit with the measure-failed text and does not move the size", () => {
   const { sg, ups, git } = guard("quick");
   git.fail = true;
@@ -261,7 +271,7 @@ test("a folder outside git (no baseline) has no commit points: the estimates onl
 
 test("a side guard moved to big denies every later non-read call with sideStopSteer", () => {
   const { sg, ups } = guard("standard", { side: "code" });
-  const stop = sg.steer("Write", write("src/payment/PaymentForm.tsx"));
+  const stop = sg.steer("Write", write("src/payment/paymentForm.ts"));
   expect(stop).toStartWith("STOP — Neo moved this side-lane order up from STANDARD to BIG — it touches money");
   expect(ups).toHaveLength(1);
   expect(sg.planFirst()).toBe(false);
