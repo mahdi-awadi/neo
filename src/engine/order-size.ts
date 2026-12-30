@@ -105,7 +105,7 @@ const DEFAULT_RULES: SizeRule[] = [
   { name: "auth", to: "big",
     // A login session by folder or file name only: "session" as a word also means an agent session.
     paths: ["**/{session,sessions}/**"],
-    names: ["^(?:(?:user|web|admin)[-_.]?)?sessions?(?:[-_.]?(?:store|cookie|middleware|manager))?\\.(?:ts|js|go|py|rs|rb|java|kt|php)$"],
+    names: ["^(?:(?:user|web|admin)[-_.]?)?sessions?(?:[-_.]?(?:store|cookie|middleware|manager|service|controller|guard|handler))?\\.(?:ts|js|go|py|rs|rb|java|kt|php)$"],
     words: ["o?auth(?!or(?!i[sz]))\\w*", "jwt\\w*", "login\\w*", "logout", "sign(?:in|up|on|out)",
             "passwords?", "passwd", "permissions?", "roles?", "rbac", "acl", "otp", "mfa", "2fa", "totp", "identity",
             "credentials?", "csrf", "sso", "saml", "oidc"] },

@@ -370,7 +370,8 @@ test("noWords: sensitive code, and sensitive paths and names inside test folders
 
 test("a login-session file is auth by name; an agent-session file is not", () => {
   for (const p of ["src/session.ts", "src/web/sessions.ts", "src/sessionStore.ts", "api/session_middleware.go", "app/session-cookie.py",
-    "src/engine/web-session.ts", "UserSession.ts", "src/admin_session.go", "internal/session/store.go", "pkg/sessions/redis.go", "src/web/session.ts"]) {
+    "src/engine/web-session.ts", "UserSession.ts", "src/admin_session.go", "internal/session/store.go", "pkg/sessions/redis.go", "src/web/session.ts",
+    "src/session.service.ts", "src/sessions.controller.ts", "src/session.guard.ts", "app/controllers/sessions_controller.rb", "api/session_handler.go"]) {
     const j = judgeTouch("standard", EMPTY, onePath(p), RULES);
     expect(j.kind === "up" ? j.up.rule : j.kind, p).toBe("auth");
   }

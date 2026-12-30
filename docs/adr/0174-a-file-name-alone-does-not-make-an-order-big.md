@@ -20,9 +20,10 @@ big/prod 15, big/auth 12, big/deploy 11 and big/secrets 8.
    - translation catalogues: `**/{i18n,locales}/**/*.json`
 2. **Login sessions.** `sessions?` is removed from the auth words. Two things take its place: the path
    `**/{session,sessions}/**`, and a `names` regex for login-session files (`session.ts`, `sessionStore`,
-   `session_cookie`, `session_middleware`, `session_manager`, with an optional `user`, `web` or `admin` in
-   front, as in `web-session.ts` and `UserSession.ts`). `session-status.ts` and `session-runner.ts` are no
-   longer auth.
+   `session_cookie`, `session_middleware`, `session_manager`, `session.service`, `sessions_controller`,
+   `session.guard`, `session_handler`, with an optional `user`, `web` or `admin` in front, as in
+   `web-session.ts` and `UserSession.ts`). `session-status.ts` and `session-runner.ts` are no longer auth, for
+   the size and for review voting.
 3. **Infrastructure.** The deploy path `**/infrastructure/**` becomes `infrastructure/**` (the root folder only).
    A code layer called `infrastructure` in a DDD project is not deploy config.
 4. **The chief of staff's guide** (`SIZE_GUIDE`) says that a text, layout or style change on a money or login
@@ -50,6 +51,8 @@ files.
 - **Accepted risk:** logic inside a `.tsx` or `.jsx` file (a client-side price sum, a Next.js server action) no
   longer moves the order up by the words in its path or name. Server checks stay the real control. The security
   scan and the operator's `/full` still apply.
+- **Accepted risk:** a quick order that now stays quick is below `review.minSize`, so it gets no independent
+  review. Before, the move to big added one. A `no_change_needed` claim still gets a review.
 - **Not solved (the operator's decision):** a prod `ssh` command moves an order to big, even for a read-only
   check. The rule sees only the first 4 words and cannot tell a read from a write.
 - **Replay of the ledger (2026-12-29):** of 58 past moves to big that a file caused, 33 no longer move on that
