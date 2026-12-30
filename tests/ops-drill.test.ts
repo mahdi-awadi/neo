@@ -1,5 +1,21 @@
 import { test, expect } from "bun:test";
 import { recoveryVerdict, recoveryBenchmark } from "../tools/ops/drill";
+import { recoverPortfolio } from "../tools/ops/portfolio-recovery";
+
+test.each([1, 3, 10] as const)("restores and drains an interrupted %i-project Git portfolio", async projects => {
+  const report = await recoverPortfolio(projects);
+  const heldEffects = projects > 1 ? 1 : 0;
+  expect(report).toMatchObject({
+    projects, archiveMatched: true, restoredExactly: true, projectIsolation: true,
+    before: { done: 1, waiting: 1, running: projects, queued: projects },
+    after: { done: 2 * projects + 2 - heldEffects, failed: heldEffects },
+    attempts: { before: projects + 2, after: 2 * projects + 1 - heldEffects, restarted: projects - heldEffects, heldEffects },
+    peakWorkers: projects,
+  });
+  expect(Object.keys(report.timings).sort()).toEqual(["drainMs", "recoverMs", "restoreMs"]);
+  expect(Object.values(report.timings).every(ms => Number.isFinite(ms) && ms > 0)).toBe(true);
+  expect(JSON.stringify(report)).not.toMatch(/sensitive|P01|\.db|\.key|[a-f0-9]{40}/i);
+}, 60_000);
 test("a fresh, encrypted restore has the same ten queues and aggregate observations", async () => {
   const report = await recoveryBenchmark({tasks:20, rounds:3, maxRestoreMs:30_000});
   expect(report.result).toBe("passed");

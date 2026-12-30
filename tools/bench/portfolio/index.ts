@@ -64,7 +64,7 @@ function summarize(runs: Run[]) {
 function benchmark(tmp: string, out: string, mode: ReturnType<typeof fixtureMode>) {
   const arms: Arm[] = ["original", "candidate"];
   const versions = arms.map(arm => ({ arm, ...snapshot(join(tmp, arm), arm) }));
-  const harness = Object.fromEntries(["index.ts", "trace.ts", "worker.ts"].map(f => [f, hash(readFileSync(join(root, runner, f)))]));
+  const harness = Object.fromEntries(["index.ts", "trace.ts", "worker.ts", "git-fixture.ts"].map(f => [f, hash(readFileSync(join(root, runner, f)))]));
   const host = { platform: platform(), os: release(), arch: arch(), cpu: cpus()[0]?.model, bun: Bun.version,
     git: run(["git", "--version"]).toString().trim(), lock: hash(readFileSync(join(root, "bun.lock"))) };
   const traces = [];

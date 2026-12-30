@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createMeter } from "../../../src/engine/budget";
@@ -8,21 +8,7 @@ import { createTodoQueue } from "../../../src/engine/todo-queue";
 import { openTrustStore } from "../../../src/engine/trust";
 import { fixture, fixtureMode, type Event } from "./trace";
 
-// A fixed, clean repository with no hooks, remotes or network protocols. Keep setup outside t0.
-function git(folder: string, ...args: string[]) {
-  const date = "2000-01-01T00:00:00Z";
-  const r = Bun.spawnSync(["git", "-c", "user.name=Fixture", "-c", "user.email=test@neo.invalid", ...args], {
-    cwd: folder, env: { PATH: process.env.PATH, HOME: folder, GIT_CONFIG_NOSYSTEM: "1", GIT_ALLOW_PROTOCOL: "",
-      GIT_AUTHOR_DATE: date, GIT_COMMITTER_DATE: date }, stdout: "pipe", stderr: "pipe", timeout: 5000,
-  });
-  if (!r.success) throw Error("Local fixture Git command failed: " + args[0]);
-  return r.stdout.toString().trim();
-}
-
-function cleanHead(folder: string) {
-  if (git(folder, "status", "--porcelain") || git(folder, "remote")) throw Error("unexpected fixture change");
-  return git(folder, "rev-parse", "--verify", "HEAD^{commit}");
-}
+import { cleanHead, initFixtureRepo } from "./git-fixture";
 
 type Probe = { onDisk: boolean; script(id: number, project: string, rank: number): string };
 
@@ -38,13 +24,7 @@ export async function exercise(input: ReturnType<typeof fixture>, mode = fixture
     const heads = new Map<string, string>();
     for (const folder of folders) {
       mkdirSync(folder);
-      if (mode === "git") {
-        git(folder, "init", "--template=", "-b", "main");
-        writeFileSync(join(folder, "README.md"), "# Queue fixture\n");
-        git(folder, "add", "README.md");
-        git(folder, "commit", "-m", "Queue fixture");
-        heads.set(folder, cleanHead(folder));
-      }
+      if (mode === "git") heads.set(folder, initFixtureRepo(folder));
       ledger.setTodoPaused(folder, "fixture-preload");
     }
     let completed = 0, peakWorkers = 0;
