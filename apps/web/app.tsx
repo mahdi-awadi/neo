@@ -1,6 +1,8 @@
 import { useEffect, useEffectEvent, useLayoutEffect, useRef, useState } from "react";
 import { PlannerPanel } from "./planner";
 import { OperationsPanel } from "./operations";
+import { PortfolioPanel, type PortfolioOutcome } from "./portfolio";
+import type { PortfolioCommand } from "../../src/engine/workspace-portfolio-types";
 import { createRoot } from "react-dom/client";
 import { ArrowUpRight, ArrowUp, Box, ChevronDown, ChevronRight, CircleCheck, CircleX, GitBranch,
   GitCommitHorizontal, ListChecks, MessageCircleQuestion, RefreshCw, Search, Smartphone, X } from "lucide-react";
@@ -133,12 +135,12 @@ function Workspace() {
     const rows = model.groups[key];
     select(rows.find(row => row === p)?.name ?? rows[0]?.name ?? p?.name ?? "", false);
   };
-  const act = async (path: "card-action" | "companion/code" | "companion/revoke", body: object) => {
+  const act = async (path: "card-action" | "companion/code" | "companion/revoke" | "workspace/portfolio", body: object, target = p?.name): Promise<PortfolioOutcome | undefined> => {
     if (lock.current || loading || stale) return;
     // Supersede an in-flight automatic read before taking an action on this exact project.
     current.current++;
     refreshing.current = false;
-    if (p) setProject(p.name);
+    if (target) setProject(target);
     const visibleAtStart = visibility.current;
     lock.current = true;
     setBusy(true);
@@ -148,7 +150,18 @@ function Workspace() {
       const response = await fetch("/api/" + path, {
         method: "POST", credentials: "same-origin", cache: "no-store",
         headers: { "content-type": "application/json", "x-neo-csrf": csrf }, body: JSON.stringify(body),
+        signal: path === "workspace/portfolio" ? AbortSignal.timeout(12_000) : undefined,
       });
+      if (path === "workspace/portfolio") {
+        if (response.ok || response.status === 409) {
+          await load(view?.environment);
+          return response.ok ? "saved" : "conflict";
+        }
+        if (response.status === 400) return "invalid";
+        if (response.status === 413) return "tooLarge";
+        await load(view?.environment);
+        return "error";
+      }
       if (path === "card-action") {
         const data = await response.json() as { outcome: string };
         setNotice(response.ok && data.outcome === "applied" ? "saved" :
@@ -159,9 +172,17 @@ function Workspace() {
         const code = await response.json() as Pair;
         if (!document.hidden && visibility.current === visibleAtStart && code.expiresAt > Date.now()) setPair(code);
       } else setNotice("revoked");
-    } catch { setNotice("blocked"); }
+    } catch {
+      if (path === "workspace/portfolio") {
+        await load(view?.environment);
+        return "error";
+      }
+      setNotice("blocked");
+    }
     finally { lock.current = false; setBusy(false); }
   };
+
+  const portfolioAction = (command: PortfolioCommand) => act("workspace/portfolio", command, command.project);
 
   const groups = new Map<string, WorkspaceProject[]>();
   for (const row of projects) {
@@ -210,8 +231,11 @@ function Workspace() {
         {view && view.total > projects.length && <p>{t.incomplete}</p>}
       </aside>
       <main aria-busy={loading}>
+        {p && view && <Filters model={model} choose={choose}/>}
+        {view?.portfolio && view.environment === "dev" && <PortfolioPanel portfolio={view.portfolio}
+          projects={projects} projectName={project} busy={busy} stale={stale} selectProject={select} act={portfolioAction}
+          refresh={() => void load(view.environment)}/>}
         {p && view ? <>
-          <Filters model={model} choose={choose}/>
           <ProjectActivity key={model.category} model={model} now={view.at} project={p.name}
             reset={() => { setFilter(undefined); select("", false); }}
             select={select} busy={busy} stale={stale} refresh={() => { setNotice(undefined); void load(view.environment); }}/>
