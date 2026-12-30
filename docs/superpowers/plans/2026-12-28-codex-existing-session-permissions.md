@@ -1,5 +1,23 @@
 # Codex existing-session permission diagnosis and verification
 
+## Live result on 2026-12-28
+
+Docker access was verified in the original Adminli SDK thread. The earlier blocked
+reports below record the state before activation. All times are UTC.
+
+- The Neo service started at 15:06:08 and recorded build `96a78519` at 15:06:10.
+  The build includes `4bd7225d` and `6c82797a`. The next boot at 16:02:35 recorded
+  the same build.
+- Adminli thread `01a2bca5-87d2` got permission denied querying the Docker server
+  at 13:33:28 under `workspace-write`. The same query returned `29.7.2` at 15:07:21
+  under `danger-full-access`. Both turns used native approval `never`. Follow-up
+  `docker version` checks returned `29.7.2` at 15:51:00 and 15:53:03.
+- Neo thread `01a2bca7-66cc` also returned local Docker server version `29.7.2`
+  at 15:09:03. These results verify the original fix in the running build.
+  The later ADR-0172 change to all launch paths has a separate activation check.
+
+## Original implementation plan
+
 Use implementer subagents, TDD for changed behavior and one final planner review.
 Spec: `docs/superpowers/specs/2026-12-28-codex-existing-session-permissions.md`.
 Decision: ADR-0171. Small scope; do not rewrite the existing launch lifecycle.
@@ -38,17 +56,17 @@ Owner implementer-runner-docs: `tests/codex-own-work.test.ts`, `CONTEXT.md`,
 - [x] Invoke the required scope/security scans and record their skipped result.
 - [ ] Complete actual Docker-based security coverage; invocation exit 0 with
   Docker unavailable does not establish scan coverage.
-- [ ] Read active boot/build facts and the affected worker state through supported tools.
+- [x] Read active boot/build facts and the affected worker state through supported tools.
   Keep the live diagnosis separate from local HEAD or declared configuration.
 - [x] Prepare the safe activation/verification handback after local work is
   concrete and obtain the operator's host-action decision. The operator chose
   "I'll apply and verify on host"; this is not evidence that activation occurred.
-- [ ] Verify whether activation is needed from the active build. If stale, apply
+- [x] Verify whether activation is needed from the active build. If stale, apply
   the containing build only through specifically authorized supported controls
   at a confirmed safe boundary. Do not use timed reload to interrupt migrations;
   preserve existing ownership and accepted messages. No restart is authorized
   by this checklist update.
-- [ ] Once an authorized containing build is live, deliver the read-only local
+- [x] Once an authorized containing build is live, deliver the read-only local
   Docker server-version check through the affected Adminli session's next turn.
   Record sanitized actual result, identity and time. No other-project edits.
 - [x] If activation or affected-worker execution is unavailable, report the exact
