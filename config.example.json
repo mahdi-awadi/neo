@@ -25,6 +25,8 @@
   "webHost": "127.0.0.1",
   "webPort": 3003,
   "publicUrl": "",
+  "support": { "enabled": false, "staff": false },
+  "// support": "Optional private Inbox case workflow. recoveryPolicies maps eligible canonical project names to protected operations evidence policy paths in an isolated operator deployment.",
 
   "budgetWindowUsd": 20,
   "budgetWindowMs": 18000000,

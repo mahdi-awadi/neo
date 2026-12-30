@@ -88,6 +88,8 @@ import { DEFAULT_BRIEF_CFG } from "./engine/daily-brief";
 import { openTrustStore } from "./engine/trust";
 import { openPlanner } from "./engine/planner";
 import { openInbox } from "./engine/inbox";
+import { openSupportAccess } from "./engine/support-access";
+import { supportRecoveryFor } from "./engine/support-recovery";
 import { createSessionStore } from "./engine/web-session";
 import { sweepIdle } from "./engine/idle";
 import { createLifecycle, drainAndPersist, hasReloadWork, reloadDue, RELOAD_WAIT_MAX_MS_DEFAULT, shutdownFailsafeMs, stopFrontends } from "./engine/reload";
@@ -502,7 +504,7 @@ async function main(): Promise<void> {
     knownFolders: () => ledger.folders(),
     busyTimeoutMs,
   });
-  const inbox = openInbox("data/inbox.db", { busyTimeoutMs }); // customer messages — plain data, shown in the web
+  const inbox = openInbox("data/inbox.db", { busyTimeoutMs, supportEnabled: cfg.support?.enabled }); // customer messages — plain data, shown in the web
   // Measured subscription usage from Claude Code's own transcripts (for /usage) and the live rate-limit windows.
   const usage = createDaemonUsageMeter({
     solo: cfg.solo?.enabled,
@@ -1366,7 +1368,9 @@ async function main(): Promise<void> {
     });
     const planner = process.env.NEO_WORKSPACE === "1" && process.env.NEO_WORKSPACE_PLANNER === "1"
       ? faults.guard("planner.open", () => openPlanner("data/planner.db")) : undefined;
-    const webDeps: WebAppDeps = { planner, desk, cards, engine: { cfg, ledger, registry, meter, trust, lifecycle, cooldown, apiWaits, todo, trace, admission, ...(postDecision ? { postDecision } : {}), postPlan, editPlan, notes, tools, history, verify: verifyHub, consult: consultRunner, ...(deployBoot ? { deploy: deployBoot.tools } : {}), ...changesetBoot.front.pipeline, archive, spendBook: spend.book, contextCfg }, requestReload, requestReloadWhenIdle, updates: updater, gated, deployGap, buildCheck, ...(build ? { build } : {}), usage, botToken: cfg.telegramToken, botUsername, sessions, admin, ingressSecret: cfg.agentIngressSecret, inboxSecret: inboxSecretOf(cfg), inbox, gatewaySendUrl, bus, neoFolder, deployFront, ...(deployBoot ? { deploy: { runner: deployBoot.runner, hosts: deployBoot.heartbeat } } : {}), ...(changesetBoot.web ? { changesets: changesetBoot.web } : {}), pr: prWiring, memory: memoryView, efficiency };
+    const supportAccess = inbox.support && cfg.support?.staff ? openSupportAccess("data/support-access.db", busyTimeoutMs) : undefined;
+    const supportRecovery = inbox.support ? supportRecoveryFor(ledger, LEDGER_PATH, cfg.support?.recoveryPolicies) : undefined;
+    const webDeps: WebAppDeps = { planner, supportAccess, supportRecovery, desk, cards, engine: { cfg, ledger, registry, meter, trust, lifecycle, cooldown, apiWaits, todo, trace, admission, ...(postDecision ? { postDecision } : {}), postPlan, editPlan, notes, tools, history, verify: verifyHub, consult: consultRunner, ...(deployBoot ? { deploy: deployBoot.tools } : {}), ...changesetBoot.front.pipeline, archive, spendBook: spend.book, contextCfg }, requestReload, requestReloadWhenIdle, updates: updater, gated, deployGap, buildCheck, ...(build ? { build } : {}), usage, botToken: cfg.telegramToken, botUsername, sessions, admin, ingressSecret: cfg.agentIngressSecret, inboxSecret: inboxSecretOf(cfg), inbox, gatewaySendUrl, bus, neoFolder, deployFront, ...(deployBoot ? { deploy: { runner: deployBoot.runner, hosts: deployBoot.heartbeat } } : {}), ...(changesetBoot.web ? { changesets: changesetBoot.web } : {}), pr: prWiring, memory: memoryView, efficiency };
     const journal = createDashboardJournal({
       path: LEDGER_PATH, busyTimeoutMs, days: cfg.spend?.viewDays, windowGuard: cfg.spend?.windowGuard,
       since: spend.since, pace: cfg.usage?.pace,
@@ -1400,7 +1404,7 @@ async function main(): Promise<void> {
         console.log(`  web       -> ${webAt} (sign in as @${botUsername})${publicHint}${webFailed ? " — bound after retry" : ""}`);
       },
     });
-    stopHooks.push(async () => { try { await web.stop(); } finally { planner?.close(); } });
+    stopHooks.push(async () => { try { await web.stop(); } finally { planner?.close(); supportAccess?.close(); } });
   } else {
     console.log("  telegram  -> NOT configured (set TELEGRAM_TOKEN in .env). Web console disabled (needs the bot for login).");
   }

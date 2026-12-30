@@ -6,7 +6,7 @@ import type { Ledger, PlanRow, TodoRow } from "./ledger";
 import type { Registry } from "./registry";
 import { sessionProjectFolder } from "./workspace-activity";
 import { createEngineWorkspaceFiles } from "./main-workspace-file-access";
-import { readPortfolio } from "./workspace-portfolio";
+import { readPortfolio, type PortfolioScope } from "./workspace-portfolio";
 import { wizardTask } from "./workspace-wizard-artifacts";
 import { WIZARD_FILE_BYTES, wizardHead } from "./workspace-wizard-evidence";
 import { wizardRoot, wizardScope } from "./workspace-wizard-scope";
@@ -16,8 +16,11 @@ export function wizardScopeMatches(ledger: Ledger, receipt: WizardPlanReceipt, r
   if (rootFolder !== receipt.root) return false;
   const root = wizardRoot(rootFolder);
   if (!root || root.identity !== receipt.rootIdentity) return false;
-  const { project, folder, stamp } = receipt.scope;
-  if (wizardScope(root, project)?.stamp !== stamp) return false;
+  if (wizardScope(root, receipt.scope.project)?.stamp !== receipt.scope.stamp) return false;
+  return workspaceScopeUnambiguous(ledger, receipt.scope, sessions);
+}
+
+export function workspaceScopeUnambiguous(ledger: Ledger, { project, folder }: PortfolioScope, sessions?: Registry) {
   if (sessions?.list().some(session => {
     const path = sessionProjectFolder(session);
     return basename(path) === project && path !== folder;

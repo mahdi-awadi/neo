@@ -379,6 +379,8 @@ export interface NeoConfig {
   /** Default page size for the customer inbox list when a caller omits one (the operator-facing
    *  web console list). Default 100. */
   inboxListDefault: number;
+  /** Opt-in private support workflow and narrower optional staff capabilities. */
+  support?: { enabled: boolean; staff: boolean; recoveryPolicies?: Record<string, string> };
   /** Replay window of the web console feed (ADR-0014): how many of the newest feed events the
    *  engine keeps for a console that opens or reconnects, and how many rows the page keeps.
    *  Older events drop out (the ledger and Telegram keep the record). Default 500. */
@@ -885,6 +887,14 @@ export function recordConfigRefusals(cfg: Pick<NeoConfig, "configRefusals">, led
   }
 }
 
+function supportRecoveryPolicies(value: unknown): Record<string, string> | undefined {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) return;
+  const entries = Object.entries(value);
+  if (entries.length > 64 || !entries.every(([name, path]) => /^[A-Za-z0-9_-][A-Za-z0-9._-]{0,127}$/.test(name) &&
+      typeof path === "string" && path.startsWith("/") && path.length <= 1024 && !/[\p{Cc}\p{Cf}]/u.test(path))) return;
+  return Object.fromEntries(entries) as Record<string, string>;
+}
+
 export function loadConfig(dir: string = process.cwd()): NeoConfig {
   dotEnvKeys = loadDotEnv(dir);
 
@@ -995,6 +1005,11 @@ export function loadConfig(dir: string = process.cwd()): NeoConfig {
     secretaryStaleHours: fileCfg.secretaryStaleHours ?? DEFAULTS.secretaryStaleHours,
     codebaseMemoryListTimeoutMs: fileCfg.codebaseMemoryListTimeoutMs ?? DEFAULTS.codebaseMemoryListTimeoutMs,
     inboxListDefault: fileCfg.inboxListDefault ?? DEFAULTS.inboxListDefault,
+    support: {
+      enabled: process.env.NEO_SUPPORT === undefined ? fileCfg.support?.enabled === true : process.env.NEO_SUPPORT === "1",
+      staff: process.env.NEO_SUPPORT_STAFF === undefined ? fileCfg.support?.staff === true : process.env.NEO_SUPPORT_STAFF === "1",
+      recoveryPolicies: supportRecoveryPolicies(fileCfg.support?.recoveryPolicies),
+    },
     webFeedWindow: fileCfg.webFeedWindow ?? DEFAULTS.webFeedWindow,
     messageRoutesCacheCap: fileCfg.messageRoutesCacheCap ?? DEFAULTS.messageRoutesCacheCap,
     telegramToolSteps: fileCfg.telegramToolSteps ?? DEFAULTS.telegramToolSteps,

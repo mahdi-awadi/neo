@@ -6,6 +6,7 @@
 // history endpoints (/api/threads, /api/threads/:id, /api/search — ADR-0017).
 import { consoleFragment, formattedMessage } from "./console-fragment";
 import { inboxView } from "./inbox-view";
+import { mountSupport } from "./support-view";
 import { element, fileLabel, ltrNode, snippetNode } from "./console-nodes";
 import { formatStamp, stampHtml, stampParts } from "./time-format";
 import { initConsoleI18n } from "./i18n-core";
@@ -889,6 +890,7 @@ function renderContextEvents(): string {
 
 // Inbox — customer messages the operator reviews (plain data, no AI until 'send to agent').
 const renderInbox = inboxView($("vinbox"), $("ibadge"), tx);
+const supportInbox = root.dataset.support === "1" ? mountSupport($("vinbox"), tx) : undefined;
 let inboxRequest = 0;
 async function loadInbox(): Promise<void> {
   const request = ++inboxRequest;
@@ -1019,7 +1021,7 @@ function tab(name: string): void {
   });
   // On a narrow screen the tab row scrolls sideways: keep the active tab in view (AC3).
   document.querySelector(`.tab[data-v="${name}"]`)?.scrollIntoView({ inline: "nearest", block: "nearest", behavior: reducedMotion() ? "instant" : "smooth" });
-  if (name === "inbox") void loadInbox();
+  if (name === "inbox") { void loadInbox(); void supportInbox?.(); }
   if (name === "threads") openThreads();
   if (name === "projects") loadProjects();
   if (name === "history") $("hq").focus({ preventScroll: true });

@@ -41,6 +41,10 @@ import { customerLauncher, runCompanyBrief } from "../engine/ingress";
 import { createCardInbox } from "../engine/card-inbox";
 import { DEFAULT_GOVERNOR_CFG } from "../engine/governor";
 import type { Inbox } from "../engine/inbox";
+import { createSupportRoutes, supportJson, supportRefusal } from "../engine/support-actions";
+import type { SupportAccess } from "../engine/support-access";
+import { readGatewaySupportIngress, SupportError } from "../engine/support-intake";
+import type { SupportProofDeps } from "../engine/support-proof";
 import type { OperatorBus } from "../engine/operator-bus";
 import { faults } from "../engine/fault";
 import { DEFAULT_WEB_FEED_WINDOW } from "../config";
@@ -111,6 +115,8 @@ export interface WebAppDeps {
   inboxSecret?: string;
   /** Customer message inbox (plain data — no AI). The gateway POSTs inbound mail here. */
   inbox?: Inbox;
+  supportAccess?: SupportAccess;
+  supportRecovery?: SupportProofDeps["recovery"];
   /** Gateway /send URL — Neo calls it to email an approved reply (Neo holds no Cloudflare creds). */
   gatewaySendUrl?: string;
   /** Graceful reload trigger (daemon-injected drain-then-exit) — enables /reload on the web too. */
@@ -160,6 +166,12 @@ function feedFrame(e: WebEvent, id: number): string {
 
 export function createWebApp(deps: WebAppDeps): WebApp {
   const now = deps.now ?? (() => Math.floor(Date.now() / 1000));
+  const supportStore = deps.inbox?.support;
+  const support = supportStore ? createSupportRoutes({
+    store: supportStore, grants: deps.supportAccess, ledger: deps.engine.ledger, registry: deps.engine.registry,
+    workRoot: deps.engine.cfg.workRoot, now: deps.now ? () => now() * 1000 : Date.now,
+    owner: id => deps.admin.isAdmin(id), recovery: deps.supportRecovery,
+  }) : undefined;
   // The inbox half of the card path (ADR-0102): the daemon's cards already hold it; a bare app builds its own over the same store.
   const cardInbox = !deps.cards && deps.inbox
     ? createCardInbox({
@@ -380,7 +392,7 @@ export function createWebApp(deps: WebAppDeps): WebApp {
       // The console loads its bundle by content version (ADR-0023); a failed build still serves the page.
       const html = uid === undefined
         ? loginPage(deps.botUsername, lang, url.searchParams.get("share"))
-        : await signedInPage({ workspace, feedWindow: deps.engine.cfg.webFeedWindow, lang, csrf: deps.sessions.csrf(sessionToken(req)!) });
+        : await signedInPage({ workspace, support: !!support && deps.admin.isAdmin(uid), feedWindow: deps.engine.cfg.webFeedWindow, lang, csrf: deps.sessions.csrf(sessionToken(req)!) });
       // never cache: the login page embeds the bot username, and a stale copy (e.g. an old
       // bot handle behind Cloudflare/browser cache) silently breaks Telegram login.
       return new Response(html, {
@@ -441,21 +453,40 @@ export function createWebApp(deps: WebAppDeps): WebApp {
       if (!bearerOk(auth, deps.inboxSecret ?? deps.ingressSecret)) {
         return new Response("unauthorized", { status: 401 });
       }
-      const b = (await req.json().catch(() => ({}))) as Record<string, unknown>;
-      if (!deps.inbox || typeof b.from !== "string" || !b.from.trim()) {
-        return Response.json({ ok: false }, { status: 400, headers: { "cache-control": "no-store" } });
+      if (supportStore && deps.inbox) {
+        try {
+          const message = await readGatewaySupportIngress(req);
+          if (message.channel === "voice") {
+            const item = deps.inbox.record(message);
+            return supportJson({ ok: true, id: item.id });
+          }
+          const receipt = supportStore.ingest("gateway", message);
+          return supportJson({ ok: receipt.status !== "conflict", id: receipt.requestId, caseId: receipt.caseId, status: receipt.status },
+            receipt.status === "conflict" ? 409 : 200);
+        } catch (error) {
+          return supportRefusal(error);
+        }
       }
-      const item = deps.inbox.record({
-        channel: typeof b.channel === "string" ? b.channel : "email",
-        from: b.from,
-        fromName: typeof b.fromName === "string" ? b.fromName : "",
-        to: typeof b.to === "string" ? b.to : "",
-        subject: typeof b.subject === "string" ? b.subject : "",
-        text: typeof b.text === "string" ? b.text : "",
-        html: typeof b.html === "string" ? b.html : "",
-        messageId: typeof b.messageId === "string" ? b.messageId : "",
-      });
-      return Response.json({ ok: true, id: item.id }, { headers: { "cache-control": "no-store" } });
+      const b = (await req.json().catch(() => ({}))) as Record<string, unknown> | null;
+      if (!deps.inbox || typeof b?.from !== "string" || !b.from.trim()) {
+        return supportJson({ ok: false }, 400);
+      }
+      try {
+        const item = deps.inbox.record({
+          channel: typeof b.channel === "string" ? b.channel : "email",
+          from: b.from,
+          fromName: typeof b.fromName === "string" ? b.fromName : "",
+          to: typeof b.to === "string" ? b.to : "",
+          subject: typeof b.subject === "string" ? b.subject : "",
+          text: typeof b.text === "string" ? b.text : "",
+          html: typeof b.html === "string" ? b.html : "",
+          messageId: typeof b.messageId === "string" ? b.messageId : "",
+        });
+        return supportJson({ ok: true, id: item.id });
+      } catch (error) {
+        if (error instanceof SupportError) return supportRefusal(error);
+        throw error;
+      }
     }
 
     // --- machine-to-machine: POST /hooks/<name> (plan v2 T.1, ADR-0118). Each trigger authenticates itself (GitHub
@@ -464,6 +495,8 @@ export function createWebApp(deps: WebAppDeps): WebApp {
       const name = path.slice("/hooks/".length);
       return handleTrigger(req, name, triggersFor(name));
     }
+
+    if (path.startsWith("/support/staff/")) return support?.staff(req) ?? new Response(null, { status: 404 });
 
     if (path.startsWith("/companion/")) return companion?.device(req) ?? new Response(null, { status: 404 });
 
@@ -483,6 +516,11 @@ export function createWebApp(deps: WebAppDeps): WebApp {
         const want = path === "/upload" ? "multipart/form-data" : "application/json";
         if (!type.startsWith(want) || (type.length > want.length && !/^\s*;/.test(type.slice(want.length)))) return refuse(req, path, 415, "content_type");
       }
+    }
+
+    if (path.startsWith("/api/support/")) {
+      return support?.admin(req, uid0, () => deps.sessions.verify(token, now()) === uid0 && deps.admin.isAdmin(uid0))
+        ?? new Response(null, { status: 404 });
     }
 
     if (workspace && path === "/api/workspace/planner") {
@@ -1221,7 +1259,7 @@ export function loginPage(botUsername: string, lang: Lang = "en", share: string 
   return fill(LOGIN_HTML, { ...THEME_SLOTS, LANG: lang, DIR: i18n.dir(lang), TITLE: escHtml(i18n.t("meta.loginTitle")), SUB: escHtml(i18n.t("login.sub")), SHARE_NOTE: share === "failed" || share === "unsupported" ? escHtml(i18n.t("pwa.shareFailed")) : "", BOT: escHtml(botUsername) });
 }
 
-interface ConsolePageOptions { workspace?: boolean; feedWindow?: number; lang?: Lang; appJs?: string; csrf?: string }
+interface ConsolePageOptions { workspace?: boolean; support?: boolean; feedWindow?: number; lang?: Lang; appJs?: string; csrf?: string }
 
 /** Only the static, locally built entry can run directly after the form. It runs in its own
  * strict scope before the other views are parsed. The app binds the same form if the entry
@@ -1247,7 +1285,7 @@ function renderConsolePage(opts: ConsolePageOptions, entry: string): string {
     : "";
   return fill(CONSOLE_HTML, {
     ...THEME_SLOTS, WORKSPACE_LINK: link, LANG: lang, DIR: i18n.dir(lang),
-    FEED_WINDOW: String(opts.feedWindow ?? DEFAULT_WEB_FEED_WINDOW), APP_JS: escHtml(opts.appJs ?? "/app.js"), CSRF: escHtml(opts.csrf ?? ""),
+    SUPPORT: opts.support ? "1" : "", FEED_WINDOW: String(opts.feedWindow ?? DEFAULT_WEB_FEED_WINDOW), APP_JS: escHtml(opts.appJs ?? "/app.js"), CSRF: escHtml(opts.csrf ?? ""),
     COMPOSE_ENTRY: entry, COMPOSE: label("feed.compose"), SEND: label("feed.send"), ATTACH: label("feed.attach"),
     NOT_SENT: label("feed.attNotSent"), LOADING: label("pj.loading"),
   });

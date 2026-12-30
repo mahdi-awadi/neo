@@ -109,7 +109,9 @@ export async function draftInboxReply(
   if (!item || (item.status !== "new" && item.status !== "drafted")) return undefined;
   const cfg = briefDeps.cfg;
   const useGemini = !!cfg.geminiEmailModel && item.channel === "email";
-  inbox.setStatus(item.id, "with-agent");
+  if (inbox.claimDraft) {
+    if (!inbox.claimDraft(item.id, item.draftVersion, item.status)) return undefined;
+  } else inbox.setStatus(item.id, "with-agent");
   try {
     const brief = buildDraftBrief(item, instructions, { meetingLink: cfg.meetingLink, businessName: cfg.businessName });
     const draft = useGemini ? await geminiEmail(brief, cfg, transport)
@@ -184,17 +186,20 @@ export async function sendInboxReply(
   if (!item || !text) return "failed";
   if (sendsInFlight.has(item.id)) return "busy";
   if (item.status === "with-agent" || item.status === "replied" || (opts.draftVersion !== undefined && item.draftVersion !== opts.draftVersion)) return "stale";
+  if (inbox.claimSend && !inbox.claimSend(item.id, item.draftVersion, item.status)) return "busy";
   sendsInFlight.add(item.id);
+  let sent = false;
   try {
-    const sent = await sendViaGateway(
+    sent = await sendViaGateway(
       gateway.url,
       gateway.secret,
       { to: item.from, subject: replySubject(item), text, inReplyTo: item.messageId },
       fetchImpl,
     );
-    if (sent) inbox.setStatus(item.id, "replied");
     return sent ? "sent" : "failed";
   } finally {
     sendsInFlight.delete(item.id);
+    if (inbox.finishSend) inbox.finishSend(item.id, sent);
+    else if (sent) inbox.setStatus(item.id, "replied");
   }
 }

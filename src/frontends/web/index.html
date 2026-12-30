@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="%LANG%" dir="%DIR%" data-feed-window="%FEED_WINDOW%" data-starting><head><meta charset="utf-8"><meta name="neo-csrf" content="%CSRF%"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover,interactive-widget=resizes-content">
+<html lang="%LANG%" dir="%DIR%" data-feed-window="%FEED_WINDOW%" data-support="%SUPPORT%" data-starting><head><meta charset="utf-8"><meta name="neo-csrf" content="%CSRF%"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover,interactive-widget=resizes-content">
 <title data-i18n="meta.title"></title>
 <link rel="manifest" href="/manifest.webmanifest" crossorigin="use-credentials">
 <link rel="icon" type="image/svg+xml" href="/icons/favicon.svg">
@@ -190,6 +190,28 @@ textarea[data-compose]{resize:none;overflow-y:hidden;max-height:min(40vh,240px)}
 .rrow{display:flex;flex-wrap:wrap;gap:11px;padding:9px 0;border-top:1px solid var(--border);font-size:13px}.rrow:first-of-type{border-top:0}
 .rfo{font-family:var(--mono);font-size:11px;color:var(--muted);margin-top:1px}
 .ibadge{font-family:var(--mono);font-size:10px;color:var(--warn);font-weight:700}.ibadge.on::before{content:"●";margin-inline-start:5px}
+.support-case{display:grid;gap:12px;min-width:0;margin-bottom:16px}
+.support-case :is(p,dd,bdi){overflow-wrap:anywhere}
+.support-toolbar,.support-tools{display:flex;flex-wrap:wrap;gap:8px;align-items:center}
+.support-toolbar h3{margin:0 auto 0 0;margin-inline-end:auto;margin-inline-start:0}
+.support-case section,.support-case details,.support-source{border-block-start:1px solid var(--border);padding-block:12px 0}
+.support-case details summary{cursor:pointer;font-weight:650;margin-block-end:8px}
+.support-case .run{white-space:normal;text-align:start}
+.support-cases{list-style:none;padding:0;margin:0;display:grid;gap:6px}
+.support-cases .run{display:flex;width:100%;justify-content:space-between;align-items:center;gap:12px}
+.support-cases .run span{display:grid;gap:3px}
+.support-case .ibody{max-height:22rem;overflow:auto;white-space:pre-wrap;overflow-wrap:anywhere}
+.support-fields{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,14rem),1fr));gap:10px;margin-block:8px}
+.support-fields [hidden]{display:none}
+.support-fields label{min-width:0;display:grid;gap:4px;align-content:start}
+.support-fields :is(input,textarea,select){width:100%;min-width:0;max-width:100%;margin:0}
+.support-fields .itx{min-height:84px}
+.support-facts{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,10rem),1fr));gap:10px;margin:0}
+.support-facts div{min-width:0;padding:8px;border:1px solid var(--border);border-radius:8px}
+.support-facts dd{margin:4px 0 0;font-weight:650}
+.support-notice:empty{display:none}
+.support-notice{margin:0;padding:8px;border-inline-start:3px solid var(--accent)}
+.support-token{max-width:100%;direction:ltr}
 .irow{padding:12px 0;border-top:1px solid var(--border)}.irow:first-of-type{border-top:0}
 .imeta{display:flex;align-items:center;gap:8px;flex-wrap:wrap;font-size:13px}
 .isubj{font-weight:600;font-size:14px;margin:4px 0 3px}
