@@ -6,17 +6,26 @@ eticket-v3; local edits/tests/commits only in this task. See `docs/release-polic
 Do not push, trigger/retry workflows, publish artifacts, deploy or alter remote CI configuration on the
 strength of an old handoff or automatic main-release workflow. Preserve work and safe migration handling.
 
+## Waiting card with no button · 2026-12-30
+
+Todo #2343. Built on `dev` (`3ead584e`), not live until the next reload (ADR-0054). No push, no CI/CD.
+- Cause: a plan card hidden from the "needs you" strip still showed on the Queue tab under "Waiting on someone",
+  and that row had no button. Each waiting row now opens its item sheet.
+- The stuck card (`#8bf97936`, adminli plan 7008) was closed as Drop in the ledger on the operator's order. The
+  plan file stays in adminli (`docs/plans/iraq-platform-2026-12-17.md`); it was not archived.
+
 ## Fewer easy orders moved to BIG · 2026-12-29
 
-On `dev`. The 30 Dec 01:27 boot (`8177d777`) runs the first two commits; the later "session" correction is not
-live until the next reload (ADR-0054). No push, no CI/CD. ADR-0174 amends ADR-0072.
+Live: the 30 Dec 07:17 `/reload` booted `2e47cc8`, which includes the "session" correction (`65e3f17c`).
+ADR-0174 amends ADR-0072. No CI/CD.
 - Cause: the size guard matched money/auth/secrets words in any file's name (tests, screens, translations).
 - Fix: `sizes.guard.noWords` (tests, views/styles, translation catalogues) meet rules by path and file name only;
   `infrastructure/` counts as deploy at the root only. A source file with "session" in its name still counts as
   auth (agent-session files too); tests and screens do not. Backend money/auth code, migrations, `.env`,
   compose/CI and prod commands still move to BIG.
-- A prod `ssh` command still moves an order to BIG, even to read. Operator chose "Let read-only checks through"
-  (2026-12-30); two builds failed review and neither is in the code (ADR-0175). Dropped unless asked for again.
+- A prod `ssh` command moves an order to BIG, even to read. This is decided: after two builds failed review, the
+  operator chose "Keep asking for approval" (2026-12-30, card `388b791f`; ADR-0175). No work is open on it. Do not
+  apply the stash.
 
 ## "database is locked" in ledger transactions · 2026-12-25
 

@@ -52,8 +52,8 @@ matches words on all files.
   scan and the operator's `/full` still apply.
 - **Accepted risk:** a quick order that now stays quick is below `review.minSize`, so it gets no independent
   review. Before, the move to big added one. A `no_change_needed` claim still gets a review.
-- **Not solved (the operator's decision):** a prod `ssh` command moves an order to big, even for a read-only
-  check. The rule sees only the first 4 words and cannot tell a read from a write. (Tried in ADR-0175, not adopted.)
+- **Kept (the operator's decision, 2026-12-30):** a prod `ssh` command moves an order to big, even for a read-only
+  check. The rule sees only the first 4 words and cannot tell a read from a write. (Tried in ADR-0175, rejected.)
 - **Accepted cost:** an easy order on an agent-session source file (such as `session-status.ts`) still moves to
   big.
 - **Replay of the ledger (2026-12-30):** of 59 past moves to big that a file caused, 33 no longer move on that

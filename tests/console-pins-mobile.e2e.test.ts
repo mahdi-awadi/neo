@@ -127,6 +127,64 @@ check(
   60_000,
 );
 
+const waitingRow = (page: Page, id: string) => page.locator("#vtodos .rrow", { has: page.locator(`[data-ref="dec:${id}"]`) });
+/** The operator's state: the plan was taken off the strip, so the Queue is the only place left to decide it. */
+async function queueWithPlanHidden(page: Page): Promise<void> {
+  await row(page, "Plan waiting for your approval").locator(".pinx").tap();
+  await row(page, "Plan waiting for your approval").waitFor({ state: "detached" });
+  await page.locator(".tab[data-v=todos]").tap();
+  await waitingRow(page, demo.ids.card).waitFor();
+}
+
+check(
+  "a plan hidden from the strip is reviewed and dropped from the Queue's waiting card, and its row goes at once",
+  async () => {
+    const page = await phone();
+    await queueWithPlanHidden(page);
+    const plan = waitingRow(page, demo.ids.card);
+    const review = plan.locator(".pinact");
+    await expect(review.allTextContents()).resolves.toEqual(["Review"]);
+    const both = page.locator("#vtodos .rrow", { has: page.locator("[data-act=dismiss-waiting]") }).first();
+    await expect(both.locator(".pinact").count()).resolves.toBe(2);
+    // Both buttons sit side by side, inside the phone's width, and the text keeps a readable column.
+    const [open, dismiss] = await Promise.all([both.locator("[data-act=project-next]").boundingBox(), both.locator("[data-act=dismiss-waiting]").boundingBox()]);
+    expect(open!.y).toBe(dismiss!.y);
+    expect(Math.max(open!.x + open!.width, dismiss!.x + dismiss!.width)).toBeLessThanOrEqual(390);
+    expect((await both.locator(".tw").boundingBox())!.width).toBeGreaterThanOrEqual(200);
+    // A long question is cut with an ellipsis: no row or card is wider than the screen.
+    await expect(page.locator("#vtodos .card").first().evaluate((el) => el.scrollWidth <= el.clientWidth + 1)).resolves.toBe(true);
+    await plan.scrollIntoViewIfNeeded();
+    await shot(page, "queue-waiting-390");
+    await review.tap();
+    const sheet = page.locator("#tdsheet");
+    await sheet.locator(".plandoc h3.mh").first().waitFor();
+    page.once("dialog", (d) => void d.accept());
+    await sheet.locator(".acts.stick button", { hasText: "Drop" }).tap();
+    await page.waitForFunction(() => !(document.getElementById("tdsheet") as HTMLDialogElement).open);
+    // Well under the 15s poll: the action itself redraws the Queue.
+    await plan.waitFor({ state: "detached", timeout: 4_000 });
+    expect(demo.ledger.planById(demo.ids.planId)!.status).toBe("abandoned");
+    await page.close();
+  },
+  60_000,
+);
+
+check(
+  "Arabic (RTL): a waiting row's button is Arabic and its id stays left-to-right",
+  async () => {
+    const page = await phone("ar");
+    // The strip's text is the ledger's own question, so the same row lookup works in Arabic.
+    await queueWithPlanHidden(page);
+    const plan = waitingRow(page, demo.ids.card);
+    await expect(plan.locator(".pinact").allTextContents()).resolves.toEqual(["مراجعة"]);
+    await expect(plan.locator(".tm [dir=ltr]", { hasText: `#${demo.ids.card.slice(0, 8)}` }).count()).resolves.toBe(1);
+    await plan.scrollIntoViewIfNeeded();
+    await shot(page, "queue-waiting-ar-390");
+    await page.close();
+  },
+  60_000,
+);
+
 check(
   "Arabic (RTL): the opened item reads right-to-left, its labels are Arabic, and numbers stay left-to-right",
   async () => {

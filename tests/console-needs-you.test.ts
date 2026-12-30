@@ -199,3 +199,11 @@ test("a waiting question and its sheet can be dismissed: one dismiss card action
     expect(get(ar, key)).not.toBe(get(en, key));
   }
 });
+
+test("a waiting row in the Queue opens its item, so a plan hidden from the strip can still be decided", () => {
+  const r = fn("renderTodos");
+  expect(r).toContain('data-act="project-next" data-ref="dec:${esc(i.id)}"');
+  expect(r).toContain('data-act="dismiss-waiting"');
+  // An action in the sheet redraws the Queue at once, not on the next poll.
+  expect(fn("renderItemSheet")).toContain("loadState()");
+});

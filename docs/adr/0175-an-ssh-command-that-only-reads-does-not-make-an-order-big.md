@@ -1,7 +1,8 @@
 # ADR-0175: an ssh command that only reads does not make an order big
 
-**Status:** not adopted (2026-12-30). The code has no exemption: every `ssh` command still matches `prod`. The
-operator chose "Let read-only checks through" on a decision card, so the operator decides if this is dropped.
+**Status:** rejected (2026-12-30). The code has no exemption: every `ssh` command matches `prod`. The operator
+first chose "Let read-only checks through" on a decision card. After the two failed builds, the operator chose
+"Keep asking for approval" (card `388b791f`). That second answer replaces the first one.
 
 ## Context
 
