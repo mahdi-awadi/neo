@@ -2,6 +2,7 @@
 // An in-memory ledger; a fake runner records what the gate starts. daemon.ts is read as text for what it wires
 // (the daemon-w4 pattern); the wiring builder is called the way the daemon calls it.
 import { afterEach, describe, expect, test } from "bun:test";
+import { DEFAULT_VERIFY_CFG } from "../src/engine/verify-cfg";
 import { readFileSync } from "node:fs";
 import { openLedger, type ReplayRun } from "../src/engine/ledger";
 import { entryToGoldenRow, harnessKey, type GoldenEntry } from "../src/engine/golden";
@@ -197,7 +198,7 @@ describe("the loop's cron and the daemon wiring", () => {
       cfg: () => base as never,
       replay: () => readReplayCfg({ worktreeRoot: "/tmp/neo-rr", golden: { projectChecks: false } }),
       ledger,
-      verify: { cfg: () => ({ heldOut: { root: "/tmp/ho" }, bug: {}, gitTimeoutMs: 1, gitMaxBytes: 1 }) as never, modeFor: (p) => (p === "p" ? "enforce" : "off") },
+      verify: { cfg: () => ({ ...DEFAULT_VERIFY_CFG, heldOut: { root: "/tmp/ho" }, gitTimeoutMs: 1, gitMaxBytes: 1 }), modeFor: (p) => (p === "p" ? "enforce" : "off") },
       memoryDir: (f) => `${f}-mem`,
       dispatchDepsFor: (cfg) => (built.push(cfg as never), { tag: "deps" }) as never,
       harnessSha: () => SHA, home: "/h",
@@ -262,7 +263,7 @@ describe("the loop's cron and the daemon wiring", () => {
       cfg: () => base as never,
       replay: () => readReplayCfg({ worktreeRoot: "/tmp/neo-rr", claudeCode: { cli: "/bin/false" } }),
       ledger,
-      verify: { cfg: () => ({ heldOut: { root: "/tmp/ho" }, bug: {}, gitTimeoutMs: 1, gitMaxBytes: 1 }) as never, modeFor: () => "observe" },
+      verify: { cfg: () => ({ ...DEFAULT_VERIFY_CFG, heldOut: { root: "/tmp/ho" }, gitTimeoutMs: 1, gitMaxBytes: 1 }), modeFor: () => "observe" },
       memoryDir: () => undefined,
       dispatchDepsFor: () => ({}) as never,
       harnessSha: () => SHA,
