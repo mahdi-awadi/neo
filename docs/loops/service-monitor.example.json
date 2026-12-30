@@ -1,7 +1,7 @@
 {
   "name": "service-monitor",
   "summary": "Check due operator-pinned service observations and record bounded evidence locally",
-  "folder": "/srv/neo-projects/canary",
+  "folder": "/opt/neo-monitor/neo",
   "triggerKind": "interval",
   "intervalMinutes": 1,
   "gateCommand": "/opt/neo-monitor/bin/bun --no-env-file /opt/neo-monitor/neo/tools/services/monitor.ts tick /var/lib/neo-monitor/monitor.json --quiet",

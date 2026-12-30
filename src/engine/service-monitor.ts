@@ -27,8 +27,8 @@ function captureFailure(error: unknown): MonitorFailure {
       default: return "response";
     }
   }
-  if (error instanceof Error && (error.message === "invalid or mismatched service response" || error.message === "stale service evidence"))
-    return "response";
+  if (error instanceof Error && ["invalid or mismatched service response", "stale service evidence",
+    "older service evidence", "conflicting service evidence"].includes(error.message)) return "response";
   return "storage";
 }
 
@@ -120,13 +120,15 @@ export function openServiceMonitor(manifest: string, options: Seams & { readOnly
     const snapshot = state.read();
     const due = scope.pins.flatMap(pin => {
       const row = state.get(snapshot, pin.ref);
-      if (pin.mode === "event" || (row.lease && row.lease.until > at) || (!row.lease && row.nextDue > at)) return [];
+      if (row.lease ? row.lease.until > at : pin.mode === "event" || row.nextDue > at) return [];
       return [{ pin, dueAt: row.lease?.until ?? row.nextDue }];
     }).sort((a, b) => a.dueAt - b.dueAt || a.pin.ref.localeCompare(b.pin.ref));
     for (const { pin } of due) {
       if (results.length >= maxPerPass || now() >= at + passMs || signal.aborted || !scope.admitted()) break;
       if (refusal(pin)) continue;
-      results.push(reconcile(pin, now()) ?? await observe(pin, { live: true }, at + passMs + leaseGraceMs, signal));
+      const recovered = reconcile(pin, now());
+      if (recovered) results.push(recovered);
+      else if (pin.mode !== "event") results.push(await observe(pin, { live: true }, at + passMs + leaseGraceMs, signal));
     }
     return { results };
   }

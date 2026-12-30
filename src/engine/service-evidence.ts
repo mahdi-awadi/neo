@@ -52,6 +52,26 @@ function decodeSummary(row: Row) {
   } catch { return undefined; }
 }
 
+function requireSampleOrder(prior: ServiceSummary, fact: ServiceSummary) {
+  if (prior.sampledAt !== undefined) {
+    if (fact.sampledAt === undefined || prior.sampledAt > prior.observedAt) throw Error("conflicting service evidence");
+    if (fact.sampledAt < prior.sampledAt) throw Error("older service evidence");
+    if (fact.sampledAt === prior.sampledAt) {
+      // Request time and intake path are local metadata, independent of the producer's measurement.
+      const measurement = ({ observedAt: _observedAt, source: _source, ...sample }: ServiceSummary) => schemaHash(sample);
+      if (measurement(fact) !== measurement(prior)) throw Error("conflicting service evidence");
+    }
+    // A freshly evaluated container gauge can still carry an earlier last-seen time.
+    if (fact.signal === "lastSeen" && prior.signal === "lastSeen" && (fact.value ?? 0) < (prior.value ?? 0))
+      throw Error("older service evidence");
+  }
+  if (prior.vitals && fact.vitals) {
+    if (fact.vitals.through < prior.vitals.through) throw Error("older service evidence");
+    if (fact.vitals.through === prior.vitals.through && schemaHash(prior.vitals) !== schemaHash(fact.vitals))
+      throw Error("conflicting service evidence");
+  }
+}
+
 function requirePin(store: ConnectionStore, plan: ServicePlan, revision: number) {
   const current = store.get(plan.identity);
   if (!current || current.revision !== revision || schemaHash(current.connection) !== schemaHash(plan.connection)
@@ -137,10 +157,14 @@ export async function captureService(input: Capture, source: Source, deps: Captu
           "SELECT * FROM facts WHERE project_key=? AND name=? AND env=?").get(projectKey, name, environment);
         const digest = stamp(projectKey, input.revision, plan.connection, payload);
         if (prior && prior.version === input.revision) {
+          const stored = decodeSummary(prior);
+          if (!stored || stored.fact.observedAt !== prior.observed ||
+            stamp(projectKey, input.revision, plan.connection, stored.payload) !== prior.stamp)
+            throw Error("conflicting service evidence");
+          const previous = stored.fact;
+          requireSampleOrder(previous, fact);
           // A later timestamp cannot make a superseded GitHub attempt current.
           if (fact.service === "github") {
-            const previous = decodeSummary(prior)?.fact;
-            if (!previous) throw Error("conflicting service evidence");
             if ((previous.runAttempt ?? 0) > (fact.runAttempt ?? 0)) throw Error("older service evidence");
             // Signed deliveries are final. Reads and imports may follow an attempt from queued to completed.
             if (fact.source === "webhook" && previous.runAttempt === fact.runAttempt && prior.stamp !== digest)

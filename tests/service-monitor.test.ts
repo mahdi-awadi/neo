@@ -2,8 +2,9 @@ import { afterEach, expect, test } from "bun:test";
 import { createHmac } from "node:crypto";
 import { chmodSync, existsSync, linkSync, mkdirSync, mkdtempSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { readConnection, type ConnectionTransport } from "../src/engine/connection-client";
+import { schemaHash } from "../src/engine/connections";
 import { openConnectionStore } from "../src/engine/connection-store";
 import { openLedger } from "../src/engine/ledger";
 import { validateLoopInput } from "../src/engine/loop-validate";
@@ -348,12 +349,86 @@ test("signed GitHub intake verifies the original bytes and deduplicates replay a
 
 test("the checked-in recipe validates as a disabled script-only gate and an unsafe CLI subject is refused", async () => {
   const recipe = await Bun.file(join(scopeRoot, "docs/loops/service-monitor.example.json")).json();
-  const validated = validateLoopInput(recipe, { existingNames: [], folderOk: () => true });
+  const f = fixture(["issue"]);
+  const validated = validateLoopInput({ ...recipe, folder: f.operator }, { existingNames: [], root: dirname(f.operator) });
   expect(validated).toMatchObject({ def: { enabledByDefault: false, gate: { kind: "command", timeoutMs: 55_000 } } });
   expect(recipe.prompt).toBeUndefined();
+  expect(recipe.folder).toBe("/opt/neo-monitor/neo");
   expect(recipe.gateCommand).toContain("--no-env-file");
   expect(recipe.gateCommand).toContain("--quiet");
   const command = Bun.spawnSync([process.execPath, "--no-env-file", join(scopeRoot, "tools/services/monitor.ts"), "status", "relative.json"], { cwd: scopeRoot });
   expect(command.exitCode).toBe(1);
   expect(JSON.parse(command.stdout.toString())).toEqual({ ok: false, reason: "service monitor refused" });
+});
+
+test("a fresh signed fact with expired lease publishes exactly once after a crash, without redelivery", async () => {
+  const f = fixture(["event"]);
+  const scope = loadMonitorScope(f.manifestPath);
+  const pin = scope.pins[0]!;
+  const repo = { full_name: repository, id: 33 };
+  const body = JSON.stringify({ action: "completed", installation: { id: 99 }, repository: repo,
+    workflow_run: { id: 74, run_attempt: 1, head_sha: revision, updated_at: new Date(Date.now()).toISOString(), status: "completed",
+      conclusion: "failure", pull_requests: [], repository: repo, head_repository: repo } });
+  const delivery = { body, signature: "sha256=" + createHmac("sha256", signedKey).update(body).digest("hex")};
+  const state = serviceMonitorState(f.ledger, scope.id, new Set([pin.ref]));
+  const lease = state.reserve(pin, Date.now(), Date.now() + 55_000, () => true)!;
+  await captureService({ root: f.root, directory: f.directory, selection: pin.selection, revision: pin.grantRevision },
+    { webhook: delivery, secret: signedKey }, { admitted: () => true,
+      monitor: { ref: pin.ref, checkout: pin.scope.checkout, lease, freshMs: pin.scope.freshMs, delivery: schemaHash(delivery) } });
+  expect(f.events()).toHaveLength(0);
+  f.advance(60_000);
+  expect(readServiceSummary(f.root, project, Date.now(), f.directory)[0]).toMatchObject({ state: "failed", source: "webhook" });
+  await f.open().tick();
+  await f.open().tick();
+  expect(f.calls).toHaveLength(0);
+  expect(f.dnsCalls()).toBe(0);
+  expect(f.events()).toHaveLength(1);
+  expect((await f.open().event("event", delivery)).outcome).toBe("replayed");
+  expect(f.events()).toHaveLength(1);
+  expect(f.open(true).status().groups[0]!.pins[0]).toMatchObject({freshness:"fresh"});
+});
+
+test.each([85_000, 80_000, Number.NaN])("%i ms vector age cannot regress or contradict an earlier scrape", async (age) => {
+  const f = fixture(["database"]);
+  f.changeDatabaseValue("88");
+  await f.open().tick();
+  expect(f.events()).toHaveLength(1);
+  expect(readServiceSummary(f.root, project, Date.now(), f.directory)[0]).toMatchObject({ state: "failed", sampledAt: start - 20_000 });
+  f.advance(60_000);
+  f.respond(() => Response.json(vector("database", { __name__: "pg_stat_database_numbackends", datname: "checkout" }, "0", age)));
+  expect((await f.open().tick()).results[0]).toMatchObject({ outcome: "unavailable", reason: "response" });
+  expect(f.calls).toHaveLength(2);
+  expect(f.events()).toHaveLength(1);
+  expect(readServiceSummary(f.root, project, Date.now(), f.directory)[0]).toMatchObject({ state: "failed", sampledAt: start - 20_000 });
+  expect(f.open(true).status().groups[0]!.pins[0]).toMatchObject({ freshness: "unavailable" });
+});
+
+test("reconciliation releases an abandoned event lease without making a provider read", async () => {
+  const f = fixture(["event"]);
+  const scope = loadMonitorScope(f.manifestPath);
+  const pin = scope.pins[0]!;
+  const state = serviceMonitorState(f.ledger, scope.id, new Set([pin.ref]));
+  expect(state.reserve(pin, Date.now(), Date.now() + 55_000, () => true)).toBeDefined();
+  f.advance(55_001);
+  expect((await f.open().tick()).results[0]).toMatchObject({ outcome: "unavailable", reason: "interrupted" });
+  expect(state.get(state.read(), pin.ref).lease).toBeUndefined();
+  expect((await f.open().tick()).results).toEqual([]);
+  expect(f.events()).toHaveLength(0);
+  expect(f.dnsCalls()).toBe(0);
+});
+
+test("an identical producer sample clears a transport failure without advancing freshness or publishing recovery", async () => {
+  const f = fixture(["database"], { freshMs: 180_000 });
+  await f.open().tick();
+  f.advance(60_000);
+  f.respond(() => new Response(null, { status: 429 }));
+  await f.open().tick();
+  expect(f.open(true).status().groups[0]!.pins[0]).toMatchObject({ freshness: "unavailable" });
+  f.advance(60_000);
+  f.respond(() => Response.json(vector("database", { __name__: "pg_stat_database_numbackends", datname: "checkout" }, "7", 140_000)));
+  expect((await f.open().tick()).results[0]).toMatchObject({ outcome: "refreshed" });
+  expect(f.events()).toHaveLength(1);
+  expect(f.open(true).status().groups[0]!.pins[0]).toMatchObject({ freshness: "fresh", sampledAt: start - 20_000 });
+  f.advance(40_000);
+  expect(f.open(true).status().groups[0]!.pins[0]).toMatchObject({ freshness: "stale" });
 });

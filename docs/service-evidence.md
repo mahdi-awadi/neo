@@ -256,9 +256,10 @@ Replace the illustrative paths and identities with the exact reviewed values. Th
 }
 ```
 
-The manifest permits up to 32 uniquely named pins over at most eight groups. Use `status` to read current checkpoints, freshness, hold and circuit state without looking up credentials or creating a ledger or evidence database. SQLite may initialize the existing ledger's own WAL and shared-memory sidecars during a read-only open. `tick` makes at most the configured number of due attempts, with a minimum interval of one minute per pin and a 45-second pass deadline. It uses the connection store's independent request budget and backoff. Two consecutive failures open the circuit until the next due time. Only one attempt can hold a per-pin lease. A checked-in [loop recipe](loops/service-monitor.example.json) is disabled and requires separate operator approval to adapt and install. The quiet gate emits no output to a worker or outbound channel.
+The manifest permits up to 32 uniquely named pins over at most eight groups. Use `status` to read current checkpoints, freshness, hold and circuit state without looking up credentials or creating a ledger or evidence database. SQLite may initialize the existing ledger's own WAL and shared-memory sidecars during a read-only open. `tick` makes at most the configured number of due attempts, with a minimum interval of one minute per pin and a 45-second pass deadline. It uses the connection store's independent request budget and backoff. Two consecutive failures open the circuit until the next due time. Only one attempt can hold a per-pin lease. A checked-in [loop recipe](loops/service-monitor.example.json) is disabled and requires separate operator approval to adapt and install. The quiet gate emits no output to a worker or outbound channel. Run the gate and manual commands from the protected operator install directory outside worker control. Use the recipe only where the existing loop folder fence admits that directory.
 
 ```sh
+cd /opt/neo-monitor/neo
 bun --no-env-file /opt/neo-monitor/neo/tools/services/monitor.ts status /var/lib/neo-monitor/monitor.json
 bun --no-env-file /opt/neo-monitor/neo/tools/services/monitor.ts tick /var/lib/neo-monitor/monitor.json
 ```

@@ -73,7 +73,8 @@ export function serviceMonitorState(ledger: Ledger, id: string, refs: ReadonlySe
         const { fact, monitor, digest } = result.record;
         if (monitor.lease !== lease) return "superseded";
         const key = transitionKey(fact, monitor.delivery);
-        const changed = !row.success || row.success.key !== key || row.failures > 0;
+        const repeatedSample = fact.sampledAt !== undefined && fact.sampledAt === row.success?.measuredAt;
+        const changed = !row.success || row.success.key !== key || (row.failures > 0 && !repeatedSample);
         const transition = changed ? schemaHash([pin.ref, row.success?.transition ?? null, key]) : row.success!.transition;
         const changedAt = changed ? now : row.success!.changedAt;
         rows.set(pin.ref, { ...row, failures: 0, reason: undefined, success: {
