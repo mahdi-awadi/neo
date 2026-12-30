@@ -3,6 +3,7 @@ import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "no
 import { join } from "node:path";
 import { constants, getPriority, tmpdir } from "node:os";
 import { makeIndexer, stdioCodebaseMemoryClient, type CodebaseMemoryClient, type CmProject, type IndexStore } from "../src/engine/codebase-memory";
+import { codebaseMemoryLine } from "../src/engine/dispatch";
 
 /** A fake codebase-memory: `index` adds the folder under a path-derived name, like the real binary. */
 function mockClient(initial: CmProject[], opts: { failList?: boolean; failIndex?: boolean; indexMs?: number } = {}) {
@@ -99,7 +100,10 @@ test("no freshness signal (not a git repo): indexed only when missing", async ()
   const d = dir();
   const { client, calls } = mockClient([{ name: "home-x", root_path: d }]);
   const ix = makeIndexer(client, { store: memStore(), fingerprint: () => undefined });
-  expect(await ix.ensureIndexed(d)).toEqual({ project: "home-x" });
+  const index = await ix.ensureIndexed(d);
+  expect(index).toEqual({ project: "home-x" });
+  expect(codebaseMemoryLine(index)).not.toContain("fresh at HEAD");
+  expect(codebaseMemoryLine(index)).toContain("Confirm findings in the current files");
   expect(calls.index).toEqual([]);
 });
 
@@ -400,7 +404,10 @@ test("a failed refresh of an existing index still hands out the name (stale beat
   const store = memStore();
   store.set(d, "old");
   const ix = makeIndexer(client, { store, fingerprint: () => "new" });
-  expect(await ix.ensureIndexed(d)).toEqual({ project: "home-x" });
+  const index = await ix.ensureIndexed(d);
+  expect(index).toEqual({ project: "home-x" });
+  expect(codebaseMemoryLine(index)).not.toContain("fresh at HEAD");
+  expect(codebaseMemoryLine(index)).toContain("Confirm findings in the current files");
   expect(store.data.get(d)).toBe("old");
 });
 

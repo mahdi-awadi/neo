@@ -33,7 +33,7 @@ export interface IndexResult {
   project?: string;
 }
 
-/** What dispatch depends on: ensure `folder` is indexed and fresh before the worker runs. */
+/** Best-effort indexing before dispatch. Returning a project name confirms index availability. */
 export interface CodebaseMemoryIndexer {
   /** Checks codebase-memory on every call: indexes a missing folder, refreshes one whose HEAD moved
    *  since the engine last indexed it, and returns the project name. Best-effort: NEVER throws — on
