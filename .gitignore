@@ -36,3 +36,6 @@ tools/history/embedder.local.env
 
 # The disk kit writes its run state next to itself when run from the repo copy (ADR-0040): machine-local.
 /tools/disk/state/
+
+# Files that Codex threads attach (images, logs): machine-local, never committed.
+/.codex-attachments/
