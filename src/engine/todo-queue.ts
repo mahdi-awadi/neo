@@ -967,7 +967,7 @@ export function createTodoQueue(q: TodoQueueDeps): TodoQueue {
       return { kind: "refused", reason: "launcher_origin", text: "Not started: this todo's origin does not match the launcher." };
     }
     const ci = ciAdmission(ledger, t, now());
-    const portfolioCurrent = (todo: TodoRow) => portfolioAdmission(ledger, todo, l.deps.workRoot ?? q.dispatchOpts?.root, now());
+    const portfolioCurrent = (todo: TodoRow) => portfolioAdmission(ledger, todo, l.deps.workRoot ?? q.dispatchOpts?.root, now(), registry);
     const portfolio = portfolioCurrent(t);
     const cancelStalePortfolio = (): Extract<LaunchOutcome, { kind: "refused" }> => {
       const text = "The portfolio assignment changed. Review it in Workspace before starting more work.";
@@ -2181,7 +2181,7 @@ export function createTodoQueue(q: TodoQueueDeps): TodoQueue {
           const stamp = p.wizardApproval;
           const approved = plan && stamp && ["draft", "sent", "approved"].includes(plan.status) && plan.todoId === undefined &&
             plan.version === stamp.version && plan.sha256 === stamp.sha256 &&
-            wizardPlanAdmission(ledger, plan, deps.workRoot ?? q.dispatchOpts?.root);
+            wizardPlanAdmission(ledger, plan, deps.workRoot ?? q.dispatchOpts?.root, registry);
           if (!approved || approved.task.workKind !== p.workKind ||
               wizardDigest(approved.acceptance) !== wizardDigest(p.acceptance)) throw new PortfolioConflict();
         }

@@ -625,6 +625,8 @@ export function createWebApp(deps: WebAppDeps): WebApp {
     // and the answer is its `ActionResult`. The session, the admin and the CSRF token were checked above.
     if (req.method === "POST" && path === "/api/card-action") {
       const parsed = parseCardAction(await req.json().catch(() => undefined));
+      if (deps.sessions.verify(token, now()) !== uid0) return new Response(null, { status: 401, ...NO_STORE });
+      if (!deps.admin.isAdmin(uid0)) return refuse(req, path, 403, "not_admin");
       if ("error" in parsed) return Response.json({ ok: false, outcome: "invalid", code: "invalid", error: parsed.error }, { status: 400, ...NO_STORE });
       const r = await channel.cards.apply(parsed, { surface: "web", operatorId: uid0, chatId: WEB_CHAT });
       return Response.json(r, { status: CARD_STATUS[r.outcome], ...NO_STORE });

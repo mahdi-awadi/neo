@@ -1,5 +1,7 @@
 import { basename } from "node:path";
 import type { Ledger, PlanRow, TodoRow } from "./ledger";
+import type { Registry } from "./registry";
+import { sessionProjectFolder } from "./workspace-activity";
 import { createEngineWorkspaceFiles } from "./main-workspace-file-access";
 import { readPortfolio } from "./workspace-portfolio";
 import { wizardTask } from "./workspace-wizard-artifacts";
@@ -7,13 +9,16 @@ import { WIZARD_FILE_BYTES, wizardHead } from "./workspace-wizard-evidence";
 import { wizardRoot, wizardScope } from "./workspace-wizard-scope";
 import { isWizardPlanPath, readWizard, storedWizardPlan, wizardDigest, wizardDeliveryMatches, type WizardPlanReceipt } from "./workspace-wizard-store";
 
-export function wizardScopeMatches(ledger: Ledger, receipt: WizardPlanReceipt, rootFolder: string | undefined) {
+export function wizardScopeMatches(ledger: Ledger, receipt: WizardPlanReceipt, rootFolder: string | undefined, sessions?: Registry) {
   if (rootFolder !== receipt.root) return false;
   const root = wizardRoot(rootFolder);
   if (!root || root.identity !== receipt.rootIdentity) return false;
   const { project, folder, stamp } = receipt.scope;
   if (wizardScope(root, project)?.stamp !== stamp) return false;
-  if (ledger.folders().some(path => basename(path) === project && path !== folder) ||
+  if (sessions?.list().some(session => {
+    const path = sessionProjectFolder(session);
+    return basename(path) === project && path !== folder;
+  }) || ledger.folders().some(path => basename(path) === project && path !== folder) ||
       ledger.projectListFacts().todos.some(todo => basename(todo.folder) === project && todo.folder !== folder) ||
       ledger.listPlans(project, 200).some(plan => plan.folder !== folder) ||
       ledger.acceptedCatalogs().some(entry => entry.project === project && entry.folder !== folder)) return false;
@@ -21,12 +26,12 @@ export function wizardScopeMatches(ledger: Ledger, receipt: WizardPlanReceipt, r
 }
 
 /** undefined for an ordinary plan, null for a wizard whose frozen review is no longer current. */
-export function wizardPlanAdmission(ledger: Ledger, plan: PlanRow, root: string | undefined) {
+export function wizardPlanAdmission(ledger: Ledger, plan: PlanRow, root: string | undefined, sessions?: Registry) {
   const receipt = storedWizardPlan(ledger, plan.id);
   if (receipt === undefined) return isWizardPlanPath(plan.path) ? null : undefined;
   if (!receipt || !wizardDeliveryMatches(receipt, plan) || plan.gate !== "approval" || plan.heldAt !== undefined) return null;
   try {
-    if (!wizardScopeMatches(ledger, receipt, root)) return null;
+    if (!wizardScopeMatches(ledger, receipt, root, sessions)) return null;
     const row = readWizard(ledger, receipt.id);
     if (!row?.preview || row.summary.planId !== plan.id || row.preview.hash !== receipt.review ||
         row.scope?.stamp !== receipt.scope.stamp) return null;
@@ -48,7 +53,7 @@ export function wizardPlanAdmission(ledger: Ledger, plan: PlanRow, root: string 
   } catch { return null; }
 }
 
-export function wizardTodoAdmission(ledger: Ledger, todo: TodoRow, root: string | undefined): "ordinary" | "current" | "stale" {
+export function wizardTodoAdmission(ledger: Ledger, todo: TodoRow, root: string | undefined, sessions?: Registry): "ordinary" | "current" | "stale" {
   if (todo.planId === undefined) return "ordinary";
   const plan = ledger.planById(todo.planId);
   if (storedWizardPlan(ledger, todo.planId) === undefined)
@@ -56,6 +61,6 @@ export function wizardTodoAdmission(ledger: Ledger, todo: TodoRow, root: string 
   if (!plan || plan.status !== "executing" || plan.folder !== todo.folder || plan.project !== todo.project ||
       todo.createdBy !== "operator" || todo.workClass !== "interactive" || todo.lane !== "main" ||
       todo.execution !== "exclusive" || plan.todoId !== todo.id) return "stale";
-  const current = wizardPlanAdmission(ledger, plan, root);
+  const current = wizardPlanAdmission(ledger, plan, root, sessions);
   return current && current.task.workKind === todo.workKind && wizardDigest(current.acceptance) === wizardDigest(todo.acceptance) ? "current" : "stale";
 }

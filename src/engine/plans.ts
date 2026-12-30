@@ -897,7 +897,7 @@ export async function applyPlanAction(deps: PlanDeps, planId: number, action: Pl
   if (wizard !== undefined && (builds || action === "drop")) {
     if (version === undefined || (opts.by?.via !== "web" && opts.by?.via !== "telegram"))
       return { ok: false, text: "Use the operator's versioned Workspace or Telegram plan card." };
-    if (builds && !wizardPlanAdmission(ledger, plan, deps.workRoot ?? deps.todo?.launcher()?.deps.workRoot)) return changedCard();
+    if (builds && !wizardPlanAdmission(ledger, plan, deps.workRoot ?? deps.todo?.launcher()?.deps.workRoot, deps.registry)) return changedCard();
   }
   // Turning off delivery does not transfer a sent card's approval to unsent edits.
   // An unversioned command can still select the current plan when delivery is off.
@@ -917,7 +917,7 @@ export async function applyPlanAction(deps: PlanDeps, planId: number, action: Pl
     case "changes":
       return { ok: true, text: "Reply to the plan with your changes — they go to the worker that wrote it." };
     case "done": {
-      if (wizard !== undefined && (!wizard || !wizardScopeMatches(ledger, wizard, deps.workRoot ?? deps.todo?.launcher()?.deps.workRoot) ||
+      if (wizard !== undefined && (!wizard || !wizardScopeMatches(ledger, wizard, deps.workRoot ?? deps.todo?.launcher()?.deps.workRoot, deps.registry) ||
           !cardMatches(deps, plan))) return changedCard();
       // Never done while a step is left that a worker may do (a build that ended early leaves them open).
       let unavailable = false;
@@ -976,7 +976,7 @@ export async function applyPlanAction(deps: PlanDeps, planId: number, action: Pl
 /** Dropping a stale wizard is a ledger action. Archive only the exact reviewed file, by exclusive creation. */
 function archiveWizardPlan(deps: PlanDeps, plan: PlanRow, receipt: WizardPlanReceipt) {
   try {
-    if (!wizardScopeMatches(deps.ledger, receipt, deps.workRoot ?? deps.todo?.launcher()?.deps.workRoot)) return;
+    if (!wizardScopeMatches(deps.ledger, receipt, deps.workRoot ?? deps.todo?.launcher()?.deps.workRoot, deps.registry)) return;
     if (plan.folder !== receipt.scope.folder || plan.path !== receipt.path) return;
     const review = readWizard(deps.ledger, receipt.id)?.preview;
     const original = review?.artifacts.find(artifact => artifact.kind === "plan");
@@ -986,7 +986,7 @@ function archiveWizardPlan(deps: PlanDeps, plan: PlanRow, receipt: WizardPlanRec
     const archive = PLAN_ARCHIVE_DIR + "/" + basename(plan.path);
     const saved = files.edit(archive, null, snapshot.text);
     if (saved.warning || saved.sha256 !== snapshot.sha256 ||
-        !wizardScopeMatches(deps.ledger, receipt, deps.workRoot ?? deps.todo?.launcher()?.deps.workRoot)) return;
+        !wizardScopeMatches(deps.ledger, receipt, deps.workRoot ?? deps.todo?.launcher()?.deps.workRoot, deps.registry)) return;
     files.delete(plan.path, snapshot.sha256);
     return archive;
   } catch { return; }
@@ -1008,7 +1008,7 @@ async function executePlan(deps: PlanDeps, plan: PlanRow, anyway: boolean, after
   const launcher = deps.todo?.launcher();
   if (!deps.todo || !launcher) return { ok: false, text: "the todo queue is unavailable — Execute needs it" };
   if (version !== undefined && !cardMatches(deps, plan)) return changedCard();
-  const wizard = wizardPlanAdmission(ledger, plan, deps.workRoot ?? launcher.deps.workRoot);
+  const wizard = wizardPlanAdmission(ledger, plan, deps.workRoot ?? launcher.deps.workRoot, deps.registry ?? launcher.deps.registry);
   if (wizard === null) return changedCard();
   const verdict = judgeExecute(deps, plan, { anyway, after });
   if (verdict.kind !== "run") {

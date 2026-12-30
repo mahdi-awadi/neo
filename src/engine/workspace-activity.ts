@@ -139,7 +139,7 @@ function summarize(sessions: SessionFact[], tasks: WorkspaceTaskFact[]) {
   return { activity, queued: queued.length };
 }
 
-function sessionProjectFolder(s: SessionInfo) {
+export function sessionProjectFolder(s: SessionInfo) {
   return s.mainWorkspace?.projectFolder ?? s.lane?.projectFolder ?? s.order.folder;
 }
 

@@ -150,6 +150,21 @@ test("the real versioned card queues one approved wizard task and rechecks it on
       { project, folder, orderId: "fixture-delivery", chatId: 1 }, { paths: [planFile.path] });
     expect((await f.draft({ kind: "open", id: open.id })).plan).toMatchObject({ version: 1, state: "awaiting", canApprove: true });
     expect((await card(0, "draft")).ok).toBe(false);
+    const verify = f.deps.sessions.verify;
+    let approvalStream!: ReadableStreamDefaultController<Uint8Array>;
+    const expiredApproval = f.app.fetch(new Request("https://console.invalid/api/card-action", {
+      method: "POST", headers: { cookie: "neo_session=" + f.token, "content-type": "application/json",
+        "x-neo-csrf": f.deps.sessions.csrf(f.token) },
+      body: new ReadableStream<Uint8Array>({ start(controller) { approvalStream = controller; } }),
+    }));
+    f.deps.sessions.verify = () => undefined;
+    approvalStream.enqueue(new TextEncoder().encode(JSON.stringify({
+      kind: "plan", id: plan!.id, version: 1, stamp: "awaiting", action: "approve",
+    })));
+    approvalStream.close();
+    try { expect((await expiredApproval).status).toBe(401); }
+    finally { f.deps.sessions.verify = verify; }
+    expect(f.ledger.listTodos({ folder })).toHaveLength(0);
     const head = join(folder, ".git", "HEAD");
     const unborn = readFileSync(head, "utf8");
     writeFileSync(head, "not a valid Git ref");
@@ -169,6 +184,14 @@ test("the real versioned card queues one approved wizard task and rechecks it on
     finally { f.ledger.upsertPlan = updatePlan; }
     expect(f.ledger.planById(plan!.id)?.status).toBe("sent");
     expect(f.ledger.listTodos({ folder })).toHaveLength(0);
+    const otherFolder = f.folder("another/" + project);
+    const collide = () => registry.add({ id: "ambiguous", source: "neo", folder: otherFolder, task: "existing",
+      chatId: 1, createdAt: f.now }, f.now);
+    const beforeApproval = collide();
+    expect((await f.index()).targets.some(target => target.project === project)).toBe(false);
+    expect((await card()).ok).toBe(false);
+    expect(f.ledger.listTodos({ folder })).toHaveLength(0);
+    registry.remove(beforeApproval.id);
     const busy = registry.add({ id: "busy", source: "neo", folder, task: "existing", chatId: 1, createdAt: f.now }, f.now);
     const race = await Promise.all([card(), card()]);
     expect(race.some(r => r.ok)).toBe(true);
@@ -191,10 +214,17 @@ test("the real versioned card queues one approved wizard task and rechecks it on
     expect(child.planId).toBe(plan!.id);
     expect(f.ledger.planById(plan!.id)?.todoId).toBe(child.id);
     registry.remove(busy.id);
-    renameSync(folder, folder + "-old");
-    mkdirSync(join(folder, ".git"), { recursive: true });
     const reopened = openLedger(f.path);
     const restarted = queue(reopened);
+    const beforeLaunch = collide();
+    await restarted._launchForTest(child.id, restarted.launcher()!);
+    expect(reopened.todoById(child.id)?.status).toBe("cancelled");
+    expect(f.workerStarts()).toBe(0);
+    registry.remove(beforeLaunch.id);
+    // Rehearse a separate recovered launch from the same queued row.
+    reopened.updateTodo(child.id, { status: "queued" });
+    renameSync(folder, folder + "-old");
+    mkdirSync(join(folder, ".git"), { recursive: true });
     await restarted._launchForTest(child.id, restarted.launcher()!);
     expect(reopened.todoById(child.id)?.status).toBe("cancelled");
     expect(f.workerStarts()).toBe(0);
