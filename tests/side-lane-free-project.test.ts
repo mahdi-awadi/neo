@@ -20,7 +20,7 @@ import type { RunDeps, SessionRun } from "../src/engine/session-runner";
 const note = HANDOFF_SECTIONS.map((section) => `## ${section}\nowned progress and next step`).join("\n\n");
 const tick = () => new Promise((resolve) => setTimeout(resolve, 25));
 
-function rig() {
+function rig(sameTask = false) {
   const root = mkdtempSync(join(tmpdir(), "neo-side-free-"));
   const folder = join(root, "project"); mkdirSync(folder);
   const git = (...args: string[]) => Bun.spawnSync(["git", "-C", folder, "-c", "user.name=test", "-c", "user.email=test@example.invalid", ...args]);
@@ -31,14 +31,16 @@ function rig() {
   const prior = { id: "old-big", source: "neo" as const, folder, task: "earlier big order", chatId: SUB_CHAT, createdAt: 1 };
   const s = registry.add(prior, 1); registry.setStatus(s.id, "idle"); registry.setSdkSessionId(s.id, "big-original", "subscription");
   ledger.recordOrder(prior); ledger.recordSession(prior.id, "big-original", "subscription");
-  recordSessionContextLaunch(ledger, { sdkSessionId: "big-original", ...profileDeps(cfg, "dispatch", { orderSize: "big" }) });
+  recordSessionContextLaunch(ledger, { sdkSessionId: "big-original", claudeBilling: "subscription", ...profileDeps(cfg, "dispatch", { orderSize: "big" }) });
   const todo = ledger.addTodo({ project: "project", folder, brief: "next request", workClass: "interactive", createdBy: "operator", size: "standard" }, 2);
-  const state = { started: 0, handoffs: 0, now: Date.now() };
+  if (sameTask) ledger.setOrderStart(prior.id, { todoId: todo.id });
+  const state = { started: 0, handoffs: 0, seen: [] as Array<{ task: string; resume?: string }> };
   const queue = createTodoQueue({ ledger, registry, now: () => Date.now(), waitAlertMs: () => 10 * 60_000, onFailure: () => "continue", dispatchOpts: {
     root,
     signals: (_folder, id) => ({ occupancy: id === "big-original" ? .25 : 0, contextTokens: id === "big-original" ? 250000 : 0, turns: 1, ageMs: 0, idleMs: 0 }),
-    start: (_order, _handlers, _selected: RunDeps = {}) => {
+    start: (order, _handlers, selected: RunDeps = {}) => {
       state.started++;
+      state.seen.push({ task: order.task, resume: selected.resume });
       return { followUp() {}, queued: () => 0, active: () => true, closed: () => false, close() {}, interrupt: async () => {}, done: new Promise(() => {}) } as SessionRun;
     },
     handoff: async (session, policy, handoffDeps) => {
@@ -47,9 +49,9 @@ function rig() {
     },
   } });
   queue.setLauncher(() => ({ deps, replyChat: 1 }));
-  ledger.updateTodo(todo.id, { status: "cancelled" }); // the project has no queued work, like prod-ops
+  if (!sameTask) ledger.updateTodo(todo.id, { status: "cancelled" }); // unrelated requests have no queued predecessor
   writeFileSync(join(folder, "owned-ops-notes.md"), "operator's uncommitted docs"); // dirty tree
-  return { folder, ledger, queue, deps, state };
+  return { folder, ledger, queue, deps, state, todo };
 }
 
 const submit = (r: ReturnType<typeof rig>, extra: Record<string, unknown>) =>
@@ -68,13 +70,27 @@ for (const kind of ["read-only", "ops", "test"] as const) {
   });
 }
 
-test("main-lane work and a code side lane on a dirty tree hand off the idle big session and start (ADR-0021 amendment, 2026-11-18)", async () => {
+test("unrelated main and code orders on a dirty tree start fresh while leaving the idle session intact", async () => {
   for (const extra of [{}, { lane: "queue" }, { lane: "side", kind: "code" }]) {
     const r = rig();
     const out = await submit(r, extra);
     await tick();
-    expect(r.state.handoffs).toBe(1);
+    expect(r.state.handoffs).toBe(0);
     expect(r.state.started).toBe(1);
+    expect(r.state.seen[0]?.resume).toBeUndefined();
+    expect(r.state.seen[0]?.task).not.toContain("owned progress and next step");
+    expect(r.ledger.lastSessionFor(r.folder, SUB_CHAT)).toBe("big-original");
     expect(out).not.toContain("uncommitted changes");
   }
+});
+
+test("a same-task continuation on a readable dirty tree hands off the idle big session once", async () => {
+  const r = rig(true);
+  await r.queue._launchForTest(r.todo.id, { deps: r.deps, replyChat: 1 });
+  await tick();
+  expect(r.state.handoffs).toBe(1);
+  expect(r.state.started).toBe(1);
+  expect(r.state.seen[0]?.resume).toBeUndefined();
+  expect(r.state.seen[0]?.task).toContain("owned progress and next step");
+  expect(r.state.seen[0]?.task).toContain("owned-ops-notes.md");
 });

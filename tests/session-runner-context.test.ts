@@ -4,6 +4,7 @@ import {
   runConfig, mergedSdkEnv, setDefaultEnvScrub, WORKER_SETTINGS, type RunHandlers, type RunDeps,
 } from "../src/engine/session-runner";
 import { efficiencyEnv, EFFICIENCY_ENV_NAMES } from "../src/engine/worker-env";
+import { readClaudeAuthCfg } from "../src/engine/claude-auth";
 import { MAX_COUNT, setEngineTimeouts, engineTimeouts } from "../src/engine/limits";
 import type { Order } from "../src/types";
 
@@ -307,14 +308,30 @@ test("Claude context capability overrides ambient and caller env at the actual q
 });
 
 
-test("actual query emits separate trusted launch provenance and reported session window facts", async () => {
-  const events: Array<[string, unknown]> = [];
-  const windows: unknown[] = [];
-  await optionsOf({ orderSize: "big", contextTokens: 1000000 }, { onEvent: (kind, data) => { events.push([kind, data]); }, onContextWindow: (...args) => { windows.push(args); } }, [okResult({ session_id: "big-session", modelUsage: { "claude-opus-5-5": { contextWindow: 1000000 } } })]);
-  expect(events).toContainEqual(["worker_context_launch", { sdkSessionId: "big-session", provider: "subscription", model: undefined, effort: "high", orderSize: "big", contextTokens: 1000000 }]);
-  expect(windows).toEqual([["claude-opus-5-5", 1000000, "big-session"]]);
-  expect(runConfig({ provider: "codex", orderSize: "big", contextTokens: 1000000 }).env).toBeUndefined();
-});
+for (const billing of ["subscription", "api"] as const) {
+  test(`actual query emits separate ${billing} launch provenance and reported session window facts`, async () => {
+    const events: Array<[string, unknown]> = [];
+    const windows: unknown[] = [];
+    const auth = readClaudeAuthCfg({ mode: billing });
+    const { opts } = await optionsOf({
+      orderSize: "big", contextTokens: 1000000,
+      ...(billing === "api" ? { claudeAuth: auth, env: { [auth.apiKeyEnv]: crypto.randomUUID() } } : {}),
+    }, {
+      onEvent: (kind, data) => { events.push([kind, data]); },
+      onContextWindow: (...args) => { windows.push(args); },
+    }, [
+      { type: "system", subtype: "init", session_id: "big-session", apiKeySource: billing === "api" ? "ANTHROPIC_API_KEY" : "oauth" },
+      okResult({ session_id: "big-session", modelUsage: { "claude-opus-5-5": { contextWindow: 1000000 } } }),
+    ]);
+    expect(events).toContainEqual(["worker_context_launch", {
+      sdkSessionId: "big-session", provider: "subscription", claudeBilling: billing,
+      model: undefined, effort: "high", orderSize: "big", contextTokens: 1000000,
+    }]);
+    expect(opts.settings).toMatchObject({ forceLoginMethod: billing === "api" ? "console" : "claudeai" });
+    expect(windows).toEqual([["claude-opus-5-5", 1000000, "big-session"]]);
+    expect(runConfig({ provider: "codex", orderSize: "big", contextTokens: 1000000 }).env).toBeUndefined();
+  });
+}
 
 test("governed Claude fallback applies the Claude context policy at the actual query boundary", async () => {
   const { opts } = await optionsOf({ provider: "subscription", requestedProvider: "codex", lane: { kind: "read-only", projectFolder: "/tmp" }, env: { CLAUDE_CODE_DISABLE_1M_CONTEXT: "0" } });
