@@ -6,7 +6,10 @@ import type { ReplayRun } from "./ledger";
 /** An engine receipt binds the grade to the observed replay HEAD, current entry and frozen checks. */
 const digest = (value: string): string => createHash("sha256").update(value).digest("hex");
 function entryDigest(entry: GoldenEntry): string {
-  return digest(JSON.stringify([entry.cohort, entry.todoId, entry.folder, entry.baseSha, entry.headSha, entry.policyHash, entry.overlay]));
+  return digest(JSON.stringify([
+    entry.cohort, entry.todoId, entry.label, entry.project, entry.folder, entry.workKind, entry.size, entry.brief,
+    entry.baseSha, entry.headSha, entry.policyHash, entry.verifyMode, entry.orderIds, entry.how, entry.overlay,
+  ]));
 }
 const objectId = (v: unknown): v is string => typeof v === "string" && /^[0-9a-f]{40}(?:[0-9a-f]{24})?$/.test(v);
 
@@ -15,7 +18,7 @@ export function goldenReceipt(
 ): string | undefined {
   if (!objectId(resultHead) || resultHead === entry.baseSha || grade.resultHead !== resultHead || !deps.policy) return undefined;
   const required = deps.policy.checks.map((check) => check.name);
-  return JSON.stringify({ version: 1, runId, resultHead, entry: entryDigest(entry), grade: digest(gradeJson), required });
+  return JSON.stringify({ version: 2, runId, resultHead, entry: entryDigest(entry), grade: digest(gradeJson), required });
 }
 
 export function goldenAttemptResult(entry: GoldenEntry, run: ReplayRun): "verified" | "failed" | "unavailable" | "incomplete" {
@@ -26,7 +29,7 @@ export function goldenAttemptResult(entry: GoldenEntry, run: ReplayRun): "verifi
   try {
     const receipt = JSON.parse(run.gradeReceipt);
     const grade = JSON.parse(run.gradeJson) as GoldenGrade;
-    if (receipt.version !== 1 || receipt.runId !== run.id || receipt.entry !== entryDigest(entry) ||
+    if (receipt.version !== 2 || receipt.runId !== run.id || receipt.entry !== entryDigest(entry) ||
         receipt.grade !== digest(run.gradeJson) || !objectId(receipt.resultHead) || receipt.resultHead === entry.baseSha ||
         receipt.resultHead !== grade.resultHead || grade.grade !== "pass" || grade.tests !== "pass" ||
         grade.uncommitted !== 0 || !Array.isArray(receipt.required) || !Array.isArray(grade.checks) ||

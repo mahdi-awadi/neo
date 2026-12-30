@@ -148,6 +148,17 @@ test("all replay attempts reconcile real journal deltas and only independent sea
     });
     expect(first.harnesses[0]?.efficiency?.usdProxyPerVerified).toBeCloseTo(0.15);
     expect(renderGolden(first)).toContain("USD proxy");
+    ledger.putGoldenEntry(entryToGoldenRow({ ...entry, brief: "Replace sum with product", size: "big" }, 3));
+    expect(goldenReportOf(ledger, entry.cohort)?.harnesses[0]?.efficiency).toMatchObject({
+      attempts: 3, knownTokens: 150, verifiedTasks: 0, tokensPerVerified: null,
+    });
+    ledger.putGoldenEntry(entryToGoldenRow(entry, 1));
+    const other = entryToGoldenRow({ ...entry, todoId: 6 }, 2);
+    ledger.putGoldenEntry({ ...other, overlay: "malformed" });
+    expect(goldenReportOf(ledger, entry.cohort)?.harnesses[0]?.efficiency).toMatchObject({
+      attempts: 3, knownTokens: 150, knownUsdProxy: 0.15, verifiedTasks: 1, tokensPerVerified: null, usdProxyPerVerified: null,
+    });
+    ledger.putGoldenEntry(other);
 
     harness = "baseline";
     const baselineKey = harnessKey(harness, "cfg");
@@ -161,6 +172,10 @@ test("all replay attempts reconcile real journal deltas and only independent sea
       b: { efficiency: { attempts: 3, verifiedTasks: 1, knownTokens: 150 } },
       efficiency: { tokensDelta: -40, usdProxyDelta: 0 },
     });
+    ledger.putGoldenEntry({ ...other, overlay: "malformed" });
+    expect(compareHarnesses(goldenReportOf(ledger, entry.cohort)!, baselineKey, candidateKey))
+      .toMatchObject({ problem: expect.stringContaining("#6") });
+    ledger.putGoldenEntry(other);
     harness = "candidate";
     additionalTokens = 0;
     const candidate = () => goldenReportOf(ledger, entry.cohort)?.harnesses.find((h) => h.key === candidateKey)?.efficiency;

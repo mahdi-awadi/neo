@@ -117,7 +117,8 @@ test("scheduled docs batches only changed evidence, including findings beyond th
 
 test("the secretary consumes only delivered, scoped evidence and retries a held or failed digest", async () => {
   const temp = mkdtempSync(join(tmpdir(), "neo-efficiency-secretary-"));
-  const store = openLedger(":memory:");
+  const file = join(temp, "ledger.sqlite");
+  let store = openLedger(file);
   try {
     let now = Date.now();
     const defaults = loadConfig(temp);
@@ -129,7 +130,8 @@ test("the secretary consumes only delivered, scoped evidence and retries a held 
     };
     const intake = { kind: "decision", folder: temp, project: "fixture" } as const;
     store.openDecision({ ...intake, question: "customer-input-canary", tainted: true });
-    const requested = store.openDecision({ ...intake, question: "First operator decision" });
+    const requested = store.openDecision({ ...intake, question: "First operator decision " + "🧪".repeat(165) }, now - 1000);
+    const short = store.openDecision({ ...intake, question: "Second short issue" }, now);
     for (let i = 0; i < 10; i++) store.openDecision({ ...intake, question: `Decision ${i} needs one operator answer` });
     let hold = true, workerFails = false, channelFails = false;
     const prompts: string[] = [];
@@ -158,17 +160,26 @@ test("the secretary consumes only delivered, scoped evidence and retries a held 
     channelFails = false;
     await start();
     expect(reminders()).toBeGreaterThan(0);
-    const deliveredReminders = reminders();
+    expect(prompts[2]).toContain("First operator decision");
+    expect(store.listOpenDecisions().find((d) => d.id === short)?.reminderCount).toBe(0);
+    store.close?.();
+    store = openLedger(file);
     now += 86_400_000;
+    for (let i = 0; i < 12; i++) await start();
+    expect(prompts.slice(3).some((prompt) => prompt.includes("Second short issue"))).toBe(true);
+    expect(reminders()).toBe(12);
+    const processed = prompts.length;
     await start();
-    expect(prompts).toHaveLength(3);
-    expect(reminders()).toBe(deliveredReminders);
+    expect(prompts).toHaveLength(processed);
     expect(prompts[2]).toContain("items omitted");
     expect(prompts[2]).not.toContain("customer-input-canary");
     expect(prompts[2]).not.toContain("{{OPEN_DECISIONS}}");
     cfg.quietHours.onChangeOnly = false;
     await start();
-    expect(prompts).toHaveLength(4);
+    expect(prompts).toHaveLength(processed + 1);
     expect(store.listOpenDecisions().some((d) => d.id === requested)).toBe(true);
+    cfg.loops.gateMaxOutputChars = 1;
+    await start();
+    expect(prompts).toHaveLength(processed + 1);
   } finally { store.close?.(); rmSync(temp, { recursive: true, force: true }); }
 });

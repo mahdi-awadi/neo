@@ -1237,7 +1237,25 @@ async function runScheduledWorker(
     const stale = deps.cfg?.secretaryStaleHours ?? DEFAULT_STALE_HOURS;
     const rows = [...plan.decisions].sort((a, b) => a.createdAt - b.createdAt || a.id.localeCompare(b.id));
     const lines = rows.map((row) => renderOpenDecisions([row], fd.now(), stale).replace(/\r?\n/g, " "));
-    const context = boundedEvidenceContext(lines, fd.loops.gateMaxOutputChars);
+    const cap = fd.loops.gateMaxOutputChars;
+    let context = boundedEvidenceContext(lines, cap);
+    if (!context.included) {
+      // Give an oversized question a UTF-8 bounded excerpt without consuming the rows behind it.
+      const suffix = " […]";
+      const allowance = cap - Buffer.byteLength(suffix) -
+        (rows.length > 1 ? Buffer.byteLength(`[${rows.length} items omitted]\n`) : 0);
+      const question = rows[0]?.question.trim().replace(/\r?\n/g, " ");
+      if (allowance >= 16 && question) {
+        const bytes = Buffer.from(`- ${question}`).subarray(0, allowance);
+        lines[0] = new TextDecoder().decode(bytes, { stream: true }) + suffix;
+        context = boundedEvidenceContext(lines, cap);
+      }
+    }
+    if (!context.included) {
+      const outcome: LoopOutcome = { met: false, iterations: 0, spentUsd: 0, reason: "stopped", lastDetail: "decision evidence budget is too small" };
+      if (plan.runId !== undefined) fd.store?.endLoopRun(plan.runId, { endedAt: fd.now(), outcome: "gated", gate: "skip", gateDetail: outcome.lastDetail });
+      return outcome;
+    }
     loop.prompt = loop.prompt.replace(OPEN_DECISIONS_PLACEHOLDER, () => context.text).replace(STALE_HOURS_PLACEHOLDER, String(stale));
     if (!plan.observe) reminded = rows.slice(0, context.included).map((r) => r.id);
   }

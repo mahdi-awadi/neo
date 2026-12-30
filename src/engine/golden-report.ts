@@ -86,8 +86,8 @@ function statsOf(entryIds: number[], byEntry: Map<number, ReplayRun[]>): SizeSta
 const isThree = (runs: ReplayRun[]): boolean => runs.length >= 3 && runs.slice(-3).every((r) => r.grade === "pass");
 
 /** Per entry, per harness, per size. `entries` are the cohort's golden entries; runs of other todos are ignored. */
-export function goldenReport(entries: GoldenEntry[], runs: ReplayRun[], spend?: ReadonlyMap<number, ReplaySpendGroup>): GoldenReport {
-  const ids = new Set(entries.map((e) => e.todoId));
+export function goldenReport(entries: GoldenEntry[], runs: ReplayRun[], spend?: ReadonlyMap<number, ReplaySpendGroup>, unreadable: readonly number[] = []): GoldenReport {
+  const ids = new Set([...entries.map((e) => e.todoId), ...unreadable]);
   const groups = new Map<string, { sha: string; cfg: string; runs: ReplayRun[] }>();
   for (const r of runs) {
     if (!ids.has(r.todoId) || (!spend && !isGraded(r))) continue;
@@ -122,12 +122,13 @@ export function goldenReport(entries: GoldenEntry[], runs: ReplayRun[], spend?: 
       const sizeIds = sorter.filter((e) => e.size === size).map((e) => e.todoId);
       if (sizeIds.length) bySize[size] = statsOf(sizeIds, byEntry);
     }
-    const allIds = sorter.map((e) => e.todoId);
+    const allIds = [...ids].sort((a, b) => a - b);
+    const missing = allIds.filter((i) => !byEntry.has(i) || unreadable.includes(i));
     const total = statsOf(allIds, byEntry);
-    harnesses.push({ ...total, key, harnessSha: g.sha, harnessCfg: g.cfg, covered: allIds.every((i) => byEntry.has(i)), missing: allIds.filter((i) => !byEntry.has(i)), perEntry, bySize, total, ...(spend ? { efficiency: goldenEfficiency(entries, g.runs, spend) } : {}) });
+    harnesses.push({ ...total, key, harnessSha: g.sha, harnessCfg: g.cfg, covered: missing.length === 0, missing, perEntry, bySize, total, ...(spend ? { efficiency: goldenEfficiency(entries, g.runs, spend, unreadable) } : {}) });
   }
   harnesses.sort((x, y) => x.key.localeCompare(y.key) || x.harnessSha.localeCompare(y.harnessSha) || x.harnessCfg.localeCompare(y.harnessCfg));
-  return { cohort: entries[0]?.cohort ?? "", entries: entries.length, harnesses };
+  return { cohort: entries[0]?.cohort ?? "", entries: ids.size, harnesses };
 }
 
 const delta = (a: number | null, b: number | null): number | null => (a === null || b === null ? null : b - a);
@@ -162,10 +163,16 @@ export function compareHarnesses(r: GoldenReport, a: HarnessKey, b: HarnessKey):
 export function goldenReportOf(ledger: Pick<Ledger, "goldenEntries" | "replayRuns" | "replaySpendGroups">, cohort: string, batch?: string): GoldenReport | undefined {
   const rows = ledger.goldenEntries(cohort);
   if (rows.length === 0) return undefined;
-  const entries = rows.map(goldenFromRow).filter((e): e is GoldenEntry => e !== undefined);
+  const entries: GoldenEntry[] = [];
+  const unreadable: number[] = [];
+  for (const row of rows) {
+    const entry = goldenFromRow(row);
+    if (entry) entries.push(entry);
+    else unreadable.push(row.todoId);
+  }
   const runs = ledger.replayRuns(cohort, batch);
   const spend = new Map(ledger.replaySpendGroups(cohort, batch).map((r) => [r.runId, r]));
-  return { ...goldenReport(entries, runs, spend), cohort };
+  return { ...goldenReport(entries, runs, spend, unreadable), cohort };
 }
 
 // ---------------------------------------------------------------------------------------------------------

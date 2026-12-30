@@ -7,7 +7,7 @@ import type { NeoConfig } from "../config";
 import { depUpdatesGate } from "./deps-loop";
 import type { GitRead } from "./git-read";
 import { incidentActionsGate, incidentSweepGate } from "./incident-sweep";
-import type { CorrectionRow, Ledger } from "./ledger";
+import type { CorrectionRow, DecisionRow, Ledger } from "./ledger";
 import { DEFAULT_LOOPS_CFG, type LoopsCfg } from "./loop-cfg";
 import type { FireHow, GateResult } from "./loop-types";
 import type { LoopDef } from "./loops";
@@ -97,6 +97,10 @@ export function evidenceFolder(folder: string): string {
   try { return realpathSync(folder); } catch { return resolve(folder); }
 }
 
+export function decisionEvidence(row: DecisionRow): string {
+  return evidenceFingerprint([row.id, row.folder, row.project, row.kind, row.question, row.options, row.spec]);
+}
+
 /** The secretary sees the operator's queue. Project loops can see only decisions in their own folder. */
 export function openDecisionsRule(
   loop: LoopDef,
@@ -118,7 +122,7 @@ export function openDecisionsRule(
   return {
     fire: true,
     decisions: actionable,
-    ...(opts.onChangeOnly ? { evidence: { fingerprint: evidenceFingerprint(facts), policy: opts.brief } } : {}),
+    ...(opts.onChangeOnly || loop.secretary ? { evidence: { fingerprint: evidenceFingerprint(facts), policy: [opts.brief, opts.onChangeOnly === true] } } : {}),
   };
 }
 

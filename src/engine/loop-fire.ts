@@ -5,7 +5,7 @@ import { basename } from "node:path";
 import type { NeoConfig } from "../config";
 import { READONLY_DENY } from "./goal";
 import type { DecisionRow, Ledger, LoopRunEnd, NewLoopRun } from "./ledger";
-import { evidenceFingerprint, evidenceFolder, gateSection, runGate } from "./loop-gate";
+import { decisionEvidence, evidenceFingerprint, evidenceFolder, gateSection, runGate } from "./loop-gate";
 import type { LoopsCfg } from "./loop-cfg";
 import type { LoopOutcome } from "./loop-runner";
 import { isScriptOnly, type FireHow, type FireMode, type GateMark, type LoopRunOutcome } from "./loop-types";
@@ -61,13 +61,13 @@ export type FirePlan =
 
 export interface FireEnd { outcome: LoopOutcome; delivered: boolean; deliveryFailed?: boolean; reminded?: string[] }
 
-interface PendingEvidence { complete(): void; release(): void }
+interface PendingEvidence { decisions?: DecisionRow[]; complete(reminded?: string[]): void; release(): void }
 const activeEvidence = new WeakMap<Ledger, Set<string>>();
 
 const evidenceKey = (loop: LoopDef): string => `loop-evidence:v1:${evidenceFingerprint([evidenceFolder(loop.folder), loop.name, loop.gate])}`;
 
 function claimEvidence(
-  loop: LoopDef, evidence: { fingerprint: string; policy: unknown }, d: FireDeps,
+  loop: LoopDef, evidence: { fingerprint: string; policy: unknown }, d: FireDeps, decisions?: DecisionRow[],
 ): PendingEvidence | "unchanged" | "active" | "unavailable" {
   const ledger = d.ledger;
   if (!ledger) return "unavailable";
@@ -78,14 +78,40 @@ function claimEvidence(
   ]);
   const key = evidenceKey(loop);
   if (activeEvidence.get(ledger)?.has(key)) return "active";
-  const saved = ledger.getMeta(key)?.value as { policy?: string; fingerprint?: string } | undefined;
-  if (saved?.policy === policy && saved.fingerprint === evidence.fingerprint) return "unchanged";
+  const saved = ledger.getMeta(key)?.value as { policy?: string; fingerprint?: string; delivered?: string[] } | undefined;
+  const decisionPrints = decisions && new Map(decisions.map((row) => [row.id, decisionEvidence(row)]));
+  const delivered = new Set(saved?.policy === policy && Array.isArray(saved.delivered) ? saved.delivered : []);
+  let remaining = decisions;
+  if (decisionPrints && decisions) {
+    // Drop closed or superseded fingerprints. On a recurring digest, start a new round only
+    // after giving every actionable decision room in an earlier delivered batch.
+    const current = new Set(decisionPrints.values());
+    for (const print of delivered) if (!current.has(print)) delivered.delete(print);
+    remaining = decisions.filter((r) => !delivered.has(decisionPrints.get(r.id)!));
+    if (remaining.length === 0) {
+      if (d.cfg?.quietHours?.onChangeOnly) return "unchanged";
+      delivered.clear();
+      remaining = decisions;
+    }
+  } else if (saved?.policy === policy && saved.fingerprint === evidence.fingerprint) return "unchanged";
   const active = activeEvidence.get(ledger) ?? new Set<string>();
   activeEvidence.set(ledger, active);
   active.add(key);
   let released = false;
   return {
-    complete: () => ledger.setMeta(key, { policy, fingerprint: evidence.fingerprint }, d.now()),
+    ...(remaining ? { decisions: remaining } : {}),
+    complete(reminded) {
+      if (decisionPrints) {
+        if (!reminded?.length) return;
+        for (const id of reminded) {
+          const print = decisionPrints.get(id);
+          if (print) delivered.add(print);
+        }
+        ledger.setMeta(key, { policy, delivered: [...delivered] }, d.now());
+      } else {
+        ledger.setMeta(key, { policy, fingerprint: evidence.fingerprint }, d.now());
+      }
+    },
     release: () => {
       if (released) return;
       released = true;
@@ -261,7 +287,7 @@ async function plan(loop: LoopDef, how: FireHow, d: FireDeps): Promise<FirePlan>
       if (g.evidence && g.context && how === "scheduled" && worker.goal.kind === "judge") {
         worker.goal = { ...worker.goal, criteria: `${worker.goal.criteria}\n\n${gateSection(g.context)}` };
       }
-      const evidence = how === "scheduled" && !observe && g.evidence ? claimEvidence(loop, g.evidence, d) : undefined;
+      const evidence = how === "scheduled" && !observe && g.evidence ? claimEvidence(loop, g.evidence, d, loop.secretary ? g.decisions : undefined) : undefined;
       if (typeof evidence === "string") {
         const detail = evidence === "active" ? "evidence already being processed" :
           evidence === "unchanged" ? "evidence unchanged since last successful fire" : "evidence ledger unavailable";
@@ -270,7 +296,7 @@ async function plan(loop: LoopDef, how: FireHow, d: FireDeps): Promise<FirePlan>
       }
       endRow(d, runId, { outcome: "error", gate: "fire" }); // provisional; finishFire/failFire overwrite
       return { kind: "worker", loop: worker, observe, readOnly: observe, ...withId,
-        ...(evidence ? { evidence } : {}), ...(g.decisions ? { decisions: g.decisions } : {}) };
+        ...(evidence ? { evidence } : {}), ...(g.decisions ? { decisions: evidence?.decisions ?? g.decisions } : {}) };
 
     }
     if (g.error) {
@@ -334,7 +360,7 @@ export function finishFire(
   if (processed) {
     guarded(() => d.ledger?.transaction(() => {
       if (end.reminded?.length) d.ledger!.noteDecisionsReminded(end.reminded, d.now());
-      plan.evidence?.complete();
+      plan.evidence?.complete(end.reminded);
     }));
   }
   plan.evidence?.release();

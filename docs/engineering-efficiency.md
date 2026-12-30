@@ -9,7 +9,9 @@ When `quietHours.onChangeOnly` is enabled, the scheduled secretary fingerprints 
 stable facts before limiting the digest. A decision aging into the daily brief and an increment in reminder
 count leave the identity unchanged. The secretary uses its operator queue, while project-scoped decision gates
 use their own folder. Customer-tainted decisions are excluded. Neo records reminders for the rows included in
-a successfully produced digest after the configured reply sink accepts it.
+a successfully produced digest after the configured reply sink accepts it. Long questions can appear as
+UTF-8 bounded excerpts. Later fires take the omitted decisions from the pending queue. A cap that fits no
+actionable content stops before the model call.
 
 Both gates bind their evidence marker to the canonical project folder, loop and effective policy. The controller
 holds one active fire per evidence scope. It records only the admitted snapshot after success, so evidence that
@@ -29,7 +31,9 @@ reviewer, review votes and tester carry the parent order ID through the shared r
 already account for cache reads and writes. The report includes a separate cache-read subtotal.
 
 Verified success requires a completed replay and a passing hidden overlay grade bound to the committed replay
-result. Neo checks the result HEAD against the dispatch outcome and the grader, requires the frozen project
+result and the complete task definition, including the brief and size. Older receipts issued before full
+definition binding leave strict proof unavailable. Unreadable task rows retain attempt counts and known usage
+and prevent a complete comparison. Neo checks the result HEAD against the dispatch outcome and the grader, requires the frozen project
 checks to pass, and counts each verified task once in the matched trial. Additional attempts still spend
 tokens. The report shows attempts, successful attempts, distinct verified tasks, failures, unavailable and
 incomplete attempts, and observed minutes and interventions.

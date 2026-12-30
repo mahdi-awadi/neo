@@ -37,13 +37,15 @@ const measured = (x: number | undefined): x is number => x !== undefined && Numb
 
 /** Sum deltas for every attempt. A pass can enter the denominator only once per golden task. */
 export function goldenEfficiency(
-  entries: readonly GoldenEntry[], runs: readonly ReplayRun[], spend: ReadonlyMap<number, ReplaySpendGroup>,
+  entries: readonly GoldenEntry[], runs: readonly ReplayRun[], spend: ReadonlyMap<number, ReplaySpendGroup>, unreadable: readonly number[] = [],
 ): GoldenEfficiency {
   const tokenGaps = new Set<string>();
   const costGaps = new Set<string>();
   const both = (why: string) => { tokenGaps.add(why); costGaps.add(why); };
   const entryMap = new Map(entries.map((e) => [e.todoId, e]));
-  const coverage = entries.map((e) => ({ todoId: e.todoId, attempts: 0, verified: 0 })).sort((a, b) => a.todoId - b.todoId);
+  if (unreadable.length) both("unreadable golden task definition");
+  const coverage = [...entries.map((e) => e.todoId), ...unreadable]
+    .sort((a, b) => a - b).map((todoId) => ({ todoId, attempts: 0, verified: 0 }));
   const covered = new Map(coverage.map((c) => [c.todoId, c]));
   const outcomes = { verified: 0, failed: 0, unavailable: 0, incomplete: 0 };
   let knownTokens = 0, knownCacheRead = 0, knownUsdProxy = 0;
@@ -51,7 +53,8 @@ export function goldenEfficiency(
   for (const run of runs) {
     const row = covered.get(run.todoId)!;
     row.attempts++;
-    const outcome = goldenAttemptResult(entryMap.get(run.todoId)!, run);
+    const entry = entryMap.get(run.todoId);
+    const outcome = entry ? goldenAttemptResult(entry, run) : "incomplete";
     outcomes[outcome]++;
     if (outcome === "verified") row.verified++;
     if (measured(run.minutes)) knownMinutes += run.minutes;
@@ -81,8 +84,8 @@ export function goldenEfficiency(
   return {
     attempts: runs.length, successfulAttempts: outcomes.verified, verifiedTasks, failed: outcomes.failed,
     unavailable: outcomes.unavailable, incomplete: outcomes.incomplete, knownTokens, knownCacheRead, knownUsdProxy,
-    tokensPerVerified: verifiedTasks > 0 && tokenGaps.size === 0 ? knownTokens / verifiedTasks : null,
-    usdProxyPerVerified: verifiedTasks > 0 && costGaps.size === 0 ? knownUsdProxy / verifiedTasks : null,
+    tokensPerVerified: verifiedTasks > 0 && outcomes.incomplete === 0 && tokenGaps.size === 0 ? knownTokens / verifiedTasks : null,
+    usdProxyPerVerified: verifiedTasks > 0 && outcomes.incomplete === 0 && costGaps.size === 0 ? knownUsdProxy / verifiedTasks : null,
     tokenGaps: [...tokenGaps].sort(), costGaps: [...costGaps].sort(),
     knownMinutes, knownInterventions, minutesMissing, interventionsMissing, coverage,
   };
