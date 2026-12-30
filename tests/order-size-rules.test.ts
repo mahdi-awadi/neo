@@ -229,6 +229,7 @@ test("operatorUpLine: one line with the project, the todo, the move and what hap
 test("SIZE_GUIDE tells the chief of staff the three sizes and that big is the default", () => {
   for (const s of ["`quick`", "`standard`", "`big`", "No size = `big`", "`/quick`", "never down"]) expect(SIZE_GUIDE).toContain(s);
   expect(SIZE_GUIDE).toContain("A text, layout or style change on a money or login screen is not `big`.");
+  expect(SIZE_GUIDE).toContain("Only reading a log or a status on the live server is not `big`.");
 });
 
 // ── Review fixes (ADR-0072 as built): rule gaps, and secrets/deploy before the ignore list ─────────────────────

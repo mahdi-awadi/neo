@@ -33,6 +33,10 @@ export interface BashSegment {
 // `sh -c`, and combined flags that include c (`bash -lc`, `sh -ec`).
 const NESTED = /\b(?:(?:ba|z|da)?sh\s+(?:-\w+\s+)*-[A-Za-z]*c[A-Za-z]*|eval)\s+("(?:[^"\\]|\\.)*"|'[^']*')/g;
 
+/** True when the line carries nested shell code (`sh -c '…'`, `eval '…'`): the walker takes its text out of
+ *  the outer command, so that command's words are not all of it. */
+export const hasNestedShell = (command: string): boolean => command.search(NESTED) >= 0;
+
 /** Words that open or continue a compound command; the simple command comes after them. */
 const KEYWORDS = new Set(["if", "then", "else", "elif", "do", "while", "until", "!"]);
 
