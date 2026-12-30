@@ -35,7 +35,7 @@ test("CF.2 placeCustomerBrief: first match wins", () => {
   const cfg = DEFAULT_CUSTOMER_SESSIONS_CFG, lanes = { maxDispatchesHost: 3 };
   const base: CustomerPlaceInput = { codex: false, gitRepo: true, running: 0, hostRunning: 0 };
   const rows: Array<[Partial<CustomerPlaceInput>, Partial<CustomerSessionsCfg>, "start" | "wait" | "refuse"]> = [
-    [{}, { maxPerProject: 0 }, "refuse"], [{ codex: true, kind: "code" }, {}, "refuse"], [{ codex: true, kind: "read-only" }, {}, "start"],
+    [{}, { maxPerProject: 0 }, "refuse"], [{ codex: true, kind: "code" }, {}, "refuse"], [{ codex: true, kind: "read-only" }, {}, "refuse"],
     [{ kind: "code", gitRepo: false }, {}, "refuse"], [{ kind: "read-only", gitRepo: false }, {}, "start"],
     [{ hold: "engine reloading" }, {}, "wait"], [{ running: 1 }, {}, "wait"], [{ hostRunning: 3 }, {}, "wait"],
   ];

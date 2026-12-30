@@ -422,8 +422,10 @@ Two reviews of `feat/history-search` and the live verify found these; each has a
 - **Bounds.** The `remember` window drops ended sessions; a project name over 128 characters (or with a
   slash or control character) is refused by the seam; worker `history_search` is limited per session
   (`search.perSessionMinute`, 30).
-- **Explicit services.** The daemon hands the attention producer the two service states, not the pass
-  report.
+- **Explicit services.** The daemon passes the embedder and vector service states and any current
+  upload failure to the attention producer. Each completed pass captures its own states. Disabling
+  history resolves both kinds of history alert. If history is enabled and no report is available,
+  even after a store failure, the previous alerts stay open until a pass establishes recovery.
 - **A search never waits behind an embed batch.** The query is embedded only when the meaning list is used
   (not with meaning weight 0, not for lines only, not with the shared index off). While the indexer has an
   embed request in flight, a search answers at once without meaning search (`off: embedder_busy`).
@@ -437,7 +439,9 @@ Two reviews of `feat/history-search` and the live verify found these; each has a
   (180 s); after a long wait it writes only if it still holds the lock, else it stops (`locked`).
 - **Verify fix: the embed batch adapts to a slow host.** A timed-out batch is halved (down to one chunk)
   and its first chunks sent again, never the same batch twice; after `indexer.embedGrowAfter` (4)
-  successes in a row it doubles back toward `embedder.batch`.
+  consecutive successful full batches it doubles back toward `embedder.batch`. A short final
+  request or a failed embedder request or probe resets the count. At a batch size of four,
+  successes with four, four, four and one text keep the size at four.
 
 ### Measured (filled by the verify step)
 
@@ -470,3 +474,13 @@ key".
   forget,empty}-2026-10-30.png`.
 - Points in `neo_history`: none uploaded (the key was refused); a `verify-clean` proof of 0 waits for the
   key.
+
+## Request deadlines · 21 December 2026
+
+The embedder and vector index use the same request deadline while
+receiving headers and reading the response body. An interrupted read
+can surface a generic stream error. If the request's own deadline
+expired, report the service as slow. Keep other connection and JSON
+failures separate. A timed-out embedding batch remains eligible for the
+existing smaller-batch retry. An incomplete result never enters the
+query cache. No timeout or access setting changes.

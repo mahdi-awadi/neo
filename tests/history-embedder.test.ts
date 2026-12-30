@@ -7,6 +7,7 @@ import { EMBEDDER_DEFAULTS, type EmbedderCfg } from "../src/engine/history/defau
 import { modelTag, openEmbedder } from "../src/engine/history/embedder";
 import { isLoopbackUrl } from "../src/engine/history/services";
 import { startFakeTei, type FakeTei } from "./fixtures/fake-tei";
+import { slowBody } from "./fixtures/slow-body";
 
 const KEY = "MARKER-embedder-key-7f3c9a";
 const REV = "5617a9f61b028005a4858fdac845db406aefb181";
@@ -109,6 +110,20 @@ describe("/embed", () => {
     expect(await e.embed(["alpha"])).toMatchObject({ ok: false, reason: "embedder_refused" });
   });
 
+  test("a deadline after the headers is slow for model info and for the vector body", async () => {
+    const { cfg } = setup({ timeoutMs: 20, queryTimeoutMs: 20 });
+    let info = false;
+    const fetch = (async (_url: unknown, init?: RequestInit) => {
+      if (info && init?.method === "GET") return Response.json({ model_id: cfg.model, model_sha: cfg.revision });
+      return slowBody(init?.signal);
+    }) as unknown as typeof globalThis.fetch;
+    const e = openEmbedder(cfg, env, { fetch });
+    expect(await e.probe()).toEqual({ state: "down", reason: "embedder_slow" });
+    info = true;
+    expect(await e.embed(["alpha"])).toEqual({ ok: false, reason: "embedder_slow", timedOut: true });
+    expect(await e.embedQuery("beta")).toEqual({ ok: false, reason: "embedder_slow", timedOut: true });
+    expect(e.cachedQuery!("beta")).toBeUndefined();
+  });
   test("a timeout gives embedder_slow, marked timedOut (a back-off is not)", async () => {
     const { fake, cfg } = setup({ timeoutMs: 150, queryTimeoutMs: 150 });
     const e = openEmbedder(cfg, env);

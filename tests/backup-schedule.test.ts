@@ -43,7 +43,17 @@ function harness(runs: Array<ChildRun | (() => Promise<ChildRun>)>, c: BackupCfg
   return { s, calls, events, alerts, at: (t: number) => (now = t) };
 }
 
-const ok = (name = "history"): ChildRun => ({ code: 0, stdout: JSON.stringify({ ok: true, file: `${name}-20261030T034100Z.db.gz`, manifest: { name, bytes: 10, rawBytes: 40, ms: 5, counts: { a: 3, b: 4 } }, deleted: ["x", "y"] }) + "\n", stderr: "", timedOut: false });
+const ok = (name = "history"): ChildRun => {
+  const file = `${name}-20261030T034100Z.db.gz`;
+  const createdAt = "2026-10-30T03:41:00.000Z";
+  const manifest = {
+    name, file, version: 1, userVersion: 4, compressed: true, source: `/data/${name}.db`,
+    at: Date.parse(createdAt), createdAt, integrity: "ok", sha256: "a".repeat(64),
+    bytes: 10, rawBytes: 40, ms: 5, counts: { a: 3, b: 4 },
+  };
+  const stdout = JSON.stringify({ ok: true, file, manifest, deleted: ["x", "y"] }) + "\n";
+  return { code: 0, stdout, stderr: "", timedOut: false };
+};
 const fail = (code = "low_space"): ChildRun => ({ code: 1, stdout: "", stderr: `backup_failed ${code} 3.0 GiB free, need 20 GiB\n`, timedOut: false });
 
 describe("jobs", () => {
@@ -169,6 +179,37 @@ describe("the schedule", () => {
 });
 
 describe("leftovers of a killed child", () => {
+  test("cleanup failures open an alert and the next successful snapshot clears it", async () => {
+    root = mkdtempSync(join(tmpdir(), "neo-backup-sched-"));
+    const blocked = join(root, ".history-123.db.tmp");
+    mkdirSync(blocked);
+    const h = harness([ok()], cfg({ dir: root }));
+    h.at(T + MIN);
+    await h.s.tick();
+    expect(h.calls).toHaveLength(0);
+    expect(h.s.state().failing[0]).toMatchObject({ code: "cleanup_failed" });
+    expect(h.events[0]?.kind).toBe("backup_failed");
+    expect(h.alerts).toHaveLength(1);
+    expect(existsSync(blocked)).toBe(true);
+    rmSync(blocked, { recursive: true });
+    h.at(T + MIN + 86_400_000);
+    await h.s.tick();
+    expect(h.s.state().failing).toEqual([]);
+    expect(h.calls).toHaveLength(1);
+  });
+
+  test("unexpected child and spawn diagnostics stay out of alerts and failure state", async () => {
+    const diagnostic = crypto.randomUUID();
+    for (const run of [{ ...fail(), stderr: diagnostic }, { ...fail(), stderr: "backup_failed " + diagnostic },
+      async (): Promise<ChildRun> => { throw new Error(diagnostic); }]) {
+      const h = harness([run]);
+      h.at(T + MIN);
+      await h.s.tick();
+      expect(h.alerts).toHaveLength(1);
+      expect(JSON.stringify([h.alerts, h.events, h.s.state()])).not.toContain(diagnostic);
+    }
+  });
+
   test("before each child, its own stale temp files go; snapshots, manifests and other names stay", async () => {
     root = mkdtempSync(join(tmpdir(), "neo-backup-sched-"));
     const dir = join(root, "backups");
@@ -225,4 +266,33 @@ describe("spawnChild", () => {
     expect(readdirSync(join(root, "backups")).some((f) => /^hist-\d{8}T\d{6}Z\.db\.gz$/.test(f))).toBe(true);
     expect(existsSync(join(root, "pwned"))).toBe(false);
   });
+});
+
+test("failed, empty or mismatched child receipts cannot clear an active backup failure", async () => {
+  const receipt = JSON.parse(ok().stdout);
+  const invalid = [{}, { ...receipt, ok: false }, JSON.parse(ok("admin").stdout),
+    { ...receipt, manifest: { ...receipt.manifest, compressed: false } },
+    { ...receipt, manifest: { ...receipt.manifest, integrity: "failed" } }];
+  for (const value of invalid) {
+    const h = harness([fail(), { ...ok(), stdout: JSON.stringify(value) }]);
+    h.at(T + MIN);
+    await h.s.tick();
+    h.at(T + MIN + 86_400_000);
+    await h.s.tick();
+    expect(h.s.state().failing[0]).toMatchObject({ code: "bad_output", streak: 2 });
+    expect(h.s.state().lastOk).toEqual({});
+    expect(h.alerts.length).toBe(1);
+  }
+});
+
+test("a successful drill must cover each configured database exactly once", async () => {
+  const start = new Date(2026, 10, 1, 5, 22).getTime();
+  const databases = ["history", "ledger"].map(name => ({ path: "data/" + name + ".db", cron: "41 3 * * *" }));
+  const rows = ["history", "ledger"].map(name => ({ name, file: JSON.parse(ok(name).stdout).file, counts: { items: 1 } }));
+  for (const checked of [[], [rows[0]], [rows[0], rows[0]], rows]) {
+    const h = harness([{ ...ok(), stdout: JSON.stringify({ ok: true, checked }) }], cfg({ databases }), start);
+    h.at(start + MIN);
+    await h.s.tick();
+    expect(h.events[0]?.data.ok).toBe(checked === rows);
+  }
 });

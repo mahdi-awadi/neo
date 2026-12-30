@@ -47,9 +47,12 @@ The deep layers (push, nightly) use the same merged files plus `security-audit`.
 
 ## Consequences
 
-- One container per scanner and kit copy (`neo-sec-semgrep-<kit hash>`, `neo-sec-gitleaks-<kit
-  hash>`) stays up, idle. It is recreated when the image digest changes. `docker rm -f` it at any
-  time: the next scan starts it again.
+- One container per scanner and kit copy stays up between scans. The image digest
+  determines when to recreate it. The next scan starts any missing containers.
+- As of 21 December 2026 both scanners use Docker's `--init` to collect exited
+  children. The names `neo-sec-semgrep-<kit hash>-init` and
+  `neo-sec-gitleaks-<kit hash>-init` prevent an upgrade from reusing or
+  interrupting a legacy container. Retire the older pair once idle.
 - Findings name repo-relative paths and rule ids without the config's directory prefix, so a
   baseline gives the same fingerprints in every checkout and worktree.
 

@@ -5,8 +5,9 @@ import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { spawnSync } from "node:child_process";
-import { readRunBaseline, runBaseline, realCommitFinishGit } from "../src/engine/commit-finish";
+import { readRunBaseline, readRunBaselineAsync, runBaseline, realCommitFinishGit } from "../src/engine/commit-finish";
 import { measureRunChange } from "../src/engine/size-guard";
+import { gitRun } from "../src/engine/git-read";
 import { compileSizeRules, DEFAULT_SIZES_CFG } from "../src/engine/order-size";
 import { DEFAULT_PLAN_PATHS } from "../src/engine/plans";
 
@@ -121,10 +122,67 @@ test("a folder inside a repo measures its own paths, folder-relative", () => {
   expect([...m.files.keys()]).toEqual(["a.ts"]);
 });
 
+test("creation and rename facts keep literal control characters and Arabic names under a subfolder", () => {
+  const { dir, start } = repo();
+  const folder = join(dir, "src");
+  const baseline = runBaseline(folder);
+  const names = ["جدول.ts", "new\tpath.ts", "quote\".ts", "line\nbreak.ts", ":head.ts"];
+  for (const [i, name] of names.entries()) writeFileSync(join(folder, name), `new ${i}\n`);
+  sh(dir, "mv", "src/a.ts", "src/target\nfile.ts");
+  sh(dir, "add", ".");
+  sh(dir, "commit", "-qm", "record");
+  const calls: string[] = [];
+  const change = measureRunChange({ folder, startSha: start, baseline, rules: RULES(), git: (f, args) => {
+    calls.push(args[0]!);
+    return gitRun(f, args);
+  } })!;
+  expect([...change.created].sort()).toEqual([...names].sort());
+  expect(change.lines).toBe(names.length);
+  expect(change.files.get("a.ts")).toBe(0);
+  expect(change.files.get("target\nfile.ts")).toBe(0);
+  expect(calls).toEqual(["check-ignore", "diff", "ls-files"]);
+});
+
+test("a dirty baseline still needs the exact Git prefix and refuses to guess it", () => {
+  const { dir, start } = repo();
+  const folder = join(dir, "src");
+  writeFileSync(join(folder, "a.ts"), "before");
+  const got = measure(folder, start, { git: (f, args) => args[0] === "rev-parse"
+    ? { status: 128, stdout: "", stderr: "" } : gitRun(f, args) });
+  expect(got).toBeUndefined();
+});
+
+test("the size guard gets a fresh HEAD with each canonical baseline and never borrows it for an injected source", () => {
+  const { dir, start } = repo();
+  const sub = join(dir, "src");
+  const before = runBaseline(sub)!;
+  expect(before.startSha).toBe(start);
+  sh(dir, "commit", "--allow-empty", "-qm", "next");
+  const after = runBaseline(sub)!;
+  expect(after.startSha).toBe(sh(dir, "rev-parse", "HEAD"));
+  expect(after.startSha).not.toBe(before.startSha);
+  const custom = runBaseline(sub, { ...realCommitFinishGit, root: () => "/private", status: () => [] })!;
+  expect(custom.root).toBe("/private");
+  expect(custom.startSha).toBeUndefined();
+});
+
+test("the size guard ignores untouched baseline files under a leading-space prefix", () => {
+  const { dir, start } = repo();
+  const folder = join(dir, " sub");
+  mkdirSync(folder);
+  writeFileSync(join(folder, "previous.ts"), "before");
+  const baseline = runBaseline(folder);
+  writeFileSync(join(folder, "new.ts"), "new");
+  const measured = measureRunChange({ folder, startSha: start, baseline, rules: RULES() })!;
+  expect([...measured.files.keys()]).toEqual(["new.ts"]);
+});
+
 test("a repository with no commit at the start diffs against the empty tree", () => {
   const dir = mkdtempSync(join(tmpdir(), "neo-sm-empty-"));
   sh(dir, "init", "-q", "-b", "main");
   const baseline = runBaseline(dir);
+  expect(baseline?.root).toBe(dir);
+  expect(baseline?.startSha).toBeUndefined();
   writeFileSync(join(dir, "a.ts"), "1\n2\n");
   sh(dir, "add", "a.ts");
   const m = measure(dir, undefined, { baseline })!;
@@ -137,11 +195,40 @@ test("a folder outside git → undefined; a git that fails → undefined", () =>
   writeFileSync(join(plain, "x.ts"), "x\n");
   expect(measure(plain, undefined)).toBeUndefined();
   const { dir, start } = repo();
-  expect(measure(dir, start, { git: () => undefined })).toBeUndefined();
+  const failure = { status: null, stdout: "", stderr: "" };
+  expect(measure(dir, start, { git: () => failure })).toBeUndefined();
   // Only the diff fails: still undefined, never a partial measure.
-  const { git } = require("../src/engine/git-read") as typeof import("../src/engine/git-read");
-  expect(measure(dir, start, { git: (f, a) => (a[0] === "diff" ? undefined : git(f, a)) })).toBeUndefined();
-  expect(measure(dir, start, { git: (f, a) => (a[0] === "ls-files" ? undefined : git(f, a)) })).toBeUndefined();
+  expect(measure(dir, start, { git: (f, a) => (a[0] === "diff" ? failure : gitRun(f, a)) })).toBeUndefined();
+  expect(measure(dir, start, { git: (f, a) => (a[0] === "ls-files" ? failure : gitRun(f, a)) })).toBeUndefined();
+});
+
+test("a failed check-ignore cannot authorize a partial size measurement or further reads", () => {
+  const { dir, start } = repo();
+  writeFileSync(join(dir, "src/a.ts"), "dirty before launch\n"); // needs the repo-relative ownership prefix
+  for (const status of [null, 128, 0, 1]) {
+    const calls: string[] = [];
+    const change = measure(dir, start, { git: (folder, args) => {
+      calls.push(args[0]!);
+      return args[0] === "check-ignore" ? { status, stdout: "", stderr: "" } : gitRun(folder, args);
+    } });
+    expect(!!change).toBe(status === 1);
+    expect(calls).toEqual(status === 1 ? ["rev-parse", "check-ignore", "diff", "ls-files"] : ["rev-parse", "check-ignore"]);
+  }
+});
+
+test("only previously dirty files require a repeat fingerprint when measuring large changes", () => {
+  const reads: string[] = [];
+  let version = "first";
+  const baseline = runBaseline("/checkout", {
+    ...realCommitFinishGit, root: () => "/checkout", status: () => ["existing.ts"],
+    fingerprint: (path) => { reads.push(path); return version; },
+  })!;
+  expect(Array.from({ length: 1000 }, (_, n) => `new-${n}.ts`).every(path => baseline.own(path))).toBe(true);
+  expect(baseline.own("existing.ts")).toBe(false);
+  version = "second";
+  expect(baseline.own("existing.ts")).toBe(true);
+  expect(reads.length).toBe(3);
+  expect(new Set(reads)).toEqual(new Set(["/checkout/existing.ts"]));
 });
 
 test("runBaseline: outside git → undefined; inside, own() is true for clean paths and changed dirty ones", () => {
@@ -183,6 +270,34 @@ test("review: past the standard file limit no more untracked contents are read",
   const m = measure(dir, start, { files, baseline })!;
   expect(m.files.size).toBe(40);
   expect(reads).toBe(DEFAULT_SIZES_CFG.standard.maxFiles + 1);
+});
+
+test("a run baseline preserves the exact root when fingerprinting existing dirty files", () => {
+  const dir = join(mkdtempSync(join(tmpdir(), "neo-sm-space-")), "checkout ");
+  mkdirSync(dir);
+  sh(dir, "init", "-q", "-b", "main");
+  writeFileSync(join(dir, "dirty.ts"), "before");
+  const baseline = runBaseline(dir)!;
+  expect(baseline.root).toBe(dir);
+  expect(baseline.own("dirty.ts")).toBe(false);
+  writeFileSync(join(dir, "dirty.ts"), "changed");
+  expect(baseline.own("dirty.ts")).toBe(true);
+});
+
+test("async checkout discovery preserves the exact launch HEAD and ownership of previously dirty files", async () => {
+  const { dir, start } = repo();
+  const clean = await readRunBaselineAsync(dir);
+  expect(clean).toMatchObject({ kind: "ok", baseline: { cleanAtStart: true, startSha: start } });
+  const existing = join(dir, "src", "a.ts");
+  writeFileSync(existing, "operator change");
+  const r = await readRunBaselineAsync(join(dir, "src"));
+  expect(r.kind).toBe("ok");
+  if (r.kind !== "ok") throw Error("missing baseline");
+  expect(r.baseline.cleanAtStart).toBeUndefined();
+  expect(r.baseline.own("src/a.ts")).toBe(false);
+  expect(r.baseline.own("src/b.ts")).toBe(true);
+  writeFileSync(existing, "updated after launch");
+  expect(r.baseline.own("src/a.ts")).toBe(true);
 });
 
 test("review: readRunBaseline tells a folder outside git and an ignored folder from a git that failed", () => {

@@ -156,3 +156,33 @@ test("a linked worktree whose folder was deleted by hand is not an item", async 
   rmSync(wt, { recursive: true, force: true });
   expect(await kinds(input(dir, { now: Date.now() + 13 * 3_600_000 }))).toEqual([]);
 });
+
+test("before the first commit both readers preserve dirty files without claiming branch failures", async () => {
+  const { gitFacts } = await import("../src/engine/project-view");
+  const dir = mkdtempSync(join(tmpdir(), "neo-initial-"));
+  made.push(dir);
+  sh(dir, "init", "-q", "-b", "trunk");
+  writeFileSync(join(dir, "draft"), "work");
+  const scan = await gitDrafts(read, input(dir));
+  expect([...scan.failed]).toEqual([]);
+  expect([...scan.kept].sort()).toEqual(["no_upstream", "stale_branch", "unpushed"]);
+  expect(scan.drafts.map(d => d.kind)).toEqual(["dirty"]);
+  const facts = await gitFacts(read, dir, {});
+  expect(facts.branch).toBe("trunk");
+  expect(facts.dirty).toBe(1);
+  expect(facts.lastCommit).toBeUndefined();
+  expect(facts.unpushed).toBeUndefined();
+  expect(facts.error).toBeUndefined();
+
+  const broken: GitRead = { ...read, git: (folder, args) => args.includes("--porcelain=v2")
+    ? Promise.resolve({ ok: false, out: "# branch.oid (initial)\n# branch.head trunk\n", err: "timeout" })
+    : read.git(folder, args) };
+  expect((await gitDrafts(broken, input(dir))).failed.has("unpushed")).toBe(true);
+  expect((await gitFacts(broken, dir, {})).error).toBeTruthy();
+
+  sh(dir, "config", "user.email", "t@t");
+  sh(dir, "config", "user.name", "t");
+  commit(dir, "draft", "first");
+  expect((await gitFacts(read, dir, {})).lastCommit).toContain("first");
+  expect((await gitDrafts(read, input(dir))).tracked).toEqual(["trunk"]);
+});

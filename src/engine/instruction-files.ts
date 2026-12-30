@@ -471,15 +471,19 @@ const LIST_DEPTH = 6;
 /** `git ls-files` output can pass the default 1 MB buffer in a big repo. */
 const GIT_LIST_MAX_BYTES = 256 * 1024 * 1024;
 
-/** The bytes of a regular file, at most `max + 1`; undefined for anything else. Never follows a link, never waits:
+/** Exact bytes of a regular file within the cap. Never follows a link, never waits for a writer:
  *  a FIFO, a device or a procfs pipe (`/proc/kmsg` reports as a regular file) would block the daemon's only thread. */
-function readRegular(path: string, max: number): Buffer | undefined {
+export function readRegularInstruction(path: string, max: number): Buffer | undefined {
   let fd: number | undefined;
   try {
     fd = openSync(path, constants.O_RDONLY | constants.O_NONBLOCK | constants.O_NOFOLLOW);
-    if (!fstatSync(fd).isFile()) return undefined;
-    const buf = Buffer.alloc(max + 1);
-    return buf.subarray(0, readSync(fd, buf, 0, max + 1, 0));
+    const stat = fstatSync(fd);
+    if (!stat.isFile() || stat.size > max) return undefined;
+    // One extra byte detects growth. Neither a prefix nor a short read is
+    // sufficient evidence that the file still matches a recorded write.
+    const buf = Buffer.alloc(stat.size + 1);
+    const n = readSync(fd, buf, 0, buf.length, 0);
+    return n === stat.size ? buf.subarray(0, n) : undefined;
   } catch {
     return undefined;
   } finally {
@@ -528,18 +532,15 @@ export function snapshotFsWith(run: GitRunner): SnapshotFs {
     },
     read(path, maxBytes) {
       try {
-        if (!lstatSync(path).isSymbolicLink()) {
-          const buf = readRegular(path, maxBytes);
-          return buf && buf.length <= maxBytes ? buf : undefined;
-        }
+        if (!lstatSync(path).isSymbolicLink()) return readRegularInstruction(path, maxBytes);
         const text = Buffer.from(`symlink:${readlinkSync(path)}\0`);
         let target: Buffer | undefined;
         try {
-          target = readRegular(realpathSync(path), maxBytes);
+          target = readRegularInstruction(realpathSync(path), maxBytes);
         } catch {
           target = undefined;
         }
-        return Buffer.concat([text, target && target.length <= maxBytes ? target : Buffer.alloc(0)]);
+        return Buffer.concat([text, target ?? Buffer.alloc(0)]);
       } catch {
         return undefined;
       }

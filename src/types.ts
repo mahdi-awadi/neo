@@ -1,8 +1,10 @@
 // Shared types for the Neo engine.
+import type { RunStop } from "./engine/run-stop";
 import type { SessionLane } from "./engine/lanes";
 import type { MainWorkspaceExecution } from "./engine/main-workspace-types";
 import type { BlockedOn } from "./engine/liveness";
 import type { Cause } from "./engine/ledger";
+import type { BackgroundCall, RunningCall } from "./engine/tool-calls";
 
 export type { BlockedOn };
 
@@ -75,7 +77,8 @@ export interface SessionControl {
   /** True when a "steer" follow-up reaches the worker at its next step mid-turn (Claude); absent/false
    *  when it waits for the current turn to finish (Codex runs one turn per input). */
   steersMidTurn?: boolean;
-  interrupt(): Promise<void>;
+  /** Cut the run. `stop` marks it as a requested stop (ADR-0167); it reaches `RunResult.stopped`. */
+  interrupt(stop?: RunStop): Promise<void>;
   /** Gracefully stop accepting input after draining already accepted turns. */
   close?(): void;
   /** Drain accepted work before switching the platform SDK. */
@@ -103,14 +106,16 @@ export interface SessionControl {
  *  backgroundTasks/stopTask. Codex: no per-call control — `stop` ends the current turn. */
 export interface ToolCalls {
   provider: "claude" | "codex";
-  running(): Array<{ toolUseId: string; tool: string; summary: string; since: number; taskId?: string }>;
+  running(): RunningCall[];
   background(toolUseId: string): Promise<{ ok: boolean; taskId?: string; reason?: string }>;
   stop(toolUseId: string): Promise<{ ok: boolean; taskId?: string; reason?: string }>;
   /** The log file of a backgrounded call, once the SDK named it. */
   logOf?(toolUseId: string): string | undefined;
-  /** The backgrounded calls whose task has not ended (they are no longer in `running()`). */
-  liveBackground?(): Array<{ toolUseId: string; taskId: string; log?: string }>;
-  /** How many SDK tasks (background shells, async subagents) have started and not yet notified. */
+  /** Active background work, including SDK tasks without a tool handle. */
+  liveBackground?(): BackgroundCall[];
+  /** Task logs by file name; `endedAt` is set once the task has ended. */
+  taskLogs?(): ReadonlyMap<string, { endedAt?: number }>;
+  /** Foreground and background tasks, excluding ambient watchers. */
   liveTasks?(): number;
 }
 
@@ -133,6 +138,8 @@ export interface SessionInfo {
    *  under a different worker SDK (`/sdk claude` after a Codex run) must start fresh instead. */
   sdkProvider?: Provider;
   order: Order;
+  /** The order and todo of the latest run. A reused session keeps `order` on its first one. */
+  currentRun?: { orderId: string; todoId?: number };
   /** LIFECYCLE of this registry entry — `running` while a run is open, `idle` once it ends. NOT
    *  what the worker is doing: it stays `running` for the session's whole life, including while it
    *  sits between turns. Never report it to the operator; report `sessionState()` (liveness.ts). */
@@ -142,6 +149,13 @@ export interface SessionInfo {
    *  SDK event, including partial generation deltas that produce no operator-visible line. Wedged /
    *  stall / idle-close decisions read this and nothing else (docs/adr/0003-…). */
   lastActivityAt: number;
+  /** Last real progress of the worker: like `lastActivityAt`, but the SDK's `tool_progress` heartbeat,
+   *  which continues while a command hangs, does not move it (ADR-0167). */
+  lastProgressAt?: number;
+  /** Bounds silence for the current turn even when the previous turn's output is hours old. */
+  turnStartedAt?: number;
+  /** End of this turn's last tool approval hold. Time spent waiting is not worker time. */
+  approvalEndedAt?: number;
   /** Last time the worker produced operator-VISIBLE output. Reported, never judged — a worker can
    *  be busy for an hour without saying anything. Absent on entries that never emitted. */
   lastOutputAt?: number;

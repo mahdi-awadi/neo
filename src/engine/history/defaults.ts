@@ -116,7 +116,7 @@ export interface IndexerCfg {
   /** Embed requests one pass sends for each model tag (of at most `embedder.batch` texts each). */
   embedBatchesPerPass: number;
   /** A timed-out embed batch is halved (down to one text) and its first chunks sent again; after this many
-   *  successes in a row the batch doubles again, up to `embedder.batch`. */
+   *  consecutive successful full batches the batch doubles again, up to `embedder.batch`. */
   embedGrowAfter: number;
   /** Upsert requests (of `vectors.uploadBatch` points) one pass sends for each model tag. */
   uploadBatchesPerPass: number;
@@ -221,12 +221,15 @@ export interface ProvenanceCfg {
   /** Kinds whose code references are anchored and re-checked. */
   kinds: string[];
   checksPerPass: number;
+  /** Maximum bytes accepted from a Git blob batch, including framing. Zero disables batching. */
+  batchBytes: number;
   /** 0 = no limit. */
   maxPathsPerSource: number;
 }
 /** Every kind except `commit` and `attention` (`line` is a query kind, not a stored one). */
 export const PROVENANCE_DEFAULTS: Readonly<ProvenanceCfg> = {
   enabled: true, kinds: SOURCE_KINDS.filter((k) => k !== "commit" && k !== "attention"), checksPerPass: 200, maxPathsPerSource: 0,
+  batchBytes: 8 * 1024 * 1024,
 };
 
 export interface RunCommitsCfg {

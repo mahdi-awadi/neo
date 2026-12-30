@@ -3,7 +3,7 @@ import { afterEach, expect, test } from "bun:test";
 import { mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { decide, setHeldOutRoots, type GovernorCtx } from "../src/engine/governor";
+import { decide, MONITOR_DENY, setHeldOutRoots, type GovernorCtx } from "../src/engine/governor";
 import {
   DEFAULT_INSTRUCTION_FILES_CFG,
   instructionGuardFor,
@@ -186,8 +186,16 @@ test("IF.23 on a guarded run every escalation is fenced, so trust never approves
   expect(decide("Bash", { command: "rm x" }, ctx())).toEqual({ escalate: expect.any(String) });
 });
 
-test("IF.24 Monitor, foreign MCP path arguments go through the rule", () => {
-  expect(decide("Monitor", { command: "echo x >> CLAUDE.md" }, ctx("deny"))).toMatchObject({ deny: expect.stringContaining("Instruction file") });
+test("IF.24 Monitor targets are classified even though ADR-0126 denies the tool outright", () => {
+  const input = { command: "echo x >> CLAUDE.md" };
+  const at = { folder: "/home/gold", start: "/home/gold" };
+  expect(instructionTargets("Monitor", input, at, DEFAULT_INSTRUCTION_FILES_CFG)).toEqual(["/home/gold/CLAUDE.md"]);
+  for (const mode of ["ask", "deny"] as const) {
+    expect(decide("Monitor", input, ctx(mode))).toEqual({ deny: MONITOR_DENY });
+  }
+});
+
+test("IF.24 foreign MCP path arguments go through the instruction rule", () => {
   expect(decide("mcp__fs__write_file", { path: "/home/gold/CLAUDE.md", content: "x" }, ctx("deny"))).toMatchObject({ deny: expect.stringContaining("Instruction file") });
   expect(decide("mcp__fs__write_file", { filePath: "/home/gold/.claude/settings.json" }, ctx("ask"))).toMatchObject({ escalate: expect.stringContaining("settings.json"), fenced: true });
 });

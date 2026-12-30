@@ -305,7 +305,7 @@ test("startScheduledLoop wires loopRunExtras' runDeps + context-policy resume ga
 });
 
 test("a named project loop receives only that project's explicit Codex Docker socket", async () => {
-  let socket: string | undefined;
+  let socket: string | false | undefined;
   await startScheduledLoop(remLoop("/home/eticket-v3"), {
     chatId: 1,
     reply: () => {},
@@ -317,6 +317,17 @@ test("a named project loop receives only that project's explicit Codex Docker so
     check: async () => ({ met: false, detail: "run once" }),
   });
   expect(socket).toBe("/run/neo/eticket-docker.sock");
+});
+
+test("a named project loop preserves an explicit Codex Docker opt-out", async () => {
+  let seen: RunDeps | undefined;
+  await startScheduledLoop(remLoop("/home/eticket-v3"), {
+    chatId: 1, reply: () => {},
+    cfg: loopCfg({ projects: { "eticket-v3": { codexDockerSocket: false } } }),
+    run: async (_order, _handlers, runDeps) => { seen = runDeps; return okRun(); },
+    check: async () => ({ met: false, detail: "run once" }),
+  });
+  expect(seen?.codexDockerSocket).toBe(false);
 });
 
 test("named project loop receives its network-only grant", async () => {
@@ -750,6 +761,32 @@ test("IF.19 a loop iteration records the instruction check's event in the ledger
   const ev = led.listEvents({ kind: "instruction_files_changed" });
   expect(ev).toHaveLength(1);
   expect(ev[0]!.data).toMatchObject({ count: 1 });
+});
+
+test("a loop keeps every SDK window event and writes only changed model readings", async () => {
+  const ledger = openLedger(":memory:");
+  let changes = 0;
+  const put = ledger.setMeta;
+  ledger.setMeta = (key, value, at) => {
+    if (key === "sdk-context-window:worker") changes++;
+    return put(key, value, at);
+  };
+  await startScheduledLoop({ ...remLoop(mkdtempSync(join(tmpdir(), "neo-loop-windows-"))), bounds: { maxIterations: 1 } }, {
+    chatId: 1, reply: () => {}, store: ledger, cfg: withLoops(),
+    run: async (_order, h) => {
+      h.onEvent?.("worker_context_launch", { sdkSessionId: "worker", model: "main" });
+      for (let i = 0; i < 2; i++) h.withWindowBatch!(() => {
+        h.onEvent?.("worker_context_window", { sdkSessionId: "worker", model: "main", tokens: 200000 });
+        h.onEvent?.("worker_context_window", { sdkSessionId: "worker", model: "alias", tokens: 200000 });
+      });
+      return okRun();
+    },
+    check: async () => ({ met: false, detail: "" }),
+  });
+  expect(ledger.listEvents({ kind: "worker_context_window" })).toHaveLength(4);
+  expect(ledger.getMeta("worker-context-launch:worker")?.value).toMatchObject({ model: "main" });
+  expect(ledger.getMeta("sdk-context-window:worker")?.value).toEqual({ main: 200000, alias: 200000 });
+  expect(changes).toBe(2);
 });
 
 test("IF.19 a loop records only instruction_files_changed from its run events", async () => {

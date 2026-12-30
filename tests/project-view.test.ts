@@ -469,3 +469,17 @@ test("S.3: the project view has a Pull requests block and the dependency groups;
   expect(bare.depGroups).toBeUndefined();
   expect(renderProject(bare, NOW, { maxLines: 40 })).not.toContain("PRs:");
 });
+
+test("the project summary carries one actionable blocker from the same needs-you list and hide never resolves it", () => {
+  const s = setup();
+  s.ledger.recordOrder(order(s.dir));
+  const dec = s.ledger.openDecision({ kind: "decision", project: "gold", orderId: "first", question: "Issue #42 — choose a label" }, 1);
+  const sameNumber = s.ledger.openDecision({ kind: "decision", project: "other", orderId: "second", question: "Issue #42 — choose a label" }, 2);
+  const failed = s.ledger.addTodo({ project: "gold", folder: s.dir, brief: "Check search", workClass: "interactive", createdBy: "operator" }, 3);
+  s.ledger.updateTodo(failed.id, { status: "failed", endedAt: 4 });
+  const summary = () => projectSummary(s.deps, "gold", NOW);
+  expect(summary()).toMatchObject({ needs: 2, next: { ref: `dec:${dec}`, why: "Issue #42 — choose a label", owner: "operator", action: "answer", since: 1 } });
+  s.ledger.setPin(`dec:${dec}`, "unpinned", 5);
+  expect(summary()).toMatchObject({ needs: 1, next: { ref: `todo:${failed.id}`, owner: "operator", since: 4 } });
+  for (const id of [dec, sameNumber]) expect(s.ledger.decisionById(id)?.status).toBe("open");
+});

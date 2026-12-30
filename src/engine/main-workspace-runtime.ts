@@ -99,7 +99,7 @@ export async function makeMainWorkspaceRuntime(input: MainWorkspaceRuntimeInput,
   const owner=freeze(clone(input.workspace)), order=freeze(clone(input.leadOrder));
   const cfg=freeze(clone(input.cfg)), verifyCfg=freeze(clone(input.verifyCfg)), frozen=freeze(clone(input.frozen));
   const instructionGuard=freeze(clone(input.instructionGuard));
-  const rules:SizeRules={...input.rules,rules:input.rules.rules.map(rule=>({...rule,paths:[...rule.paths],except:[...rule.except]})),ignore:[...input.rules.ignore],noNewFiles:[...input.rules.noNewFiles],limits:clone(input.rules.limits),serviceMarkers:[...input.rules.serviceMarkers],serviceCache:new Map()};
+  const rules:SizeRules={...input.rules,rules:input.rules.rules.map(rule=>({...rule,paths:[...rule.paths],except:[...rule.except]})),ignore:[...input.rules.ignore],noNewFiles:[...input.rules.noNewFiles],limits:clone(input.rules.limits),serviceMarkers:[...input.rules.serviceMarkers],noWords:[...input.rules.noWords],serviceCache:new Map()};
   const security={...deps.security,policy:clone(deps.security.policy)};
   const attempt:WorkspaceResourceAttempt=Object.freeze({rootTodoId:owner.rootTodoId,currentTodoId:owner.currentTodoId,generation:owner.generation,expectedOrderId:owner.orderId??null});
   let disposed=false, closing=false, fullyDrained=false;

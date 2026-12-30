@@ -4,6 +4,8 @@
 // caller falls through to the order pipeline. `select` is the set of tappable projects for
 // /list; BOTH frontends render it as buttons and call selectProject() on a tap (one engine,
 // two thin renderers). Operator command shape inspired by operant, trimmed to the SDK model.
+import { nativeCommand, NATIVE_USAGE } from "./native-handoff";
+import { liveWorkerFolders } from "./session-runner";
 import { prCommand } from "./pr-command";
 import type { LinkSyncDeps } from "./pr-links";
 import type { PrMetrics } from "./pr-metrics";
@@ -19,15 +21,19 @@ import { basename, isAbsolute, join, relative, resolve as resolvePath } from "no
 import type { Ledger } from "./ledger";
 import type { Registry } from "./registry";
 import type { NeoConfig } from "../config";
-import { utilizationShare, type UsageMeter, type RateLimitInfo } from "./usage";
+import { utilizationShare, type UsageMeter, type UsageSnapshot, type RateLimitInfo } from "./usage";
+import { readingAge } from "./usage-cfg";
+import { translator } from "./card-text";
+import EN from "../frontends/web/locales/en/console.json";
 import type { Pace } from "./pace";
 import { paceView, spendView, type SpendView, type SpendViewBook, type SpendWindowView } from "./dashboard";
 import { SPEND_DEFAULTS } from "./efficiency-cfg";
 import type { TrustStore } from "./trust";
 import type { Inbox } from "./inbox";
 import { renderInboxList, type InboxListEntry } from "./inbox-actions";
-import { sessionContext, contextWindows, contextLabel, lastContextReset, resetLabel, type BandCfg, type ContextSignals } from "./context-policy";
-import { describeSession, stateOf } from "./session-status";
+import { contextLabel, lastContextReset, resetLabel, type BandCfg } from "./context-policy";
+import { statusContext, type StatusContextDeps } from "./context-meter";
+import { sessionStatusView } from "./session-status";
 import type { SessionState } from "./liveness";
 import { createWorkerSdkSelection, workerSdkLabel, workerSdkState, type WorkerSdkState } from "./sdk-choice";
 import type { TodoQueue } from "./todo-queue";
@@ -36,6 +42,8 @@ import { msgRef, renderTrace, type Trace } from "./trace";
 import { renderPlans } from "./plans";
 import { humanAge } from "./liveness";
 import { faults } from "./fault";
+import { requestStop, stopTarget } from "./run-stop";
+import type { Actor } from "./tool-control";
 import { requestMemoryTidy, type MemoryTidyFire } from "./producers/engine";
 import type { GitRead } from "./git-read";
 import { todoTitle } from "./todo-title";
@@ -91,15 +99,8 @@ export interface CommandDeps {
   trust: TrustStore;
   /** Customer inbox (for /inbox). Optional so tests/glue can omit it. */
   inbox?: Inbox;
-  /** Context signal function for measuring session occupancy. Optional for tests. Kept as the
-   *  same 3-arg shape as sessionContext (opts is optional) so windowTokensByModel below can flow
-   *  through a test-injected signals fn too, not just the real one. */
-  signals?: (folder: string, sdkSessionId: string, opts?: { windowTokensByModel?: Record<string, number> }) => ContextSignals;
-  /** Per-model context-window overrides (cfg.contextPolicy.windowTokensByModel), threaded into the
-   *  SAME sessionContext call the gates use — so /status's ctx% agrees with the keep/handoff/clear
-   *  verdict instead of drifting when an operator has configured an override (see context-policy.ts
-   *  ContextPolicyCfg.windowTokensByModel doc). Optional: undefined ⇒ today's behavior (facts-map
-   *  default only). */
+  signals?: StatusContextDeps["signals"];
+  /** Per-model overrides take precedence over this session's SDK reports, just like the gates. */
   windowTokensByModel?: Record<string, number>;
   /** The sweet-spot lines (cfg.contextPolicy) — /status names a session's band against them
    *  (ADR-0021). Absent ⇒ the bare ctx% only. */
@@ -111,7 +112,7 @@ export interface CommandDeps {
   requestReloadWhenIdle?: () => string[];
   /** Live config object; `/sdk` mutates providers.ownWork for new worker starts. `publicUrl` is the
    *  console base the /trace link points at. */
-  cfg?: Pick<NeoConfig, "providers"> & Partial<Pick<NeoConfig, "claudeAuth" | "workerEnv" | "spend" | "publicUrl" | "attention" | "github" | "projects" | "history" | "verify" | "workRoot" | "autoMemory" | "corrections" | "usage">>;
+  cfg?: Pick<NeoConfig, "providers"> & Partial<Pick<NeoConfig, "solo" | "claudeAuth" | "workerEnv" | "spend" | "publicUrl" | "attention" | "github" | "projects" | "history" | "verify" | "workRoot" | "autoMemory" | "corrections" | "usage">>;
   /** The per-project todo queues (for /todo, ADR-0008). Absent → /todo says it is unavailable. */
   todo?: TodoQueue;
   /** The toolchain updater (for /updates, ADR-0009). Absent → /updates says it is unavailable. */
@@ -285,7 +286,7 @@ const COMMANDS: Command[] = [
   {
     name: "trust",
     usage: "/trust [<project-or-folder>] [on|off]",
-    summary: "auto-approve all actions for a project (no Allow/Deny prompts)",
+    summary: EN.commands.trust.summary,
     run: ({ deps, args, chatId }) => trustCommand(args.trim(), chatId, deps),
   },
   {
@@ -294,6 +295,19 @@ const COMMANDS: Command[] = [
     usage: "/todo [<project>] · /todo cancel|up|retry <id> · /todo clear <project>|<id> <id>… · /todo pause|resume <project>",
     summary: "per-project todo queues: list, cancel, clear a project or chosen todos, move up, retry a failed todo, pause, resume",
     run: ({ deps, args }) => ({ text: todoCommand(args.trim(), deps.todo, deps.ledger) }),
+  },
+  {
+    name: "native",
+    usage: NATIVE_USAGE,
+    summary: "pause one checkout for Claude Code or Codex and require fresh verification on return (admin)",
+    run: ({ deps, args, now, chatId }) => ({
+      text: adminOk(deps, chatId) ? nativeCommand(args, {
+        ledger: deps.ledger,
+        projectFolder: deps.projectFolder ?? (p => resolveProject(p, deps.cfg?.workRoot)),
+        activeFolders: () => [...liveWorkerFolders(), ...deps.registry.list().map(s => s.order.folder)],
+        isReverifying: deps.todo?.isReverifying,
+      }, now) : "Admin only.",
+    }),
   },
   {
     name: "verify",
@@ -431,7 +445,11 @@ const COMMANDS: Command[] = [
     name: "usage",
     usage: "/usage",
     summary: "subscription token usage (hourly/daily/weekly)",
-    run: ({ deps, now }) => ({ text: renderUsage(deps.usage, now, deps.ledger, deps.cfg?.verify, deps) }),
+    run: ({ deps, now }) => {
+      const render = (snapshot?: UsageSnapshot) => ({ text: renderUsage(snapshot, now, deps.ledger, deps.cfg?.verify, deps) });
+      if (!deps.usage?.reader) return render(deps.usage?.snapshot(now));
+      return { text: "", later: deps.usage.reader.read(now).then(render).catch(() => ({ text: EN.usage.unavailable })) };
+    },
   },
   {
     name: "sdk",
@@ -590,18 +608,38 @@ export function selectProject(id: string, chatId: number, deps: CommandDeps): Co
   return renderList(deps, (deps.now ?? (() => Date.now()))(), chatId);
 }
 
+type StopSurface = Extract<Actor, { kind: "operator" }>["surface"];
+
+/** The operator's stop of one session: recorded with where it came from, then the run is cut (ADR-0167).
+ *  It goes before the removal: a run still starting keeps its stop only while it is listed as running. */
+function stopSession(id: string, surface: StopSurface, deps: Pick<CommandDeps, "registry" | "ledger" | "now">): void {
+  void requestStop(
+    { ledger: deps.ledger, registry: deps.registry, now: deps.now ?? (() => Date.now()) },
+    id,
+    { by: { kind: "operator", surface }, code: "operator_stop" },
+  ).catch((e) => faults.report("commands.requestStop", e));
+  deps.registry.setStatus(id, "done");
+  deps.registry.remove(id);
+}
+
 /** Kill a project by id (from a tapped ✕) and return the refreshed list. Shared by both
- * frontends; same effect as /kill <name>, but addressed by the stable session id. */
-export function killProject(id: string, chatId: number, deps: CommandDeps): CommandResult {
+ * frontends; same effect as /kill <name>, but addressed by the stable session id. The console also names
+ * the run it showed (`target`): when that changed or is absent, nothing is stopped. */
+export function killProject(
+  id: string,
+  chatId: number,
+  deps: CommandDeps,
+  stop: { surface: StopSurface; target?: string },
+): CommandResult & { code?: "target_changed" } {
   const now = (deps.now ?? (() => Date.now()))();
   if (deps.registry.getDefault()?.id === id) {
     return { text: "🔒 the company is always-on and can't be stopped.", select: renderList(deps, now, chatId).select };
   }
-  if (deps.registry.get(id)) {
-    void deps.registry.getControl(id)?.interrupt();
-    deps.registry.setStatus(id, "done");
-    deps.registry.remove(id);
+  const session = deps.registry.get(id);
+  if (stop.surface === "web" && (!session || stop.target !== stopTarget(session))) {
+    return { ...renderList(deps, now, chatId), code: "target_changed" };
   }
+  if (session) stopSession(id, stop.surface, deps);
   return renderList(deps, now, chatId);
 }
 
@@ -633,19 +671,19 @@ function todoCommand(args: string, todo: TodoQueue | undefined, ledger?: Ledger)
   const id = /^#?\d+$/.test(arg) ? Number(arg.replace(/^#/, "")) : NaN; // plain digits only: no 0x2, 2e0
   switch (verb) {
     case "":
-      return todo.list();
+      return todo.list(undefined, "operator");
     case "cancel":
     case "up":
     case "retry":
       if (!(id > 0)) return TODO_USAGE;
-      return verb === "cancel" ? todo.cancel(id, { by: "operator", ...(reason ? { reason } : {}) }) : verb === "up" ? todo.up(id) : todo.retry(id);
+      return verb === "cancel" ? todo.cancel(id, { by: "operator", ...(reason ? { reason } : {}) }) : verb === "up" ? todo.up(id) : todo.retry(id, { by: "operator" });
     case "pause":
     case "resume":
       if (!arg) return TODO_USAGE;
       return verb === "pause" ? todo.pause(arg) : todo.resume(arg);
     default:
       if (arg) return TODO_USAGE;
-      return todo.list(first);
+      return todo.list(first, "operator");
   }
 }
 
@@ -1040,28 +1078,30 @@ function inboxCommand(deps: CommandDeps): CommandResult {
 }
 
 function trustCommand(args: string, chatId: number, deps: CommandDeps): CommandResult {
+  const t = translator(EN);
   const parts = args.split(/\s+/).filter(Boolean);
   const last = parts.at(-1);
   const mode = last === "on" || last === "off" ? last : undefined;
   const targetArg = mode ? parts.slice(0, -1).join(" ") : parts.join(" ");
   const target = resolveTrustTarget(targetArg, chatId, deps.registry);
   if (!target) {
-    return { text: targetArg ? `Project or folder not found: ${targetArg}` : "No active project to trust." };
+    return { text: targetArg ? t("commands.trust.notFound", { target: targetArg }) : t("commands.trust.noTarget") };
   }
   const folder = target.folder;
   if (mode) {
     deps.trust.setTrust(folder, mode === "on");
     return {
-      text:
-        mode === "on"
-          ? `🔓 trusting ${target.name} (${folder}) — actions auto-approve; writes outside the folder follow governor.outOfFolderWrites, never trust.`
-          : `🔒 no longer trusting ${target.name} (${folder}) — actions will prompt again.`,
+      text: [t(`commands.trust.${mode}`, { name: target.name, folder }), t("commands.trust.codexNote")].join("\n"),
     };
   }
-  const here = deps.trust.isTrusted(folder) ? "🔓 trusted" : "🔒 not trusted";
+  const here = t(deps.trust.isTrusted(folder) ? "commands.trust.trusted" : "commands.trust.notTrusted");
   const all = deps.trust.list();
-  const list = all.length ? `\nTrusted: ${all.join(", ")}` : "";
-  return { text: `${target.name} (${folder}): ${here}\nUsage: /trust [<project-or-folder>] [on|off]${list}` };
+  return { text: [
+    t("commands.trust.status", { name: target.name, folder, state: here }),
+    t("commands.trust.usage"),
+    ...(all.length ? [t("commands.trust.list", { folders: all.join(", ") })] : []),
+    t("commands.trust.codexNote"),
+  ].join("\n") };
 }
 
 function resolveTrustTarget(targetArg: string, chatId: number, registry: Registry): TrustTarget | undefined {
@@ -1079,9 +1119,9 @@ function resolveTrustTarget(targetArg: string, chatId: number, registry: Registr
 function sdkCommand(arg: string, cfg: CommandDeps["cfg"], ledger: Ledger, registry: Registry): CommandResult {
   if (!cfg) return { text: "SDK switching unavailable on this channel." };
   if (!arg) {
-    const current = workerSdkState(cfg.providers.ownWork, cfg.claudeAuth?.mode);
+    const current = workerSdkState(cfg.providers.ownWork, cfg.claudeAuth?.mode, cfg.solo?.enabled);
     return {
-      text: `Worker SDK: ${current.label}\nUsage: /sdk claude (subscription) · /sdk claude-api (API credits) · /sdk codex\nNew work uses this setting; running sessions finish accepted work before switching.`,
+      text: `Worker SDK: ${current.label}\nUsage: /sdk claude (subscription)${cfg.solo?.enabled ? "" : " · /sdk claude-api (API credits)"} · /sdk codex\nNew work uses this setting; running sessions finish accepted work before switching.`,
       sdk: current,
     };
   }
@@ -1107,8 +1147,7 @@ function stateIcon(state: SessionState): string {
 }
 
 function renderList(deps: CommandDeps, now: number, chatId: number): CommandResult {
-  const { registry, trust, signals, ledger } = deps;
-  const windowTokensByModel = contextWindows(ledger, deps.windowTokensByModel);
+  const { registry, trust, ledger } = deps;
   // A replay run's session (W4) is the engine's own test run, not a project the operator opened: `/list` hides it.
   const sessions = registry.list().filter((s) => s.order.chatId !== REPLAY_CHAT);
   // A fix is done only when it runs (ADR-0054): say so first, every time the operator asks.
@@ -1134,13 +1173,12 @@ function renderList(deps: CommandDeps, now: number, chatId: number): CommandResu
       // company's `sessions` tool and dispatch's busy replies render it. The registry `status` is
       // lifecycle bookkeeping and is never shown — "running" for an idle session is the lie this
       // whole surface was built on (ADR 0003).
-      const live = describeSession(registry, s, now);
-      const state = stateOf(registry, s, now);
+      const { line: live, state } = sessionStatusView(registry, s, now);
       let ctx = "";
       if (s.sdkSessionId) {
         try {
-          const sig = (signals ?? sessionContext)(s.order.folder, s.sdkSessionId, { windowTokensByModel });
-          if (sig.windowKnown !== false) ctx = ` · ${contextLabel(sig.occupancy, deps.contextPolicy)}`; // no % on a guessed window (ADR-0013)
+          const sig = statusContext(deps, s.order.folder, s.sdkSessionId, now);
+          if (sig && sig.windowKnown !== false) ctx = ` · ${contextLabel(sig.occupancy, deps.contextPolicy)}`; // no % on a guessed window (ADR-0013)
         } catch {
           // skip on error
         }
@@ -1195,9 +1233,7 @@ function killSession(name: string, deps: Pick<CommandDeps, "registry" | "ledger"
       { customer: session.customerDriven === true || session.order.source === "customer" },
     ),
   );
-  void registry.getControl(session.id)?.interrupt(); // ends the run; supervise records the outcome
-  registry.setStatus(session.id, "done");
-  registry.remove(session.id);
+  stopSession(session.id, "command", deps); // ends the run; supervise records the outcome
   return `Killed session ${name}`;
 }
 
@@ -1207,9 +1243,10 @@ function renderRecent(ledger: Ledger): string {
   return orders
     .map((o) => {
       const outcome = ledger.getOutcome(o.id);
-      const icon = !outcome ? "⏳" : outcome.status === "done" ? "✓" : "✗";
+      const stopped = outcome?.status === "stopped";
+      const icon = !outcome ? "⏳" : outcome.status === "done" ? "✓" : stopped ? "⊘" : "✗";
       const task = o.task.length > 40 ? `${o.task.slice(0, 40)}…` : o.task;
-      const status = outcome ? ` (${outcome.status})` : " (pending)";
+      const status = outcome ? ` (${stopped ? "stopped by you" : outcome.status})` : " (pending)";
       return `${icon} ${o.folder} — "${task}"${status}`;
     })
     .join("\n");
@@ -1263,27 +1300,30 @@ function rateLimitName(t?: string): string {
 
 // Claude only sends a precise `utilization` as you approach the limit; otherwise it sends
 // just status + reset. Render the % when present, else the status — never a fabricated number.
-function renderRateLine(r: RateLimitInfo): string {
+function renderRateLine(r: RateLimitInfo, now: number, maxAgeMs?: number): string {
   const name = rateLimitName(r.rateLimitType);
   const reset = r.resetsAt ? ` · resets ${new Date(r.resetsAt * 1000).toUTCString()}` : "";
-  if (typeof r.utilization === "number") {
+  const age = readingAge(r, now, maxAgeMs);
+  if (typeof r.utilization === "number" && Number.isFinite(r.utilization)) {
     const used = Math.round(utilizationShare(r.utilization) * 100);
-    const icon = r.status === "rejected" ? "⛔" : used >= 80 ? "⚠️" : "🟢";
-    return `${icon} ${name}: ${used}% used · ${100 - used}% left${reset}`;
+    const icon = r.status === "rejected" ? "⛔" : age || used >= 80 ? "⚠️" : "🟢";
+    return `${icon} ${name}: ${used}% used${age ? " · " + EN.usage[age] : ""}${reset}`;
   }
-  const icon = r.status === "rejected" ? "⛔" : r.status === "allowed_warning" ? "⚠️" : "✅";
-  const label = r.status === "rejected" ? "limit reached" : r.status === "allowed_warning" ? "near limit" : "within limit";
-  return `${icon} ${name}: ${label}${reset}`;
+  const icon = r.status === "rejected" ? "⛔" : r.status === "allowed_warning" ? "⚠️" : r.status === "allowed" && !age ? "✅" : "·";
+  const label = r.status === "rejected" ? "limit reached" : r.status === "allowed_warning" ? "near limit" : r.status === "allowed" ? "within limit" : EN.usage.noReading;
+  return `${icon} ${name}: ${label}${age ? " · " + EN.usage[age] : ""}${reset}`;
 }
 
 /** `/usage` ends with the verified-solved lines (spec §6.9): one per project with verification on, last 7 days. */
-function renderUsage(usage: UsageMeter | undefined, now: number, ledger?: Ledger, verify?: VerifyCfg, deps?: CommandDeps): string {
-  const spend = deps?.spendBook && usage
+function renderUsage(snapshot: UsageSnapshot | undefined, now: number, ledger?: Ledger, verify?: VerifyCfg, deps?: CommandDeps): string {
+  const limits = snapshot?.rateLimits ?? [];
+  const maxAgeMs = deps?.cfg?.usage?.pace.maxSampleAgeMs;
+  const spend = deps?.spendBook
     ? faults.guard("usage.spend", () =>
-        spendView({ book: deps.spendBook!, days: deps.cfg?.spend?.viewDays ?? SPEND_DEFAULTS.viewDays, limits: usage.snapshot(now).rateLimits, now, ledger, windowGuard: deps.cfg?.spend?.windowGuard, since: deps.spendSince, pace: ledger ? paceView({ ledger, limits: usage.snapshot(now).rateLimits, cfg: deps.cfg?.usage, now }) : [] }),
+        spendView({ book: deps.spendBook!, days: deps.cfg?.spend?.viewDays ?? SPEND_DEFAULTS.viewDays, limits, now, maxAgeMs, ledger, windowGuard: deps.cfg?.spend?.windowGuard, since: deps.spendSince, pace: ledger ? paceView({ ledger, limits, cfg: deps.cfg?.usage, now }) : [] }),
       )
     : undefined;
-  const base = renderMeter(usage, now, spend);
+  const base = renderMeter(snapshot, now, spend, maxAgeMs);
   const lines = ledger && verify ? faults.guard("usage.verified", () => verifiedProjectLines(ledger, verify, now, VERIFIED_WINDOW_DAYS, scorecardUnder(ledger, verify, now))) ?? [] : [];
   const out = lines.length ? [base, `verified, last ${VERIFIED_WINDOW_DAYS} days:`, ...lines].join("\n") : base;
   const pr = ledger ? faults.guard("usage.prMetrics", () => prUsageLines(ledger.prMetrics(now - VERIFIED_WINDOW_DAYS * 86_400_000, now))) ?? [] : [];
@@ -1356,6 +1396,21 @@ function splitLine(s: NonNullable<SpendView["split"]>): string {
 /** The spend, cache and guard lines; a part with no data adds no line. */
 function spendLines(v: SpendView): string[] {
   const lines = [...(v.pace ?? []).map(paceLine), ...(v.split ? [splitLine(v.split)] : []), ...v.windows.flatMap(spendWindowLines)];
+  if (v.observed) {
+    const t = translator(EN);
+    const stamp = (at: number) => ltrIsolate(new Date(at).toISOString().slice(0, 16) + "Z");
+    lines.push(t("usage.observedSpan", { from: stamp(v.observed.since), until: stamp(v.observed.until) }));
+    for (const row of v.observed.rows) {
+      const parts = [EN.usage.provider[row.provider], EN.usage.origin[row.source]];
+      parts.push(row.tokens === undefined ? row.status === "unsupported" ? EN.usage.unsupported : EN.usage.noReading
+        : t("usage.tokens", { n: ltrIsolate(formatTokens(row.tokens)) }));
+      if (row.status === "stale") parts.push(EN.usage.stale);
+      if (row.lastAt !== undefined) parts.push(t("usage.lastReading", { when: stamp(row.lastAt) }));
+      if (row.partial) parts.push(EN.usage.partial);
+      if (row.helperCalls) parts.push(t("usage.helperCalls", { n: ltrIsolate(row.helperCalls) }));
+      lines.push(parts.join(" · "));
+    }
+  }
   if (v.cache?.readShare !== undefined) {
     const fresh = v.cache.freshShare !== undefined ? ` · fresh starts ${ltrIsolate(Math.round(v.cache.freshShare * 100) + "%")} from cache (${ltrIsolate(v.cache.freshStarts)} starts, ${ltrIsolate(v.cache.days)} days)` : "";
     lines.push(`cache: ${ltrIsolate(Math.round(v.cache.readShare * 100) + "%")} of input read from cache${fresh}`);
@@ -1367,15 +1422,14 @@ function spendLines(v: SpendView): string[] {
   return lines;
 }
 
-function renderMeter(usage: UsageMeter | undefined, now: number, spend?: SpendView): string {
-  if (!usage) return "Usage tracking unavailable.";
-  const s = usage.snapshot(now);
+function renderMeter(s: UsageSnapshot | undefined, now: number, spend?: SpendView, maxAgeMs?: number): string {
+  if (!s) return [EN.usage.unavailable, ...(spend ? spendLines(spend) : [])].join("\n");
   const lines = ["📊 subscription usage"];
-  if (s.rateLimits.length === 0) lines.push("(limit status shows after the first run since restart)");
-  for (const r of s.rateLimits) lines.push(renderRateLine(r));
+  if (s.rateLimits.length === 0) lines.push(EN.usage.limitsLater);
+  for (const r of s.rateLimits) lines.push(renderRateLine(r, now, maxAgeMs));
   if (spend) lines.push(...spendLines(spend));
   const tok = (n: number): string => (spend ? ltrIsolate(formatTokens(n)) : formatTokens(n));
-  lines.push(
+  if (s.turnCount) lines.push(
     `${spend ? "measured on this host (Claude Code transcripts, each response once)" : "measured"}: hourly ${tok(s.perWindow.hourly.consumedTokens)} · daily ${tok(s.perWindow.daily.consumedTokens)} · weekly ${tok(s.perWindow.weekly.consumedTokens)} tokens · context ${tok(s.contextOccupancy)}`,
   );
   if (s.weeklyResetAt) lines.push(`weekly resets ${new Date(s.weeklyResetAt).toUTCString()}`);

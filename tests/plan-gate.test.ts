@@ -245,7 +245,8 @@ test("AC6: Stop drops a small plan and interrupts the project's live session", a
   const r = rig();
   await r.write(PLAN, SMALL);
   let interrupted = 0;
-  const registry = { findByFolder: () => ({ id: "s1", name: "gold", status: "running" }), getControl: () => ({ interrupt: async () => void interrupted++ }) } as unknown as Registry;
+  const session = { id: "s1", name: "gold", status: "running", order: { id: "o1", folder: r.dir } };
+  const registry = { findByFolder: () => session, get: () => session, getControl: () => ({ interrupt: async () => void interrupted++ }) } as unknown as Registry;
   const plan = r.ledger.planByPath(r.dir, PLAN)!;
   expect(await applyPlanAction({ ...r.deps, registry }, plan.id, "stop", 1)).toEqual({ ok: true, text: "Stopped — gold interrupted" });
   expect(interrupted).toBe(1);
@@ -254,6 +255,17 @@ test("AC6: Stop drops a small plan and interrupts the project's live session", a
   // Approve & build is not what a small plan being built offers.
   await r.write("docs/superpowers/plans/b.md", SMALL, "t3");
   expect(await applyPlanAction(r.deps, r.ledger.planByPath(r.dir, "docs/superpowers/plans/b.md")!.id, "approve")).toEqual({ ok: false, text: "the worker is building it — Stop cancels it" });
+});
+
+test("the plan card's Stop records the operator and the surface on the run (ADR-0167)", async () => {
+  const r = rig();
+  await r.write(PLAN, SMALL);
+  const session = { id: "s1", name: "gold", status: "running", order: { id: "o1", folder: r.dir } };
+  let seen: unknown;
+  const registry = { findByFolder: () => session, get: () => session, getControl: () => ({ interrupt: async (stop: unknown) => void (seen = stop) }) } as unknown as Registry;
+  await applyPlanAction({ ...r.deps, registry }, r.ledger.planByPath(r.dir, PLAN)!.id, "stop", 1, { by: { via: "web" } });
+  expect(seen).toMatchObject({ by: { kind: "operator", surface: "web" }, code: "operator_stop" });
+  expect(r.ledger.listEvents({ kind: "run_stop_requested", orderId: "o1" })[0]?.data).toMatchObject({ by: "operator", surface: "web", code: "operator_stop" });
 });
 
 test("AC2: a big plan that names a spec the operator approved is information — one approval per design unit", async () => {
@@ -351,4 +363,18 @@ test("approvedHeld() stays false when the held plan is dropped", async () => {
   await r.write(PLAN, BIG);
   await applyPlanAction(r.deps, r.ledger.planByPath(r.dir, PLAN)!.id, "drop", 1);
   expect(r.watch.approvedHeld()).toBe(false);
+});
+
+test("an edit after the card was sent cannot resume a held worker", async () => {
+  const r = rig();
+  await r.write(PLAN, BIG);
+  const plan = r.ledger.planByPath(r.dir, PLAN)!;
+  const submitted = queueRig(r);
+  holdSession(r, PLAN);
+  writeFileSync(join(r.dir, PLAN), BIG + "\n- [ ] changed after review\n");
+  const res = await applyPlanAction(r.deps, plan.id, "approve", plan.version, { canResume: true });
+  expect(res.ok).toBe(false);
+  expect(res.resume).toBeUndefined();
+  expect(r.ledger.planById(plan.id)!.heldAt).toBe(plan.heldAt);
+  expect(submitted).toEqual([]);
 });

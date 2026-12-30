@@ -19,7 +19,7 @@ import { dayKey } from "./local-day";
 import { overPace, type Pace } from "./pace";
 import { translator, type Translate } from "./card-text";
 import EN from "../frontends/web/locales/en/console.json";
-import { utilizationShare, type RateLimitInfo } from "./usage";
+import { reportsOverage, utilizationShare, type RateLimitInfo } from "./usage";
 
 const tEn = translator(EN);
 
@@ -71,6 +71,13 @@ export type NotedMeter = Meter & { note(usage: { costUsd?: number; turns?: numbe
 /** The journal meter (ADR-0090): no `note` (the journal is the record), and it can name its hold. */
 export type LedgerMeter = Meter & { hold(now?: number, work?: WorkTarget): Hold | undefined };
 
+/** Subtract whole percentage points before scaling so 70% leaves exactly 0.30 or $30 of $100.
+ * Round-trip the percentage to avoid rounding fractional settings. */
+function backgroundAllowance(reserve: number, total = 1): number {
+  const pct = Math.round(reserve * 100);
+  return pct / 100 === reserve ? (total * (100 - pct)) / 100 : total * (1 - reserve);
+}
+
 /**
  * `windowMs` omitted → charges accumulate forever (single ever-growing window).
  * `windowMs` set → a rolling window: charges older than `now - windowMs` roll off, so a
@@ -81,7 +88,7 @@ export function createMeter(opts: {
   reservePct: number;
   windowMs?: number;
 }): NotedMeter {
-  const available = opts.windowBudgetUsd * (1 - opts.reservePct);
+  const available = backgroundAllowance(opts.reservePct, opts.windowBudgetUsd);
   const { windowMs } = opts;
   const charges: Array<{ at: number; usd: number }> = [];
 
@@ -144,6 +151,7 @@ export function budgetHoldMessage(spentUsd: number, allowanceUsd: number): strin
 export type Hold =
   | { kind: "budget"; spentUsd: number; allowanceUsd: number }
   | { kind: "window"; type: string; share: number; /** epoch SECONDS, as the SDK reports it */ resetsAt: number }
+  | { kind: "solo"; reason: "unknown" | "exhausted" | "overage" }
   /** The spend journal cannot be trusted, so the window's spend is unknown: it could not be read, or bookings keep failing. */
   | { kind: "journal"; failure: "read" | "write" }
   /** ADR-0113 §7: a window is over pace — its share is above the elapsed part plus the slack. */
@@ -152,6 +160,45 @@ export type Hold =
 export type WindowHold = Extract<Hold, { kind: "window" }>;
 export type PaceHold = Extract<Hold, { kind: "pace" }>;
 export type WindowGuardSetting = "off" | "observe" | "enforce";
+
+interface SoloPolicy {
+  provider: string | undefined;
+  maxSampleAgeMs: number;
+}
+
+/** Run only after the solo profile has separately checked the subscription path. Claude
+ * readings cannot vouch for Codex. An interactive order can use reserved headroom, but a
+ * known denial or evidence of extra billing still prevents launching on that account. */
+export function soloWindowHold(o: SoloPolicy & WorkTarget & {
+  workClass: WorkClass; now: number; limits: readonly RateLimitInfo[]; reservePct: number;
+}): Hold | undefined {
+  const unknown = { kind: "solo", reason: "unknown" } as const;
+  const interactive = o.workClass === "interactive";
+  if (o.provider === "codex") return interactive ? undefined : unknown;
+  if (o.provider !== "subscription" || !Array.isArray(o.limits) || !Number.isFinite(o.now)) return unknown;
+  if (!interactive && (!(o.reservePct >= 0 && o.reservePct <= 1) || !Number.isFinite(o.reservePct)
+    || !Number.isSafeInteger(o.maxSampleAgeMs) || o.maxSampleAgeMs <= 0)) return unknown;
+
+  const required = new Set(["five_hour", "seven_day"]);
+  let worst: WindowHold | undefined;
+  for (const l of o.limits) {
+    if (!l || typeof l !== "object") return unknown;
+    const { rateLimitType: type, sampledAt, resetsAt, utilization, status } = l;
+    // An expired window cannot satisfy either required reading or hold a later one.
+    if (typeof resetsAt === "number" && Number.isFinite(resetsAt) && resetsAt * 1000 <= o.now) continue;
+    if (reportsOverage(l)) return { kind: "solo", reason: "overage" };
+    if (type === "extra_usage" || (typeof type === "string" && !windowAppliesTo(type, o))) continue;
+    const share = typeof utilization === "number" ? utilizationShare(utilization) : NaN;
+    if (status === "rejected" || share >= 1) return { kind: "solo", reason: "exhausted" };
+    if (interactive) continue;
+    if (typeof type !== "string" || !type || typeof resetsAt !== "number" || !Number.isFinite(new Date(resetsAt * 1000).getTime())
+      || typeof sampledAt !== "number" || !Number.isFinite(sampledAt) || sampledAt > o.now || o.now - sampledAt > o.maxSampleAgeMs
+      || !Number.isFinite(share) || share < 0 || (status !== undefined && status !== "allowed" && status !== "allowed_warning")) return unknown;
+    required.delete(type);
+    if (share >= backgroundAllowance(o.reservePct) && (!worst || share > worst.share)) worst = { kind: "window", type, share, resetsAt };
+  }
+  return !interactive && required.size ? unknown : worst;
+}
 
 /**
  * The meter on the spend journal (ADR-0090). `spent` is the journal's USD over `windowMs`, so every
@@ -163,10 +210,12 @@ export type WindowGuardSetting = "off" | "observe" | "enforce";
 export function createLedgerMeter(o: {
   costUsdIn: (since: number, until: number) => number;
   windowBudgetUsd: number;
-  reservePct: number;
+  reservePct: number | (() => number);
   windowMs: number;
   guard: () => WindowGuardSetting;
   limits: () => RateLimitInfo[];
+  /** A strict solo profile always enforces the reserve and requires fresh readings. */
+  solo?: () => SoloPolicy | undefined;
   onWouldHold?: (h: WindowHold | PaceHold) => void;
   /** ADR-0113 §7: the weekly pace rule, checked after the budget and the window line. Absent = no pace rule. */
   pace?: () => { mode: WindowGuardSetting; slack: number; windows: readonly string[]; facts(type: string, now: number): Pace | undefined };
@@ -178,18 +227,29 @@ export function createLedgerMeter(o: {
   bookingFailing?: () => boolean;
   now?: () => number;
 }): LedgerMeter {
-  const available = o.windowBudgetUsd * (1 - o.reservePct);
   const clock = o.now ?? Date.now;
-  const lineShare = 1 - o.reservePct;
   const reported = new Set<string>();
   let failing = false;
 
-  /** USD in the window; when the journal cannot be read, the allowance (fail closed: nothing left). */
-  function read(now: number): { usd: number; failed: boolean } {
+  /** Reserve the whole window if the live setting is unavailable or invalid. */
+  function reservePct(): number {
+    try {
+      const value = typeof o.reservePct === "function" ? o.reservePct() : o.reservePct;
+      return Number.isFinite(value) && value >= 0 && value <= 1 ? value : 1;
+    } catch {
+      return 1;
+    }
+  }
+
+  function allowance(reserve = reservePct()): number {
+    return backgroundAllowance(reserve, o.windowBudgetUsd);
+  }
+
+  function read(now: number): number | undefined {
     try {
       const usd = o.costUsdIn(now - o.windowMs, now);
       failing = false;
-      return { usd, failed: false };
+      return usd;
     } catch (e) {
       if (!failing) {
         failing = true;
@@ -199,7 +259,7 @@ export function createLedgerMeter(o: {
           // reporting must never break the guard
         }
       }
-      return { usd: available, failed: true };
+      return undefined;
     }
   }
 
@@ -213,7 +273,17 @@ export function createLedgerMeter(o: {
     }
   }
 
-  function windowHold(now: number, work?: WorkTarget): WindowHold | undefined {
+  function windowHold(now: number, reserve: number, work?: WorkTarget): Hold | undefined {
+    if (o.solo) {
+      try {
+        const profile = o.solo();
+        if (profile) return soloWindowHold({
+          ...profile, model: work?.model, now, limits: o.limits(), reservePct: reserve, workClass: "background",
+        });
+      } catch {
+        return { kind: "solo", reason: "unknown" };
+      }
+    }
     const mode = o.guard();
     if (mode === "off") return undefined;
     let worst: WindowHold | undefined;
@@ -222,7 +292,7 @@ export function createLedgerMeter(o: {
       if (l.resetsAt * 1000 <= now) continue;
       if (!windowAppliesTo(l.rateLimitType, work)) continue;
       const share = utilizationShare(l.utilization);
-      if (share < lineShare) continue;
+      if (share < backgroundAllowance(reserve)) continue;
       if (!worst || share > worst.share) worst = { kind: "window", type: l.rateLimitType, share, resetsAt: l.resetsAt };
     }
     if (!worst) return undefined;
@@ -296,17 +366,22 @@ export function createLedgerMeter(o: {
   }
 
   function hold(now: number = clock(), work?: WorkTarget): Hold | undefined {
-    const { usd, failed } = read(now);
-    if (failed) return { kind: "journal", failure: "read" };
+    const usd = read(now);
+    if (usd === undefined) return { kind: "journal", failure: "read" };
     if (safely(o.bookingFailing)) return { kind: "journal", failure: "write" };
-    if (usd >= available) return { kind: "budget", spentUsd: usd, allowanceUsd: available };
-    return windowHold(now, work) ?? paceHold(now, work);
+    const reserve = reservePct();
+    const available = allowance(reserve);
+    if (reserve === 1 || usd >= available) return { kind: "budget", spentUsd: usd, allowanceUsd: available };
+    return windowHold(now, reserve, work) ?? paceHold(now, work);
   }
 
   return {
-    spent: (now = clock()) => read(now).usd,
-    allowance: () => available,
-    remaining: (now = clock()) => Math.max(0, available - read(now).usd),
+    spent: (now = clock()) => read(now) ?? allowance(),
+    allowance: () => allowance(),
+    remaining: (now = clock()) => {
+      const usd = read(now);
+      return usd === undefined ? 0 : Math.max(0, allowance() - usd);
+    },
     hold,
     shouldThrottleBackground: (now = clock(), work) => hold(now, work) !== undefined,
   };
@@ -314,6 +389,7 @@ export function createLedgerMeter(o: {
 
 /** The hold text for a refused background dispatch. Numbers and times are LTR isolates. */
 export function holdMessage(h: Hold, t: Translate = tEn): string {
+  if (h.kind === "solo") return t(`usage.soloHold.${h.reason}`);
   if (h.kind === "budget") return budgetHoldMessage(h.spentUsd, h.allowanceUsd);
   if (h.kind === "journal") {
     return (

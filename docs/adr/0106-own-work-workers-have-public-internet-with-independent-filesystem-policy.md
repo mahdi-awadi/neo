@@ -1,6 +1,14 @@
 # ADR-0106: Own-work workers have public internet independently of filesystem policy
 
-Status: accepted under the operator's expanded order, 2026-11-08. Supersedes ADR-0105's project-only opt-in/default-deny policy and ADR-0074's omission of native profiles on read-only turns. Docker privilege remains independently explicit.
+Status: superseded in part by [ADR-0169](0169-codex-own-work-development-permissions.md) and [ADR-0172](0172-codex-workers-without-sandbox.md) for Codex launch policy.
+
+The own-work public-network default and governed Claude route for public read-only
+work remain applicable. The managed-proxy/scoped-profile Codex policy below is
+historical: ADR-0172 requires full access and native approval `never`, refusing
+incompatible restrictions, including an explicit Docker opt-out. Publication approval
+remains separate.
+
+Accepted under the operator's expanded order, 2026-11-08. Supersedes ADR-0105's project-only opt-in/default-deny policy and ADR-0074's omission of native profiles on read-only turns. Docker privilege remains independently explicit.
 
 Review amendment: public networking removes the network-denial boundary on which ADR-0078's Codex read-only lanes relied. A read-only filesystem cannot prevent authenticated remote writes. For own-work public sessions requiring a read-only policy, select the existing governed Claude adapter instead of starting a public Codex shell. This includes side lanes, explicit read-only sandbox requests, consults and judges using the standard deny-list. Retain configured Claude model defaults, the lane/deny-list, budgets, approval rules and restrictive lineage; report the effective provider and account spend/session identities accordingly. Do not resume a Codex thread on Claude. Restricted/customer and explicitly network-disabled runs retain their existing provider rules; writable Codex retains its documented limitations. This is a capability-based provider selection, not an implicit claim that Codex implements the Claude governor. The tradeoff is use of the already-supported Claude subscription and its configured model for these runs; internet and preventive controls take precedence over the preferred provider. Rejected fixes: filesystem read-only alone, prompt-only publication rules, command-prefix deny lists that miss arbitrary HTTP clients, and ad hoc native hooks whose trust/failure/coverage semantics do not supply the required boundary. A future Codex governor integration may replace this fallback only after equivalent enforcement is verified.
 

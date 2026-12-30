@@ -147,3 +147,14 @@ test("UJ.8 a scheduled loop with the knob on records the opinion in the ledger a
   // The judge run is booked as a judge run of this loop.
   expect(judgeDeps[0]?.spend?.labels).toMatchObject({ source: "judge", workClass: "background", folder: "/p/gold" });
 });
+
+test("loading inbox actions first initializes the judge with every tainted-brief restriction", () => {
+  // A warm module cache can hide an import cycle between ingress and the judge.
+  const child = Bun.spawnSync([process.execPath, "--no-env-file", "-e", `
+    await import("./src/engine/inbox-actions");
+    const { TAINTED_DISALLOWED_TOOLS } = await import("./src/engine/ingress");
+    const { JUDGE_NO_TOOLS } = await import("./src/engine/unknown-tool-judge");
+    if (!TAINTED_DISALLOWED_TOOLS.every(tool => JUDGE_NO_TOOLS.includes(tool))) process.exit(1);
+  `], { cwd: import.meta.dir + "/..", env: { PATH: process.env.PATH } });
+  expect(child.exitCode, child.stderr.toString()).toBe(0);
+});

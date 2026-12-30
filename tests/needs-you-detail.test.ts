@@ -111,3 +111,18 @@ test("itemDetail: a decision says how it is closed — by text, or only by its c
   expect((itemDetail({ ledger: led }, `dec:${approval}`, 10) as Record<string, any>).decision.closedBy).toBe("approval");
   expect((itemDetail({ ledger: led }, `dec:${alert}`, 10) as Record<string, any>).decision.closedBy).toBe("alert");
 });
+
+test("one underlying question keeps its owner across reminders and cannot be answered through another project", () => {
+  const ledger = openLedger(":memory:");
+  const id = ledger.openDecision({ kind: "decision", project: "neo", folder: "/home/neo", orderId: "o", question: "Which layout?" }, 1);
+  const reminder = stale(id, "Which layout?");
+  ledger.insertAttention(reminder, 2);
+  ledger.insertAttention({ ...reminder, source: "github" }, 3);
+  const foreign = ledger.insertAttention({ ...reminder, project: "other", folder: "/home/other" }, 4);
+  const read = () => needsYou({ ledger, keepPatterns: KEEP }, 10);
+  expect(read()).toMatchObject([{ ref: `dec:${id}`, owner: "sweep", since: 1 }]);
+  ledger.setPin(`dec:${id}`, "unpinned", 5);
+  expect(read()).toMatchObject([{ decisionId: id, owner: "sweep", project: "neo", action: "answer" }]);
+  expect(ledger.decisionById(id)?.status).toBe("open");
+  expect(itemDetail({ ledger }, `att:${foreign}`, 10)).not.toHaveProperty("linked");
+});

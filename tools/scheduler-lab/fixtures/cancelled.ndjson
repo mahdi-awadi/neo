@@ -1,0 +1,3 @@
+{"v":1,"type":"start","job":"job2","project":"P02","epoch":1,"seq":1,"provider":"codex","billing":"subscription","capabilities":["read"]}
+{"v":1,"type":"cancel","job":"job2","project":"P02","epoch":1,"seq":2,"provider":"codex","billing":"subscription"}
+{"v":1,"type":"result","job":"job2","project":"P02","epoch":1,"seq":3,"provider":"codex","billing":"subscription","status":"cancelled"}

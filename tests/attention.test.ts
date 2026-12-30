@@ -1,5 +1,9 @@
 // P4 Task 4.1 (ADR-0018, spec §7): one table, one reconcile for every producer.
-import { test, expect } from "bun:test";
+import { test, expect, spyOn } from "bun:test";
+import { Database } from "bun:sqlite";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { openLedger } from "../src/engine/ledger";
 import { reconcile, reconcileAll, reconcileScan, raise, snooze, dismiss, listOpen, type AttentionDraft } from "../src/engine/attention";
 
@@ -12,6 +16,25 @@ const draft = (over: Partial<AttentionDraft> = {}): AttentionDraft => ({
   title: "dev is 2 commits ahead of origin/dev",
   severity: "normal",
   ...over,
+});
+
+test("a single alert looks up its full identity without reading the whole source", () => {
+  const l = openLedger(":memory:");
+  const d = draft({ source: "verify", kind: "todo_wait", key: "todo:10" });
+  const others = [{ ...d, source: "git" as const }, { ...d, project: "other" },
+    { ...d, kind: "acceptance" }, { ...d, key: "todo:1" }].map(x => raise(l, x, 100));
+  const scan = spyOn(l, "attentionRows");
+  try {
+    const id = raise(l, d, 200);
+    expect(others).not.toContain(id);
+    expect(raise(l, { ...d, title: "second" }, 300)).toBe(id);
+    l.updateAttention(id, { resolvedAt: 350 });
+    expect(raise(l, { ...d, title: "third" }, 400)).toBe(id);
+    expect(l.attentionById(id)).toMatchObject({ firstSeen: 200, lastSeen: 400, title: "third" });
+    expect(l.attentionById(id)?.resolvedAt).toBeUndefined();
+    expect(others.map(i => l.attentionById(i)?.lastSeen)).toEqual([100, 100, 100, 100]);
+    expect(scan).not.toHaveBeenCalled();
+  } finally { scan.mockRestore(); }
 });
 
 test("a new draft opens an item; the same draft again only moves last_seen", () => {
@@ -95,6 +118,45 @@ test("reconcileAll: one producer's drafts across projects; a project whose items
   expect(reconcileAll(l, "engine", [], 300).resolved).toEqual([a.opened[0]!]);
   expect(listOpen(l, { now: 300 }).map((r) => r.source)).toEqual(["git"]);
   expect(reconcileAll(l, "engine", "error", 400)).toEqual({ opened: [], resolved: [] });
+});
+
+test("the engine publishes a single set of refreshed projects and rolls back only a broken project", () => {
+  const dir = mkdtempSync(join(tmpdir(), "neo-attention-"));
+  const path = join(dir, "ledger.db");
+  const l = openLedger(path);
+  const reader = new Database(path, { readonly: true });
+  try {
+    const refreshed = reader.query("SELECT COUNT(*) FROM attention_items WHERE last_seen = 200");
+    const visible: unknown[] = [];
+    const drafts = ["one", "two", "three", "four"].map(project => draft({ project, source: "engine" }));
+    reconcileAll(l, "engine", drafts, 100);
+    const update = l.updateAttention;
+    const badId = l.attentionRows("two", "engine")[0]!.id;
+    l.updateAttention = (id, fields) => {
+      update(id, fields);
+      visible.push(refreshed.values()[0]?.[0]);
+      if (id === badId) throw new Error("project refresh failed");
+    };
+    expect(reconcileAll(l, "engine", drafts, 200)).toEqual({ opened: [], resolved: [] });
+    expect(visible).toEqual([0, 0, 0, 0]);
+    expect(refreshed.values()[0]?.[0]).toBe(3);
+    expect(l.attentionRows("two", "engine")[0]!.lastSeen).toBe(100);
+    expect(l.attentionRows("four", "engine")[0]!.lastSeen).toBe(200);
+  } finally { reader.close(); rmSync(dir, { recursive: true, force: true }); }
+});
+
+test("a producer never returns open IDs from a failed outer commit", () => {
+  const l = openLedger(":memory:");
+  const transaction = l.transaction;
+  const drafts = ["one", "two"].map(project => draft({ project, source: "engine" }));
+  let outer = true;
+  l.transaction = fn => {
+    if (!outer) return transaction(fn);
+    outer = false;
+    return transaction(() => { fn(); throw new Error("commit failure"); });
+  };
+  expect(() => reconcileAll(l, "engine", drafts, 100)).toThrow("commit failure");
+  expect(l.attentionProjects("engine")).toEqual([]);
 });
 
 test("two sources may report the same kind and key for one project — each owns its own row", () => {

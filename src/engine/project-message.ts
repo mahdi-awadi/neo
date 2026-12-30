@@ -11,6 +11,7 @@ import type { Cause } from "./ledger";
 import { CUSTOMER_CHAT } from "./ingress";
 import { deliverToSession, type DeliverOutcome, type PipelineDeps } from "./pipeline";
 import { startOrder } from "./session-runner";
+import { APPROVAL_WAIT } from "./session-status";
 import { faults } from "./fault";
 import { readProjectMessageCfg } from "./project-message-cfg";
 export { DEFAULT_PROJECT_MESSAGE_CFG, readProjectMessageCfg, type ProjectMessageCfg } from "./project-message-cfg";
@@ -31,6 +32,7 @@ export async function sendProjectMessage(
   deps: PipelineDeps,
   a: { project: string; text: string; replyChat: number; cause?: Cause },
 ): Promise<ProjectMessageResult> {
+  const started = performance.now();
   const cfg = readProjectMessageCfg(deps.cfg.projectMessage);
   const now = deps.now ?? (() => Date.now());
   const refuse = (text: string): ProjectMessageResult => ({ ok: false, text: `project_message refused: ${text}` });
@@ -80,12 +82,20 @@ export async function sendProjectMessage(
   if (out.kind === "reopening") return refuse(`${project} is reopening — try again in a moment`);
   if (out.kind === "resumed") void out.run.catch((e) => faults.report("projectMessage.resume", e, { project }));
 
+  const approval = out.kind === "steered" && out.held === "approval";
+  const wait = approval ? "approval" : held?.kind;
   try {
-    deps.ledger.recordEvent("project_message", { folder, orderId: s.order.id, cause: a.cause, data: { project, chars: text.length, outcome: out.kind, ...(held ? { held: held.kind } : {}) } });
+    deps.ledger.recordEvent("project_message", { folder, orderId: s.order.id, cause: a.cause, data: {
+      project, chars: text.length, outcome: out.kind, ...(wait ? { held: wait } : {}),
+      deliveryMs: Math.round(performance.now() - started), ...(out.kind === "steered" ? { midTurn: out.midTurn } : {}),
+    } });
   } catch { /* the trail never undoes a delivery */ }
   // The operator sees every one: in the project's stream, and in the thread the agent's turn answers.
-  await deps.reply(a.replyChat, `🤖 chief of staff → ${project}: ${text}`, project, undefined, { kind: "agent_message", ...(a.cause ? { cause: a.cause } : {}) });
+  faults.contain("projectMessage.notice", () =>
+    deps.reply(a.replyChat, `🤖 chief of staff → ${project}: ${text}${approval ? "\n" + APPROVAL_WAIT : ""}`, project, undefined, { kind: "agent_message", ...(a.cause ? { cause: a.cause } : {}) }),
+    { folder, orderId: s.order.id });
 
+  if (approval) return { ok: true, outcome: out.kind, text: `Queued for ${project}. ${APPROVAL_WAIT}` };
   const said =
     out.kind === "resumed"
       ? `delivered to ${project}: its idle session woke with your message (its replies go to the operator's stream, not back to you)`

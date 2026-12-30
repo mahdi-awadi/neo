@@ -1,6 +1,6 @@
 // P5 Task 5.1 (spec §7): git-read is the process boundary for git and gh reads — bounded, never throws.
 import { test, expect } from "bun:test";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { createGitRead, uncommittedFrom } from "../src/engine/git-read";
@@ -30,6 +30,48 @@ test("createGitRead: git runs in the folder with no prompts or pager; a failure 
   expect(calls.at(-1)).toMatchObject({ cmd: ["gh", "pr", "list", "slow"], cwd: "/home/gold" });
 });
 
+test("read committed blobs in one bounded Git call with exact UTF-8 byte boundaries and individual misses", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "neo-git-blobs-"));
+  try {
+    const g = createGitRead({ timeoutMs: 5000, batchBytes: 4096 });
+    const run = async (...args: string[]) => {
+      const r = await g.git(dir, args);
+      expect(r.ok).toBe(true);
+      return r.out.trim();
+    };
+    await run("init", "-q");
+    const files = new Map([
+      ["قديم.ts", "مراجعة 🚀\nno final newline"], ["space name.ts", ""],
+      ["last.ts", "one\r\ntwo\n\n"], ["bom.ts", "\uFEFFfirst\n"],
+    ]);
+    for (const [path, body] of files) writeFileSync(join(dir, path), body);
+    await run("add", ".");
+    await run("-c", "user.name=neo", "-c", "user.email=neo@example.invalid", "commit", "-qm", "fixture");
+    const head = await run("rev-parse", "HEAD");
+    const specs = Array.from(files.keys(), path => `${head}:${path}`);
+    const missing = `${head}:not-here.ts`;
+    const batch = await g.blobs!(dir, [specs[0]!, missing, ...specs.slice(1)]);
+    for (const spec of specs) expect(batch.get(spec)).toBe((await g.git(dir, ["show", spec])).out);
+    expect(batch.has(missing)).toBe(false);
+    const small = createGitRead({ timeoutMs: 5000, batchBytes: 64 });
+    expect((await small.blobs!(dir, specs)).size).toBe(0);
+    // The input fits, but Git's response does not. No partial data can be trusted.
+    expect((await small.blobs!(dir, [specs[0]!])).size).toBe(0);
+    expect((await g.blobs!(dir, [specs[0]! + "\n" + specs[1]])).size).toBe(0);
+    expect((await g.blobs!(dir, ["HEAD:last.ts", "--help"])).size).toBe(0);
+    expect(createGitRead({ timeoutMs: 5000, batchBytes: 0 }).blobs).toBeUndefined();
+    expect(createGitRead({ timeoutMs: 5000, batchBytes: 4096, exec }).blobs).toBeUndefined();
+    const previous = process.env.GIT_DIR;
+    try {
+      process.env.GIT_DIR = join(dir, ".git");
+      expect((await g.blobs!(dir, specs)).size).toBe(0);
+    } finally {
+      if (previous === undefined) delete process.env.GIT_DIR;
+      else process.env.GIT_DIR = previous;
+    }
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
 test("createGitRead against a real repo", async () => {
   const dir = mkdtempSync(join(tmpdir(), "neo-gitread-"));
   try {
@@ -45,6 +87,11 @@ test("createGitRead against a real repo", async () => {
 test("uncommittedFrom: porcelain paths, renames to their new name, the folder's own HANDOFF.md left out", () => {
   const out = " M src/a.ts\n?? notes/HANDOFF.md\nR  old.ts -> new.ts\n?? HANDOFF.md\n";
   expect(uncommittedFrom(out, "")).toEqual(["src/a.ts", "notes/HANDOFF.md", "new.ts"]);
+});
+
+test("uncommittedFrom: NUL-delimited rename and copy sources never become project edits", () => {
+  const out = "R  other/new\0sub/old\0 C sub/dest\0sub/source\0?? sub/HANDOFF.md\0?? sub/next -> name\0";
+  expect(uncommittedFrom(out, "sub/")).toEqual(["sub/dest", "sub/next -> name"]);
 });
 
 test("uncommittedFrom: a sub-folder counts only the changes under it (ADR-0048)", () => {

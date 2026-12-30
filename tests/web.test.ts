@@ -6,7 +6,8 @@ import { withAttachments } from "../src/engine/files";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { createHash, createHmac } from "node:crypto";
-import { consoleAppJs, consoleAppJsVersion, createWebApp } from "../src/frontends/web";
+import { brotliDecompressSync } from "node:zlib";
+import { consoleAppJs, consoleAppJsVersion, createWebApp, type WebAppDeps } from "../src/frontends/web";
 import { openLedger } from "../src/engine/ledger";
 import { openInbox } from "../src/engine/inbox";
 import { openAdminStore } from "../src/engine/admin";
@@ -18,8 +19,7 @@ import { openTrustStore } from "../src/engine/trust";
 import { createTrace } from "../src/engine/trace";
 import type { NeoConfig } from "../src/config";
 import { DEFAULT_FAULTS, DEFAULT_HEALTH, DEFAULT_MODELS, DEFAULT_UPDATES, DEFAULT_WORKER_SHELL } from "../src/config";
-import type { RunHandlers, RunResult, SessionRun } from "../src/engine/session-runner";
-import type { Order } from "../src/types";
+import { fakeStart } from "./helpers/fake-start";
 
 const TOKEN = "123456:TESTTOKEN";
 
@@ -96,22 +96,13 @@ function cfg(): NeoConfig {
 }
 const scratch = () => mkdtempSync(join(tmpdir(), "neo-webapp-"));
 
-function fakeStart(onStart?: (h: RunHandlers) => void) {
-  const done = new Promise<RunResult>(() => {});
-  const start = (_o: Order, h: RunHandlers): SessionRun => {
-    onStart?.(h);
-    return { followUp: () => {}, interrupt: async () => {}, queued: () => 0, active: () => false, close: () => {}, closed: () => false, done };
-  };
-  return start;
-}
-
 /** The card action an old-style decision body ({ id, answer | acknowledge | picks }) means. */
 const decisionBody = (b: { id?: unknown; answer?: unknown; acknowledge?: boolean; picks?: unknown }) => ({
   kind: "decision", id: b.id,
   answer: b.picks !== undefined ? { picks: b.picks } : b.acknowledge ? { acknowledge: true } : b.answer !== undefined ? { text: b.answer } : undefined,
 });
 
-function app(over: { admin?: ReturnType<typeof openAdminStore>; start?: ReturnType<typeof fakeStart>; traced?: boolean; inbox?: ReturnType<typeof openInbox> } = {}) {
+function app(over: { admin?: ReturnType<typeof openAdminStore>; start?: ReturnType<typeof fakeStart>; traced?: boolean; inbox?: ReturnType<typeof openInbox>; readSpend?: WebAppDeps["readSpend"] } = {}) {
   const registry = createRegistry();
   const admin = over.admin ?? openAdminStore(":memory:");
   const config = cfg();
@@ -128,6 +119,7 @@ function app(over: { admin?: ReturnType<typeof openAdminStore>; start?: ReturnTy
     trace,
     cfg: config,
     instance: createWebApp({
+      readSpend: over.readSpend,
       engine: { cfg: config, ledger, registry, meter: createMeter({ windowBudgetUsd: 100, reservePct: 0.2 }), trust: openTrustStore(":memory:"), start: over.start, ...(trace ? { trace } : {}) },
       ...(over.inbox ? { inbox: over.inbox } : {}),
       botToken: TOKEN,
@@ -138,6 +130,40 @@ function app(over: { admin?: ReturnType<typeof openAdminStore>; start?: ReturnTy
     }),
   };
 }
+
+test("only authenticated state waits for the journal, and a message can be accepted while it is reading", async () => {
+  const pending = Promise.withResolvers<{ windows: []; since: number }>();
+  let reads = 0;
+  const a = app({ readSpend: async () => { reads++; return pending.promise; } });
+  const url = "http://neo.test/api/state";
+  expect((await a.instance.fetch(new Request(url))).status).toBe(401);
+  expect(reads).toBe(0);
+  const cookie = cookieFrom(await a.instance.fetch(new Request(loginUrl(555))));
+  const state = a.instance.fetch(new Request(url, { headers: { cookie } }));
+  try {
+    const sent = await a.instance.fetch(new Request("http://neo.test/msg", {
+      method: "POST", headers: a.h(cookie), body: JSON.stringify({ text: "/help" }),
+    }));
+    expect(await sent.json()).toEqual({ ok: true });
+    expect(reads).toBe(1);
+  } finally { pending.resolve({ windows: [], since: 345 }); }
+  const response = await state;
+  expect(response.headers.get("cache-control")).toContain("no-store");
+  expect(await response.json()).toMatchObject({ spend: { since: 345 } });
+});
+
+test("a failed journal never blanks state or invents a spending balance", async () => {
+  let calls = 0;
+  const a = app({ readSpend: async () => { calls++; throw new Error("private journal error"); } });
+  const cookie = cookieFrom(await a.instance.fetch(new Request(loginUrl(555))));
+  const state = await a.instance.fetch(new Request("http://neo.test/api/state", { headers: { cookie } }));
+  expect(calls).toBe(1);
+  expect(state.status).toBe(200);
+  const body = await state.json();
+  expect(body).toHaveProperty("projects");
+  expect(body).not.toHaveProperty("spend");
+  expect(JSON.stringify(body)).not.toContain("private journal error");
+});
 
 test("a valid Telegram login enrolls the admin, sets a cookie, and redirects", async () => {
   const a = app();
@@ -254,6 +280,109 @@ test("GET / serves the login page when unauthenticated and the console when auth
   expect(page).toContain(`<script type="module" src="/app.js?v=${await consoleAppJsVersion()}"></script>`);
 });
 
+test("the optional syntax module is behind the same login and versioned by its own bytes", async () => {
+  const a = app();
+  const cookie = cookieFrom(await a.instance.fetch(new Request(loginUrl(555))));
+  const get = (path: string, encoding = "identity") => a.instance.fetch(new Request(`http://neo.test${path}`, {
+    headers: { cookie, "accept-encoding": encoding },
+  }));
+  const start = await (await get("/app.js")).text();
+  const path = start.match(/import\(["'](\/console-code\.js\?v=[0-9a-f]{16})["']\)/)?.[1];
+  expect(path).toBeTruthy();
+  expect((await a.instance.fetch(new Request(`http://neo.test${path}`))).status).toBe(401);
+  const asset = await get(path!);
+  expect(asset.status).toBe(200);
+  expect(asset.headers.get("content-type")).toContain("text/javascript");
+  expect(asset.headers.get("cache-control")).toBe("private, max-age=31536000, immutable");
+  const source = await asset.text();
+  expect(source.includes("registerLanguage")).toBe(true);
+  expect(path).toBe(`/console-code.js?v=${createHash("sha256").update(source).digest("hex").slice(0, 16)}`);
+  expect((await get(path!, "gzip")).headers.get("content-encoding")).toBe("gzip");
+  expect((await get("/console-code.js?v=stale")).headers.get("cache-control")).toBe("private, no-cache");
+  expect((await (await get("/")).text()).includes("/console-code.js")).toBe(false);
+});
+
+test("the signed-in script uses Brotli when available and preserves cache, session and encoding preferences", async () => {
+  const a = app();
+  const cookie = cookieFrom(await a.instance.fetch(new Request(loginUrl(555))));
+  const path = `/app.js?v=${await consoleAppJsVersion()}`;
+  const get = (encoding: string, url = path, session = cookie) => a.instance.fetch(new Request(`http://neo.test${url}`, {
+    headers: { cookie: session, "accept-encoding": encoding },
+  }));
+  const original = Buffer.from(await (await get("identity")).bytes());
+  const gzip = await get("gzip");
+  const [first, second] = await Promise.all([get("br"), get("BR, gzip;q=0")]);
+  expect(first.headers.get("content-encoding")).toBe("br");
+  const bytes = await first.bytes();
+  expect(bytes.length).toBeLessThan((await gzip.bytes()).length);
+  expect(brotliDecompressSync(bytes).equals(original)).toBe(true);
+  expect(Buffer.from(await second.bytes()).equals(bytes)).toBe(true);
+  const warm = await get("gzip, deflate, br");
+  expect(warm.headers.get("content-encoding")).toBe("br");
+  expect(warm.headers.get("cache-control")).toBe("private, max-age=31536000, immutable");
+  expect(warm.headers.get("vary")).toContain("Accept-Encoding");
+  expect((await get("gzip;q=1.0, br;q=0.1")).headers.get("content-encoding")).toBe("gzip");
+  expect((await get("br;q=0, gzip")).headers.get("content-encoding")).toBe("gzip");
+  for (const header of ["br;q=0.000", "br;q=2", "br;q=unknown", "broken", "identity"]) {
+    expect((await get(header)).headers.has("content-encoding")).toBe(false);
+  }
+  expect((await get("br", "/app.js?v=stale")).headers.get("cache-control")).toBe("private, no-cache");
+  expect((await get("br", path, "")).status).toBe(401);
+  expect((await get("br", "/")).headers.has("content-encoding")).toBe(false);
+  expect((await get("br", "/api/state")).headers.has("content-encoding")).toBe(false);
+});
+
+test("the console stylesheet is versioned, authenticated and compressed separately from the token-bearing shell", async () => {
+  const a = app();
+  const cookie = cookieFrom(await a.instance.fetch(new Request(loginUrl(555))));
+  const get = (path: string, encoding = "gzip") => a.instance.fetch(new Request(`http://neo.test${path}`, {
+    headers: { cookie, "accept-encoding": encoding },
+  }));
+  const shell = await get("/");
+  expect(shell.headers.get("cache-control")).toContain("no-store");
+  expect(shell.headers.get("content-encoding")).toBeNull();
+  const html = await shell.text();
+  const token = html.match(/name="neo-csrf" content="([^"]+)"/)?.[1];
+  const path = html.match(/<link rel="stylesheet" href="(\/console\.css\?v=[0-9a-f]{16})"/)?.[1];
+  expect(token).toBeTruthy();
+  expect(path).toBeTruthy();
+  expect(html.indexOf(path!)).toBeLessThan(html.indexOf('rel="modulepreload"'));
+  expect(html).not.toContain("<style>");
+  expect(html).toContain("<style data-input>");
+  expect(html).toContain(".compose textarea");
+  expect(html).not.toContain(".ctx.healthy");
+  const firstPaint = html.match(/<style data-input>([\s\S]*?)<\/style>/)?.[1];
+  expect(firstPaint).toContain(".compose button");
+  expect(firstPaint).toContain("min-height:44px");
+  expect(firstPaint).toContain(".anote");
+  expect(firstPaint).not.toContain("#vthreads");
+  expect(firstPaint).not.toContain(".att .abar");
+  expect(firstPaint).not.toContain(".ver-latest");
+  // The browser can start the full script while it is parsing the smaller frame.
+  const preview = html.indexOf('rel="modulepreload"');
+  expect(preview).toBeLessThan(html.indexOf("</head>"));
+  expect((await a.instance.fetch(new Request(`http://neo.test${path}`))).status).toBe(401);
+  const response = await get(path!, "br, gzip");
+  expect(response.status).toBe(200);
+  expect(response.headers.get("cache-control")).toBe("private, max-age=31536000, immutable");
+  expect(response.headers.get("content-type")).toContain("text/css");
+  expect(response.headers.get("vary")).toContain("Accept-Encoding");
+  expect(response.headers.get("content-encoding")).toBe("gzip");
+  const bytes = new Uint8Array(await response.arrayBuffer());
+  const css = new TextDecoder().decode(Bun.gunzipSync(bytes));
+  expect(css).toContain("--splash-ms");
+  for (const rule of ["#vthreads", ".att .abar", ".ver-latest"]) expect(css).toContain(rule);
+  for (const band of ["healthy", "above", "heavy", "emergency"]) expect(css).toContain(`.ctx.${band}`);
+  expect(css).not.toContain(token!);
+  expect(path).toBe("/console.css?v=" + createHash("sha256").update(css).digest("hex").slice(0, 16));
+  const plain = await get(path!, "br, gzip;q=0");
+  expect(plain.headers.get("content-encoding")).toBeNull();
+  expect(await plain.text()).toBe(css);
+  for (const other of ["/console.css", "/console.css?v=stale"]) {
+    expect((await get(other)).headers.get("cache-control")).toBe("private, no-cache");
+  }
+});
+
 // ADR-0023: a CDN in front of the console (Cloudflare) rewrote `no-cache` on /app.js to max-age=14400,
 // so a phone ran a four-hour-old bundle under a new page shell (raw "pwa.install", a dead menu). The
 // page now loads the bundle by its content version; only that URL is cacheable, and only privately.
@@ -288,19 +417,66 @@ async function readStream(res: Response, want: number): Promise<string> {
   return text;
 }
 
+test("a fresh stream can show the latest replies while older rows load separately, and resumes normally", async () => {
+  const a = app({ start: fakeStart() });
+  const cookie = cookieFrom(await a.instance.fetch(new Request(loginUrl(555))));
+  const help = async () => Number((await a.instance.fetch(new Request("http://neo.test/msg", {
+    method: "POST", headers: a.h(cookie), body: JSON.stringify({ text: "/help" }),
+  }))).headers.get("x-neo-feed-id"));
+  const commands = [];
+  for (let i = 0; i < 5; i++) commands.push(await help());
+  const ac = new AbortController();
+  const url = "http://neo.test/stream?recent=2";
+  const stream = await a.instance.fetch(new Request(url, { headers: { cookie }, signal: ac.signal }));
+  const initial = await readStream(stream, 1);
+  ac.abort();
+  expect(initial).toContain("event: recent\n");
+  const payload = JSON.parse(initial.match(/^data: (.*)$/m)![1]!);
+  const last = Number(initial.match(/^id: (\d+)/m)![1]);
+  expect(payload.rows).toHaveLength(2);
+  expect(payload.rows[0].id).toBe(payload.before);
+  expect(payload.rows[1].id).toBe(last);
+  expect(last).toBeGreaterThan(commands[4]!);
+  const history = "http://neo.test/api/feed?before=" + payload.before;
+  expect((await a.instance.fetch(new Request(history))).status).toBe(401);
+  expect((await a.instance.fetch(new Request(history + ".5", { headers: { cookie } }))).status).toBe(400);
+  const earlier = await a.instance.fetch(new Request(history, { headers: { cookie } }));
+  expect(earlier.headers.get("cache-control")).toContain("no-store");
+  expect(earlier.headers.get("content-type")).toContain("text/event-stream");
+  const historyBody = await earlier.text();
+  expect(historyBody.endsWith("event: end\ndata: {}\n\n")).toBe(true);
+  const old = [...historyBody.matchAll(/^id: (\d+)\ndata: (.+)$/gm)].map(m => ({ id: Number(m[1]), e: JSON.parse(m[2]!) }));
+  expect(old).toHaveLength(3);
+  expect(old.every(r => r.e.type === "message" && r.id < payload.before)).toBe(true);
+  expect(new Set([...old, ...payload.rows].map(r => r.id)).size).toBe(5);
+  await help();
+  const resumed = new AbortController();
+  const next = await readStream(await a.instance.fetch(new Request(url, {
+    headers: { cookie, "last-event-id": String(last) }, signal: resumed.signal,
+  })), 1);
+  resumed.abort();
+  expect(next).not.toContain("event: recent");
+  expect(Number(next.match(/^id: (\d+)/m)![1])).toBeGreaterThan(last);
+});
+
 test("GET /stream sends an SSE id per event and resumes after Last-Event-ID", async () => {
   const a = app({ start: fakeStart() });
   const cookie = cookieFrom(await a.instance.fetch(new Request(loginUrl(555))));
   const msg = (text: string) =>
     a.instance.fetch(new Request("http://neo.test/msg", { method: "POST", headers: a.h(cookie), body: JSON.stringify({ text }) }));
-  await msg("/help");
-  await msg("/help");
+  const first = Number((await msg("/help")).headers.get("x-neo-feed-id"));
+  const second = Number((await msg("/help")).headers.get("x-neo-feed-id"));
 
   const ac = new AbortController();
   const full = await readStream(await a.instance.fetch(new Request("http://neo.test/stream", { headers: { cookie }, signal: ac.signal })), 2);
   ac.abort();
   const ids = [...full.matchAll(/^id: (\d+)$/gm)].map((m) => Number(m[1]));
   expect(ids.length).toBe(2);
+  // Each command has a place before its reply, but its private text is never replayed as a new event.
+  expect(Number.isSafeInteger(first) && first > 0).toBe(true);
+  expect(first).toBeLessThan(ids[0]!);
+  expect(ids[0]!).toBeLessThan(second);
+  expect(second).toBeLessThan(ids[1]!);
 
   const ac2 = new AbortController();
   const resumed = await readStream(
@@ -739,7 +915,14 @@ test("GET /md-file?view=html: a file over the render cap is 413 (download it ins
   writeFileSync(p, "word ".repeat(100));
   const cookie = cookieFrom(await a.instance.fetch(new Request(loginUrl(555))));
   const view = (site?: string) => a.instance.fetch(new Request(`http://neo.test/md-file?view=html&path=${encodeURIComponent(p)}`, { headers: { cookie, ...(site ? { "sec-fetch-site": site } : {}) } }));
-  expect((await view()).status).toBe(413);
+  const limited = await view();
+  expect(limited.status).toBe(413);
+  expect(limited.headers.get("x-neo-md-download")).toBe("available");
+  a.cfg.mdFiles!.maxBytes = 200;
+  const oversized = await view();
+  expect(oversized.status).toBe(413);
+  expect(oversized.headers.has("x-neo-md-download")).toBe(false);
+  a.cfg.mdFiles!.maxBytes = 4096;
   expect((await get(p, cookie)).status).toBe(200); // the download still works
   a.cfg.mdFiles!.viewMaxBytes = 4096;
   expect((await view("cross-site")).status).toBe(403);
@@ -795,4 +978,31 @@ test("T28: POST /api/loop/observe is admin-gated and flips the observe override"
   expect(a.ledger.getObserve("tidy")).toBe(false);
   expect(await (await post("/api/loop/observe", { name: "nope", on: false })).json()).toMatchObject({ ok: false });
   expect((await post("/api/loop/observe", { on: false })).status).toBe(400);
+});
+
+test("Usage reserve is authenticated, bounded, live and durable", async () => {
+  const a = app();
+  const cookie = cookieFrom(await a.instance.fetch(new Request(loginUrl(555))));
+  const save = (percent: unknown, headers: HeadersInit = a.h(cookie)) =>
+    a.instance.fetch(new Request("http://neo.test/api/usage/reserve", {
+      method: "POST", headers, body: JSON.stringify({ percent }),
+    }));
+  const state = async () => (await a.instance.fetch(new Request("http://neo.test/api/state", { headers: { cookie } }))).json() as Promise<{ reservePercent: number }>;
+  expect((await state()).reservePercent).toBe(20);
+  expect((await save(35, {})).status).toBe(401);
+  expect((await save(35, { cookie, "content-type": "application/json" })).status).toBe(403);
+  for (const bad of [0, 100, -1, 1.5, "25", null, undefined]) expect((await save(bad)).status).toBe(400);
+  expect(a.cfg.subscriptionInteractiveReservePct).toBe(0.2);
+  for (const percent of [1, 99, 35]) {
+    expect((await save(percent)).status).toBe(200);
+    expect(a.cfg.subscriptionInteractiveReservePct).toBe(percent / 100);
+    expect((await state()).reservePercent).toBe(percent);
+  }
+  const fresh = cfg();
+  const { restoreInteractiveReserve } = await import("../src/engine/interactive-reserve");
+  restoreInteractiveReserve(fresh, a.ledger);
+  expect(fresh.subscriptionInteractiveReservePct).toBe(0.35);
+  a.ledger.setMeta = () => { throw new Error("storage unavailable"); };
+  expect((await save(10)).status).toBe(503);
+  expect(a.cfg.subscriptionInteractiveReservePct).toBe(0.35);
 });

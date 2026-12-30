@@ -4,7 +4,7 @@
  * `WindowSpend` figures for the meter, the guard, `/usage` and the metrics.
  */
 import type { WorkClass } from "./budget";
-import type { FreshCarrierRow, Ledger, SpendSumRow } from "./ledger";
+import type { FreshCarrierRow, Ledger, SpendSumRow, SpendOrigin } from "./ledger";
 import { journalFacts } from "./context-policy";
 import { SPEND_DEFAULTS } from "./efficiency-cfg";
 import { faults } from "./fault";
@@ -13,6 +13,7 @@ import type { Delta, Reading } from "./spend";
 import type { RateLimitSink, SpendSink } from "./spend-sink";
 import type { RunTokens } from "./session-runner";
 import { futureReset, type RateLimitInfo } from "./usage";
+import { attributedSource } from "./spend-sink";
 
 export { configureSpend, spendSink, configureRateLimitSamples, rateLimitSampleSink } from "./spend-sink";
 export type { BookInput, RateLimitSampleData, RateLimitSink, SpendLabels, SpendSink, SpendSource } from "./spend-sink";
@@ -25,7 +26,7 @@ export function ledgerRateLimitSink(ledger: Pick<Ledger, "recordEvent">): RateLi
 /** The ledger methods the book uses. */
 export type SpendLedger = Pick<
   Ledger,
-  "bookSpend" | "bookedTotal" | "spendSums" | "spendTop" | "freshByCarrier" | "costUsdIn" | "orderTokens" | "sessionFacts"
+  "bookSpend" | "bookedTotal" | "spendSums" | "spendOrigins" | "spendTop" | "freshByCarrier" | "costUsdIn" | "orderTokens" | "sessionFacts"
 >;
 
 /** What the journal knows about one session's context (spec §3.4): the one type lives in the context meter. */
@@ -51,6 +52,7 @@ export interface WindowSpend {
 
 export interface SpendBook extends SpendSink {
   costUsdIn(since: number, until: number): number;
+  observations(since: number, until: number, maxAgeMs: number): SourceReading[];
   /** `excludeSources` leaves those sources out (the cache figures leave out `direct`: they are Neo's own). */
   window(q: { since: number; until: number; folder?: string }, opts?: { excludeSources?: readonly string[] }): WindowSpend;
   /** The `n` biggest run keys of a 7-day limit window (a direct session and its helpers share one), by tokens. */
@@ -63,6 +65,49 @@ export interface SpendBook extends SpendSink {
   /** True while bookings have failed `holdAfter` times in a row: the journal is stale, so the meter holds background work. */
   failing(): boolean;
   sessionFacts(sessionId: string): SessionContextFacts | undefined;
+}
+
+export interface SourceReading {
+  provider: "claude" | "codex" | "unknown";
+  source: "neo" | "direct" | "helper" | "unknown";
+  status: "missing" | "unsupported" | "recent" | "stale";
+  tokens?: number;
+  lastAt?: number;
+  helperCalls?: number;
+  partial?: boolean;
+}
+
+/** Direct Claude helpers have their own transcripts. An SDK result may include helper calls in
+ * its token total, so report those calls without adding or trying to infer their token share. */
+function sourceReadings(groups: SpendOrigin[], until: number, maxAgeMs: number): SourceReading[] {
+  const rows: SourceReading[] = [
+    { provider: "claude", source: "neo", status: "missing" },
+    { provider: "claude", source: "direct", status: "missing" },
+    { provider: "claude", source: "helper", status: "missing" },
+    { provider: "codex", source: "neo", status: "missing" },
+    { provider: "codex", source: "direct", status: "unsupported" },
+  ];
+  for (const g of groups) {
+    const provider = g.provider === "claude" || g.provider === "codex" ? g.provider : "unknown";
+    let source: SourceReading["source"] = "unknown";
+    if (g.source === "direct") {
+      if (provider === "claude" && g.agentKind === "main") source = "direct";
+      if (provider === "claude" && (g.agentKind === "helper" || g.agentKind === "fork")) source = "helper";
+    } else if (provider !== "unknown" && attributedSource(g.source)) {
+      source = "neo";
+    }
+    let row = rows.find(r => r.provider === provider && r.source === source);
+    if (!row) {
+      row = { provider, source, status: "missing" };
+      rows.push(row);
+    }
+    row.tokens = (row.tokens ?? 0) + g.tokens;
+    row.lastAt = Math.max(row.lastAt ?? g.lastAt, g.lastAt);
+    row.status = until - row.lastAt > maxAgeMs ? "stale" : "recent";
+    if (g.helperCalls) row.helperCalls = (row.helperCalls ?? 0) + g.helperCalls;
+    if (g.partial) row.partial = true;
+  }
+  return rows;
 }
 
 /** The length of the five-hour limit window (its definition, not a tunable). */
@@ -175,6 +220,7 @@ export function createSpendBook(d: {
     },
     failing: () => failures >= holdAfter,
     costUsdIn: (since, until) => ledger.costUsdIn(since, until),
+    observations: (since, until, maxAgeMs) => sourceReadings(ledger.spendOrigins(since, until), until, maxAgeMs),
     window: (q, opts) => sumGroups(ledger.spendSums(q, opts)),
     topRuns: (resetsAt, n) => ledger.spendTop({ limitWindow: "seven_day", resetsAt }, n),
     freshByCarrier: (since, until) => ledger.freshByCarrier(since, until),

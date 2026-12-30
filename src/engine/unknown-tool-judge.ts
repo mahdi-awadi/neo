@@ -7,7 +7,7 @@
 // card was raised): the agreement stats. Never used for customer work.
 import type { Order } from "../types";
 import { isUnknownToolReason } from "./governor";
-import { TAINTED_DISALLOWED_TOOLS } from "./ingress";
+import { TAINTED_DISALLOWED_TOOLS } from "./tainted-tools";
 import { runOrder, type RunDeps, type RunHandlers } from "./session-runner";
 
 /** Config `unknownToolJudge` (docs/CONFIG.md). */

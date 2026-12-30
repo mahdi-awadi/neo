@@ -943,7 +943,7 @@ export function createTelegramBot(
       const chatId = ctx.chat?.id ?? 0;
       const result = cb.startsWith("use:")
         ? selectProject(id, chatId, { registry, ledger, usage, trust, windowTokensByModel: cfg.contextPolicy.windowTokensByModel, contextPolicy: cfg.contextPolicy })
-        : killProject(id, chatId, { registry, ledger, usage, trust, windowTokensByModel: cfg.contextPolicy.windowTokensByModel, contextPolicy: cfg.contextPolicy });
+        : killProject(id, chatId, { registry, ledger, usage, trust, windowTokensByModel: cfg.contextPolicy.windowTokensByModel, contextPolicy: cfg.contextPolicy }, { surface: "telegram" });
       await ackCallback(ctx, cb.startsWith("use:") ? "switched" : "killed");
       try {
         await ctx.editMessageText(
@@ -966,7 +966,9 @@ export function createTelegramBot(
         return;
       }
       const kb = inboxItemKeyboard(view.item.id, view.item.status, view.item.draftVersion);
-      await sendRecorded(ctx.chat?.id ?? 0, fitInboxView(view.text), kb ? { reply_markup: kb } : undefined, "inbox_view", [{ subject: `inbox:${id}`, actions: postedActions(kb) }]);
+      const notice = cfg.geminiEmailModel && view.item.channel === "email" && view.item.status !== "replied"
+        ? "Drafting shares this email and your notes with Gemini. API charges may apply.\n" : "";
+      await sendRecorded(ctx.chat?.id ?? 0, fitInboxView(notice + view.text), kb ? { reply_markup: kb } : undefined, "inbox_view", [{ subject: `inbox:${id}`, actions: postedActions(kb) }]);
       return;
     }
 

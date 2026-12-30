@@ -56,7 +56,7 @@ test("heartbeat: a throwing step and a rejecting step are reported; the other st
   const ran: string[] = [];
   let rearmed = 0;
   const { faults: r } = await import("../src/engine/fault");
-  runHeartbeatTick(
+  await runHeartbeatTick(
     [
       ["idle", () => void ran.push("idle")],
       ["watchdog", () => {

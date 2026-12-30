@@ -102,3 +102,17 @@ Consumer reverify effects use one synchronous SQLite transaction over the existi
 Consumer verification recording must defer todo acceptance passes until that same completion transaction. Reconstruct eligible auto-check IDs from the existing persisted engine acceptance evidence and current immutable acceptance definition; unavailable verification contributes no new passes. Observe leaves the todo unchanged. Rejected: recording passes before cleanup, weakening the expected-passes CAS, trusting transient/caller-supplied IDs, and adding a separate pending-pass store. The 2026-11-11 consumer orchestration plan records the real-hub reproduction and integration tests.
 
 Canonical-folder proofs share one source-owned private-root boundary, bootstrapped from complete durable layout facts and extended by explicit resource-root registration before attachment becomes executable. A proved empty boundary permits legacy operation; unknown layout or unavailable required metadata proof refuses. Rejected: inventing a default storage root, capped row scans, checking only the selected checkout rather than private siblings, host-private Git, or late attachment silently redefining an active canonical worker's path. Existing descriptor/config preflight remains the metadata authority.
+
+## Count a resumed worker once · 21 December 2026
+
+The registry keeps the original session id when a new order resumes a
+project. The ledger records the new order id. The queue must bind these
+two identities before another admission can inspect host capacity. Without
+the binding, a single resumed worker could exhaust a two-slot host.
+
+Dispatch passes the registry id to the queue after recording the running
+todo and before starting the SDK. Use the existing claim's adoption check
+for the exact session, order and workspace generation. A failed binding
+continues through launch failure, retry and finalization. Keep counting
+unrelated sessions, pending finalizations and consumers independently.
+The host and project limits are unchanged.

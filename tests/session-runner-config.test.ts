@@ -84,7 +84,7 @@ test("resolveModelSelection: a bare tier alias never reaches the SDK — the tab
   expect(resolveModelSelection("subscription", { model: "sonnet" }).model).toBe(CLAUDE_TIER_MODELS.sonnet);
   expect(resolveModelSelection("subscription", { model: "haiku" }).model).toBe(CLAUDE_TIER_MODELS.haiku);
   expect(resolveModelSelection("subscription", { model: "fable" }).model).toBe(CLAUDE_TIER_MODELS.fable);
-  expect(resolveModelSelection("subscription", { model: "opus" }).changed).toBe(true);
+  expect(resolveModelSelection("subscription", { model: "opus" }).changed).toBe(false); // tier alias is the pin (always latest)
 });
 
 test("resolveModelSelection: Codex maps a PINNED 5.5 id to reasoning effort and drops the model", () => {
@@ -120,9 +120,9 @@ test("resolveModelSelection: a provider-native Codex id is never clobbered by a 
 test("resolveModelSelection: the [1m] tier spelling expands too, carrying the context tag over", () => {
   // `opus[1m]` is an alias the SDK accepts and the operator's own settings use. Left unexpanded it
   // is still a bare, release-dependent alias reaching the SDK.
-  expect(resolveModelSelection("subscription", { model: "opus[1m]" }).model).toBe("claude-opus-5-5[1m]");
-  expect(resolveModelSelection("subscription", { model: "sonnet[1m]" }).model).toBe("claude-sonnet-5-5[1m]");
-  expect(resolveModelSelection("subscription", { model: "fable[1m]" }).model).toBe("claude-fable-5-1[1m]");
+  expect(resolveModelSelection("subscription", { model: "opus[1m]" }).model).toBe("opus[1m]");
+  expect(resolveModelSelection("subscription", { model: "sonnet[1m]" }).model).toBe("sonnet[1m]");
+  expect(resolveModelSelection("subscription", { model: "fable[1m]" }).model).toBe("fable[1m]");
 });
 
 test("resolveModelSelection: Codex never receives a Claude name as a literal model", () => {

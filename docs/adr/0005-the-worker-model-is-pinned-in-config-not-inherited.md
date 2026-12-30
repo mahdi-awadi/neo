@@ -2,6 +2,10 @@
 
 **Status:** accepted (2026-10-01)
 
+**Amended 2026-12-23** (operator order, `488ed991`): each tier now defaults to the SDK's family alias, so
+the newest model of a family is used without an edit. This replaces decision 2 and the model ids below.
+`config.json` `models.*` can still pin an exact id.
+
 Nothing in Neo chose a worker model. `WorkerProfile.model` existed and `profileDeps` threaded it
 (`src/engine/worker-profile.ts:18`), but every shipped profile was `{}` or effort-only
 (`src/config.ts:245`) and `config.json` was empty. So `RunDeps.model` was `undefined` on every

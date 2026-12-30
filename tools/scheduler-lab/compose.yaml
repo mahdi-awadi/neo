@@ -1,0 +1,29 @@
+services:
+  db:
+    image: postgres:17-bookworm@sha256:d37cf83f425854e3332fe14def56d7f1562ee512fe7b7888b9754e3b62d32a85
+    network_mode: none
+    mem_limit: 384m
+    cpus: 1
+    pids_limit: 80
+    environment:
+      POSTGRES_USER: scheduler_lab
+      PGHOST: /run/neo/socket
+      POSTGRES_DB: neo_scheduler_lab
+      # No TCP listener. The socket lives inside a private disposable directory.
+      POSTGRES_HOST_AUTH_METHOD: trust
+      POSTGRES_INITDB_ARGS: "--auth-host=reject --auth-local=trust"
+    volumes:
+      - data:/var/lib/postgresql/data
+      - type: bind
+        source: ${NEO_LAB_SOCKET:?Set a fresh private socket directory}
+        target: /run/neo
+        bind:
+          create_host_path: false
+    entrypoint: ["/bin/bash", "-ec", "install -d -m 0755 -o postgres -g postgres /run/neo/socket && exec docker-entrypoint.sh postgres -c listen_addresses='' -c unix_socket_directories=/var/run/postgresql,/run/neo/socket -c shared_buffers=32MB -c max_connections=24"]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -h /run/neo/socket -U scheduler_lab -d neo_scheduler_lab"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+volumes:
+  data: {}

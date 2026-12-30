@@ -9,6 +9,7 @@ import type { BlockedOn, Order, Provider, SessionControl, SessionInfo } from "..
 import type { SessionLane } from "./lanes";
 import type { MainWorkspaceExecution } from "./main-workspace-types";
 import { customerSessionName } from "./customer-session";
+import { strongerStop, type RunStop } from "./run-stop";
 
 /** Statuses for a session that is still live (followable / killable). */
 const OPEN: ReadonlySet<SessionInfo["status"]> = new Set(["running", "idle"]);
@@ -41,27 +42,37 @@ export interface Registry {
   findByFolder(folder: string): SessionInfo | undefined;
   /** The OPEN side-lane sessions of a project (all projects when no folder). */
   sideLanes(projectFolder?: string): SessionInfo[];
-  setStatus(id: string, status: SessionInfo["status"]): void;
+  setStatus(id: string, status: SessionInfo["status"], now?: number): void;
   /** Record the live SDK session id and (when known) WHICH SDK minted it, so a later resume never
    *  hands a Codex thread id to Claude or vice versa. */
   setSdkSessionId(id: string, sdkSessionId: string, provider?: Provider): void;
   touch(id: string, now?: number): void;
+  /** Begin a new interval when an idle SDK starts work. This never consumes an input or answers a decision. */
+  noteTurnActive(id: string, now?: number): void;
   /** Liveness pulse: ANY streamed worker event. Advances the authoritative activity clock and
    *  nothing else — the label is left alone, so "what is it doing" stays meaningful while
    *  "is it alive" stays fresh. This is the ONLY signal wedged/stall/idle decisions read. */
   noteHeartbeat(id: string, now?: number): void;
+  /** A pulse that is real progress: advances `lastProgressAt` and the activity clock (ADR-0167). */
+  noteProgress(id: string, now?: number): void;
+  /** A run started in this entry: a stop is recorded on this order and todo (ADR-0167). */
+  noteRun(id: string, run: { orderId: string; todoId?: number }): void;
   /** The worker produced an operator-VISIBLE line. Advances the output clock AND the activity
    *  clock (output is activity); the reverse is deliberately not true. */
   noteOutput(id: string, now?: number): void;
   /** Record (or clear, with `undefined`) what the operator owes this session. While set, the
-   *  session is awaiting-operator: never wedged, never stall-aborted. */
-  noteBlocked(id: string, blocked: BlockedOn | undefined): void;
+   *  session is awaiting-operator: never wedged, never stall-aborted. Supply
+   *  releasedAt only when a live tool permission wait ends. */
+  noteBlocked(id: string, blocked: BlockedOn | undefined, releasedAt?: number): void;
   /** Mark a session a customer-driven run used (ADR-0061); never cleared. */
   markCustomerDriven(id: string): void;
   /** Mark (or clear) a session that repeats itself with nothing changing (spec §8.1). */
   noteSpinning(id: string, mark: { label: string; since: number } | undefined): void;
   /** Attach the live control handle so follow-up / kill / idle-close can reach it. */
   attachControl(id: string, control: SessionControl): void;
+  /** Keep a requested stop for a run that is starting and has no control yet; `attachControl` passes
+   *  it on, even when the session was removed meanwhile. Returns the stop that is kept. */
+  holdStop(id: string, stop: RunStop): RunStop;
   /** Drop the control handle when a run ends, keeping the session (now resumable, not live). */
   detachControl(id: string): void;
   getControl(id: string): SessionControl | undefined;
@@ -73,8 +84,9 @@ export interface Registry {
   noteActivity(id: string, label: string, now?: number): void;
   /** One input was delivered to this session (a brief pushed, or a run started), with the cause of
    *  the operator message it carries — none for engine input (a dispatcher report, a wrap-up). Inputs
-   *  keep their order, so a runner that reports what a turn consumed (startTurn) lines up with them. */
-  deliver(id: string, cause?: Cause): void;
+   *  keep their order, so a runner that reports what a turn consumed (startTurn) lines up with them.
+   *  The returned function can withdraw only this input if synchronous startup fails. */
+  deliver(id: string, cause?: Cause): () => void;
   /** `deliver` for an input that has a cause. */
   setCause(id: string, cause: Cause): void;
   /** A turn started and took the next `n` waiting inputs (the Codex loop takes one per turn). A
@@ -97,19 +109,62 @@ export interface Registry {
   noteAlert(id: string, now?: number): void;
 }
 
+/** Track concurrent tool permissions for one run. A late answer must never clear
+ * another run's block, a pending decision or a different tool's permission. */
+export function trackApprovals(registry: Registry, id: string, phase?: (name: "held" | "resumed") => void) {
+  const pending = new Set<BlockedOn>();
+  return (label: string, since: number) => {
+    const block: BlockedOn = { kind: "approval", label, since };
+    pending.add(block);
+    if (pending.size === 1) phase?.("held");
+    try { registry.noteBlocked(id, block); } catch { /* observer only */ }
+    return (releasedAt: number) => {
+      if (!pending.delete(block)) return;
+      if (!pending.size) phase?.("resumed");
+      try {
+        if (registry.get(id)?.blockedOn !== block) return;
+        registry.noteBlocked(id, pending.values().next().value, releasedAt);
+      } catch { /* observer only */ }
+    };
+  };
+}
+
 export function createRegistry(): Registry {
   const sessions = new Map<string, SessionInfo>();
+  const noteTurnActive = (id: string, now = Date.now()) => {
+    const s = sessions.get(id);
+    if (!s || s.status !== "running") return;
+    s.turnStartedAt = s.lastActivityAt = now;
+    s.approvalEndedAt = undefined;
+    s.activity = undefined;
+    s.alertedAt = undefined;
+  };
   const controls = new Map<string, SessionControl>();
   const focus = new Map<number, { id: string; mode: FocusMode }>(); // chatId -> focused project
   // session id -> inputs delivered and not yet answered, in order; `consumed` = taken by the current turn
   const inputs = new Map<string, Array<{ cause?: Cause; consumed: boolean }>>();
   const lastCauses = new Map<string, Cause>(); // session id -> newest cause a turn took or answered
   const newest = (list: Array<{ cause?: Cause }>): Cause | undefined => list.findLast((x) => x.cause)?.cause;
-  const deliver = (id: string, cause?: Cause): void => {
+  const deliver = (id: string, cause?: Cause): (() => void) => {
+    const previous = lastCauses.get(id);
+    const entry = { cause, consumed: false };
     const list = inputs.get(id);
-    if (list) list.push({ cause, consumed: false });
-    else inputs.set(id, [{ cause, consumed: false }]);
+    if (list) list.push(entry);
+    else inputs.set(id, [entry]);
+    return () => {
+      const current = inputs.get(id);
+      if (!current) return;
+      const index = current.indexOf(entry);
+      if (index < 0) return;
+      current.splice(index, 1);
+      if (!current.length) inputs.delete(id);
+      if (entry.consumed && cause && lastCauses.get(id) === cause) {
+        if (previous) lastCauses.set(id, previous);
+        else lastCauses.delete(id);
+      }
+    };
   };
+  const pendingStops = new Map<string, RunStop>();
   let defaultId: string | undefined; // the always-on default project (fallback target)
 
   function uniqueName(base: string): string {
@@ -156,6 +211,7 @@ export function createRegistry(): Registry {
         lastOutputAt: now,
       };
       sessions.set(session.id, session);
+      pendingStops.delete(session.id);
       return session;
     },
     get: (id) => sessions.get(id),
@@ -197,11 +253,21 @@ export function createRegistry(): Registry {
       // Defensive against F5: /kill during a pending gate can remove the session before the
       // (possibly async) caller reaches attachControl. Storing it then would leak an orphan
       // control no one will ever detach/interrupt via the registry again.
+      const stop = pendingStops.get(id);
+      pendingStops.delete(id);
       if (!sessions.has(id)) {
-        void control.interrupt?.();
+        void control.interrupt?.(stop);
         return;
       }
       controls.set(id, control);
+      if (stop) void control.interrupt(stop);
+    },
+    holdStop(id, stop) {
+      // Only a starting run: a stop kept on an idle session would cut its next run.
+      if (sessions.get(id)?.status !== "running") return stop;
+      const kept = strongerStop(pendingStops.get(id), stop)!;
+      pendingStops.set(id, kept);
+      return kept;
     },
     detachControl: (id) => void controls.delete(id),
     getControl: (id) => controls.get(id),
@@ -220,10 +286,16 @@ export function createRegistry(): Registry {
         .filter((s) => s.order.folder === folder && !s.lane && !s.mainWorkspace && OPEN.has(s.status))
         .sort((a, b) => b.lastActivityAt - a.lastActivityAt)[0],
     sideLanes: (projectFolder) => [...sessions.values()].filter((s) => s.lane && OPEN.has(s.status) && (!projectFolder || s.lane.projectFolder === projectFolder)),
-    setStatus(id, status) {
+    noteTurnActive,
+    setStatus(id, status, now) {
       const s = sessions.get(id);
       if (!s) return;
+      const resumed = status === "running" && s.status !== "running";
       s.status = status;
+      if (resumed) {
+        pendingStops.delete(id); // a stop held for the earlier run must not cut this one
+        noteTurnActive(id, now);
+      }
       // Only a running session can wait on an approval; a decision block outlives the run (ADR-0038).
       if (status !== "running" && s.blockedOn?.kind === "approval") s.blockedOn = undefined;
     },
@@ -243,6 +315,16 @@ export function createRegistry(): Registry {
       const s = sessions.get(id);
       if (s) s.lastActivityAt = now;
     },
+    noteRun(id, run) {
+      const s = sessions.get(id);
+      if (s) s.currentRun = run;
+    },
+    noteProgress(id, now = Date.now()) {
+      const s = sessions.get(id);
+      if (!s) return;
+      s.lastProgressAt = now;
+      s.lastActivityAt = now;
+    },
     noteOutput(id, now = Date.now()) {
       const s = sessions.get(id);
       if (!s) return;
@@ -254,9 +336,16 @@ export function createRegistry(): Registry {
       if (s?.mainWorkspace) throw new Error("A main workspace cannot receive customer-driven work");
       if (s) s.customerDriven = true;
     },
-    noteBlocked(id, blockedOn) {
+    noteBlocked(id, blockedOn, releasedAt) {
       const s = sessions.get(id);
-      if (s) s.blockedOn = blockedOn;
+      if (!s) return;
+      // Only a live tool resuming after its last permission counts. Keep the
+      // actual turn start, last output, and original tool label for diagnostics.
+      if (releasedAt !== undefined && s.status === "running" && s.blockedOn?.kind === "approval" && !blockedOn) {
+        s.approvalEndedAt = releasedAt;
+        s.lastActivityAt = Math.max(s.lastActivityAt, releasedAt);
+      }
+      s.blockedOn = blockedOn;
     },
     noteSpinning(id, mark) {
       const s = sessions.get(id);

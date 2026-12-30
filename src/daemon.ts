@@ -1,19 +1,27 @@
 // Neo engine — entry point. Loads config, opens the ledger, owns the shared live-session
 // registry + budget meter + idle watchdog + admin store, and starts the operator frontends:
 // the Telegram bot and the web console (both drive the same source:"neo" SDK pipeline).
+import { configureNativeHandoffs } from "./engine/native-lock";
 import { bootReason, noteShutdown } from "./engine/boot-reason";
 import { bootLaunchAdmission } from "./engine/launch-admission";
+import { configureSoloWorkers, soloDeniedKeys } from "./engine/solo-worker";
 import { createWorkerSdkSelection } from "./engine/sdk-choice";
+import { restoreInteractiveReserve } from "./engine/interactive-reserve";
 import { configureClaudeAuth } from "./engine/claude-auth";
 import { inboxSecretOf } from "./engine/bearer";
 import { createToolNotices, DEFAULT_TOOL_CONTROL_CFG } from "./engine/tool-control";
+import { createWaitLoopGuard } from "./engine/wait-loop-guard";
+import { DEFAULT_LIVENESS_THRESHOLDS } from "./engine/liveness";
+import { createHungHolderGuard } from "./engine/hung-holder";
 import { clearToolCards, postToolNotices, sweepToolCards } from "./frontends/telegram-tool-cards";
 import { DEFAULT_LANES_CFG } from "./engine/lanes";
-import { mkdirSync, readFileSync } from "node:fs";
+import { readFileSync } from "node:fs";
+import { ensureDaemonData } from "./engine/daemon-data";
 import { createHash } from "node:crypto";
-import { homedir } from "node:os";
+import { availableParallelism, homedir, loadavg } from "node:os";
 import { basename, isAbsolute, join } from "node:path";
-import { DEFAULT_TOOLS_CFG, ledgerUsageSource, openCatalogue, relayKeyNames } from "./engine/tools-catalogue";
+import { DEFAULT_TOOLS_CFG, openCatalogue, relayKeyNames } from "./engine/tools-catalogue";
+import { createToolUsageReader } from "./engine/tool-usage-reader";
 import { fsSkillSource } from "./engine/tool-skills";
 import { loadConfig, loadedDotEnvKeys, DEFAULT_CARDS_CFG, DEFAULT_TRACE, recordConfigRefusals } from "./config";
 import { createMessageRoutes } from "./engine/message-routes";
@@ -21,6 +29,7 @@ import { alwaysStripped, reportableEngineKeys, type EnvScrubOptions } from "./en
 import { DEFAULT_ENGINE_TIMEOUTS, setEngineTimeouts, setUpdateTimeouts } from "./engine/limits";
 import { DEFAULT_RUN_COMMAND_CFG, runCommand, setRunCommandCfg, setRunCommandScrub } from "./engine/run-command";
 import { configureWorkerNetwork } from "./engine/worker-network";
+import { configureCodexOwnWork } from "./engine/codex-own-work";
 import { runOrder, setDefaultEnvScrub } from "./engine/session-runner";
 import { contextPolicyWarnings, contextWindows } from "./engine/context-policy";
 import { measureContext } from "./engine/context-meter";
@@ -28,7 +37,8 @@ import { DEFAULT_ATTENTION_CFG, readMeterFindings, runEngineProducer, usageAlert
 import { paceView } from "./engine/dashboard";
 import { USAGE_DEFAULTS } from "./engine/usage-cfg";
 import { paceLine } from "./engine/commands";
-import { bootFacts, DEFAULT_RESTART_CFG, gatedText, integrationGap, restartDrafts, runningBuild, type IntegrationGap, type RestartDeps } from "./engine/producers/restart";
+import { bootFacts, DEFAULT_RESTART_CFG, gatedText, runningBuild, type RestartDeps } from "./engine/producers/restart";
+import { createRestartScan } from "./engine/producers/restart-scan";
 import { reconcileAll } from "./engine/attention";
 import { skillifyTick } from "./engine/producers/skillify";
 import { realSkillDrafter, skillProposalTick } from "./engine/skill-proposals";
@@ -68,12 +78,15 @@ import { runRenderLook } from "./engine/render-check";
 import { realAppDeps, startApp } from "./engine/app-under-test";
 import { gitWrite, sweepVerifyRoots } from "./engine/lane-worktree";
 import type { Meter } from "./engine/budget";
-import { createUsageMeter } from "./engine/usage";
+import { createDaemonUsageMeter } from "./engine/usage-reader";
+import { createDashboardJournal } from "./engine/dashboard-journal";
+import { createWorkspaceJournal } from "./engine/workspace-journal";
 import { openTrustStore } from "./engine/trust";
+import { openPlanner } from "./engine/planner";
 import { openInbox } from "./engine/inbox";
 import { createSessionStore } from "./engine/web-session";
 import { sweepIdle } from "./engine/idle";
-import { createLifecycle, drainAndPersist, reloadDue, RELOAD_WAIT_MAX_MS_DEFAULT, shutdownFailsafeMs, stopFrontends } from "./engine/reload";
+import { createLifecycle, drainAndPersist, hasReloadWork, reloadDue, RELOAD_WAIT_MAX_MS_DEFAULT, shutdownFailsafeMs, stopFrontends } from "./engine/reload";
 import { flushDispatcherInbox, liveCompanyLink, recoverInterruptedDispatches } from "./engine/dispatch-report";
 import { nextRetry } from "./engine/todo-retry";
 import { setDeployFacts, setNeoNotesDir } from "./engine/context-policy";
@@ -104,7 +117,7 @@ import { createIncidentTick } from "./engine/incident-tick";
 import { tickScheduler, folderBusy } from "./engine/scheduler";
 import { effectiveObserve } from "./engine/loop-fire";
 import { createDiskGuardStep } from "./engine/disk-guard-runtime";
-import { CRON_RESOLUTION_MS, heartbeatMs, nextTickDelayMs, runHeartbeatTick, type HeartbeatLoop } from "./engine/heartbeat";
+import { CRON_RESOLUTION_MS, MIN_TICK_FLOOR_MS, heartbeatMs, nextTickDelayMs, runHeartbeatTick, type HeartbeatLoop } from "./engine/heartbeat";
 import { configureFaults, createFaultReporter, faults, installSafetyNet } from "./engine/fault";
 import { createHealthMonitor, startHealthTimer } from "./engine/health";
 import { describeHostLoad } from "./engine/host-load";
@@ -119,6 +132,7 @@ import { makeLoopReply } from "./engine/loop-mirror";
 import { quietHolder } from "./engine/quiet-hours";
 import { goldenReportOf, raceSummary } from "./engine/golden-report";
 import { createTodoQueue } from "./engine/todo-queue";
+import { recoveryHold } from "./engine/todo-recovery";
 import { approvedPlanPaths, bestOfNQueueDeps } from "./engine/best-of-n-boot";
 import { createLaunchProbes } from "./engine/launch-probes";
 import { composeMainWorkspace } from "./engine/main-workspace-compose";
@@ -171,11 +185,14 @@ async function main(): Promise<void> {
   /** The `pr` config, read live; absent = the defaults (every PR switch off, ADR-0097). */
   const prCfg = (): PrCfg => cfg.pr ?? DEFAULT_PR_CFG;
   for (const w of contextPolicyWarnings(cfg.contextPolicy)) console.log(`  WARN: ${w}`);
-  mkdirSync("data", { recursive: true });
+  ensureDaemonData(process.cwd());
   const busyTimeoutMs = cfg.sqliteBusyTimeoutMs;
   const ledger = openLedger(LEDGER_PATH, { routeKeep: cfg.routeKeep, eventsKeep: cfg.eventsKeep, decisionsKeep: cfg.decisionsKeep, toolActionsKeep: cfg.toolActionsKeep, busyTimeoutMs });
+  configureNativeHandoffs(ledger);
   createWorkerSdkSelection(cfg, ledger); // restore the operator's last selected SDK before wiring workers
+  restoreInteractiveReserve(cfg, ledger);
   configureClaudeAuth(cfg.claudeAuth);
+  configureSoloWorkers({ cfg, limits: () => usage.rateLimits(), noteRateLimit: info => usage.noteRateLimit(info) });
   // A dispatch the previous daemon started but never finished (reload or crash) is reported to the
   // company with where it stopped. Runs FIRST — before any frontend or the scheduler can start a
   // new dispatch that would look unfinished. Queued in the dispatcher inbox, NOT delivered now: the
@@ -185,9 +202,11 @@ async function main(): Promise<void> {
   // says so instead of asking the company to resume it — or the same work would run twice.
   const todoNote = (orderId: string): string | undefined => {
     const t = ledger.todoByOrder(orderId);
-    return t?.status === "running" && nextRetry(t.attempts, cfg.todoRetryBackoffMs, bootAt)
+    if (t?.status !== "running") return undefined;
+    if (recoveryHold(ledger, t, cfg.todoAutoReclaim)) return `[todo] #${t.id} is held for review. Do not dispatch it again.`;
+    return nextRetry(t.attempts, cfg.todoRetryBackoffMs, bootAt)
       ? `[todo] #${t.id} is kept and re-runs by itself after a backoff (it continues from what is done) — do NOT dispatch it again.`
-      : undefined;
+      : `[todo] #${t.id} has no retries left. Check it before retrying.`;
   };
   const interrupted = recoverInterruptedDispatches(ledger, { now: bootAt, windowMs: cfg.dispatchRecoverWindowMs, todoNote });
   console.log(`  dispatch  -> ${interrupted} interrupted dispatch(es) queued for the company; no wall-clock limit, digest every ${cfg.dispatchProgressMs / 60_000}m`);
@@ -229,7 +248,15 @@ async function main(): Promise<void> {
   const apiWaits = createApiWaits({ ledger });
   /** The P0 pace signal, set once the spend journal exists (it is built after the queue). */
   const paceGate: { signal?: PaceSignal } = {};
+  /** The hung-holder guard (ADR-0167), built with the other guards: the queue reads its CPU clock. */
+  const hung: { guard?: ReturnType<typeof createHungHolderGuard> } = {};
   const todo = createTodoQueue({
+    holder: {
+      thresholds: cfg.liveness ?? DEFAULT_LIVENESS_THRESHOLDS, longTurnAlertMs: cfg.longTurnAlertMs, queueHungHolderMs: cfg.queueHungHolderMs ?? 0,
+      cpuIdleSince: (sessionId) => hung.guard?.cpuIdleSince(sessionId),
+    },
+    toolControl: { cfg: cfg.toolControl ?? DEFAULT_TOOL_CONTROL_CFG, reply: (text, project) => alertOperator(`ℹ️ ${project}: ${text}`) },
+    queueTiming: cfg.todoTiming,
     ledger, registry, mainWorkspace:admission, onFailure: () => cfg.todoOnFailure, retryBackoffMs: () => cfg.todoRetryBackoffMs, waitAlertMs: () => cfg.todoWaitAlertMs, apiWaits, goalMode: () => cfg.goalMode,
     // A short human summary for each new todo (ADR-0059): AI proposes, the engine accepts or keeps its own.
     // Claude only (a Codex own-work setup has no Claude model to ask); it waits while the reserve is held or the
@@ -249,7 +276,7 @@ async function main(): Promise<void> {
       planPaths: (t) => approvedPlanPaths(ledger, t, (cfg.plans ?? DEFAULT_PLANS_CFG).maxBytes),
       ...(launchAdmission.composed ? { changedLines: launchAdmission.composed.changedLines } : {}) }),
   });
-  const cutTodos = todo.recover({ now: bootAt });
+  const cutTodos = todo.recover({ now: bootAt, autoReclaim: cfg.todoAutoReclaim });
   await launchAdmission.recover();
   await launchAdmission.recoverWorkspaces();
   // A todo parked on a decision that already closed is never left waiting (ADR-0054).
@@ -259,11 +286,12 @@ async function main(): Promise<void> {
     registry,
     cfg: { ...(cfg.attention ?? DEFAULT_ATTENTION_CFG), approvalRemindMs: (cfg.governor ?? DEFAULT_GOVERNOR_CFG).approvalRemindMs, companyFolder: cfg.companyFolder },
     instructionItemHours: cfg.governor?.instructionFiles?.check.itemHours,
+    instructionMaxFileBytes: cfg.governor?.instructionFiles?.check.maxFileBytes,
   };
   /** One engine-producer pass: the same context measure the gates and the console use, over the
    *  session-specific SDK-reported windows (ADR-0013, ADR-0108). */
   /** The pace of each window with a known share (ADR-0113): the alerts and the digest line read it. */
-  const currentPaces = () => paceView({ ledger, limits: usage.snapshot(Date.now()).rateLimits, cfg: cfg.usage ?? USAGE_DEFAULTS, now: Date.now() });
+  const currentPaces = () => paceView({ ledger, limits: usage.rateLimits(), cfg: cfg.usage ?? USAGE_DEFAULTS, now: Date.now() });
   const attentionEngineTick = (): void => {
     const run = runEngineProducer(
       {
@@ -271,7 +299,8 @@ async function main(): Promise<void> {
         measure: (s) => measureContext(s.order.folder, s.sdkSessionId, { windowTokensByModel: contextWindows(ledger, cfg.contextPolicy.windowTokensByModel, s.sdkSessionId), facts: (id) => spend.book.sessionFacts(id) }),
         // ADR-0067: Neo's own items — the task history's service states (newest pass) and the backup state.
         neoFolder,
-        ...(historyRuntime.available ? { history: { cfg: historyCfg, services: () => servicesOf(historyRuntime.latest()) } } : {}),
+        // A configured store that failed to open has no report. Keep its existing alerts.
+        ...(historyCfg.enabled ? { history: { cfg: historyCfg, services: () => servicesOf(historyRuntime.latest()) } } : {}),
         backups: () => backups.state(),
         // W7 §9.6: memory health over the repo feed's newest target list (kept by the scan tick below).
         ...(cfg.autoMemory ? { memory: { cfg: cfg.autoMemory, targets: targetList.get } } : {}),
@@ -330,17 +359,6 @@ async function main(): Promise<void> {
     configHash: configHashNow(),
   });
   const gated = (): string => gatedText(restartDeps());
-  // The deploy gap for /list and the console header (ADR-0054). It reads git, and the console polls
-  // every 15 s, so one read serves a minute.
-  let gapMemo: { at: number; gap: IntegrationGap | undefined } | undefined;
-  const deployGap = (): IntegrationGap | undefined => {
-    const now = Date.now();
-    if (!gapMemo || now - gapMemo.at > 60_000) {
-      const g = faults.guard("restart.integrationGap", () => integrationGap(restartDeps()));
-      gapMemo = { at: now, gap: g && g !== "error" ? g : undefined };
-    }
-    return gapMemo.gap;
-  };
   // The build label under the console logo (ADR-0056): this boot's commit and the package version read
   // now, at the same moment, so it names what runs even after a later checkout or pull.
   const build = faults.guard("boot.build", () => {
@@ -352,8 +370,6 @@ async function main(): Promise<void> {
     }
     return runningBuild(thisBoot, pkgVersion);
   });
-  // A handoff of the Neo repo says which finished work does not run (ADR-0054).
-  setDeployFacts({ neoFolder, gap: deployGap });
   // The daily attention digest (AC5.5): a high item → the Decisions group, else the operator's DM.
   const sendDigest = async (text: string, priority: "result" | "progress", buttons: Array<{ id: number; actions: AttentionAction[] }>): Promise<{ chatId: number; messageId: number } | void> => {
     const target = priority === "result" ? (cfg.decisionsChatId ?? admin.adminId()) : admin.adminId();
@@ -368,6 +384,7 @@ async function main(): Promise<void> {
   // recorded and the daemon goes on without the relay — it never crashes on a bad card.
   const relayKeys = new Set<string>();
   const toolsCfg = cfg.tools ?? DEFAULT_TOOLS_CFG;
+  let toolUsage: ReturnType<typeof createToolUsageReader> | undefined;
   const toolsDir = isAbsolute(toolsCfg.catalogueDir) ? toolsCfg.catalogueDir : join(neoFolder, toolsCfg.catalogueDir);
   // Every card file's relay key stays in the engine whatever its status — also a card that fails to
   // load, so a broken card never leaks its key to a worker (ADR-0050 §7).
@@ -377,7 +394,10 @@ async function main(): Promise<void> {
       dir: toolsDir,
       cfg: toolsCfg, skills: fsSkillSource(), ledger,
       // Ranking learns from what worked (ADR-0044 Phase 3): done orders that used a card, last 30 days.
-      usage: (cards) => ledgerUsageSource({ ledger, cards, cfg: toolsCfg }),
+      usage: (cards) => {
+        toolUsage = createToolUsageReader({ path: LEDGER_PATH, busyTimeoutMs, ledger, cards, cfg: toolsCfg });
+        return toolUsage;
+      },
     });
     const { cards, errors } = catalogue;
     for (const c of cards) if (c.relay?.envKey) relayKeys.add(c.relay.envKey);
@@ -419,10 +439,14 @@ async function main(): Promise<void> {
   {
     const wcfg = (cfg.tools ?? DEFAULT_TOOLS_CFG).workerEnv;
     const scrub: EnvScrubOptions = { engineKeys: new Set(loadedDotEnvKeys()), relayKeys: alwaysStripped({ relayKeys, deploy: cfg.deploy, observability: cfg.observability, incidents: cfg.incidents }), inherit: new Set(wcfg.inherit), mode: wcfg.engineSecrets };
+    if (cfg.solo?.enabled) {
+      scrub.relayKeys = new Set([...scrub.relayKeys, ...soloDeniedKeys(cfg.claudeAuth?.apiKeyEnv)]);
+    }
     setDefaultEnvScrub(scrub);
     setRunCommandScrub(scrub);
     setRunCommandCfg(cfg.runCommand ?? DEFAULT_RUN_COMMAND_CFG);
     configureWorkerNetwork(cfg.workerNetwork);
+    configureCodexOwnWork(cfg.codexOwnWork);
     setEngineTimeouts(cfg.engineTimeouts ?? DEFAULT_ENGINE_TIMEOUTS);
     if (cfg.updates.timeouts) setUpdateTimeouts(cfg.updates.timeouts);
     const names = scrub.mode === "report" ? reportableEngineKeys(scrub) : [];
@@ -466,7 +490,8 @@ async function main(): Promise<void> {
   });
   const inbox = openInbox("data/inbox.db", { busyTimeoutMs }); // customer messages — plain data, shown in the web
   // Measured subscription usage from Claude Code's own transcripts (for /usage) and the live rate-limit windows.
-  const usage = createUsageMeter({
+  const usage = createDaemonUsageMeter({
+    solo: cfg.solo?.enabled,
     projectsDir: join(homedir(), ".claude", "projects"),
     claudeJsonPath: join(homedir(), ".claude.json"),
   });
@@ -523,20 +548,30 @@ async function main(): Promise<void> {
   // URL and the keys come from the env the loader filled (`loadConfig`), named in the config, never logged.
   const historyCfg = cfg.history ?? HISTORY_DEFAULTS;
   // The repo feed's targets (W7 §5.1) and the newest list of them, which `/memory` and `/correct` read (they are sync).
-  const historyRead = createGitRead({ timeoutMs: historyCfg.repos.gitTimeoutMs });
+  const historyRead = createGitRead({ timeoutMs: historyCfg.repos.gitTimeoutMs, batchBytes: historyCfg.provenance.batchBytes });
   const loadTargets = (): Promise<RepoTarget[]> =>
     repoTargets({ ledger, read: historyRead, workRoot: cfg.workRoot, neoFolder, repos: historyCfg.repos, env: process.env });
   // Filled here at boot and refreshed on the engine tick (below), so `/memory` and the memory health do not wait on
   // the history pass (which is off with history); that pass also sets it when it lists the targets.
   const targetList = createTargetList<RepoTarget>({ load: loadTargets, everyMs: (cfg.github ?? DEFAULT_GITHUB_CFG).scanEveryMs, now: Date.now });
   faults.contain("memory.targets", () => targetList.refresh());
-  const historyTargets = async (): Promise<RepoTarget[]> => { const t = await loadTargets(); targetList.set(t); return t; };
+  const health = createHealthMonitor({
+    cfg: () => cfg.health,
+    rssBytes: () => process.memoryUsage.rss(),
+    dbPing: () => ledger.ping(),
+    context: describeHostLoad(),
+    report: (text) => {
+      console.error(`[health] ${text}`);
+      alertOperator(text);
+    },
+  });
   const historyRuntime: HistoryRuntime = startTaskHistory({
     cfg: historyCfg,
+    constrained: () => health.constrained() || loadavg()[0]! > availableParallelism(),
     ledger,
     workRoot: cfg.workRoot,
     read: historyRead,
-    targets: historyTargets,
+    targets: targetList.discover,
     excludeBranchPrefix: (cfg.customerSessions ?? DEFAULT_CUSTOMER_SESSIONS_CFG).branchPrefix,
     prodTelemetry: () => (cfg.observability ?? DEFAULT_OBSERVABILITY_CFG).prodTelemetry,
     env: process.env,
@@ -643,7 +678,16 @@ async function main(): Promise<void> {
   // handler left that update unconfirmed — Telegram redelivered it on boot and the daemon reloaded
   // again, forever. Stopping the poller up front also means the offset is already committed if
   // systemd SIGKILLs us mid-drain, and messages sent during the drain simply wait for the restart.
-  const stopHooks: Array<() => Promise<unknown>> = [];
+  const restartScan = createRestartScan(restartDeps, drafts => {
+    if (lifecycle.draining()) return;
+    reconcileAll(ledger, "restart", drafts, Date.now(), { keepResolvedMs: (cfg.attention ?? DEFAULT_ATTENTION_CFG).keepResolvedDays * 86_400_000 });
+  });
+  // The console, /list and Neo handoffs share the completed background observation (ADR-0054).
+  const deployGap = restartScan.gap;
+  const buildCheck = restartScan.check;
+  setDeployFacts({ neoFolder, gap: deployGap });
+  const stopHooks: Array<() => Promise<unknown>> = [async () => usage.reader.close(), async () => restartScan.close()];
+  if (toolUsage) stopHooks.push(async () => toolUsage?.close());
   // Set once the operator Bot API and the notice store exist (below); a no-op before that.
   let clearCards: () => Promise<void> = async () => {};
   let drainStarted = false;
@@ -671,13 +715,13 @@ async function main(): Promise<void> {
   process.on("SIGTERM", () => shutdown("SIGTERM"));
   process.on("SIGINT", () => shutdown("SIGINT"));
   const requestReload = (): void => shutdown("/reload");
-  /** The work a waiting /reload waits for: running todos, and sessions in a turn that no todo covers. */
+  /** Count uncovered turns, queued inputs and background tasks alongside running todos. */
   const busyWork = (): string[] => {
     const todos = ledger.listTodos({ statuses: ["running"] });
     const covered = new Set(todos.map((t) => t.folder));
     const inTurn = registry
       .list()
-      .filter((s) => s.status === "running" && !covered.has(s.order.folder) && registry.getControl(s.id)?.active?.() === true)
+      .filter((s) => s.status === "running" && !covered.has(s.order.folder) && hasReloadWork(registry.getControl(s.id)))
       .map((s) => s.name);
     return [...todos.map((t) => `${t.project} #${t.id}`), ...inTurn];
   };
@@ -696,6 +740,20 @@ async function main(): Promise<void> {
 
   const toolNotices = createToolNotices();
   const toolCfg = cfg.toolControl ?? DEFAULT_TOOL_CONTROL_CFG;
+  // ADR-0166: a shell loop that only polls is stopped when the task it waits on has ended, or after a maximum time.
+  const waitLoopGuard = createWaitLoopGuard({
+    registry, ledger, cfg: toolCfg,
+    reply: (text, project) => alertOperator(`ℹ️ ${project}: ${text}`),
+  });
+  // ADR-0167: a command that gives no output and uses no CPU, with a todo queued behind it, is stopped.
+  hung.guard = createHungHolderGuard({
+    registry, ledger, cfg: toolCfg,
+    queueHungHolderMs: cfg.queueHungHolderMs ?? 0,
+    wedgedAfterMs: (cfg.liveness ?? DEFAULT_LIVENESS_THRESHOLDS).wedgedAfterMs,
+    todoWaiting: (session) => todo.holdsWaiting(session),
+    exempt: (session) => session.currentRun?.todoId !== undefined && todo.isReverifying?.(session.currentRun.todoId) === true,
+    reply: (text, project) => alertOperator(`ℹ️ ${project}: ${text}`),
+  });
   // A card leaves the chat when its call ends — by itself, by Stop or by Background, from any surface
   // (ADR-0058 amendment). An in-memory check; Telegram is called only for a card to remove.
   // One card job at a time: the heartbeat's post+sweep and the sweep timer never overlap.
@@ -1053,7 +1111,7 @@ async function main(): Promise<void> {
     const hb = faults.guard("heartbeat.derive", () => heartbeatMs(currentHeartbeatLoops())) ?? CRON_RESOLUTION_MS;
     const delay = nextTickDelayMs(Date.now(), hb);
     setTimeout(() => {
-      runHeartbeatTick(
+      faults.contain("heartbeat.tick", () => runHeartbeatTick(
         [
           ["idle", () => sweepIdle(registry, ledger, { idleMs: cfg.idleCloseMs, now: Date.now() })],
           // Retry dispatch results a busy moment turned away (company reopening/closing) — into a LIVE
@@ -1065,13 +1123,18 @@ async function main(): Promise<void> {
           ["todo", () => todo.pump()],
           // A waiting /reload goes once nothing runs, or at its maximum wait (3 Dec 2026).
           ["reloadPending", () => {
-            if (reloadDue({ since: lifecycle.reloadPendingSince(), busy: busyWork().length, now: Date.now(), maxWaitMs: cfg.reloadWaitMaxMs ?? RELOAD_WAIT_MAX_MS_DEFAULT })) requestReload();
+            const since = lifecycle.reloadPendingSince();
+            if (since !== undefined && reloadDue({ since, busy: busyWork().length, now: Date.now(), maxWaitMs: cfg.reloadWaitMaxMs ?? RELOAD_WAIT_MAX_MS_DEFAULT })) requestReload();
           }],
           // The action journal and the posted-card records are kept for their configured days; the prune runs once a day.
           ["cardsPrune", () => void pruneCards(ledger, cfg.cards ?? DEFAULT_CARDS_CFG, Date.now())],
           // A tool call running past toolControl.noticeAfterMs gets ONE Telegram notice with Stop /
           // Background buttons (ADR-0058) — the operator never has to /kill a session for one command.
           ["toolNotices", postNotices],
+          // A polling-only shell loop on a finished task, or past its time limit, is stopped (ADR-0166).
+          ["waitLoops", () => waitLoopGuard.sweep()],
+          // Not awaited: a session whose stop is slow to answer must not delay the next pass for the others.
+          ["hungHolder", () => void hung.guard?.sweep().catch((e: unknown) => faults.report("hungHolder.sweep", e))],
           // The daily toolchain check (and the retry of items a busy session deferred).
           ["updates", runScheduledUpdate],
           [
@@ -1113,7 +1176,8 @@ async function main(): Promise<void> {
           // Proposal folders older than autoMemory.tidy.keepDays go (an open item's folder stays).
           ["proposals.prune", () => { if (proposalDeps) pruneProposals(proposalDeps); }],
           ["notes.sweepQuestions", () => notes.sweepQuestions(Date.now())],
-          ["attention.restart", () => reconcileAll(ledger, "restart", restartDrafts(restartDeps()), Date.now(), { keepResolvedMs: (cfg.attention ?? DEFAULT_ATTENTION_CFG).keepResolvedDays * 86_400_000 })],
+          ["attention.restart", () => restartScan.tick()],
+          ["tools.usage", () => tools && toolUsage?.warm(hb)],
           ["attention.skillify", () => skillify?.(Date.now())],
           ["learn.skills", () => learnSkills()],
           // The weekly trace review (plan v2 L.6): off unless `learn.traceReview.enabled`; only on pace; one at a time.
@@ -1155,9 +1219,22 @@ async function main(): Promise<void> {
         ],
         scheduleHeartbeat, // re-derive next tick's interval from the loops enabled right now — always re-armed
         faults,
-      );
+        {
+          draining: lifecycle.draining,
+          measured: steps => {
+            const totalMs = steps.reduce((sum, [, ms]) => sum + ms, 0);
+            if (totalMs >= MIN_TICK_FLOOR_MS) {
+              // Only static step names and time spent on the main thread. Exclude network waits.
+              console.warn(`[heartbeat] synchronous work ${totalMs}ms ${JSON.stringify(Object.fromEntries(steps))}`);
+            }
+          },
+        },
+      ));
     }, delay);
   };
+  // Prime the header without awaiting Git or waiting for the first minute boundary.
+  faults.contain("boot.restartScan", () => restartScan.tick());
+  if (tools) faults.contain("boot.toolUsage", () => toolUsage?.warm());
   scheduleHeartbeat();
   // Same computed value for both lines below — the tick is one shared clock, not two independent
   // ones, and this heartbeat derives from enabled loops' triggers regardless of loopSchedulerEnabled
@@ -1266,7 +1343,23 @@ async function main(): Promise<void> {
     const sessions = createSessionStore({
       secret: createHash("sha256").update(`${cfg.telegramToken}:web-session`).digest("hex"),
     });
-    const webDeps: WebAppDeps = { desk, cards, engine: { cfg, ledger, registry, meter, trust, lifecycle, cooldown, apiWaits, todo, trace, admission, ...(postDecision ? { postDecision } : {}), postPlan, editPlan, notes, tools, history, verify: verifyHub, consult: consultRunner, ...(deployBoot ? { deploy: deployBoot.tools } : {}), ...changesetBoot.front.pipeline, archive, spendBook: spend.book, contextCfg }, requestReload, requestReloadWhenIdle, updates: updater, gated, deployGap, ...(build ? { build } : {}), usage, botToken: cfg.telegramToken, botUsername, sessions, admin, ingressSecret: cfg.agentIngressSecret, inboxSecret: inboxSecretOf(cfg), inbox, gatewaySendUrl, bus, neoFolder, deployFront, ...(deployBoot ? { deploy: { runner: deployBoot.runner, hosts: deployBoot.heartbeat } } : {}), ...(changesetBoot.web ? { changesets: changesetBoot.web } : {}), pr: prWiring, memory: memoryView, efficiency };
+    const planner = process.env.NEO_WORKSPACE === "1" && process.env.NEO_WORKSPACE_PLANNER === "1"
+      ? faults.guard("planner.open", () => openPlanner("data/planner.db")) : undefined;
+    const webDeps: WebAppDeps = { planner, desk, cards, engine: { cfg, ledger, registry, meter, trust, lifecycle, cooldown, apiWaits, todo, trace, admission, ...(postDecision ? { postDecision } : {}), postPlan, editPlan, notes, tools, history, verify: verifyHub, consult: consultRunner, ...(deployBoot ? { deploy: deployBoot.tools } : {}), ...changesetBoot.front.pipeline, archive, spendBook: spend.book, contextCfg }, requestReload, requestReloadWhenIdle, updates: updater, gated, deployGap, buildCheck, ...(build ? { build } : {}), usage, botToken: cfg.telegramToken, botUsername, sessions, admin, ingressSecret: cfg.agentIngressSecret, inboxSecret: inboxSecretOf(cfg), inbox, gatewaySendUrl, bus, neoFolder, deployFront, ...(deployBoot ? { deploy: { runner: deployBoot.runner, hosts: deployBoot.heartbeat } } : {}), ...(changesetBoot.web ? { changesets: changesetBoot.web } : {}), pr: prWiring, memory: memoryView, efficiency };
+    const journal = createDashboardJournal({
+      path: LEDGER_PATH, busyTimeoutMs, days: cfg.spend?.viewDays, windowGuard: cfg.spend?.windowGuard,
+      since: spend.since, pace: cfg.usage?.pace,
+    });
+    webDeps.readSpend = journal.read;
+    stopHooks.push(async () => journal.close());
+    const workspaceReader = process.env.NEO_WORKSPACE === "1" ? createWorkspaceJournal({
+      path:LEDGER_PATH, busyTimeoutMs, cfg, registry, neoFolder,
+      companion:process.env.NEO_COMPANION === "1", workspaceConfig:process.env.NEO_WORKSPACE_CONFIG,
+    }) : undefined;
+    if (workspaceReader) {
+      webDeps.readWorkspace = workspaceReader.read;
+      stopHooks.push(async () => workspaceReader.close());
+    }
     const publicHint = cfg.publicUrl ? ` · ${cfg.publicUrl}` : "";
     const webAt = `http://${cfg.webHost}:${cfg.webPort}`;
     // A failed bind (e.g. the WEB_HOST bridge IP missing until Docker is up) must not take the daemon
@@ -1279,9 +1372,14 @@ async function main(): Promise<void> {
         webFailed = true;
         faults.report("web.bind", e, { webHost: cfg.webHost, webPort: cfg.webPort });
       },
-      onBound: () => (webBound = true, console.log(`  web       -> ${webAt} (sign in as @${botUsername})${publicHint}${webFailed ? " — bound after retry" : ""}`)),
+      onBound: () => {
+        webBound = true;
+        faults.contain("web.journal", journal.warm);
+        if (workspaceReader) faults.contain("web.workspace", workspaceReader.warm);
+        console.log(`  web       -> ${webAt} (sign in as @${botUsername})${publicHint}${webFailed ? " — bound after retry" : ""}`);
+      },
     });
-    stopHooks.push(async () => web.stop());
+    stopHooks.push(async () => { try { await web.stop(); } finally { planner?.close(); } });
   } else {
     console.log("  telegram  -> NOT configured (set TELEGRAM_TOKEN in .env). Web console disabled (needs the bot for login).");
   }
@@ -1307,19 +1405,7 @@ async function main(): Promise<void> {
 
   // The self-health check (ADR-0010): event-loop lag, memory, ledger reachability — reported once on
   // a change, never every minute.
-  startHealthTimer(
-    createHealthMonitor({
-      cfg: () => cfg.health,
-      rssBytes: () => process.memoryUsage.rss(),
-      dbPing: () => ledger.ping(),
-      context: describeHostLoad(),
-      report: (text) => {
-        console.error(`[health] ${text}`);
-        alertOperator(text);
-      },
-    }),
-    cfg.health.everyMs,
-  );
+  startHealthTimer(health, cfg.health.everyMs);
   console.log(`  health    -> ${cfg.health.everyMs > 0 ? `every ${cfg.health.everyMs / 1000}s (lag ${cfg.health.lagWarnMs}ms ×${cfg.health.lagSustainSamples}, 1 alert/${Math.round(cfg.health.lagAlertCooldownMs / 60_000)}m · rss ${cfg.health.rssWarnMb}MB · ledger)` : "OFF"}; faults -> log + engine_fault + alert + company`);
 }
 

@@ -10,7 +10,8 @@ import { createRegistry } from "../src/engine/registry";
 import { reconcile } from "../src/engine/attention";
 import { handleCommand, telegramCommands, type CommandDeps } from "../src/engine/commands";
 import { openTrustStore } from "../src/engine/trust";
-import { knownProjects, projectSummaries, projectUrl, renderProject, summaryLine, type ProjectView } from "../src/engine/project-view";
+import { knownProjects, projectSummaries, projectSummary, projectUrl, renderProject, summaryLine, type ProjectView } from "../src/engine/project-view";
+import { noteTodoWait } from "../src/engine/todo-wait";
 import { sessionsReport } from "../src/engine/session-status";
 import type { Order } from "../src/types";
 
@@ -37,6 +38,72 @@ function world() {
 }
 
 const high = (project: string, folder: string, key: string) => ({ project, folder, source: "git" as const, kind: "brand_new_kind", key, title: `new ${key}`, severity: "high" as const });
+
+test("one list reads project facts once while preserving individual summaries, bounds and queue order", () => {
+  const w = world();
+  for (let i = 0; i < 32; i++) w.ledger.recordOrder(order(w.dir("proj_" + i)));
+  w.ledger.recordOrder(order(join(w.root, "gone")));
+  const dir = w.dir("new%_task");
+  const todo = () => w.ledger.addTodo({ project: "new%_task", folder: dir, brief: "b", workClass: "interactive", createdBy: "operator" }, NOW);
+  const first = todo(), second = todo();
+  noteTodoWait(w.ledger, first.id, "wait", "first in queue", NOW);
+  noteTodoWait(w.ledger, second.id, "wait", "second in queue", NOW);
+  const waiting = w.ledger.addTodo({ project: "waiting", folder: w.dir("waiting"), brief: "wait", workClass: "interactive", createdBy: "operator" }, NOW);
+  w.ledger.updateTodo(waiting.id, { status: "waiting" });
+  const closed = w.ledger.addTodo({ project: "proj_2", folder: w.dir("proj_2"), brief: "closed", workClass: "interactive", createdBy: "operator" }, NOW);
+  w.ledger.updateTodo(closed.id, { status: "done" });
+  const retry = w.ledger.addTodo({ project: "retry", folder: w.dir("retry"), brief: "retry", workClass: "interactive", createdBy: "operator" }, NOW);
+  w.ledger.updateTodo(retry.id, { status: "retry" });
+  w.ledger.insertThread({ id: 33, project: "proj_1", origin: "operator", title: "prior", state: "done", createdAt: NOW });
+  const items = Array.from({ length: 104 }, (_, i) => high("proj_0", w.dir("proj_0"), String(i)));
+  reconcile(w.ledger, "git", "proj_0", items, NOW);
+  reconcile(w.ledger, "git", "proj_3", [high("proj_3", w.dir("proj_3"), "one")], NOW);
+  const names = knownProjects(w.deps);
+  const direct = new Map(names.map(name => [name, projectSummary(w.deps, name, NOW)]));
+  const counts = new Map<string, number>();
+  const ledger = new Proxy(w.ledger, { get(target, prop, receiver) {
+    const fn = Reflect.get(target, prop, receiver);
+    if (typeof fn !== "function") return fn;
+    return (...args: unknown[]) => {
+      counts.set(String(prop), (counts.get(String(prop)) ?? 0) + 1);
+      return fn.apply(target, args);
+    };
+  } });
+  const all = projectSummaries({ ...w.deps, ledger }, NOW, 100);
+  expect(all.rows.map(r => r.name).sort()).toEqual(names);
+  for (const row of all.rows) expect(row).toEqual(direct.get(row.name)!);
+  expect(all.rows.find(r => r.name === "new%_task")).toMatchObject({ queue: 2, waits: "first in queue" });
+  expect(all.rows.find(r => r.name === "proj_0")?.attention.high).toBe(100);
+  expect(all.rows.find(r => r.name === "proj_3")?.attention.high).toBe(1);
+  expect(counts.get("listTodos") ?? 0).toBeLessThan(8);
+  for (const method of ["folderNamed", "listThreads", "listOpenAttention"]) expect(counts.get(method) ?? 0).toBe(0);
+  expect(counts.get("allOpenAttention")).toBe(1);
+  // A later poll must pick up a changed queue, even at the same clock reading.
+  w.ledger.updateTodo(first.id, { status: "done" });
+  expect(projectSummaries(w.deps, NOW, 100).rows.find(r => r.name === "new%_task")).toMatchObject({ queue: 1, waits: "second in queue" });
+});
+
+test("same-named checkout resolution still gives an open session priority over the historical ledger", () => {
+  const w = world();
+  const prior = w.dir("a/common");
+  const second = w.dir("b/common");
+  w.ledger.recordOrder(order(second));
+  w.ledger.recordOrder(order(prior));
+  const chosen = () => projectSummaries(w.deps, NOW, 100).rows.find(r => r.name === "common");
+  expect(chosen()?.folder).toBe(prior);
+  w.registry.add(order(second), NOW);
+  expect(chosen()?.folder).toBe(second);
+  expect(chosen()).toEqual(projectSummary(w.deps, "common", NOW));
+});
+
+test("a failed batch retains the original per-project reads and the health and attention rules", () => {
+  const w = world();
+  w.ledger.recordOrder(order(w.dir("test")));
+  reconcile(w.ledger, "git", "test", [high("test", w.dir("test"), "a")], NOW);
+  const expected = projectSummaries(w.deps, NOW, 20);
+  const ledger = { ...w.ledger, projectListFacts() { throw new Error("failed index"); } };
+  expect(projectSummaries({ ...w.deps, ledger }, NOW, 20)).toEqual(expected);
+});
 
 test("knownProjects: Neo, open sessions, order folders still on disk and active todo folders — once each", () => {
   const w = world();

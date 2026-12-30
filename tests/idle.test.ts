@@ -149,3 +149,18 @@ test("sweepIdle closes a session without creating a memory/ dir", () => {
   expect(closed.map((c) => c.id)).toEqual(["a"]);
   expect(existsSync(join(dir, "memory"))).toBe(false);
 });
+
+test("sweepIdle records its stop with the idle code (ADR-0167)", () => {
+  const reg = createRegistry();
+  const led = openLedger(":memory:");
+  const o = order({ id: "a", folder: "/proj", chatId: 9 });
+  led.recordOrder(o);
+  reg.add(o, 0);
+  const ctrl = fakeControl();
+  reg.attachControl(o.id, ctrl);
+
+  sweepIdle(reg, led, { idleMs: 1000, now: 2000, writeStateNote: () => {} });
+
+  expect(ctrl.wasInterrupted()).toBe(true);
+  expect(led.listEvents({ kind: "run_stop_requested", orderId: "a" })[0]?.data).toMatchObject({ by: "engine", reason: "idle", code: "idle" });
+});

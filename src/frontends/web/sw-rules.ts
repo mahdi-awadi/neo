@@ -2,12 +2,12 @@
 // worker entry (./sw.ts) applies it. Only the public, static app shell is cached. `/` (login page OR
 // console, by session) is never cached: as a page load it goes to the network, and only a failed load
 // gets the offline page; as any other request it is not touched. `/app.js`, `/api/*`, `/stream`,
-// `/auth/*`, `/upload`, `/file`, anything not GET and anything cross-origin are never touched.
+// `/auth/*`, `/upload`, `/file`, anything not GET and anything cross-origin are never touched; the one POST it takes is the share target (isShareTarget, below).
 import { ICONS } from "./brand";
 
 export const CACHE_PREFIX = "neo-shell-";
 /** Bump the version when the shell changes: activation then deletes the older `neo-shell-*` caches. */
-export const CACHE = "neo-shell-v3"; // v3: icons on the console ink, the splash (ADR-0056)
+export const CACHE = "neo-shell-v4"; // v4: share target in the manifest
 
 export const OFFLINE_URL = "/offline.html";
 /** The app shell: public, static, not personal. */
@@ -32,4 +32,17 @@ export function shellRule(req: { url: string; method: string; mode?: string }, o
   // A page load goes to the network (never cached); only a failed one gets the offline page.
   if (req.mode === "navigate") return "network-then-offline";
   return "ignore";
+}
+
+/** The Web Share Target POST (manifest `share_target`, ADR-0022 addendum): a same-origin POST to /share.
+ *  Separate from shellRule, which ignores every non-GET. */
+export const SHARE_PATH = "/share";
+export function isShareTarget(req: { url: string; method: string }, origin: string): boolean {
+  if (req.method !== "POST") return false;
+  try {
+    const url = new URL(req.url);
+    return url.origin === origin && url.pathname === SHARE_PATH;
+  } catch {
+    return false;
+  }
 }

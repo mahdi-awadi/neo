@@ -29,6 +29,9 @@ import { DEFAULT_CHANGESETS_CFG } from "./changeset-cfg";
 import type { ProjectGraph } from "./project-graph";
 import { anchoredVerdict } from "./history/firewall";
 import { createVerifyFinish, type VerifyFinish } from "./verify-finish";
+import { HELPER_SPAWN_TOOL_NAMES } from "./fork-call";
+import { HELPER_STOP, helperWatch } from "./helper-progress";
+import { markApprovedEffect } from "./todo-recovery";
 import { acceptanceFor, projectVerifyCfg, testerFor, DEFAULT_VERBATIM_ORDER_CFG, DEFAULT_VERIFY_CFG, type NoProgressCfg, type VerbatimOrderCfg, type VerifyCfg, type VerifyMode } from "./verify-cfg";
 import { lintLine } from "./diff-lint";
 import { ACCEPTANCE_GUIDE, codeEdited, governorAllows, mergeProposal, parseAcceptance, type AcceptanceItem } from "./acceptance";
@@ -49,7 +52,7 @@ import { basename, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { buildEvidence } from "./evidence-report";
 import type { ResultEvidenceCfg } from "./proof-cfg";
 import { createGitRead, git, hasCommit, headOf, isAncestor } from "./git-read";
-import { recordRunHeads } from "./run-heads";
+import { recordFinishedOrder, recordStartedOrder } from "./run-heads";
 import { createRunCommitsRecorder, ownCommits, runCommitsEnv } from "./run-commits";
 import { CAUSE_ARGS, CAUSE_DESCRIPTION, CAUSE_TOOL, causeReply, fsCauseCheck, normalizeCause } from "./cause-tool";
 import { deployTools, type DeployToolDeps } from "./deploy-tools";
@@ -67,11 +70,12 @@ import type { FollowUpTiming, Order, Provider, SessionInfo } from "../types";
 import { raise } from "./attention";
 import type { NeoConfig, WorkerPathName, WorkerProfile, WorkerShellCfg } from "../config";
 import type { Priority } from "./priority";
+import { connectionStatusTool } from "./connection-tool";
 import { askOperatorTool } from "./ask-operator-tool";
 import { checkDecision, decisionBody, DECISION_LIMITS, MAX_OPTIONS, type StructuredAsk, type DecisionInput } from "./structured-question";
 import { PAGE_MAX, type Cause, type Ledger, type MessageKind, type NewCause } from "./ledger";
 import type { Trace } from "./trace";
-import type { Registry } from "./registry";
+import { trackApprovals, type Registry } from "./registry";
 import { budgetHoldMessage, heldByReserve, holdMessage, DEFAULT_WORK_CLASS, type Meter, type WorkClass } from "./budget";
 import { measureContext } from "./context-meter";
 import type { SpendBook } from "./spend-book";
@@ -80,6 +84,7 @@ import type { UsageMeter } from "./usage";
 import { noteProjectStart, type TrustStore } from "./trust";
 import { engineTimeouts, stopHookTimeoutS } from "./limits";
 import { runOrder, startOrder, type RunDeps, type RunResult, type RunTokens } from "./session-runner";
+import { soloEnabled, SoloHold } from "./solo-worker";
 import { createHash } from "node:crypto";
 import {
   gitState,
@@ -87,8 +92,10 @@ import {
   formatStopPoint,
   lastCommitIn,
   liveCompanyLink,
+  soloDeliveryHold,
   flushDispatcherInbox,
   progressDigest,
+  recordDispatchEnd,
   digestFingerprint,
   isBoundedWait,
   createSpinWatch,
@@ -111,17 +118,18 @@ import {
   sessionContext,
   contextWindows,
   recordSessionWindow,
-  recordSessionContextLaunch,
+  recordWorkerLaunch,
   runHandoff,
   completeHandoff,
   effectiveCacheTtlMs,
   CACHE_OBS_WINDOW,
   windowTokensFor,
   awaitHandoff,
+  handoffInFlight,
   trackHandoff,
   handoffHoldMs,
   handoffFailureBlock,
-  engineWrittenHandoff,
+  engineWrittenHandoff, recoverExpiredSession,
   handoffPreamble,
   handoffDeferred,
   continuationBrief,
@@ -135,22 +143,23 @@ import {
 import { faults } from "./fault";
 import { todoTitle } from "./todo-title";
 import { createCheckpointWatch, steerAllows, createResumeProbe, type ResumeProbe } from "./context-checkpoint";
-import { clearDecisionBlock, describeSession, sessionEvidence, sessionsReport, stateOf } from "./session-status";
+import { APPROVAL_WAIT, clearDecisionBlock, describeSession, planApprovalBlock, sessionEvidence, sessionsReport, stateOf } from "./session-status";
 import { knownProjects, projectDeps, projectSummaries, summaryLine } from "./project-view";
 import { DEFAULT_LIVENESS_THRESHOLDS, type LivenessThresholds } from "./liveness";
 import type { CodebaseMemoryIndexer, IndexResult } from "./codebase-memory";
+import { codexCodebaseMemory } from "./codex-codebase-memory";
 import type { TodoQueue } from "./todo-queue";
 import { pinnedModel, profileDeps, searcherOn } from "./worker-profile";
 import { DEFAULT_INSTRUCTION_FILES_CFG, instructionGuardFor, type InstructionFilesCfg } from "./instruction-files";
-import { markedPids, realProcFs, type ProcFs } from "./proc-tree";
+import { runningCallAlive, realProcFs, type ProcFs } from "./proc-tree";
+export { runningCallAlive } from "./proc-tree";
 import { DRAIN_WINDOW_MS_DEFAULT } from "./reload";
-import type { RunningCall } from "./tool-calls";
 import { patientApproval, noteDenyCorrection } from "./escalation";
 import type { CorrectionsCfg } from "./learn-cfg";
 import { DEFAULT_GOVERNOR_CFG } from "./governor";
 import { canResumeWith } from "./sdk-choice";
 import { createPlanWatch } from "./plan-watch";
-import { commitFinishLine, createCommitFinish, readRunBaseline, realCommitFinishGit, type BaselineRead, type CommitFinishCfg, type RunBaseline } from "./commit-finish";
+import { commitFinishLine, createCommitFinish, readRunBaseline, readRunBaselineAsync, realCommitFinishGit, type BaselineRead, type CommitFinishCfg, type RunBaseline } from "./commit-finish";
 import { applyPlanAction, reviewHash, offerPlanFile, onRunEndPlans, changedPlanFiles, headSha, planDepsFrom, planState, DEFAULT_PLANS_CFG, type PlanDeps, type PlanRun, type PlansCfg, type PostPlan, type EditPlanCard } from "./plans";
 import { supportsRunConfigField } from "./model-resolver";
 import { formatToolsReply, type Catalogue } from "./tools-catalogue";
@@ -181,6 +190,7 @@ import { advisorLine, asksLongContext, LEADS_DEFAULTS, longCheckpointCfg, planne
 import { DEFAULT_SIZES_CFG, ORDER_SIZES, PLAN_WAITS_TEXT, SIZE_GUIDE, operatorUpLine, parseSizeOverride, resolveSize, sizeReason, sizeTag, type OrderSize, type SizesCfg, type SizeUp } from "./order-size";
 import { createSizeGuard, type SizeEnd, type SizeGuard } from "./size-guard";
 import { SUB_CHAT, CUSTOMER_CHAT, SIDE_CHAT, REPLAY_CHAT } from "./chats";
+import { plainRunError, STOPPED_BY_OPERATOR, stopLine as operatorStopLine, strongerStop, type RunStop } from "./run-stop";
 import { ANSWER_TOOL, ANSWER_DESCRIPTION, answerTarget, createAnswerPins, type AnswersCfg } from "./answer-pins";
 import { autonomousSandbox, autonomousSandboxRefusal, inAutonomousScope, type SandboxCfg } from "./autonomous-sandbox";
 
@@ -441,6 +451,8 @@ export interface DispatchDeps {
    *  the governor denies subagents the index tools, so the worker can't self-index). Best-effort —
    *  a failure here never blocks the dispatch. Absent → the step is skipped. */
   codebaseMemory?: CodebaseMemoryIndexer;
+  /** Existing engine-configured binary, captured with the accepted worker profile (ADR-0168). */
+  codebaseMemoryBin?: string;
   /** The always-on company folder (config `companyFolder`). */
   companyFolder?: string;
   /** The per-project todo queue (ADR-0008). When set, the company's `dispatch` tool hands every
@@ -485,8 +497,8 @@ const guardKey = (g: { mode: string } | null): string => g?.mode ?? "none";
 /** How a dispatch run ended, as the todo queue hears it. `failure` is WHY a bad end happened, when the
  *  engine knows it as a fact (ADR-0027): `stall` (the liveness limit aborted it), `reload` (wrapped up
  *  for an engine reload), `checkpoint` (a context checkpoint could not complete), `launch` (the worker
- *  failed to start) or `api:<kind>` (the SDK's error kind). Absent on a bad end = the worker reported
- *  failure, or the operator stopped it. */
+ *  failed to start), `stopped_by_operator` (ADR-0167) or `api:<kind>` (the SDK's error kind). Absent on a
+ *  bad end = the worker reported failure. */
 export interface TodoEnd {
   attempt?: TodoAttempt;
   workspaceSource?: WorkspaceVerificationRef;
@@ -496,6 +508,8 @@ export interface TodoEnd {
   summary: string;
   continuation?: string;
   failure?: string;
+  /** Set when the operator's requested stop ended the run (ADR-0167). */
+  stopped?: RunStop;
   /** A `code` side lane's worktree end (ADR-0057): the queue merges or raises it. */
   lane?: LaneWorktreeEnd;
   /** A guarded run's end (ADR-0072): its final size, `requeue` (it ended in plan first with no plan of
@@ -512,13 +526,6 @@ export interface TodoEnd {
 
 /** Verdicts whose result line goes out as an alert (spec §7.1); `dropped` and `handback` are the worker's own words. */
 const BAD_VERDICTS: readonly OrderVerdict[] = ["failed", "blocked", "stale", "unreported"];
-
-/** True when the worker has work going on that is not its own output: a running call whose command process
- *  carries the call's marker, or a backgrounded task that has not ended. Such work is activity, so the stall
- *  limit never aborts it. A task id alone is not proof: every foreground call has one. */
-export function runningCallAlive(calls: readonly RunningCall[], fs: ProcFs, background: readonly unknown[] = []): boolean {
-  return background.length > 0 || calls.some((c) => markedPids(fs, c.toolUseId).length > 0);
-}
 
 /** The liveness tick (ms; 0 = no tick): a quarter of the stall limit and of the digest interval that are ON, and,
  *  when a reload lifecycle is present, of the drain window, so a drain is noticed in time with the stall off. */
@@ -654,10 +661,17 @@ export function briefForSize(size: OrderSize, task: string): string {
 
 /** How the todo queue (ADR-0008) follows one dispatch. All optional; absent → today's behaviour. */
 export interface DispatchHooks {
+  /** A pre-launch continuity note is in progress. No order has started yet. */
+  onPreparingHandoff?: () => void;
+  /** Recheck a queued launch after preparation, before recording an order. */
+  recheckLaunch?: () => { reason: string; text: string } | undefined;
+  /** Bounded state labels only. The queue owns the clock and the attempt identity. */
+  onQueuePhase?: (phase: "started" | "held" | "resumed" | "verifying" | "retry" | "verified" | "closed") => void;
   /** The brief was accepted: `run` = a fresh dispatch run started (its end calls `onEnd`), `delivered`
    *  = pushed into an already-live session (no end the engine can observe). Called synchronously,
-   *  after any required worker-transition preflight, so held orders stay queued. */
-  onLaunched?: (orderId: string, mode: "run" | "delivered") => void;
+   *  after any required worker-transition preflight, so held orders stay queued. The
+   *  registry id survives a resume and can differ from this order and the SDK id. */
+  onLaunched?: (orderId: string, mode: "run" | "delivered", registryId: string) => void;
   /** The brief was NOT accepted (the same reason recorded on `dispatch_refused`). */
   onRefused?: (reason: string) => void;
   /** Extra line for the dispatcher's final result (e.g. what the queue does next). `ok` is false
@@ -824,8 +838,14 @@ export async function dispatchToProject(
     replay?: { batch: string; todoId: number; baseSha: string; policyHash: string; verifyMode: VerifyMode; worktreeRoot: string; runId?: number; sealed?: { path: string; branch: string; fence: string[] } };
   } = {},
 ): Promise<string> {
+  const preparationStart = performance.now();
+  const elapsedMs = (start: number) => Math.round(performance.now() - start);
   const now = opts.now ?? (() => Date.now());
   const hooks = opts.hooks ?? {};
+  const queuePhase = (phase: Parameters<NonNullable<DispatchHooks["onQueuePhase"]>>[0]): void => {
+    if (hooks.onQueuePhase) faults.guard("dispatch.queuePhase", () => hooks.onQueuePhase!(phase));
+  };
+  let effectApproved = false;
   const cause = opts.cause;
   // Every event this dispatch writes carries its cause (events.msg_id); none → NULL, as before.
   const event = (kind: string, input: { orderId?: string; sessionId?: string; folder?: string; data?: Record<string, unknown> } = {}) =>
@@ -839,7 +859,7 @@ export async function dispatchToProject(
     workerShell: deps.workerShell,
   };
   const providerCfg: Pick<NeoConfig, "workers" | "workerEnv"> &
-    Partial<Pick<NeoConfig, "workerContext" | "workerToolOutput" | "providers" | "models" | "governor" | "workerShell" | "workRoot" | "handoffNotesDir" | "planner" | "implementer" | "subagents" | "briefs" | "leads">> = {
+    Partial<Pick<NeoConfig, "workerContext" | "workerToolOutput" | "providers" | "models" | "governor" | "workerShell" | "workRoot" | "handoffNotesDir" | "planner" | "implementer" | "subagents" | "briefs" | "leads" | "codebaseMemoryBin">> = {
     ...workerCfg,
     workerContext: deps.workerContext,
     workerToolOutput: deps.workerToolOutput,
@@ -854,6 +874,7 @@ export async function dispatchToProject(
     subagents: deps.subagents,
     briefs: deps.briefs,
     leads: deps.leads,
+    codebaseMemoryBin: deps.codebaseMemoryBin,
   };
   const leadsCfg = deps.leads ?? LEADS_DEFAULTS;
   // The worker SDK, read ONCE (ADR-0072): the size, the preamble, the guard and the run must all see the same
@@ -981,13 +1002,13 @@ export async function dispatchToProject(
     }
     opts = { ...opts, lane: { kind: placed.start.kind, ...(opts.lane?.todoId !== undefined ? { todoId: opts.lane.todoId } : {}), customer: true } };
   }
-  // Codex can enforce the read-only side lane with its OS sandbox. Other lane kinds need the
-  // Claude governor's per-command controls and must remain queued.
+  // Public read-only side work has already selected governed Claude. Never put a remaining
+  // side lane on the unrestricted Codex adapter, even when the network policy changes.
   const sideKind = opts.lane?.kind;
-  if (sideKind && sideKind !== "read-only" && ownWork === "codex") {
+  if (sideKind && ownWork === "codex") {
     event("dispatch_refused", { data: { project, workClass, reason: "lane_unsupported", kind: sideKind } });
     hooks.onRefused?.("lane_unsupported");
-    return `This side lane needs the Claude worker SDK's governor; Codex supports read-only side lanes. Queue this brief instead (lane "queue").`;
+    return "This side lane requires a governed worker. Neo cannot run it with full Codex access.";
   }
   const orderId = crypto.randomUUID();
   // A `code` side lane works in its own temporary worktree on `side/<key>` — never in the main folder.
@@ -1092,9 +1113,46 @@ export async function dispatchToProject(
   const sharesFolder = !!sideKind && sideKind !== "code";
   const finishOn = !!deps.commitFinish?.enabled && !sideKind && !replay;
   const needsBaseline = !wasRunning && (finishOn || (verifyOn && !!verifyHub) || (guardOn && !sharesFolder));
-  const read: BaselineRead | undefined = !prepared && needsBaseline
-    ? faults.guard("dispatch.runBaseline", () => readRunBaseline(laneWt?.path ?? folder), { folder }) ?? { kind: "failed", error: "an engine fault, reported" }
-    : undefined;
+  // Only yield a canonical checkout while a queue claim can be revalidated.
+  // Registry entries are mutable. Remember the turn and SDK identity by value.
+  const queuedRead = !prepared && reservePreparation && needsBaseline && !!hooks.recheckLaunch;
+  const priorTurn = existing?.turnStartedAt, priorSdk = existing?.sdkSessionId, priorProvider = existing?.sdkProvider;
+  const recheckLaunch = (inventory = false): string | undefined => {
+    if (deps.lifecycle?.draining()) {
+      event("dispatch_refused", { data: { project, workClass, reason: "draining" } });
+      hooks.onRefused?.("draining");
+      return "Neo is reloading — dispatch refused; retry after the restart (open sessions are preserved).";
+    }
+    if (queuedRead) {
+      const owner = deps.registry.findByFolder(folder);
+      // Only a subsequent verified handoff can legitimately clear the old ID.
+      if (owner !== existing || owner?.status === "running" || owner?.turnStartedAt !== priorTurn ||
+          ((inventory || owner?.sdkSessionId) && (owner?.sdkSessionId !== priorSdk || owner?.sdkProvider !== priorProvider))) {
+        hooks.onRefused?.("worker_transition");
+        return "Not started: this project's session changed during preparation.";
+      }
+    }
+    if (hooks.recheckLaunch) {
+      const decision = faults.guard("dispatch.recheck", () => ({ hold: hooks.recheckLaunch!() }), { folder });
+      if (!decision || decision.hold) {
+        hooks.onRefused?.(decision?.hold?.reason ?? "worker_transition");
+        return decision?.hold?.text ?? "Neo could not confirm that the task is still ready.";
+      }
+    }
+  };
+  let read: BaselineRead | undefined;
+  if (!prepared && needsBaseline) {
+    try {
+      read = queuedRead ? await readRunBaselineAsync(folder) : readRunBaseline(laneWt?.path ?? folder);
+    } catch (error) {
+      faults.report("dispatch.runBaseline", error, { folder });
+      read = { kind: "failed", error: "an engine fault, reported" };
+    }
+    if (queuedRead) {
+      const hold = recheckLaunch(true);
+      if (hold) return hold;
+    }
+  }
   let baseline: RunBaseline | undefined = read?.kind === "ok" ? read.baseline : undefined;
   let setupForced: string | undefined;
   let guard: SizeGuard | undefined;
@@ -1111,7 +1169,7 @@ export async function dispatchToProject(
         size, folder: laneWt?.path ?? folder, project: basename(folder),
         ...(sideKind ? { side: sideKind } : {}), cfg: sizesCfg,
         planPaths: (deps.plans ?? DEFAULT_PLANS_CFG).paths,
-        ...(sharesFolder ? {} : { baseline }), startSha: headSha(laneWt?.path ?? folder),
+        ...(sharesFolder ? {} : { baseline }), startSha: baseline?.startSha ?? headSha(laneWt?.path ?? folder),
         planApproved: () => planWatch?.approvedHeld() ?? false,
         onUp: (up) => onSizeUp(up), now,
       }), { folder });
@@ -1134,16 +1192,29 @@ export async function dispatchToProject(
     // Plan P2 2.1: a customer brief keeps today's waiting sentence, so it never gets the sleep-poll hint either.
     ...(customer ? { sleepPollHintAfter: 0 } : {}),
   });
+  if (customer || replay || prepared || sideKind) {
+    delete selectedRunDeps.codebaseMemoryBin;
+    // These lineages must not regain the shared own-work default after stripping a socket.
+    selectedRunDeps.codexOwnWorkDenied = true;
+  }
   // Plan v2 M.1: a customer brief never gets the engine's advisor (its own settings layer stays as today).
   if (customer) { delete selectedRunDeps.advisorModel; delete selectedRunDeps.advisorMaxCalls; }
   let transitionResume: string | undefined;
+  let priorHandoffMs: number | undefined, transitionHandoffMs: number | undefined;
   if (!prepared && !sideKind && !replay && ownWork !== "codex" && (!wasRunning || (opts.size !== undefined && opts.trustedSize !== false))) {
     try {
       // An earlier end-of-run handoff still owns the old SDK session. Wait before measuring
       // or starting another handoff, then reread the ID that its durable note cleared.
+      const priorStart = handoffInFlight(folder) ? performance.now() : undefined;
+      if (priorStart !== undefined && hooks.onPreparingHandoff) faults.guard("dispatch.handoffWait", hooks.onPreparingHandoff);
       if (await awaitHandoff(folder) === "timed-out") {
         hooks.onRefused?.("worker_transition");
         return "Not started: the previous worker handoff is still pending.";
+      }
+      if (priorStart !== undefined) {
+        priorHandoffMs = elapsedMs(priorStart);
+        const hold = recheckLaunch();
+        if (hold) return hold;
       }
       const resumeEntry = existing ? deps.registry.get(existing.id) : undefined;
       transitionResume = (canResumeWith(resumeEntry?.sdkProvider, ownWork) ? resumeEntry?.sdkSessionId : undefined) || deps.ledger.lastSessionFor(folder, SUB_CHAT, ownWork) || undefined;
@@ -1160,15 +1231,24 @@ export async function dispatchToProject(
         }
         // `unversioned` (a working repo ignores the folder) has nothing to lose: safe, no file list (ADR-0128).
         // `unreadable` (git failed, or no repo at all: AC6) stays unsafe, fail closed.
-        const gs = gitState(folder);
-        const gitReadable = gs.kind !== "unreadable";
+        // The common keep case needs no synchronous repository scan. A real
+        // transition and an absolute checkpoint still verify the current tree.
+        const gitReadable = () => gitState(folder).kind !== "unreadable";
         // The old session is idle here (a running one waits as "active"), so no later boundary will come: a dirty
         // tree must not hold the todo for ever (eticket-v3 #1423, prod-ops #1420, 2026-11-18). Git must be readable;
         // the handoff note lists the uncommitted files for the next worker (ADR-0021 amendment).
         const transition = decideWorkerTransition({ previous, target: workerSelection(selectedRunDeps),
           measuredContextTokens: sig.contextTokens, active: wasRunning,
           safe: gitReadable, canResumeOldForHandoff: previous !== undefined });
-        if (transition.kind === "wait" || (transition.kind === "handoff" && !deps.contextPolicy)) {
+        const recovered = transition.kind === "wait" && transition.reason === "legacy-context" &&
+          !customer && !wasRunning && !previous && sig.source === "none" && sig.contextTokens === undefined &&
+          deps.contextPolicy && recoverExpiredSession(folder, SUB_CHAT, transitionResume, existing, deps.contextPolicy, deps);
+        // A customer order in the resume lane is never handed off: this wait does not clear by itself (ADR-0167).
+        if (!recovered && transition.kind === "wait" && transition.reason === "legacy-context" && deps.ledger.customerResumeHolds(folder, SUB_CHAT)) {
+          hooks.onRefused?.("customer_history");
+          return transitionWaitText("legacy-context", folder, true);
+        }
+        if (!recovered && (transition.kind === "wait" || (transition.kind === "handoff" && !deps.contextPolicy))) {
           if (transition.kind === "wait" && transition.reason === "active" && existing) deps.registry.getControl(existing.id)?.switchProvider?.();
           hooks.onRefused?.("worker_transition");
           return transition.kind === "wait"
@@ -1179,11 +1259,13 @@ export async function dispatchToProject(
           ? decideContext(sig, deps.contextPolicy, effectiveCacheTtlMs(deps.ledger.listCacheObservations(deps.contextPolicy.cacheObsWindow ?? CACHE_OBS_WINDOW), deps.contextPolicy), { boundary: "resume" })
           : undefined;
         const absolute = checkpointDecision?.reason === "absolute-checkpoint";
-        if (absolute && (wasRunning || !gitReadable || !previous)) {
+        if (absolute && (wasRunning || !previous || !gitReadable())) {
           hooks.onRefused?.("worker_transition");
           return "Not started: the absolute context checkpoint is waiting for a safe continuity note.";
         }
         if (transition.kind === "handoff" || absolute) {
+          if (hooks.onPreparingHandoff) faults.guard("dispatch.handoffWait", hooks.onPreparingHandoff);
+          const transferStart = performance.now();
           const target: SessionInfo = existing ?? { id: "", name: basename(folder), sdkSessionId: transitionResume,
             status: "idle", startedAt: now(), lastActivityAt: now(), order: { id: "", source: "neo", folder, task: "", chatId: replyChat, createdAt: now() } };
           const handoffDeps = {
@@ -1207,6 +1289,13 @@ export async function dispatchToProject(
           } else {
             await (opts.handoff ?? runHandoff)(target, deps.contextPolicy!, handoffDeps);
           }
+          // The handoff turn can settle just before its tracked folder hold.
+          // Rechecking placement against our own hold would defer a ready job.
+          if (handoffInFlight(folder) && await awaitHandoff(folder) === "timed-out") {
+            hooks.onRefused?.("worker_transition");
+            return "Not started: the previous worker handoff is still pending.";
+          }
+          transitionHandoffMs = elapsedMs(transferStart);
           const remains = existing ? deps.registry.get(existing.id)?.sdkSessionId : deps.ledger.lastSessionFor(folder, SUB_CHAT, ownWork);
           if (remains || !deps.ledger.pendingHandoff(folder)) {
             hooks.onRefused?.("worker_transition");
@@ -1220,11 +1309,8 @@ export async function dispatchToProject(
     }
   }
   // A controlled reload may have begun while the warm handoff was being awaited.
-  if (deps.lifecycle?.draining()) {
-    event("dispatch_refused", { data: { project, workClass, reason: "draining" } });
-    hooks.onRefused?.("draining");
-    return "Neo is reloading — dispatch refused; retry after the restart (open sessions are preserved).";
-  }
+  const launchHold = recheckLaunch();
+  if (launchHold) return launchHold;
   // A replay is never the recorded todo: its order must not join that todo's orders, base or history.
   /** The start line's size tag: only when the caller sized the order, so an unsized dispatch reads as before. */
   const startTag = opts.size ? ` ${sizeTag({ size })}` : "";
@@ -1262,7 +1348,7 @@ export async function dispatchToProject(
       const cwd = laneWt?.path ?? folder;
       return autonomousSandbox({ cwd, writable: [cwd], cfg: deps.sandbox });
     }
-    if (!customer || ownWork === "codex") return undefined;
+    if (!customer) return undefined;
     if (laneWt) {
       const git = laneGitWritePaths(laneWt);
       if (!git) throw new Error("cannot find the git directories of the customer worktree");
@@ -1339,16 +1425,20 @@ export async function dispatchToProject(
   let sdkSettled = false;
   let abortVerification = (): void => {};
   let stoppingRun: Promise<void> | undefined;
-  const stopLiveRun = (): Promise<void> => {
+  // The stop that was asked for (ADR-0167). Dispatch keeps it itself: a wedged run may never report it.
+  let keptStop: RunStop | undefined;
+  let endStoppedRun = (): void => {};
+  const stopLiveRun = (stop?: RunStop): Promise<void> => {
+    keptStop = strongerStop(keptStop, stop);
     if (!liveRun) return Promise.resolve();
-    return stoppingRun ??= (async () => {
+    stoppingRun ??= (async () => {
       abortVerification();
       // Signal facade/helper cancellation before interrupting the SDK. Its final instruction
       // observer can itself be waiting for those operations, so settle both concurrently.
       const draining = privateRuntime?.drain('abort');
       let interrupted: Promise<unknown> = Promise.resolve();
       if (!sdkSettled) {
-        try {interrupted = Promise.resolve(liveRun!.interrupt());}
+        try {interrupted = Promise.resolve(liveRun!.interrupt(keptStop));}
         catch (error) {interrupted = Promise.reject(error);}
       }
       // A wedged worker may never settle `done` after an interrupt (that is exactly the stall case), so
@@ -1358,6 +1448,10 @@ export async function dispatchToProject(
       try { await Promise.race([Promise.allSettled([interrupted,liveRun!.done,draining]), bound]); }
       finally { clearTimeout(giveUp); }
     })();
+    // The operator's stop ends the dispatch even when the run never settles (a reload may have cut it first).
+    // So does a stall stop asked for from outside (the hung holder rule); the own stall limit ends itself.
+    if (stop && keptStop && (keptStop.by.kind === "operator" || keptStop.code === "stall")) void stoppingRun.then(endStoppedRun, endStoppedRun);
+    return stoppingRun;
   };
   const associateTodo = (id: number): void => {
     const todo = deps.ledger.todoById(id);
@@ -1381,14 +1475,15 @@ export async function dispatchToProject(
       hooks.onRefused?.('main_workspace_binding');
       return 'Not started: private workspace binding could not be recorded.';
     }
-  } else recordDispatchOrder();
+  }
   const dispatchAttempt: TodoAttempt | undefined = privateAttempt ?? (!wasRunning && !replay && todoId !== undefined && hooks.onFinalized ? {todoId,orderId:order.id} : undefined);
-  if (!prepared) recordRunHeads.start(deps.ledger, order.id, order.folder); // the start HEAD of the run's folder (a lane: its worktree), ADR-0097
+  const startObservation = prepared ? undefined : recordStartedOrder(deps.ledger, order, { cause, parentOrderId: opts.parentOrderId }, todoId);
+  // A failed private launch may have no runtime yet. It still cannot use the host checkout.
+  const readPrivateHead = prepared ? () => privateRuntime?.commitFinishGit.head(order.folder) : undefined;
   // Run commits (W7 spec §8.1): contained inside; marked at the run's end below. Customer lanes keep out of the operator's history.
-  let runCommits = prepared || customer || replay ? undefined : faults.guard("dispatch.runCommits", () => createRunCommitsRecorder(deps.ledger, runCommitsEnv(deps.historyCfg, basename(folder)), { orderId: order.id, folder: order.folder, ...(todoId !== undefined ? { todoId } : {}) }), { folder });
+  let runCommits = prepared || customer || replay ? undefined : faults.guard("dispatch.runCommits", () => createRunCommitsRecorder(deps.ledger, runCommitsEnv(deps.historyCfg, basename(folder)), { orderId: order.id, folder: order.folder, observed: startObservation, ...(todoId !== undefined ? { todoId } : {}) }), { folder });
   // Verified done (WCCA W1, spec §2 and §6.1): the mode is read ONCE, here, and recorded on the order, so a config
   // change during the run never changes it. No hub (the customer/ingress path strips it) or a customer chat → off.
-  if (todoId !== undefined) faults.guard("dispatch.orderStart", () => deps.ledger.setOrderStart(order.id, { todoId }), { folder });
   /** Released once the todo queue has heard the end: an observe-mode verification starts only then. */
   let releaseObserve: () => void = () => {};
   const observeGate = new Promise<void>((res) => (releaseObserve = res));
@@ -1451,6 +1546,9 @@ export async function dispatchToProject(
     meta?.cause
       ? deps.reply(replyChat, text, name, priority, { cause: meta.cause, folder, ...(meta.kind ? { kind: meta.kind } : {}) })
       : deps.reply(replyChat, text, name, priority);
+  // Enqueue the notice before starting work. Transport delivery owns no launch or admission lock.
+  const acknowledge = (text: string) =>
+    faults.contain("dispatch.ack", () => say(text, undefined, { kind: "ack", cause }), { folder, orderId: order.id });
   // Reuse guard. A folder's session runs ONE turn at a time, so a second concurrent run must never
   // stack onto it. But "reuse" is NOT the same as "busy": a live session's registry status stays
   // "running" for its WHOLE lifetime (it flips back to "idle" only when the whole run ends), so
@@ -1517,18 +1615,36 @@ export async function dispatchToProject(
       // The brief carries its cause into the session, so the turn that runs it is filed under it.
       // After the turn, never mid-turn: an engine brief must not steer the operator's in-flight work.
       // Notes from main and answers held for this session go in front of it (ADR-0050 §4).
-      const brief = withLiveNotes(deps, existing.id, folder, order.task, now());
-      if (cause) control.followUp(brief, "after-turn", cause);
-      else control.followUp(brief, "after-turn");
+      const send = () => {
+        const brief = withLiveNotes(deps, existing.id, folder, order.task, now());
+        if (cause) control.followUp(brief, "after-turn", cause);
+        else control.followUp(brief, "after-turn");
+      };
+      try {
+        const hold = soloDeliveryHold(existing, workClass, control, requestedOwnWork);
+        if (hold) throw new SoloHold(hold);
+        if (soloEnabled()) deps.ledger.transaction(send);
+        else send();
+      } catch (error) {
+        if (!(error instanceof SoloHold)) throw error;
+        event("dispatch_refused", { orderId: order.id, folder, data: { project: name, workClass, reason: "budget" } });
+        hooks.onRefused?.("budget");
+        return error.message;
+      }
       if (forcedWhy) forceBig(forcedWhy, name);
-      hooks.onLaunched?.(order.id, "delivered");
+      hooks.onLaunched?.(order.id, "delivered", existing.id);
       deps.registry.touch(existing.id, now());
       // A brief arriving answers (or supersedes) a raised DECISION; a pending approval is left
       // alone, since that one is still suspending the worker mid-tool.
       clearDecisionBlock(deps.registry, existing.id);
-      if (turnActive) {
-        event("dispatch_queued", { orderId: order.id, folder, data: { project: name, workClass } });
-        await say(`→ queued for ${name} (busy): ${task}`, undefined, { kind: "ack", cause });
+      const approval = existing.blockedOn?.kind === "approval";
+      if (turnActive || approval) {
+        event("dispatch_queued", { orderId: order.id, folder, data: { project: name, workClass, ...(approval ? { held: "approval" } : {}) } });
+        if (approval) {
+          acknowledge(`→ queued for ${name}. ${APPROVAL_WAIT}\n${task}`);
+          return `Queued behind the current turn in ${name}. ${APPROVAL_WAIT}`;
+        }
+        acknowledge(`→ queued for ${name} (busy): ${task}`);
         return (
           `${name} is ${state} — I queued this brief behind its current turn (${status}). It runs when the ` +
           `current work yields; ${reportBack} Unless that state is ` +
@@ -1538,7 +1654,7 @@ export async function dispatchToProject(
       }
       // Alive but IDLE between turns: the follow-up is pulled and run immediately.
       event("dispatch_delivered", { orderId: order.id, folder, data: { project: name, workClass, reuse: "idle" } });
-      await say(`→ dispatching to ${name}${startTag}: ${task}`, undefined, { kind: "ack", cause });
+      acknowledge(`→ dispatching to ${name}${startTag}: ${task}`);
       return (
         `dispatched to ${name} — it was idle, so this runs now; ${reportBack}`
       );
@@ -1559,7 +1675,7 @@ export async function dispatchToProject(
     );
   }
   if (existing) {
-    deps.registry.setStatus(existing.id, "running");
+    deps.registry.setStatus(existing.id, "running", now());
     deps.registry.touch(existing.id, now());
   }
   // The entry is marked running here but its worker is attached only at the end of the background
@@ -1576,12 +1692,10 @@ export async function dispatchToProject(
   }
   let launchHookError: unknown;
   let launchHookFailed=false;
-  try { hooks.onLaunched?.(order.id, "run"); } catch(error) { if (!dispatchAttempt) throw error;launchHookFailed=true;launchHookError=error; }
+  deps.registry.noteRun(session.id, { orderId: order.id, ...(todoId !== undefined ? { todoId } : {}) });
+  try { hooks.onLaunched?.(order.id, "run", session.id); } catch(error) { if (!dispatchAttempt) throw error;launchHookFailed=true;launchHookError=error; }
   refreshThread(deps, cause?.threadId);
-  if (!hooks.quietStart) {
-    if (dispatchAttempt) {try {await say(`→ dispatching to ${name}${startTag}: ${task}`,undefined,{kind:'ack',cause});} catch { /* Accepted work still owns its finalization during a channel outage. */ }}
-    else await say(`→ dispatching to ${name}${startTag}: ${task}`,undefined,{kind:'ack',cause});
-  }
+  if (!hooks.quietStart) acknowledge(`→ dispatching to ${name}${startTag}: ${task}`);
 
   // Only ever resume an id this worker SDK minted — a Codex thread id fed to Claude (or vice
   // versa) is rejected outright, and before the ownership check that read as an API failure.
@@ -1606,6 +1720,11 @@ export async function dispatchToProject(
   // The HEAD this run starts from: at its end, plan files changed since then are sent (ADR-0019).
   let planStart = !prepared && deps.postPlan ? headSha(folder) : undefined;
   const dispatcher = customer ? NO_DISPATCHER : (deps.dispatcher ?? liveCompanyLink(deps.registry, deps.lifecycle));
+  // The result is durable before this call. Begin delivery synchronously but do not
+  // keep a task's slot until a different worker has resumed or a chat server replies.
+  const flushReports = () => {
+    if (!customer && !replay) faults.contain("dispatch.flush", () => flushDispatcherInbox(deps.ledger, dispatcher, now()), { orderId: order.id });
+  };
   const graceMs = deps.dispatchGraceMs ?? DISPATCH_GRACE_MS_DEFAULT;
   const retryLadder = deps.apiRetryLadderMs && deps.apiRetryLadderMs.length > 0 ? deps.apiRetryLadderMs : [...API_RETRY_DELAYS_MS];
   const maxRetries = retryLadder.length;
@@ -1631,18 +1750,25 @@ export async function dispatchToProject(
     // end-of-run handoff. Its resume id is read again AFTER the wait: the handoff clears it.
     let gatedResume = resume;
     // Index using the SDK accepted with this order. Later SDK selections apply to later orders.
+    let indexWaitMs = 0, contextGateMs = 0, contextPackMs = 0;
     let indexingPrefix: string | undefined;
     if (deps.codebaseMemory && !prepared && !sideKind && !replay) {
       let index: IndexResult = {};
-      try {
-        index = await deps.codebaseMemory.ensureIndexed(folder, () =>
-          say(`indexing ${name} into codebase-memory…`, undefined, { cause: liveCause() }),
-        );
-      } catch {
-        // Indexing remains best-effort.
+      // Prepare only an index the accepted worker can query. Missing capability keeps the file fallback.
+      if (worker !== "codex" || codexCodebaseMemory(order, selectedRunDeps)) {
+        const indexStart = performance.now();
+        try {
+          index = await deps.codebaseMemory.ensureIndexed(folder, () =>
+            faults.contain("dispatch.indexNotice", () => say(`indexing ${name} into codebase-memory…`, undefined, { cause: liveCause() })),
+          );
+        } catch {
+          // Indexing remains best-effort.
+        }
+        indexWaitMs = elapsedMs(indexStart);
       }
       indexingPrefix = codebaseMemoryLine(index);
     }
+    const gateStart = performance.now();
     if (gatedResume && policy) {
       // A handoff that outlived its hold may still own the session: start fresh, touch nothing.
       const waited = await awaitHandoff(folder);
@@ -1685,6 +1811,7 @@ export async function dispatchToProject(
         // Historical ratio observations retain their fail-open contract; absolute preflight already accepted this selection.
       }
     }
+    contextGateMs = elapsedMs(gateStart);
 
     // Fresh start only: the resume id that will actually be used for this run is settled (gatedResume ===
     // undefined), which covers a plain fresh dispatch and a resume the context-policy gate just above cleared or
@@ -1695,8 +1822,6 @@ export async function dispatchToProject(
     // any other resumed thread gets the block once, at the head of this input, and is recorded below as holding it.
     if (worker === "codex" && gatedResume !== undefined && carrier === "system" && codexThreadHoldsRules(deps.ledger, gatedResume, ruleOpts)) {
       parts.resumedCodexThread = true;
-      assemble();
-      recordDispatchOrder();
     }
     if (gatedResume === undefined) {
       // The notes block (ADR-0043): the target's open notes and the state of the ones it sent, on a
@@ -1704,15 +1829,11 @@ export async function dispatchToProject(
       const notesBlock = deps.notes && !sideKind && !replay ? faults.guard("dispatch.notesBlock", () => deps.notes!.block(name, now(), folder), { project: name }) : undefined;
       if (notesBlock) {
         parts.notes = notesBlock;
-        assemble();
-        recordDispatchOrder();
       }
       // The operator model (plan v2 L.4): own work only, never a customer brief or a replay. Off = no block.
       const profile = profileFor({ customer, replay: !!replay, resumed: false });
       if (profile) {
         parts.profile = profile;
-        assemble();
-        recordDispatchOrder();
       }
       // The tools hint (ADR-0044): up to a few catalogue lines that match the raw brief, only on the worker
       // paths in `hintPaths`. No deps.tools (ingress) → none. Recorded so the ledger equals what the worker gets.
@@ -1722,24 +1843,22 @@ export async function dispatchToProject(
           : undefined;
       if (toolsHint) {
         parts.tools = toolsHint;
-        assemble();
-        recordDispatchOrder();
       }
       // Plan P2 2.9 and v2 M.1 (ADR-0122): the context pack (own work, fresh start, not a replay) and the advisor line.
       const lead: string[] = [];
       if (leadsCfg.contextPack.enabled && !customer && !replay) {
+        const packStart = performance.now();
         const pack = await writeContextPack(order.folder, name, task, leadsCfg.contextPack, {
           ...(deps.history ? { search: (q: HistoryQuery) => deps.history!.search(q) } : {}),
           ...(notesBlock ? { notes: notesBlock } : {}),
         });
+        contextPackMs = elapsedMs(packStart);
         event("context_pack", { orderId: order.id, folder, data: { project: name, ...pack } });
         if ("path" in pack) lead.push(CONTEXT_PACK_LINE);
       }
       if (selectedRunDeps.advisorModel && !customer) lead.push(advisorLine(selectedRunDeps.advisorMaxCalls ?? leadsCfg.advisor.maxCalls));
       if (lead.length) {
         parts.lead = lead.join("\n");
-        assemble();
-        recordDispatchOrder();
       }
     } else {
       // A kept resume is a delivery point (ADR-0050 §4): notes from main and answers held while the
@@ -1747,8 +1866,6 @@ export async function dispatchToProject(
       const held = withLiveNotes(deps, session.id, folder, "", now());
       if (held) {
         parts.notes = held;
-        assemble();
-        recordDispatchOrder();
       }
     }
 
@@ -1759,12 +1876,22 @@ export async function dispatchToProject(
       const pre = handoffPreamble(folder, deps.ledger, policy, now());
       if (pre) {
         parts.handoff = pre.text;
-        assemble();
-        recordDispatchOrder();
         probe = createResumeProbe((r) => deps.ledger.updateContextEventDetail(pre.eventId, { ...r, success: r.steps <= policy.handoffOrientationMaxSteps }));
       }
     }
+    // The initial order is already durable. Assemble the context once so observers
+    // never see intermediate combinations of notes, hints and handoff text.
+    const hasContext = parts.resumedCodexThread || parts.notes || parts.profile || parts.tools || parts.lead || parts.handoff;
+    if (indexingPrefix) parts.codebaseLine = indexingPrefix;
+    if (hasContext || indexingPrefix) {
+      assemble();
+      if (hasContext) recordDispatchOrder();
+      else faults.guard("dispatch.recordOrder", () => recordDispatchOrder());
+    }
     let lastSessionId = gatedResume ?? "";
+    // Only a rejected owner-session fork can safely retry cold. The SDK may already have
+    // retried internally, or the worker may have reached a tool before reporting the error.
+    let pristineFork = !!forkResume && gatedResume === forkResume;
     // Safe checkpoints (ADR-0021) need somewhere to continue: only a todo-queue dispatch has one
     // (onEnd), and only a Claude worker can be steered (the PreToolUse hook).
     let noteAtArm: string | undefined;
@@ -1793,24 +1920,19 @@ export async function dispatchToProject(
     // The plan gate (ADR-0036): a big plan this worker writes holds it until Approve & build. Only
     // where a card can be posted, and only a Claude worker can be steered (the PreToolUse hook).
     // A quick run's watch sends a plan but never holds; a standard run held by its own plan is big now.
+    const planBlock = planApprovalBlock(deps.registry, session.id, now);
     planWatch =
       !prepared && deps.postPlan && (deps.plans ?? DEFAULT_PLANS_CFG).send && worker !== "codex" && !sideKind && !replay
         ? createPlanWatch(planDepsFrom(deps, deps.plans), () => ({ project: name, folder, startSha: planStart, cause: liveCause(), orderId: order.id, chatId: replyChat, ...(movedToBig() ? { forceApproval: true } : {}) }), {
             onHold: (p) => {
-              deps.registry.noteBlocked(session.id, { kind: "decision", label: `plan approval: ${p.title}`, since: now() });
+              planBlock.hold(p);
               guard?.raise("big", { rule: "plan" });
             },
+            onRelease: () => planBlock.release(),
             mayHold: () => guard?.size() !== "quick",
             stream: () => (guard?.size() ?? "big") === "big",
           })
         : undefined;
-
-    if (indexingPrefix) {
-      const availableIndex = worker === "codex" ? codebaseMemoryLine({}) : indexingPrefix;
-      parts.codebaseLine = availableIndex;
-      assemble();
-      faults.guard("dispatch.recordOrder", () => recordDispatchOrder());
-    }
 
     if (prepared) {
       const row = deps.ledger.mainWorkspaceForTodo(prepared.currentTodoId);
@@ -1827,7 +1949,7 @@ export async function dispatchToProject(
             baseline:ctx.baseline,startSha:ctx.startSha,files:ctx.guardFiles,measure:ctx.measure,planApproved:()=>planWatch?.approvedHeld() ?? false,onUp:up=>onSizeUp(up),now});
           const privatePlanDeps = planDepsFrom({...deps,readPlan:ctx.readPlan,planFileFacts:ctx.planFileFacts,changeFacts:ctx.changeFacts},deps.plans);
           if (deps.postPlan && (deps.plans ?? DEFAULT_PLANS_CFG).send) planWatch=createPlanWatch(privatePlanDeps,()=>({project:verifyProject,folder:order.folder,startSha:ctx.startSha,cause:liveCause(),orderId:order.id,chatId:replyChat,...(movedToBig()?{forceApproval:true}:{})}),{
-            onHold:p=>{deps.registry.noteBlocked(session.id,{kind:'decision',label:`plan approval: ${p.title}`,since:now()});guard!.raise('big',{rule:'plan'});},mayHold:()=>guard!.size()!=='quick',stream:()=>guard!.size()==='big',now});
+            onHold:p=>{planBlock.hold(p);guard!.raise('big',{rule:'plan'});},onRelease:()=>planBlock.release(),mayHold:()=>guard!.size()!=='quick',stream:()=>guard!.size()==='big',now});
           if (deps.contextPolicy) watch=createCheckpointWatch({folder:order.folder,cfg:longCheckpointCfg(deps.contextPolicy,selectedRunDeps),windows:()=>contextWindows(deps.ledger,deps.contextPolicy!.windowTokensByModel,lastSessionId),
             uncommitted:()=>ctx.commitFinishGit.status(order.folder),pendingWork:()=> (runRef?.tools?.running().length ?? 0)>0 || (runRef?.tools?.liveBackground?.().length ?? 0)>0,
             launchWindowTokens:selectedRunDeps.contextTokens === 1000000 ? 1000000 : 200000,now,
@@ -1892,8 +2014,8 @@ export async function dispatchToProject(
       if (deps.ledger.todoById(prepared.currentTodoId)?.orderId !== order.id || deps.ledger.mainWorkspaceForTodo(prepared.currentTodoId)?.orderId !== order.id) throw Error('private association changed before SDK launch');
     }
 
-    // Verified done (WCCA W1, spec §6.1): the start facts, the frozen policy and the brief's sections. A Codex read-only
-    // lane has no tools at all, so it gets no `report` and no verdict.
+    // Verified done (WCCA W1, spec §6.1): the start facts, the frozen policy and the brief's sections. A read-only lane
+    // routed from Codex has no MCP tools, so it gets no `report` and no verdict.
     const workKind: WorkKind = opts.workKind ?? "feature";
     const acceptance = opts.acceptance ?? [];
     const codexReadOnly = requestedOwnWork === "codex" && sideKind === "read-only";
@@ -1918,7 +2040,7 @@ export async function dispatchToProject(
       }), { folder });
     }
     // The bug flow (WCCA W2, spec §2.1): a `bug` order (a `code` lane keeps its kind; read-only/ops/test lanes are
-    // `investigate`) in observe or enforce, on a project whose `bugFor` is true. A Codex read-only lane never verifies.
+    // `investigate`) in observe or enforce, on a project whose `bugFor` is true. A read-only lane routed from Codex never verifies.
     const bugHub = bugHubOf(verifyHub);
     const bugCfg = verifying ? verifyHub?.cfg() : undefined;
     const bugOn = !!bugHub && !!bugCfg && workKind === "bug" && (!sideKind || sideKind === "code") && bugHub.bugFor(verifyProject);
@@ -2117,7 +2239,7 @@ export async function dispatchToProject(
           event("no_progress", { orderId: order.id, folder, data: { project: name, signature: hit.signature, count: hit.count, consulted: diagnosis !== undefined } });
           if (!runRef || runRef.closed?.() === true || deps.lifecycle?.draining()) return;
           lastActivityAt = now();
-          runRef.followUp(noProgressNote({ command: hit.command, count: hit.count, line: hit.line, ...(diagnosis ? { diagnosis } : {}), noteMaxChars: npCfg.noteMaxChars }), worker === "codex" ? "after-turn" : "steer");
+          sendFollowUp(noProgressNote({ command: hit.command, count: hit.count, line: hit.line, ...(diagnosis ? { diagnosis } : {}), noteMaxChars: npCfg.noteMaxChars }), worker === "codex" ? "after-turn" : "steer");
         })().catch(() => {});
       }, { folder });
     };
@@ -2168,6 +2290,7 @@ export async function dispatchToProject(
           }, {
             hub: finishHub, headOf: (f) => privateRuntime?.commitFinishGit.head(f) ?? (prepared ? undefined : headOf(f)), skip: verifySkip, now,
             event: (kind, data) => event(kind, { orderId: order.id, folder, data }),
+            onChecking: verifyMode === "enforce" ? (busy) => queuePhase(busy ? "verifying" : "resumed") : undefined,
             inFlight: () => runRef?.active?.() === true || (runRef?.queued?.() ?? 0) > 0,
             treeClean, ownPaths, workClass, signal: verifyAbort.signal,
           }), { folder })
@@ -2210,7 +2333,7 @@ export async function dispatchToProject(
             verifyBrief = ask.brief;
             event("verify_followup_sent", { orderId: order.id, folder, data: { project: name, why: ask.why } });
             lastActivityAt = now();
-            runRef.followUp(ask.brief, "after-turn");
+            sendFollowUp(ask.brief, "after-turn");
             return;
           }
         } while (settleAgain);
@@ -2229,7 +2352,11 @@ export async function dispatchToProject(
         return !!p && p.gate === "approval" && (planState(p) === "awaiting" || p.status === "draft");
       });
     const startedAt = now();
-    event("dispatch_start", { orderId: order.id, folder, data: { project: name, workClass, resume: !!gatedResume, stallMs, progressMs, carrier, rulesHash: rulesHash(ruleOpts), ...(replay ? { replay: replay.batch } : {}) } });
+    event("dispatch_start", { orderId: order.id, folder, data: { project: name, workClass, resume: !!gatedResume,
+      preparationMs: elapsedMs(preparationStart), indexWaitMs, contextGateMs, contextPackMs,
+      ...(priorHandoffMs !== undefined ? { priorHandoffMs } : {}),
+      ...(transitionHandoffMs !== undefined ? { transitionHandoffMs } : {}),
+      stallMs, progressMs, carrier, rulesHash: rulesHash(ruleOpts), ...(replay ? { replay: replay.batch } : {}), ...(customer ? { customer: true } : {}) } });
     // Every registry write below is pure observation: a failure in it must never surface into the
     // worker's own path (the same contract the activity tracker has always had).
     const noteRegistry = (fn: () => void) => {
@@ -2255,6 +2382,29 @@ export async function dispatchToProject(
     const loopLimit = Math.max(2, deps.toolLoopLimit ?? TOOL_LOOP_LIMIT_DEFAULT);
     const loopExempt = new Set(deps.toolLoopExempt ?? TOOL_LOOP_EXEMPT_DEFAULT);
     const spin = createSpinWatch({ digests: spinDigests, toolLoopLimit: loopLimit });
+    const helper = todoId !== undefined && hooks.onEnd ? helperWatch(deps.ledger, todoId, order.id, loopLimit, now) : undefined;
+    type EarlyStop = { failure: "no_progress" | "effect_unknown" | "solo_hold" | "retry_refused"; summary: string };
+    const early: { stop?: EarlyStop } = {};
+    const stoppedRun = Promise.withResolvers<RunResult>();
+    endStoppedRun = () => stoppedRun.resolve({ ok: false, sessionId: "", summary: "", costUsd: 0 });
+    const stopEarly = (failure: EarlyStop["failure"], summary: string): void => {
+      if (early.stop) return;
+      early.stop = { failure, summary };
+      wrappingUp = true;
+      // Interrupt the SDK and owned helper tree immediately. Even a wedged SDK must finish
+      // bookkeeping when the existing grace window expires.
+      const stopped = () => stoppedRun.resolve({ ok: false, sessionId: "", summary, costUsd: 0 });
+      void stopLiveRun().then(stopped, stopped);
+    };
+    const holdEffect = () => stopEarly("effect_unknown", "This attempt may already have applied a sensitive change. Check the work already done before retrying.");
+    const sendFollowUp = (text: string, timing: FollowUpTiming) => {
+      if (early.stop || sdkSettled || keptStop?.by.kind === "operator") return;
+      try { runRef?.followUp(text, timing); }
+      catch (error) {
+        if (error instanceof SoloHold) stopEarly("solo_hold", error.message);
+        else stopEarly("retry_refused", "The worker refused a follow-up. Review the last attempt before retrying.");
+      }
+    };
     // A digest counts toward a spin only when the worker did real work since the last one (a tool
     // call or a message) — heartbeats of one long tool call, or a wait on the operator or an API
     // retry, refresh the activity clock but are not the worker repeating itself.
@@ -2285,7 +2435,7 @@ export async function dispatchToProject(
         .catch(() => {}); // best-effort, like a digest
       if (deps.dispatchSpinPolicy === "wrapup") {
         wrappingUp = true;
-        runRef?.followUp(wrapUpBrief(`noticed this dispatch is repeating itself (${label})`, graceMs), "after-turn");
+        sendFollowUp(wrapUpBrief(`noticed this dispatch is repeating itself (${label})`, graceMs), "after-turn");
       }
     };
     // A dispatch is single-brief: once the session is SETTLED with nothing queued, the sub-run IS
@@ -2309,7 +2459,7 @@ export async function dispatchToProject(
         event("commit_finish_sent", { orderId: order.id, folder, data: { project: name, files } });
         void say(`📝 ${name} ended with uncommitted changes — asked it once to commit them`, undefined, { cause: liveCause() });
         lastActivityAt = now();
-        runRef.followUp(brief, "after-turn");
+        sendFollowUp(brief, "after-turn");
         return true;
       }, { folder }) === true;
     /** At a settled end: when the final message asks the operator for something and no decision card is
@@ -2324,7 +2474,7 @@ export async function dispatchToProject(
         questionNudged = true;
         event("question_finish_sent", { orderId: order.id, folder, data: { project: name, quote: quote.slice(0, 300) } });
         lastActivityAt = now();
-        runRef.followUp(unaskedQuestionBrief(quote), "after-turn");
+        sendFollowUp(unaskedQuestionBrief(quote), "after-turn");
         return true;
       }, { folder }) === true;
     /** At a settled end, after the commit finish: send the trailer follow-up when own, unpushed commits lack Neo's
@@ -2339,7 +2489,7 @@ export async function dispatchToProject(
       trailerBrief = trailerFinishBrief(verdict.missing, trailerSet, trailerStart);
       event("trailer_finish_sent", { orderId: order.id, folder, data: { project: name, missing: verdict.missing } });
       lastActivityAt = now();
-      runRef.followUp(trailerBrief, "after-turn");
+      sendFollowUp(trailerBrief, "after-turn");
       return true;
     };
     /** The settle sequence after the follow-ups of the engine: enforce verification, else close. */
@@ -2376,6 +2526,8 @@ export async function dispatchToProject(
     const archiveCtx = (sessionId: string): ArchiveCtx => ({
       sessionId, folder: order.folder, project: name, orderId: order.id, source: archiveSource, ...(todoId !== undefined ? { todoId } : {}),
     });
+    const holdApproval = trackApprovals(deps.registry, session.id, queuePhase);
+    queuePhase("started");
     const run = start(
       order,
       {
@@ -2401,17 +2553,22 @@ export async function dispatchToProject(
         // the REGISTRY as well as the local clock — keeping the one true liveness signal private to
         // this function is what left `sessions`, the watchdog and the idle sweep judging a busy
         // worker from a coarser one (docs/adr/0003-…).
-        onHeartbeat: () => {
+        onTurnActive: () => {
+          lastActivityAt = now();
+          noteRegistry(() => deps.registry.noteTurnActive(session.id, lastActivityAt));
+        },
+        onHeartbeat: (progress) => {
           lastActivityAt = now();
           noteRegistry(() => deps.registry.noteHeartbeat(session.id, now()));
+          if (progress) noteRegistry(() => deps.registry.noteProgress(session.id, now()));
         },
         // An escalation SUSPENDS the worker mid-tool with no SDK events at all, so without marking
         // it the stall monitor would abort a worker that is doing exactly what it was told to do.
         onEscalation: async (reason, signal, call) => {
-          noteRegistry(() => deps.registry.noteBlocked(session.id, { kind: "approval", label: reason, since: now() }));
+          const release = holdApproval(reason, now());
           try {
             const asking = liveCause();
-            return await patientApproval((signal) => deps.askApproval(replyChat, reason, signal, asking, { project: name, folder, sessionId: session.id }), reason, {
+            const answer = await patientApproval((signal) => deps.askApproval(replyChat, reason, signal, asking, { project: name, folder, sessionId: session.id }), reason, {
               patience: deps.governor ?? DEFAULT_GOVERNOR_CFG,
               say: (text, priority) => void say(text, priority, { cause: asking }),
               record: (kind, data) => event(kind, { orderId: order.id, folder, data: { project: name, ...data } }),
@@ -2432,19 +2589,30 @@ export async function dispatchToProject(
                     )
                 : undefined,
             });
+            if (answer === "allow" && todoId !== undefined && hooks.onEnd) {
+              markApprovedEffect(deps.ledger, todoId, order.id, now());
+              effectApproved = true;
+            }
+            return answer;
           } finally {
             lastActivityAt = now(); // the wait was the operator's, not the worker's
-            noteRegistry(() => deps.registry.noteBlocked(session.id, undefined));
+            release(lastActivityAt);
           }
         },
         onRateLimit: (info) => deps.usage?.noteRateLimit(info),
         // ask_operator is attached exactly when postDecision is wired; the native ask is redirected to it (ADR-0049).
         askOperator: !!deps.postDecision || (replay !== undefined && !!deps.replayHooks),
-        onEvent: (kind, data) => { if (kind === "worker_context_launch" && data) recordSessionContextLaunch(deps.ledger, data); event(kind, { orderId: order.id, folder, data }); },
+        onEvent: (kind, data) => {
+          if (kind === "resume_missing" || kind === "worker_context_launch") pristineFork = false;
+          if (kind === "worker_context_launch" && data) return recordWorkerLaunch(deps.ledger, data, { orderId: order.id, folder, cause });
+          event(kind, { orderId: order.id, folder, data });
+        },
+        withWindowBatch: record => deps.ledger.transaction(record),
         onContextWindow: (model, tokens, sid) => { if (sid) { lastSessionId = sid; recordSessionWindow(deps.ledger, sid, model, tokens); } },
         autoApprove: () => deps.trust.isTrusted(folder),
         onAutoApprove: (reason) => {
           deps.ledger.recordAutoApproval(order.id, reason);
+          if (todoId !== undefined && hooks.onEnd) effectApproved = true;
           void say(`🔓 auto-approved: ${reason}`, undefined, { cause: liveCause() });
         },
         // One row per governed tool call, under the order and the cause (spec §3.4). Trace only.
@@ -2460,6 +2628,7 @@ export async function dispatchToProject(
           if (mainThread !== false) probe?.onUsage();
         },
         onToolUse: (id, toolName, input, shellFolder, mainThread) => {
+          pristineFork = false;
           workSinceDigest = true;
           if (!deps.lifecycle?.draining()) finishedBeforeDrain = false; // the task's work went on
           const inputHash = createHash("sha256").update(JSON.stringify(input ?? null)).digest("hex");
@@ -2491,7 +2660,10 @@ export async function dispatchToProject(
           if (call && id !== undefined) {
             pendingCalls.delete(id);
             const seen = createHash("sha256").update(`${call.inputHash}\u0000${text ?? ""}`).digest("hex");
-            if (spin.tool(call.toolName, seen)) {
+            const spawn = HELPER_SPAWN_TOOL_NAMES.includes(call.toolName);
+            const fingerprint = spawn ? `${call.toolName}:${Number(isError)}:${seen}` : undefined;
+            if (helper && !early.stop && (spawn || mainThread !== false) && helper(fingerprint)) stopEarly("no_progress", HELPER_STOP);
+            if (!early.stop && spin.tool(call.toolName, seen)) {
               spinning(`${name} ran the same ${call.toolName} call ${loopLimit} times in a row in one turn, with the same output each time`, call.toolName, {
                 reason: "tool_loop",
                 tool: call.toolName,
@@ -2509,10 +2681,11 @@ export async function dispatchToProject(
         // never steers (ADR-0037); the guard still does (its commit point measures the change).
         // A big run's guard has no opinion (it only measures at the end): it is not a steer.
         contextSteer:
-          watch || planWatch || steering
-            ? (tool, input, call) => (modelTransitionPending && !watch && !steerAllows(folder, tool, input, call?.shellFolder) ? checkpointSteer(0, folder) : undefined) ?? (commitBrief || trailerBrief ? undefined : watch?.steer(tool, input, call)) ?? planWatch?.steer(tool, input, call) ?? steering?.steer(tool, input, call)
+          watch || planWatch || steering || helper
+            ? (tool, input, call) => early.stop ? early.stop.summary : (modelTransitionPending && !watch && !steerAllows(folder, tool, input, call?.shellFolder) ? checkpointSteer(0, folder) : undefined) ?? (commitBrief || trailerBrief ? undefined : watch?.steer(tool, input, call)) ?? planWatch?.steer(tool, input, call) ?? steering?.steer(tool, input, call)
             : undefined,
         onTurnComplete: (result) => {
+          if (early.stop) return;
           privateTurns++;privateWarm?.onTurnComplete(result);
           lastActivityAt = now();
           spin.turnEnd();
@@ -2533,6 +2706,7 @@ export async function dispatchToProject(
             // Same rule as the gate above: the reserve may cut a BACKGROUND sub-run's retries
             // short, never an operator-originated one — that retry is their own turn still trying.
             if (shouldRetryApi({ kind, attempt, maxRetries, draining: deps.lifecycle?.draining(), throttled: heldByReserve(workClass, deps.meter, now()) })) {
+              if (effectApproved) return holdEffect();
               apiRetries = attempt;
               const { delayMs, resetsAt, source } = resolveApiRetryDelayMs({
                 attempt,
@@ -2552,8 +2726,10 @@ export async function dispatchToProject(
               retryingUntil = now() + delayMs;
               pausedMs += delayMs;
               retryPending = true;
+              queuePhase("retry");
               void say(apiRetryNotice(name, attempt, delayMs, resetsAt, maxRetries), undefined, { cause: liveCause() });
               const resend = (reason: WaitEndReason = "timer"): void => {
+                if (early.stop) return;
                 // An early end (ADR-0060) gives back the rest of the wait: the stall clock and the spin
                 // count work again at once, and the wait is not counted as paused time it never was.
                 pausedMs -= Math.max(0, retryingUntil - now());
@@ -2563,8 +2739,10 @@ export async function dispatchToProject(
                 if (reason !== "timer") apiRetries = Math.max(0, apiRetries - 1);
                 lastActivityAt = now();
                 retryPending = false;
+                if (effectApproved) return holdEffect();
+                queuePhase("resumed");
                 // Inside the commit finish, the retry re-sends the commit request — never the whole task.
-                runRef?.followUp(verifyBrief ?? trailerBrief ?? commitBrief ?? apiRetryFollowUp(task), "after-turn");
+                sendFollowUp(verifyBrief ?? trailerBrief ?? commitBrief ?? apiRetryFollowUp(task), "after-turn");
               };
               const delay = (opts.sleep ?? realSleep)(delayMs);
               // ADR-0060: the wait has a handle — `todo retry` ends it now; the re-send happens once.
@@ -2591,6 +2769,7 @@ export async function dispatchToProject(
         // The brief is done only when the session is settled (no background work left) and nothing
         // is queued — and not while an API retry is about to re-send it.
         onSettled: () => {
+          if (early.stop) return;
           lastActivityAt = now();
           if (privateWarm || retryPending || watch?.pending() || (runRef?.queued() ?? 1) !== 0) return;
           if (commitFinishNow()) return; // one follow-up into this same run (ADR-0037); the next settle closes it
@@ -2627,7 +2806,7 @@ export async function dispatchToProject(
         // Instruction and memory files (ADR-0094): interactive -> none, background -> ask, customer chat -> deny.
         instructionFiles: runInstructionGuard,
         ...(causeGate ? { causeGate } : {}),
-        codexDockerSocket: worker === "codex" && sideKind === "read-only" ? undefined : deps.projects?.[name]?.codexDockerSocket,
+        codexDockerSocket: customer || sideKind ? undefined : deps.projects?.[name]?.codexDockerSocket,
         codexNetworkDomains: customer || sideKind === "read-only" ? undefined : deps.projects?.[name]?.codexNetworkDomains,
         restrictedWorkerNetwork: customer,
         // Attach the in-process "neo" MCP server so a dispatched sub-project worker gets the same
@@ -2638,7 +2817,6 @@ export async function dispatchToProject(
         // dispatch's work class, so a sub-dispatch would follow the same originating trigger (inert
         // while recursive dispatch stays off — the invariant holds by construction, not by memory).
         mcpServers: requestedOwnWork === "codex" && sideKind === "read-only" ? {} : neoMcpServers(deps, replyChat, { dispatch: false, ...(sideKind ? { deploySide: true } : {}), workClass, folder, projectName: name, sessionId: session.id, orderId: order.id, cause: liveCause, ...(finish ? { verify: { mode: verifyMode as "observe" | "enforce", frozen, headFolder: order.folder, ...(bugOn && bugCfg ? { ...(todoId !== undefined ? { todoId } : {}), bug: { testGlobs: bugTestGlobs, scratchGlobs: bugCfg.scratchGlobs, maxBytes: bugCfg.bug.causeFileMaxBytes } } : {}), ...(accCfg.workerItems && todoId !== undefined ? { acceptance: { todoId, workKind, ...(verifyBase ? { baseSha: verifyBase } : {}) } } : {}) } } : {}) }),
-        ...(worker === "codex" && sideKind === "read-only" ? { codexSandboxMode: "read-only" as const, codexApprovalPolicy: "never" as const } : {}),
         ...(teamAgents ? { agents: { ...selectedRunDeps.agents, ...teamAgents } } : {}),
         // The governor denies what this side lane's kind may not do (ADR-0057).
         ...(sessionLane ?? replayLane ? { lane: (sessionLane ?? replayLane)! } : {}),
@@ -2647,20 +2825,21 @@ export async function dispatchToProject(
       },
     );
     runRef = run;liveRun=run;
+    if (early.stop) void stopLiveRun(); // A synchronous worker can emit results before start returns.
     void run.done.then(()=>{sdkSettled=true;},()=>{sdkSettled=true;});
     // The registry's handle delivers a brief's cause with it (spec §4.2), like the pipeline's own.
     const control = {
       ...run,
       followUp: (text: string, timing: FollowUpTiming, c?: Cause) => {
+        run.followUp(text, timing);
         if (c) {
           deps.registry.deliver(session.id, c);
           refreshThread(deps, c.threadId);
         }
-        run.followUp(text, timing);
       },
       held: () => planWatch?.held(),
-      interrupt: async () => {
-        await stopLiveRun();
+      interrupt: async (stop?: RunStop) => {
+        await stopLiveRun(stop);
       },
       closed: () => sdkSwitchRequested || run.closed?.() === true,
       switchProvider: () => {
@@ -2677,7 +2856,8 @@ export async function dispatchToProject(
     // the CLI's tool_progress heartbeat during a long tool — so a worker busy for hours stays alive.
     // The same tick sends the progress digest.
     const sleep = (ms: number) => new Promise<"tick">((res) => setTimeout(() => res("tick"), ms));
-    const doneOrTick = (ms: number) => Promise.race([run.done.then((r) => ({ done: r })), sleep(ms)]);
+    const monitored = Promise.race([run.done, stoppedRun.promise]);
+    const doneOrTick = (ms: number) => Promise.race([monitored.then((r) => ({ done: r })), sleep(ms)]);
     // The tick follows the stall limit and the digest interval that are ON (0 = off). Both off: no tick at all.
     const checkMs = livenessCheckMs({ stallMs, progressMs, drainWindowMs: deps.drainWindowMs, lifecycle: deps.lifecycle !== undefined });
     let result: RunResult;
@@ -2685,7 +2865,7 @@ export async function dispatchToProject(
     try {
       let limit: "stall" | undefined;
       for (;;) {
-        const settled = checkMs > 0 ? await doneOrTick(checkMs) : { done: await run.done };
+        const settled = checkMs > 0 ? await doneOrTick(checkMs) : { done: await monitored };
         if (settled !== "tick") {
           result = settled.done;
           break;
@@ -2769,14 +2949,14 @@ export async function dispatchToProject(
         // Graceful wrap-up: give the worker a short grace window to commit green work and leave
         // a WIP note (the commit-per-task recovery we used to do by hand), then hard-abort.
         wrappingUp = true;
-        run.followUp(wrapUpBrief(`dispatch stall limit reached (no activity for ${Math.round(stallMs / 60000)}m)`, graceMs), "after-turn");
+        sendFollowUp(wrapUpBrief(`dispatch stall limit reached (no activity for ${Math.round(stallMs / 60000)}m)`, graceMs), "after-turn");
         const graced = await doneOrTick(graceMs);
         if (graced !== "tick") {
           result = graced.done; // wrapped up in time — keep the worker's own result
           break;
         }
         timedOut = true;
-        await stopLiveRun();
+        await stopLiveRun({ by: { kind: "engine", reason: "no activity (stall limit)" }, code: "stall", at: now() });
         event("dispatch_abort", { orderId: order.id, folder, data: { project: name, workClass, limit } });
         const detail = `no activity for ${Math.round(stallMs / 60000)}m (stall limit)`;
         result = { ok: false, sessionId: "", summary: `timed out: ${detail} — asked to wrap up, then aborted`, costUsd: 0 };
@@ -2787,21 +2967,26 @@ export async function dispatchToProject(
       await stopLiveRun();
       result = {ok:false,sessionId:'',summary:e instanceof Error?e.message:String(e),costUsd:0,instructionObservation:'unavailable'};
     }
+    if (early.stop) {
+      await stopLiveRun();
+      result = { ...result, ok: false, summary: early.stop.summary };
+    }
     if (result.instructionObservation === 'unavailable') privateConsumerFailed=true;
     // The run is over: a hold it still has can never re-send into it (ADR-0060).
     deps.apiWaits?.drop(order.id);
     // The commit finish's outcome (ADR-0037 §5): the run's end is its FIRST end — the follow-up only
     // adds one line, and a stall or failure inside the follow-up never turns the finished task bad.
-    if (privateWarm) { privateWarmComplete=(await privateWarm.done).complete;if(privateWarmComplete && privateTaskEnd) result={...privateTaskEnd,sessionId:result.sessionId,costUsd:result.costUsd,...(result.tokens?{tokens:result.tokens}:{})}; }
+    if (privateWarm) { privateWarmComplete=(await privateWarm.done).complete;if(privateWarmComplete && privateTaskEnd && !early.stop) result={...privateTaskEnd,sessionId:result.sessionId,costUsd:result.costUsd,...(result.tokens?{tokens:result.tokens}:{})}; }
     if (privateRuntime) { await privateRuntime.drain(result.ok ? 'complete' : 'abort'); await privateRuntime.runDeps.beforeInstructionEnd?.(); await privateRuntime.refresh(); }
-    const finished = commitFinish ? faults.guard("dispatch.commitFinish", () => commitFinish.end(), { folder }) : undefined;
-    const ownDirty = commitFinish ? faults.guard("dispatch.ownDirty", () => commitFinish.ownDirty(), { folder }) : undefined;
+    const finalStatus = commitFinish ? faults.guard("dispatch.commitFinish", () => commitFinish.endWithStatus(), { folder }) : undefined;
+    const finished = finalStatus?.outcome ?? (commitFinish?.nudged() ? { kind: "unverified" as const } : undefined);
+    const ownDirty = finalStatus?.ownDirty;
     // After a verify follow-up the run's end is the LAST turn's: a stall or reload in the fix turn is a cut, not a settle.
     const verifyFollowed = verifyBrief !== undefined;
     // The trailer finish is a follow-up of the same kind: the run's end stays its first end.
     const tailFollowed = !!finished || trailerSent;
     const finishLine = finished ? `\n${commitFinishLine(finished)}` : "";
-    if (tailFollowed && firstEnd && !verifyFollowed) {
+    if (tailFollowed && firstEnd && !verifyFollowed && !early.stop) {
       result = { ...firstEnd, sessionId: result.sessionId || firstEnd.sessionId, costUsd: result.costUsd, summary: `${firstEnd.summary}${finishLine}`, ...(result.tokens ? { tokens: result.tokens } : {}) };
       timedOut = false;
     } else if (finished) {
@@ -2825,9 +3010,8 @@ export async function dispatchToProject(
     } else if (guard && baseline && !sharesFolder) {
       event("size_measure_failed", { orderId: order.id, folder, data: { project: name, size: guard.size() } });
     }
-    // The final report is built FIRST and queued in the dispatcher inbox in the same synchronous step
-    // as `dispatch_end` — no await between them — so no crash or reload can leave a run that is
-    // marked ended but never reported (boot recovery only covers runs with no `dispatch_end`).
+    // The dispatcher report and dispatch_end share a transaction. The worker outcome
+    // survives a report failure and lets boot recovery distinguish finished work.
     // An abnormal end (stall abort, error, crash, API give-up, interrupt) — or a run wrapped up early
     // for an engine reload — says where it stopped, so the dispatcher can resume.
     // A reload that starts inside the commit finish does not cut the task: its first end was a finish.
@@ -2840,22 +3024,39 @@ export async function dispatchToProject(
     // Armed, but the checkpoint could not complete (work appeared after it): the worker was told to
     // stop part-way, so this is NOT a finished task — it ends as a failure that says why.
     const checkpointLost = !!armed && !atCheckpoint && result.ok && !timedOut && !reloading;
-    const ok = result.ok && !checkpointLost && !result.sessionConflict;
-    const stop = timedOut || !ok || reloading ? stopPoint() : undefined;
+    const clean = result.ok && !checkpointLost && !result.sessionConflict;
+    // Cause order (ADR-0167): an early stop, then success, then the operator's stop, then the chain below.
+    const requested = strongerStop(keptStop, result.stopped);
+    // A stall stop asked for from outside ends like the own stall limit; a run that still ended well stays well.
+    if (!result.ok && !timedOut && requested?.by.kind === "engine" && requested.code === "stall") {
+      timedOut = true;
+      result = { ...result, sessionId: result.sessionId || lastSessionId || "", summary: result.summary || `timed out: ${requested.by.reason}` };
+    }
+    const operatorStop = !early.stop && !(clean && !timedOut && !reloading) && requested?.by.kind === "operator" ? requested : undefined;
+    const ok = clean && !operatorStop;
+    if (operatorStop && !result.sessionId && lastSessionId) result = { ...result, sessionId: lastSessionId };
+    const stop = !operatorStop && (timedOut || !ok || reloading) ? stopPoint() : undefined;
     // Why it ended badly, from facts only (ADR-0027) — the todo queue decides retry vs failed from this.
     const good = ok && !timedOut && !reloading;
     const finalObservationUnavailable = !!dispatchAttempt && result.instructionObservation === 'unavailable';
-    const failure = good
+    const forkFailure = result.resumeMissing && forkResume
+      ? pristineFork && !result.sessionId && !effectApproved && result.costUsd === 0 ? "resume_missing" : "effect_unknown"
+      : undefined;
+    const failure = early.stop ? early.stop.failure : operatorStop ? STOPPED_BY_OPERATOR : good
       ? undefined
-      : result.sessionConflict ? SESSION_CONFLICT_FAILURE : finalObservationUnavailable ? 'observation' : reloading ? "reload" : timedOut ? "stall" : checkpointLost ? "checkpoint" : !result.ok && result.apiError ? `api:${result.apiError}` : !result.ok && result.resumeMissing && forkResume ? "resume_missing" : undefined;
+      : result.sessionConflict ? SESSION_CONFLICT_FAILURE : finalObservationUnavailable ? 'observation' : reloading ? "reload" : timedOut ? "stall" : checkpointLost ? "checkpoint" : !result.ok && result.apiError ? `api:${result.apiError}` : forkFailure;
     const sized = (text: string): string => (good && sizeEnd?.planWaits ? `${text}\n${PLAN_WAITS_TEXT}` : text);
-    const summary = atCheckpoint
+    // A raw SDK diagnostic is never the operator's sentence; the run-end event keeps it.
+    const said = plainRunError(result.summary);
+    const summary = operatorStop
+      ? `${operatorStopLine(operatorStop, now())}${todoId !== undefined ? ` — /todo retry ${todoId} runs it again` : ""}`
+      : atCheckpoint
       ? `handed off at a safe checkpoint (${Math.round(armed!.occupancy * 100)}% of the context window) — the task continues in a fresh session`
       : checkpointLost
         ? `stopped at a context checkpoint (${Math.round(armed!.occupancy * 100)}%) that could not complete — uncommitted changes appeared after it; Neo's handoff note may be partial, dispatch it again to continue`
         : reloading
-        ? `${result.summary || (result.ok ? "done" : "failed")} (wrapped up early for an engine reload — ${hooks.onEnd ? "its todo queue re-runs it" : "resume it after the restart"})`
-        : sized(result.summary);
+        ? `${said || (result.ok ? "done" : "failed")} (wrapped up early for an engine reload — ${hooks.onEnd ? "its todo queue re-runs it" : "resume it after the restart"})`
+        : sized(said);
     const stopLine = stop ? formatStopPoint(stop) : "";
     const line =
       (ok ? `${name} finished: ${summary || "done"}` : `${name}: ${summary || "failed"}`) +
@@ -2902,8 +3103,9 @@ export async function dispatchToProject(
     const silentEnd = verifying && verifyMode === "observe" && !!finish && !claimNow && (runEnd.kind === "settled" || runEnd.kind === "cut") &&
       (deps.verify?.cfg() ?? DEFAULT_VERIFY_CFG).observeUnreportedLine === true;
     const unreportedText = silentEnd ? `report: none — unreported${runEnd.kind === "cut" ? ` (run cut: ${runEnd.failure ?? "error"})` : ""}` : undefined;
-    const verifyTail = verdictText ? `\n${verdictText}${lintText ? `\n${lintText}` : ""}` : unreportedText ? `\n${unreportedText}` : "";
-    const badVerdict = !!todoVerdict && BAD_VERDICTS.includes(todoVerdict.verdict);
+    // The operator ended the run: a verdict on the unfinished work is recorded, not reported.
+    const verifyTail = operatorStop ? "" : verdictText ? `\n${verdictText}${lintText ? `\n${lintText}` : ""}` : unreportedText ? `\n${unreportedText}` : "";
+    const badVerdict = !operatorStop && !!todoVerdict && BAD_VERDICTS.includes(todoVerdict.verdict);
     // The run is over: every brief delivered into it is answered (spec §5). Read before the entry
     // may be removed below.
     const answered = new Set<number>(cause ? [cause.threadId] : []);
@@ -2911,50 +3113,46 @@ export async function dispatchToProject(
     faults.guard("dispatch.endTurn", () => deps.registry.endTurn(session.id, { all: true }).forEach((c) => answered.add(c.threadId)));
     clearSpin(); // the run is over: nothing is spinning any more
     try {
-      if (result.sessionId) {
-        deps.registry.setSdkSessionId(session.id, result.sessionId, result.provider ?? worker);
-        deps.ledger.recordSession(order.id, result.sessionId, result.provider ?? worker);
-        // A Codex thread given the rules block in its input holds it from now on (spec §5.3): later resumes send the body only.
-        if ((result.provider ?? worker) === "codex" && carrier === "system" && !parts.resumedCodexThread) event("codex_rules_in_thread", { orderId: order.id, folder, data: { sessionId: result.sessionId, rulesHash: rulesHash(ruleOpts) } });
-      }
-      deps.ledger.recordOutcome(order.id, ok ? "done" : "error", ok ? result.summary : summary);
-      if (privateRuntime) deps.ledger.setOrderEnd(order.id,{headSha:privateRuntime.commitFinishGit.head(order.folder)});
-      else if (!prepared) recordRunHeads.end(deps.ledger, order.id, order.folder); // before the verification head below, which may replace it
-      if (!privateRuntime) commitsMarked = runCommits?.mark(cause); // the commits this run made, under the main folder (read before a lane's worktree goes)
-      // AFTER recordOutcome (it is INSERT OR REPLACE and would wipe these columns), in the same synchronous step as `dispatch_end`.
-      if (verifying) {
-        deps.ledger.setOrderEnd(order.id, {
+      const provider = result.provider ?? worker;
+      if (result.sessionId) deps.registry.setSdkSessionId(session.id, result.sessionId, provider);
+      const endObservation = recordFinishedOrder(deps.ledger, order, {
+        status: operatorStop ? "stopped" : ok ? "done" : "error", summary: ok ? said : summary,
+        sessionId: result.sessionId, provider, readHead: readPrivateHead,
+        facts: verifying ? {
           ...(claimNow ? { claim: claimNow } : {}),
           ...(enforceVerdict ? { verdict: enforceVerdict.verdict, verdictReason: enforceVerdict.reason } : {}),
           ...(vEnd?.headSha ? { headSha: vEnd.headSha } : {}),
           ...(vEnd?.last?.id !== undefined ? { verificationId: vEnd.last.id } : {}),
           ...(result.tokens ? { tokens: result.tokens } : {}),
-        });
+        } : undefined,
+      });
+      if (!privateRuntime) commitsMarked = runCommits?.mark(cause, endObservation);
+      // The rules block is durable on this Codex thread from now on (spec §5.3).
+      if (result.sessionId && provider === "codex" && carrier === "system" && !parts.resumedCodexThread) {
+        event("codex_rules_in_thread", { orderId: order.id, folder, data: { sessionId: result.sessionId, rulesHash: rulesHash(ruleOpts) } });
       }
     } catch {
       // observer/bookkeeping errors must not surface into the worker path
     }
     try {
-      event("dispatch_end", {
-        orderId: order.id,
-        sessionId: result.sessionId || undefined,
-        folder,
-        // workClass + costUsd together are what lets the meter report interactive vs background spend.
-        data: { project: name, workClass, ok, timedOut, costUsd: result.costUsd, apiError: result.apiError, ...(result.tokens ? { tokens: result.tokens } : {}), ...(checkpointLost ? { checkpointLost: true } : {}), ...(enforceVerdict ? { verdict: enforceVerdict.verdict } : {}), ...(claimNow ? { claim: claimNow.status } : {}) },
-      });
       let note: string | undefined;
       try {
         note = hooks.resultNote?.(good, failure, sizeEnd);
       } catch {
         note = undefined; // the queue's note is extra — the result itself must still be queued
       }
-      const report = dispatchResultText({ project: name, ok, summary, stop, ref: resultRef(deps, cause) }) + verifyTail;
-      if (!customer) deps.ledger.queueDispatcherReport(name, note ? `${report}\n${note}` : report, now(), cause);
-    } catch {
-      // observer only — never surfaces into the worker path
+      const report = dispatchResultText({ project: name, ok, summary, stop, ref: resultRef(deps, cause) }) + verifyTail +
+        (operatorStop ? "\nThe operator stopped this run. Do not retry it or send the task again unless the operator asks." : "");
+      recordDispatchEnd(deps.ledger, {
+        orderId: order.id, sessionId: result.sessionId || undefined, folder, cause,
+        // workClass + costUsd together are what lets the meter report interactive vs background spend.
+        data: { project: name, workClass, ok, timedOut, costUsd: result.costUsd, apiError: result.apiError, ...(result.tokens ? { tokens: result.tokens } : {}), ...(checkpointLost ? { checkpointLost: true } : {}), ...(said !== result.summary ? { error: result.summary } : {}), ...(enforceVerdict ? { verdict: enforceVerdict.verdict } : {}), ...(claimNow ? { claim: claimNow.status } : {}) },
+      }, customer ? undefined : { project: name, text: note ? `${report}\n${note}` : report, at: now() });
+    } catch (error) {
+      faults.report("dispatch.report", error, { orderId: order.id });
     }
     try {
-      if (timedOut || !result.ok) {
+      if (operatorStop || timedOut || !result.ok) {
         // A dead run must not linger: an "error" session is invisible to findByFolder (never
         // reused) and to sweepIdle (never reaped), so it would sit as a zombie and force the next
         // dispatch to register "<name>-2", "-3", … Remove it; the ledger keeps the error outcome,
@@ -2974,7 +3172,7 @@ export async function dispatchToProject(
     // The run ended at a task boundary: hand the session off now, while its cache is warm, if it is
     // above the sweet spot — tracked, so the todo queue's next release waits for it (ADR-0021).
     let continuation: string | undefined = prepared && atCheckpoint ? continuationBrief(task) : undefined;
-    if (policy && !reloading && !timedOut) {
+    if (policy && !reloading && !timedOut && !operatorStop) {
       try {
         const entry = deps.registry.get(session.id);
         const sid = result.sessionId || lastSessionId;
@@ -3043,27 +3241,24 @@ export async function dispatchToProject(
         : await resultEvidence(deps, { orderId: order.id, ...(todoId !== undefined ? { todoId } : {}), project: name, workKind: opts.workKind ?? "feature", mode: verifying ? verifyMode : "off",
             ...(todoVerdict ? { verdict: { verdict: todoVerdict.verdict, reason: todoVerdict.reason } } : {}), ...(claimNow ? { claim: claimNow } : {}),
             ...(vEnd?.last ? { last: vEnd.last } : {}), costUsd: result.costUsd, ...(result.tokens ? { tokens: result.tokens } : {}), ...(commitsMarked ? { commitsMarked } : {}) });
-      await say(operatorLine + verifyTail + (evidenceNow ? `\n📎 ${evidenceNow.line}${evidenceNow.path ? " (file sent)" : ""}` : ""), ok && !badVerdict ? "result" : "alert", { kind: "result", cause });
-      if (evidenceNow) await sendEvidenceFile(deps, replyChat, evidenceNow, folder);
-      // Still uncommitted after the one follow-up: the operator must see it (the queue also raises it).
-      if (finished?.kind === "still") await say(`⚠️ ${name}: ${commitFinishLine(finished)}`, "alert", { cause });
+      faults.contain("dispatch.result", async () => {
+        await say(operatorLine + verifyTail + (evidenceNow ? `\n📎 ${evidenceNow.line}${evidenceNow.path ? " (file sent)" : ""}` : ""), (ok || operatorStop) && !badVerdict ? "result" : "alert", { kind: "result", cause });
+        if (evidenceNow) await sendEvidenceFile(deps, replyChat, evidenceNow, folder);
+        if (finished?.kind === "still" || finished?.kind === "unverified") await say(`⚠️ ${name}: ${commitFinishLine(finished)}`, "alert", { cause });
+      }, { orderId: order.id });
     } catch {
       // the operator line is best-effort; the dispatcher report below must still go out
     }
     for (const threadId of answered) refreshThread(deps, threadId);
     // The dispatcher ALWAYS gets the final result: deliver the inbox now (waking an idle company);
     // whatever cannot be delivered yet stays queued for the next flush.
-    try {
-      if (!customer && !replay) await flushDispatcherInbox(deps.ledger, dispatcher, now());
-    } catch {
-      // observer only
-    }
+    flushReports();
     // A `code` side lane's worktree goes now (kept when dirty); the queue merges or raises the branch.
     const laneEnd = closeWorktree();
     cleanScratch();
-    // Last: the result is out, so the todo queue may release the project's next brief (ADR-0008).
+    // The result is recorded and delivery has begun. Release the next brief (ADR-0008).
     try {
-      await deliverEnd({ orderId: order.id, ok: good, summary, ...(continuation ? { continuation } : {}), ...(failure ? { failure } : {}), ...(laneEnd ? { lane: laneEnd } : {}), ...(sizeEnd ? { size: sizeEnd } : {}), ...(todoVerdict ? { verdict: todoVerdict } : {}), ...(ownDirty ? { ownDirty } : {}) });
+      await deliverEnd({ orderId: order.id, ok: good, summary, ...(continuation ? { continuation } : {}), ...(failure ? { failure } : {}), ...(operatorStop ? { stopped: operatorStop } : {}), ...(laneEnd ? { lane: laneEnd } : {}), ...(sizeEnd ? { size: sizeEnd } : {}), ...(todoVerdict ? { verdict: todoVerdict } : {}), ...(ownDirty ? { ownDirty } : {}) });
     } catch {
       // observer only
     }
@@ -3072,28 +3267,35 @@ export async function dispatchToProject(
     releaseObserve();
     if (vEnd?.observe) {
       const pending = vEnd.observe;
-      const observeLine = async (o: Awaited<typeof pending>): Promise<void> => {
+      const checking = vEnd.claim?.status === "ready" || vEnd.claim?.status === "no_change_needed";
+      if (checking) queuePhase("verifying");
+      const observeLine = (o: Awaited<typeof pending>): void => {
         if (o.verdict?.unavailable || o.last?.result==='unavailable') privateConsumerFailed=true;
-        if (!o.verdict) return;
+        if (!o.verdict) {
+          if (checking) queuePhase("closed");
+          return;
+        }
         deps.ledger.setOrderEnd(order.id, {
           verdict: o.verdict.verdict, verdictReason: o.verdict.reason,
           ...(o.last ? { headSha: o.last.headSha } : {}), ...(o.last?.id !== undefined ? { verificationId: o.last.id } : {}),
         });
+        if (checking) queuePhase(o.verdict.verdict === "ready" || o.verdict.verdict === "no_change_needed" ? "verified" : "closed");
         // The result line already said "report: none — unreported" (ADR-0115 1.6): no second line for the same fact.
         if (silentEnd && o.verdict.verdict === "unreported" && !vEnd.claim) return;
         const text = verdictLine({ verdict: o.verdict.verdict, reason: o.verdict.reason, ...(vEnd.claim ? { claim: vEnd.claim.status } : {}), ...(o.last ? { headSha: o.last.headSha } : {}) }, "observe");
-        if (text) await say(`🔎 ${name}${todoId !== undefined ? ` #${todoId}` : ""}: ${text}`, undefined, { cause });
+        if (text) faults.contain("dispatch.observedVerdict",
+          () => say(`🔎 ${name}${todoId !== undefined ? ` #${todoId}` : ""}: ${text}`, undefined, { cause }), { orderId: order.id });
       };
       const observeWork = (async () => {
         const observed = await pending;
         const o = finalObservationUnavailable ? {...observed,verdict:{verdict:'blocked' as OrderVerdict,reason:'final engine observations unavailable',unavailable:true as const}} : observed;
-        await observeLine(o);
+        if (!operatorStop) observeLine(o);
         // Plan v2 Q.1: the evidence goes out after the check, with the observed verdict.
         if (!customer && !replay) {
           const ev = await resultEvidence(deps, { orderId: order.id, ...(todoId !== undefined ? { todoId } : {}), project: name, workKind: opts.workKind ?? "feature", mode: "observe",
             ...(o.verdict ? { verdict: { verdict: o.verdict.verdict, reason: o.verdict.reason } } : {}), ...(vEnd.claim ? { claim: vEnd.claim } : {}),
             ...(o.last ? { last: o.last } : {}), costUsd: result.costUsd, ...(result.tokens ? { tokens: result.tokens } : {}), ...(commitsMarked ? { commitsMarked } : {}) });
-          if (ev) await sendEvidenceFile(deps, replyChat, ev, folder);
+          if (ev) faults.contain("dispatch.observedEvidence", () => sendEvidenceFile(deps, replyChat, ev, folder), { orderId: order.id });
         }
       })();
       if (dispatchAttempt) await settleAttempt(verifyMode==='off'?'not_required':'complete',observeWork);
@@ -3108,16 +3310,18 @@ export async function dispatchToProject(
     // "running", so the project — and its whole queue — is wedged until a restart. Close it out as a
     // failed run through the same exits a normal end uses.
     if (privateRuntime) { try { await privateRuntime.drain('abort');await privateRuntime.refresh(); } catch {} }
-    const summary = `failed to start: ${e instanceof Error ? e.message : String(e)}`;
-    const failure = runProvider === "codex" && isCodexWriterConflict(summary) ? SESSION_CONFLICT_FAILURE : "launch";
+    const operatorStop = keptStop?.by.kind === "operator" ? keptStop : undefined;
+    const summary = operatorStop ? operatorStopLine(operatorStop, now()) : `failed to start: ${e instanceof Error ? e.message : String(e)}`;
+    const failure = operatorStop ? STOPPED_BY_OPERATOR : runProvider === "codex" && isCodexWriterConflict(summary) ? SESSION_CONFLICT_FAILURE : "launch";
     try {
-      deps.ledger.recordOutcome(order.id, "error", summary);
-      if (privateRuntime) deps.ledger.setOrderEnd(order.id,{headSha:privateRuntime.commitFinishGit.head(order.folder)});
-      else if (!prepared) recordRunHeads.end(deps.ledger, order.id, order.folder);
-      event("dispatch_end", { orderId: order.id, folder, data: { project: name, workClass, ok: false, timedOut: false, costUsd: 0 } });
-      if (!customer) deps.ledger.queueDispatcherReport(name, dispatchResultText({ project: name, ok: false, summary, ref: resultRef(deps, cause) }), now(), cause);
-    } catch {
-      // observer only
+      recordFinishedOrder(deps.ledger, order, { status: operatorStop ? "stopped" : "error", summary, readHead: readPrivateHead });
+      recordDispatchEnd(deps.ledger, {
+        orderId: order.id, folder, cause, data: { project: name, workClass, ok: false, timedOut: false, costUsd: 0 },
+      }, customer ? undefined : {
+        project: name, text: dispatchResultText({ project: name, ok: false, summary, ref: resultRef(deps, cause) }), at: now(),
+      });
+    } catch (error) {
+      faults.report("dispatch.reportLaunchFailure", error, { orderId: order.id });
     }
     const answered = new Set<number>(cause ? [cause.threadId] : []);
     try {
@@ -3126,17 +3330,13 @@ export async function dispatchToProject(
     } catch {
       // observer only
     }
-    try {
-      await say(`${name}: ${summary}`, "alert", { kind: "result", cause });
-      if (!customer && !replay) await flushDispatcherInbox(deps.ledger, dispatcher, now());
-    } catch {
-      // observer only
-    }
+    faults.contain("dispatch.launchAlert", () => say(`${name}: ${summary}`, operatorStop ? "result" : "alert", { kind: "result", cause }), { orderId: order.id });
+    flushReports();
     for (const threadId of answered) refreshThread(deps, threadId);
     const laneEnd = closeWorktree();
     cleanScratch();
     try {
-      await deliverEnd({ orderId: order.id, ok: false, summary, failure, ...(laneEnd ? { lane: laneEnd } : {}) });
+      await deliverEnd({ orderId: order.id, ok: false, summary, failure, ...(operatorStop ? { stopped: operatorStop } : {}), ...(laneEnd ? { lane: laneEnd } : {}) });
     } catch {
       // observer only
     }
@@ -3388,6 +3588,8 @@ export interface NeoToolOpts {
   profile?: "consult";
   /** The registry session the tools act for — the asker a late answer goes back to (ADR-0050). The
    *  `project_notes` tool is attached only when this and `orderId` are known. */
+  /** Direct project opening builds the tool set before the first input is delivered. */
+  initialCause?: Cause;
   sessionId?: string;
   /** What TRIGGERED the worker these tools are built for — an operator turn (`interactive`) or
    *  the scheduler (`background`). Decided ONCE here, at launch, and captured in the `dispatch`
@@ -4034,6 +4236,12 @@ export function neoMcpServers(given: DispatchDeps | ConsultToolDeps, replyChat: 
       ),
     );
     const todo = deps.todo;
+    // A company retry carries the operator's message behind the live turn, if any (ADR-0167).
+    const companyRetry = (): { by: "company"; operatorMessageAt?: number } => {
+      const asked = operatorTurnMessage(deps.ledger, (opts.workCause ?? opts.cause)?.());
+      const at = asked ? deps.ledger.messageById(asked.id)?.at : undefined;
+      return { by: "company", ...(at !== undefined ? { operatorMessageAt: at } : {}) };
+    };
     if (todo) {
       tools.push(
         tool(
@@ -4090,7 +4298,7 @@ export function neoMcpServers(given: DispatchDeps | ConsultToolDeps, replyChat: 
                   return todo.cancel(args.id, { by: "company", ...(args.reason ? { reason: args.reason } : {}) });
                 case "retry":
                   if (args.id === undefined) return need("`id`");
-                  return todo.retry(args.id);
+                  return todo.retry(args.id, companyRetry());
                 case "verify":
                   if (!hub) return `unknown todo action: ${args.action}`;
                   if (args.id === undefined) return need("`id`");
@@ -4202,6 +4410,27 @@ export function neoMcpServers(given: DispatchDeps | ConsultToolDeps, replyChat: 
   // (CONSULT_CHAT shares the id -3, so a consult profile is excluded by name.)
   if (replyChat === CUSTOMER_CHAT && !consult) tools.splice(0, tools.length, ...tools.filter((t) => t.name === "dispatch"));
   if (opts.extraTools?.length && replyChat !== CUSTOMER_CHAT) tools.push(...opts.extraTools);
+  if (!consult && !opts.dispatch && !opts.deploySide && replyChat >= 0 && opts.workClass === "interactive" &&
+      opts.projectName && opts.orderId && opts.sessionId && process.env.NEO_CONNECTION_BROKER_DIR) {
+    const { projectName, orderId, sessionId, folder } = opts;
+    const original = opts.initialCause ?? deps.registry.causeOf(sessionId);
+    // A session may be reused by another turn. The permit belongs to this
+    // live operator input only, even across a slow MCP protocol handshake.
+    const status = connectionStatusTool(deps.ledger, projectName, folder, orderId, registering => {
+      const session = deps.registry.get(sessionId);
+      if (!session || session.order.id !== orderId || session.order.folder !== folder || session.name !== projectName ||
+          session.order.source !== "neo" || session.customerDriven || session.lane || session.mainWorkspace ||
+          session.status !== "running" || deps.projects?.[projectName]?.codexDockerSocket) return false;
+      const active = deps.registry.causeOf(sessionId);
+      const cause = active ?? (registering ? opts.initialCause : undefined);
+      if (!cause || cause.engine || cause.msgId !== original?.msgId || cause.threadId !== original.threadId ||
+          (active && deps.registry.pendingCauses(sessionId).length !== 1)) return false;
+      const line = deps.ledger.messageById(cause.msgId);
+      return line?.role === "user" && line.chatId === replyChat && line.threadId === cause.threadId &&
+        (line.surface === "web" || line.surface === "telegram");
+    });
+    if (status) tools.push(status);
+  }
   const makeServer = () => createSdkMcpServer({ name: "neo", version: "1.0.0", tools, ...(opts.alwaysLoad ? { alwaysLoad: true } : {}) });
   const server = makeServer();
   registerCodexMcpTools(server, tools.map((t) => t.name), makeServer);

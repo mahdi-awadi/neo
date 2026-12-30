@@ -19,17 +19,21 @@
 //
 // Auth: Claude uses the selected subscription/API-credit mode; Codex uses SDK/CLI auth (e.g.
 // CODEX_API_KEY or saved local auth). See README + docs/CONFIG.md.
+import { nativeHold } from "./native-lock";
 import { createSleepPollWatch, type SleepPollWatch } from "./sleep-poll";
 import { createReadWatch, type ReadWatch } from "./read-guard";
 import { MAX_TIMER_MS, engineTimeouts, limitMs, startLimitTimer, stopHookTimeoutS } from "./limits";
 import { randomUUID } from "node:crypto";
+import { SoloHold, assertSoloWorker, soloDeniedKeys, soloEnabled, soloRateLimitSink, verifySoloLaunch } from "./solo-worker";
 import { assertClaudeAuthSource, ClaudeAuthMismatch, currentClaudeAuth, prepareClaudeAuth, type ClaudeAuthCfg, type ClaudeBillingMode } from "./claude-auth";
 import { codexReading, createStreamTally, modelUsageReading, partialDelta, spendDelta, sumReadings, type Delta, type Reading, type SpendRule, type StreamTally, type TallySpan } from "./spend";
 import { dayKey } from "./local-day";
 import { rateLimitSampleSink, spendSink, type SpendLabels, type SpendSink } from "./spend-sink";
 import { claimPlanUsage, planUsageTimeoutMs, readPlanUsage, type PlanUsageQuery } from "./plan-usage";
-import { codexBinaryPath, codexMcpDisableOverrides, discoverCodexMcpServers, registeredCodexMcpTools, startCodexMcpBridge } from "./codex-mcp-bridge";
-import { createCodexIgnoreUserConfigWrapper, prepareCodexWorkspace, type CodexWorkspace, type CodexWorkspaceOptions } from "./codex-workspace";
+import { codexBinaryPath, registeredCodexMcpTools, startCodexMcpBridge } from "./codex-mcp-bridge";
+import { codexCodebaseMemory } from "./codex-codebase-memory";
+import { codexOwnWorkPolicy } from "./codex-own-work";
+import { codexFullAccessConfig, createCodexIgnoreUserConfigWrapper, prepareCodexWorkspace, type CodexWorkspace, type CodexWorkspaceOptions } from "./codex-workspace";
 import { effectiveWorkerNetwork, effectiveWorkerProvider, requiresReadOnlyWorker } from "./worker-network";
 import { createCodexPlannerRole } from "./codex-planner";
 import { isCodexWriterConflict } from "./codex-session-conflict";
@@ -42,7 +46,7 @@ import { homedir } from "node:os";
 import { autoMemoryDir } from "./memory-dir";
 import { withProjectSkills } from "./skill-set";
 import { assertMainWorkspaceLaunch, mainWorkspaceOutputOptions, sealMainWorkspaceDeps, workspaceSdkEnv, type MainWorkspaceRunContext } from "./main-workspace-profile";
-import { repoOf } from "./plan-execute";
+import { mainWorktreeOf } from "./plan-execute";
 import { createShellFolderLog, type ShellFolderLog } from "./shell-folder";
 import { instructionChanges, instructionTargets, realSnapshotFs, snapshotInstructions, type InstructionGuard, type SnapshotFs } from "./instruction-files";
 import { query as realQuery, type AgentDefinition, type HookInput, type SdkPluginConfig } from "@anthropic-ai/claude-agent-sdk";
@@ -57,6 +61,7 @@ import {
   type WebSearchMode as CodexWebSearchMode,
 } from "@openai/codex-sdk";
 import type { Order, OrderSource, Provider, SessionControl } from "../types";
+import { strongerStop, type RunStop } from "./run-stop";
 import { TURN_IDLE_GRACE_MS_DEFAULT } from "./liveness";
 import type { RateLimitInfo } from "./usage";
 import { decide, type GovernorCtx, type OutOfFolderWrites, ProjectFence } from "./governor";
@@ -69,7 +74,6 @@ import {
   governedClaudeModel,
   DEFAULT_MODELS,
   READ_ONLY_DENY_TOOLS,
-  readOnlySandboxRequested,
   resolveModelSelection,
   supportedRunConfigFields,
   unsupportedRunFields,
@@ -173,10 +177,13 @@ export interface RunHandlers {
    *  system, result), regardless of whether it produces an operator message. The dispatch stall
    *  monitor bumps its last-activity clock here so a worker mid-generation (e.g. writing a huge
    *  file — one long turn with no completed message) is never counted as silent (BUG 1). */
-  onHeartbeat?: () => void;
+  onHeartbeat?: (progress?: boolean) => void;
   /** Reports the context window the SDK gives for each model at a result (ADR-0013), keyed by the
    *  canonical model id — the id the transcript names. The engine wires it to the ledger. */
   onContextWindow?: (model: string, tokens: number, sessionId?: string) => void;
+  /** Group the synchronous window facts and activity events for one result.
+   *  No other callbacks, SDK work or spend booking run inside this boundary. */
+  withWindowBatch?: (record: () => void) => void;
   /** Fires at each SDK "result" message (turn boundary) with that turn's result. A single-brief
    *  caller (dispatch) uses this to detect completion — the stream itself stays open. */
   onTurnComplete?: (result: RunResult) => void;
@@ -197,6 +204,12 @@ export interface RunHandlers {
    *  and the end of the run. The pipeline answers every cause delivered during the turn here
    *  (spec §4.2). May fire with no turn open (the run's end); callers treat that as a no-op. */
   onTurnEnd?: () => void;
+  /** The Claude SDK pulled the initial prompt. Independent of turn attribution
+   *  because it may pull further messages while the first turn is still active. */
+  onFirstInput?: () => void;
+  /** A worker changed from between turns to active. This carries no attribution.
+   * Eager input pulls and permission state changes during a turn do not fire it. */
+  onTurnActive?: () => void;
   /** A turn started and consumed `consumed` queued inputs — reported only where the runner knows it:
    *  the Codex loop takes exactly one input per turn. The Claude SDK pulls queued input eagerly, so
    *  a Claude turn consumes everything delivered before its end and this never fires (spec §4.2). */
@@ -237,6 +250,8 @@ export type EffortLevel = "low" | "medium" | "high" | "xhigh" | "max";
 
 /** Per-run dependencies/config: an injectable query (tests) and optional SDK options. */
 export interface RunDeps {
+  /** Trusted engine config for the finite native Codex project-index read capability (ADR-0168). */
+  codebaseMemoryBin?: string;
   /** Drain engine-owned operations and refresh confined facts after the SDK ends, before final observation. */
   beforeInstructionEnd?: () => Promise<void>;
   /** Engine-owned sealed execution binding; never read from model tool arguments. */
@@ -297,8 +312,8 @@ export interface RunDeps {
   /** Extra in-process MCP servers/tools (e.g. the default project's `dispatch` tool). Claude-only;
    *  Codex records a compatibility warning because its SDK wrapper doesn't accept this shape. */
   mcpServers?: Record<string, unknown>;
-  /** Tools the worker must NOT use (e.g. read-only judge runs deny Write/Edit/Bash). Codex maps
-   *  the standard read-only deny-list to sandboxMode:"read-only"; arbitrary deny-lists warn. */
+  /** Tools the worker must NOT use (e.g. read-only judge runs deny Write/Edit/Bash). Public
+   *  read-only work uses the governed Claude adapter. Other Codex deny-lists warn. */
   disallowedTools?: string[];
   /** Plan P2 2.3: the governor refuses a `fork` helper on this run (config `subagents.denyForks`). Claude only. */
   denyForks?: boolean;
@@ -356,12 +371,12 @@ export interface RunDeps {
   /** Ends a single-shot run from outside (`runOrder` only): the Claude SDK's `abortController`
    *  option, the Codex turn's `signal`. Engine-side; consult runs abort on stall (ADR-0050). */
   abortController?: AbortController;
-  /** Codex SDK controls. These are ignored by the Claude adapter. */
+  /** Legacy input. Read-only intent affects routing. Writable Codex always runs with full access. */
   codexSandboxMode?: CodexSandboxMode;
   codexApprovalPolicy?: CodexApprovalMode;
   codexSkipGitRepoCheck?: boolean;
   codexNetworkAccessEnabled?: boolean;
-  /** Named project opt-in to exact hosts through Codex managed networking; independent of Docker. */
+  /** Deprecated project metadata. Never forwarded as a competing SDK network policy. */
   codexNetworkDomains?: string[];
   /** Sticky customer/tainted provenance, including a handoff whose new order source is Neo. */
   restrictedWorkerNetwork?: boolean;
@@ -370,15 +385,14 @@ export interface RunDeps {
   codexPlanner?: { model: string; effort: CodexReasoningEffort; instructions: string };
   /** Native role overrides, created and removed with one Codex CLI process. */
   codexPlannerConfig?: NonNullable<CodexOptions["config"]>;
-  /** The named project's explicit Docker socket opt-in. Launch paths select this from the project
-   * identity, never from a folder-prefix inference (ADR-0074). */
-  codexDockerSocket?: string;
-  /** Test seam around the turn-scoped Git/Docker capability (ADR-0074). */
+  /** A local Docker override. False blocks full execution, which cannot enforce a socket deny. */
+  codexDockerSocket?: string | false;
+  /** Monotone engine-selected denial, including replay/private/status-broker lineage. */
+  codexOwnWorkDenied?: boolean;
+  /** Turn-derived local Docker routing, reapplied after credential/environment scrubbing. */
+  codexDockerEnv?: { DOCKER_HOST: string; DOCKER_CONTEXT: "" };
+  /** Test seam for turn-specific local Docker routing (ADR-0172). */
   codexWorkspaceFactory?: (folder: string, dockerSocket?: string, networkDomains?: readonly string[], options?: CodexWorkspaceOptions) => Promise<CodexWorkspace>;
-  /** Internal native Codex permission-profile overlay for one CLI process. */
-  codexWorkspaceConfig?: NonNullable<CodexOptions["config"]>;
-  /** Suppresses `--sandbox workspace-write`: the native profile extends workspace permissions. */
-  codexWorkspaceProfile?: boolean;
   /** Internal per-turn launcher that adds `codex exec --ignore-user-config`. */
   codexPathOverride?: string;
 }
@@ -439,6 +453,8 @@ function resultErrorText(msg: SdkMessage): string {
 }
 
 export interface RunResult {
+  /** The stop that was requested for this run (ADR-0167). Set only from `interrupt(stop)`; `ok` is unchanged. */
+  stopped?: RunStop;
   /** Final engine facts could not be refreshed. This is not a provider/API failure. */
   instructionObservation?: "unavailable";
   /** The Claude billing mode actually captured for this run. */
@@ -690,6 +706,8 @@ export function buildCanUseTool(
   // Customer work never gets the operator's standing write approval (ADR-0012).
   const writes: OutOfFolderWrites = source === "customer" ? "ask" : outOfFolderWrites;
   return async (tool: string, input: Record<string, unknown>, sdk?: { signal?: AbortSignal; mcpServer?: { name?: string; source?: string }; toolUseID?: string; agentID?: string }) => {
+    const allowedInput = (approved: Record<string, unknown>) =>
+      markedBash(tool, approved, sdk?.toolUseID)?.hookSpecificOutput.updatedInput ?? approved;
     // An observer: a throwing handler must never change the decision.
     const report = (verdict: "allow" | "auto" | "escalate" | "deny"): void => {
       try {
@@ -724,7 +742,7 @@ export function buildCanUseTool(
       const verdict = decide(tool, input, governorCtxFor({ folder, outOfFolderWrites: writes, projectFence, lane, mcpSource, causeGate, shellFolder: at, instructionFiles: more?.instructionFiles, mainWorkspace: more?.mainWorkspace, denyForks: more?.denyForks, webFetch: more?.webFetch, browserTask: more?.browserTask }));
       if ("allow" in verdict) {
         report("allow");
-        return { behavior: "allow", updatedInput: verdict.updatedInput ?? input };
+        return { behavior: "allow", updatedInput: allowedInput(verdict.updatedInput ?? input) };
       }
       // deny verdict — refuse outright (never escalate, never auto-approve); the message reaches
       // the worker as the tool result, steering it (e.g. AskUserQuestion → ask in plain text).
@@ -737,7 +755,7 @@ export function buildCanUseTool(
       if (!verdict.fenced && source !== "customer" && handlers.autoApprove?.()) {
         report("auto");
         handlers.onAutoApprove?.(verdict.escalate);
-        return { behavior: "allow", updatedInput: input };
+        return { behavior: "allow", updatedInput: allowedInput(input) };
       }
       report("escalate");
       const decision = await handlers.onEscalation(verdict.escalate, sdk?.signal, { tool, input });
@@ -746,7 +764,7 @@ export function buildCanUseTool(
         if (more?.instructionFiles && more.approvedInstructions) {
           for (const p of instructionTargets(tool, input, { folder, start: at ?? folder }, more.instructionFiles.cfg)) more.approvedInstructions.add(p);
         }
-        return { behavior: "allow", updatedInput: input };
+        return { behavior: "allow", updatedInput: allowedInput(input) };
       }
       return { behavior: "deny", message: `denied by Neo: ${verdict.escalate}` };
     } catch (err) {
@@ -774,7 +792,7 @@ function markedBash(tool: string, input: unknown, toolUseId: string | undefined,
   const i = input as Record<string, unknown> | undefined;
   if (tool !== "Bash" || typeof i?.command !== "string") return undefined;
   const prepared = output ? prepareTestCommand(i.command, output) : i.command;
-  const command = toolUseId ? markCommand(toolUseId, prepared) : prepared;
+  const command = markCommand(toolUseId, prepared);
   return command === i.command ? undefined : { hookSpecificOutput: { hookEventName: "PreToolUse", updatedInput: { ...i, command } } };
 }
 
@@ -793,15 +811,16 @@ function markedBash(tool: string, input: unknown, toolUseId: string | undefined,
 export function buildGovernorHook(folder: string, outOfFolderWrites: OutOfFolderWrites = "ask", steer?: RunHandlers["contextSteer"], projectFence?: ProjectFence, lane?: SessionLane, causeGate?: CauseGateCtx, more?: CallGovernance) {
   return async (input: HookInput, toolUseId: string | undefined, _opts: { signal: AbortSignal }): Promise<GovernorHookOutput> => {
     if (input.hook_event_name !== "PreToolUse") return {};
+    toolUseId ??= (input as { tool_use_id?: string }).tool_use_id;
     let at: string | undefined;
     try {
-      at = more?.shells?.note(toolUseId ?? (input as { tool_use_id?: string }).tool_use_id, (input as { cwd?: unknown }).cwd, (input as { agent_id?: string }).agent_id);
+      at = more?.shells?.note(toolUseId, (input as { cwd?: unknown }).cwd, (input as { agent_id?: string }).agent_id);
     } catch {
       at = undefined;
     }
     let steered: string | undefined;
     try {
-      steered = steer?.(input.tool_name, input.tool_input, { id: toolUseId ?? (input as { tool_use_id?: string }).tool_use_id, shellFolder: at ?? folder });
+      steered = steer?.(input.tool_name, input.tool_input, { id: toolUseId, shellFolder: at ?? folder });
     } catch {
       steered = undefined;
     }
@@ -1003,6 +1022,25 @@ function observe(fn: () => void): void {
   }
 }
 
+/** At most three content-free observations on the initial turn of each SDK launch.
+ * The ledger stamps arrival time. A tool request says nothing about approval or execution. */
+function startupObserver(handlers: RunHandlers) {
+  if (!handlers.onEvent) return;
+  const seen = new Set<string>();
+  return (phase: "ready" | "text" | "tool") => {
+    if (seen.has(phase)) return;
+    seen.add(phase);
+    observe(() => handlers.onEvent?.("worker_startup", { phase }));
+  };
+}
+
+/** Queue to SDK handoff. Claude can drain inputs ahead of a tool boundary, whereas a
+ * Codex input waits for its own turn. Never attach timing data to the SDK payload. */
+function followupTiming(handlers: RunHandlers, priority: "next" | "later" | "turn", queuedAt: number) {
+  const waitMs = Math.round(performance.now() - queuedAt);
+  observe(() => handlers.onEvent?.("worker_followup", { provider: priority === "turn" ? "codex" : "claude", priority, waitMs }));
+}
+
 /** ADR-0113 §4: after a result of a Claude run on subscription auth, at most once per `usage.plan.everyMs` engine-wide,
  *  read the plan windows without awaiting the stream (probe P3: the call must start before the query closes). Each
  *  window is one `rate_limit_sample` (`via: "usage"`) and one `onRateLimit`. API-key auth never reads. */
@@ -1017,6 +1055,7 @@ function readPlanAfterResult(queryObj: QueryObject, handlers: RunHandlers, deps:
       observe(() => (toLedger ? toLedger(sample) : handlers.onEvent?.("rate_limit_sample", sample)));
       observe(() => handlers.onRateLimit?.({
         rateLimitType: w.type, sampledAt: now,
+        ...(w.overageEnabled !== undefined ? { overageEnabled: w.overageEnabled } : {}),
         ...(w.utilization !== null ? { utilization: w.utilization } : {}), ...(w.resetsAt !== null ? { resetsAt: w.resetsAt } : {}),
       }));
     }
@@ -1159,13 +1198,15 @@ async function consumeStream(queryObj: QueryObject, handlers: RunHandlers, deps:
   const spend = createSpendRun("claude", deps, handlers);
   let permissionDenials: Array<{ tool: string }> | undefined;
   let launchReported = false;
+  let startup = startupObserver(handlers);
 
   try {
     for await (const msg of queryObj) {
       // Liveness first: ANY streamed event proves the worker is alive and producing — reset the
       // stall clock before dispatching on type, so a long single generation (partial deltas only,
       // no completed turn) or a long tool execution never reads as silence (BUG 1).
-      handlers.onHeartbeat?.();
+      // `tool_progress` proves the process is alive, not that the worker moves on (ADR-0167).
+      handlers.onHeartbeat?.(msg.type !== "tool_progress");
       if (typeof msg.session_id === "string") sessionId = msg.session_id;
       if (sessionId && !launchReported) {
         launchReported = true;
@@ -1178,13 +1219,15 @@ async function consumeStream(queryObj: QueryObject, handlers: RunHandlers, deps:
         catch (e) { try { await queryObj.interrupt?.(); } catch { /* preserve the mode mismatch */ } throw e; }
       }
 
+      if (msg.type === "system" && msg.subtype === "init") startup?.("ready");
       if (msg.type === "assistant") {
         // The API-error fallback: the CLI gives up after its own retries and emits an assistant
         // message carrying the error kind. Remember it — the result that follows only has a status.
         if (typeof msg.error === "string") apiError = msg.error as ApiErrorKind;
         const message = msg.message as { id?: string; content?: unknown; usage?: Record<string, number>; model?: string } | undefined;
+        const mainThread = typeof msg.parent_tool_use_id !== "string"; // the SDK sets it on helper frames
+        const initial = mainThread && typeof msg.error !== "string" ? startup : undefined;
         if (message?.usage) {
-          const mainThread = typeof msg.parent_tool_use_id !== "string"; // the SDK sets it on helper frames
           observe(() => spend.tally.add({ id: message.id, model: message.model, mainThread, usage: message.usage! }));
           observe(() => handlers.onUsage?.(message.model, message.usage!, mainThread));
         }
@@ -1192,6 +1235,7 @@ async function consumeStream(queryObj: QueryObject, handlers: RunHandlers, deps:
         if (Array.isArray(content)) {
           for (const b of content as Array<{ type?: string; text?: string; name?: string; input?: unknown; id?: string }>) {
             if (b?.type === "text" && b.text?.trim()) {
+              initial?.("text");
               handlers.onActivity?.("replying");
               handlers.onMessage(b.text.trim(), "text");
             } else if (b?.type === "server_tool_use" && b.name === "advisor") {
@@ -1200,8 +1244,9 @@ async function consumeStream(queryObj: QueryObject, handlers: RunHandlers, deps:
               const over = typeof deps.advisorMaxCalls === "number" && advisorCalls > deps.advisorMaxCalls;
               observe(() => handlers.onEvent?.("advisor_call", { count: advisorCalls, ...(deps.advisorMaxCalls ? { max: deps.advisorMaxCalls } : {}), ...(over ? { overCap: true } : {}) }));
             } else if (b?.type === "tool_use" && typeof b.name === "string") {
+              initial?.("tool");
               const name = b.name;
-              observe(() => handlers.onToolUse?.(b.id, name, b.input, undefined, typeof msg.parent_tool_use_id !== "string"));
+              observe(() => handlers.onToolUse?.(b.id, name, b.input, undefined, mainThread));
               const short = b.name.startsWith("mcp__") ? b.name.split("__").pop() ?? b.name : b.name;
               if (typeof b.id === "string") toolShortById.set(b.id, short);
               handlers.onActivity?.(activityLabel(name, b.input));
@@ -1228,7 +1273,7 @@ async function consumeStream(queryObj: QueryObject, handlers: RunHandlers, deps:
             if (preview) handlers.onMessage(`${b.is_error ? "⚠️ ↳" : "↳"} ${preview}`, "tool");
           }
         }
-      } else if (msg.type === "system" && (msg.subtype === "task_started" || msg.subtype === "task_notification")) {
+      } else if (msg.type === "system" && (msg.subtype === "task_started" || msg.subtype === "task_notification" || msg.subtype === "background_tasks_changed")) {
         observe(() => handlers.onTask?.(msg));
       } else if (msg.type === "system" && msg.subtype === "compact_boundary") {
         const m = msg.compact_metadata as { trigger?: unknown; pre_tokens?: unknown; post_tokens?: unknown; duration_ms?: unknown } | undefined;
@@ -1261,6 +1306,7 @@ async function consumeStream(queryObj: QueryObject, handlers: RunHandlers, deps:
           }
         }
       } else if (msg.type === "result") {
+        startup = undefined;
         readPlanAfterResult(queryObj, handlers, deps);
         // is_error marks an API failure that the SDK could not recover from — the subtype is still
         // "success", so it MUST be read too or a throttled turn passes as a completed one.
@@ -1289,10 +1335,12 @@ async function consumeStream(queryObj: QueryObject, handlers: RunHandlers, deps:
             : undefined;
         costUsd = typeof msg.total_cost_usd === "number" ? msg.total_cost_usd : 0;
         handlers.onCost?.(costUsd);
-        reportContextWindows(msg.modelUsage, (model, tokens) => {
+        const windows = () => reportContextWindows(msg.modelUsage, (model, tokens) => {
           handlers.onContextWindow?.(model, tokens, sessionId);
           handlers.onEvent?.("worker_context_window", { sdkSessionId: sessionId, model, tokens });
         });
+        if (handlers.withWindowBatch && msg.modelUsage) handlers.withWindowBatch(windows);
+        else windows();
         spend.result(sessionId, modelUsageReading(msg.modelUsage, msg.total_cost_usd));
         permissionDenials = deniedTools(msg.permission_denials) ?? permissionDenials;
         // Turn boundary: the worker is waiting for the next input, not mid-turn — the
@@ -1357,7 +1405,7 @@ function reportContextWindows(modelUsage: unknown, report?: (model: string, toke
 // next push, and ends once closed and drained (graceful close lets the in-flight turn finish).
 // `onDeliver` fires the instant a message is handed to the SDK (pulled from the queue) — the start
 // of a turn — so the caller can track whether a turn is in flight (delivered vs. completed).
-function createInputChannel(first: SdkUserMessage, onDeliver?: () => void) {
+function createInputChannel(first: SdkUserMessage, onDeliver?: (msg: SdkUserMessage) => void) {
   const queue: SdkUserMessage[] = [first];
   let wake: (() => void) | null = null;
   let closed = false;
@@ -1371,7 +1419,7 @@ function createInputChannel(first: SdkUserMessage, onDeliver?: () => void) {
     while (true) {
       while (queue.length > 0) {
         const msg = queue.shift()!;
-        onDeliver?.();
+        onDeliver?.(msg);
         yield msg;
       }
       if (closed) return;
@@ -1394,6 +1442,10 @@ function createInputChannel(first: SdkUserMessage, onDeliver?: () => void) {
       closed = true;
       wake?.();
       wake = null;
+    },
+    /** Drop what the SDK has not pulled yet: a requested stop must not run it. */
+    discard() {
+      queue.length = 0;
     },
     queued() {
       return queue.length;
@@ -1419,13 +1471,12 @@ function codexEffort(effort: EffortLevel | undefined): CodexReasoningEffort | un
 
 function codexThreadOptions(order: Order, deps: RunDeps): CodexThreadOptions {
   const model = resolveModelSelection("codex", deps);
-  const sideReadOnly = codexSandboxMode(deps) === "read-only";
+  // The client pins default_permissions. Setting either legacy SDK switch can override it.
   const c: CodexThreadOptions = {
     workingDirectory: order.folder,
-    approvalPolicy: sideReadOnly ? "never" : deps.codexApprovalPolicy ?? "on-request",
+    approvalPolicy: "never",
     skipGitRepoCheck: deps.codexSkipGitRepoCheck ?? true,
   };
-  if (!deps.codexWorkspaceProfile) c.sandboxMode = codexSandboxMode(deps);
   const configuredModel = deps.env?.NEO_CODEX_MODEL ?? process.env.NEO_CODEX_MODEL;
   const selectedModel = model.model || configuredModel?.trim();
   if (selectedModel) c.model = selectedModel;
@@ -1434,58 +1485,47 @@ function codexThreadOptions(order: Order, deps: RunDeps): CodexThreadOptions {
     ? configuredEffort as CodexReasoningEffort : undefined;
   const effort = codexEffort(model.effort) ?? defaultEffort;
   if (effort) c.modelReasoningEffort = effort;
-  // A native permission profile owns network policy. The SDK's legacy workspace-write network
-  // setting serializes a competing sandbox policy and may replace the exact socket allowlist.
-  if (sideReadOnly) {
-    if (!deps.codexWorkspaceProfile) c.networkAccessEnabled = false;
-    c.webSearchMode = "disabled";
-  } else {
-    if (!deps.codexWorkspaceProfile && deps.codexNetworkAccessEnabled !== undefined) c.networkAccessEnabled = deps.codexNetworkAccessEnabled;
-    if (deps.codexWebSearchMode) c.webSearchMode = deps.codexWebSearchMode;
-  }
+  if (deps.codexWebSearchMode) c.webSearchMode = deps.codexWebSearchMode;
   return c;
 }
 
-function codexSandboxMode(deps: RunDeps): CodexSandboxMode {
-  if (deps.lane?.kind === "read-only") return "read-only";
-  return deps.codexSandboxMode ?? (readOnlySandboxRequested(deps.disallowedTools) ? "read-only" : "workspace-write");
-}
-
 function assertCodexLane(deps: RunDeps): void {
-  if (deps.lane && deps.lane.kind !== "read-only") throw new Error("Codex only supports read-only side lanes");
+  if (deps.lane && deps.lane.kind !== "read-only") throw new Error("Full-access Codex cannot run side lanes");
   if (deps.lane?.kind === "read-only" && Object.keys(deps.mcpServers ?? {}).length) {
-    // MCP handlers run outside the sandbox. Even a read tool can initialize an on-disk index.
+    // Even an MCP read tool can initialize an on-disk index.
     throw new Error("Codex read-only side lanes cannot attach MCP tools");
   }
 }
 
-/** Prepare the capabilities one Codex CLI process needs. Each live-session follow-up starts a new
- * process, so this capability is intentionally not shared across turns. */
-async function prepareCodexTurn(order: Order, deps: RunDeps): Promise<{ deps: RunDeps; close(): Promise<void> }> {
-  const sandboxMode = codexSandboxMode(deps);
-  if (sandboxMode !== "workspace-write" && sandboxMode !== "read-only") throw new Error("Codex worker requires a restricted filesystem sandbox");
-  const network = effectiveWorkerNetwork(order, deps);
-  const readOnly = sandboxMode === "read-only";
-  if (readOnly) deps = { ...deps, codexWorkspaceConfig: undefined, codexWorkspaceProfile: false,
-    codexPathOverride: undefined, codexPlannerConfig: undefined, codexDockerSocket: undefined };
+function hasStatusBroker(deps: RunDeps) {
+  const neo = deps.mcpServers?.neo as McpSdkServerConfigWithInstance | undefined;
+  return !!neo && registeredCodexMcpTools(neo)?.includes("connection_status") === true;
+}
+
+/** Every accepted input gets a fresh policy check and its own launcher, including resumes. */
+async function prepareCodexTurn(order: Order, deps: RunDeps, handlers: RunHandlers): Promise<{ deps: RunDeps; close(): Promise<void> }> {
+  const ownWork = codexOwnWorkPolicy(order, deps);
+  if (!ownWork.fullAccess) throw new Error("Full Codex execution is not authorized for this worker. Neo does not start sandboxed Codex workers.");
   const prepare = deps.codexWorkspaceFactory ?? prepareCodexWorkspace;
-  const workspace = await prepare(order.folder, network === "restricted" ? undefined : deps.codexDockerSocket, deps.codexNetworkDomains, { sandboxMode, network });
-  const role = !readOnly && network !== "restricted" && deps.codexPlanner ? createCodexPlannerRole(deps.codexPlanner) : undefined;
+  const workspace = await prepare(order.folder, ownWork.dockerSocket, deps.codexNetworkDomains, {
+    sandboxMode: "danger-full-access", network: "public", directNetwork: true, optionalDockerSocket: ownWork.optionalDockerSocket,
+  });
+  for (const diagnostic of workspace.diagnostics ?? []) {
+    handlers.onEvent?.("worker_capability_unavailable", { provider: "codex", capability: "docker", reason: diagnostic });
+    observe(() => handlers.onMessage(`Codex: automatic Docker socket unavailable (${diagnostic}); continuing local development work.`, "tool"));
+  }
+  const role = deps.codexPlanner ? createCodexPlannerRole(deps.codexPlanner) : undefined;
   try {
-    const withWorkspaceEnv: RunDeps = {
-      ...deps,
-      env: { ...(deps.env ?? {}), ...workspace.env },
-      ...(role ? { codexPlannerConfig: role.config } : {}),
+    const dockerEnv = {
+      DOCKER_HOST: workspace.env.DOCKER_HOST ?? `unix://${ownWork.dockerSocket}`, DOCKER_CONTEXT: "" as const,
     };
-    if (!workspace.config) return { deps: withWorkspaceEnv, close: async () => { await role?.close(); } };
-    if (deps.codexFactory) return {
-      deps: { ...withWorkspaceEnv, codexWorkspaceConfig: workspace.config, codexWorkspaceProfile: true },
-      close: async () => { await role?.close(); },
-    };
-    const wrapper = createCodexIgnoreUserConfigWrapper(codexBinaryPath(), workspace.config);
+    const wrapper = deps.codexFactory ? undefined : createCodexIgnoreUserConfigWrapper(codexBinaryPath());
     return {
-      deps: { ...withWorkspaceEnv, codexWorkspaceConfig: workspace.config, codexWorkspaceProfile: true, codexPathOverride: wrapper.path },
-      close: async () => { try { await wrapper.close(); } finally { await role?.close(); } },
+      deps: {
+        ...deps, env: { ...deps.env, ...workspace.env, ...dockerEnv }, codexDockerEnv: dockerEnv,
+        codexPlannerConfig: role?.config, codexPathOverride: wrapper?.path,
+      },
+      close: async () => { try { await wrapper?.close(); } finally { await role?.close(); } },
     };
   } catch (error) {
     await role?.close();
@@ -1510,6 +1550,10 @@ export function mergedSdkEnv(
     if (value !== undefined) merged[key] = value;
   }
   const filtered = filterSdkEnv(provider, { ...merged, ...env });
+  delete filtered.NEO_CONNECTION_BROKER_DIR;
+  if (soloEnabled()) {
+    for (const key of soloDeniedKeys(currentClaudeAuth().apiKeyEnv)) delete filtered[key];
+  }
   if (provider === "codex") {
     delete filtered.NEO_CLAUDE_API_KEY;
     delete filtered[currentClaudeAuth().apiKeyEnv];
@@ -1518,51 +1562,35 @@ export function mergedSdkEnv(
   return scrubWorkerEnv(filtered, keep.length ? { ...scrub, inherit: new Set([...scrub.inherit, ...keep]) } : scrub).env;
 }
 
-function codexClientOptions(deps: RunDeps): CodexOptions {
-  const c: CodexOptions = {};
-  if (deps.env) c.env = mergedSdkEnv("codex", deps.env, deps.envScrub);
-  return c;
-}
-
-async function makeCodexClient(deps: RunDeps, cwd: string, handlers: RunHandlers, bridges: Array<Awaited<ReturnType<typeof startCodexMcpBridge>>> = []): Promise<CodexClientLike> {
+async function makeCodexClient(deps: RunDeps, order: Order, bridges: Array<Awaited<ReturnType<typeof startCodexMcpBridge>>> = [], interrupted?: () => boolean): Promise<CodexClientLike> {
   const factory = deps.codexFactory ?? ((options: CodexOptions) => new Codex(options));
-  const options = codexClientOptions(deps);
-  const servers = Object.assign({}, ...bridges.map((bridge) => bridge.codexConfig.mcp_servers));
-  const env = { ...mergedSdkEnv("codex", deps.env ?? {}, deps.envScrub), ...Object.assign({}, ...bridges.map((bridge) => bridge.env)) };
-  let disabled: Record<string, string | boolean> = {};
+  const servers = Object.assign({}, codexCodebaseMemory(order, deps), ...bridges.map((bridge) => bridge.codexConfig.mcp_servers));
+  const env = { ...mergedSdkEnv("codex", deps.env ?? {}, deps.envScrub), ...deps.codexDockerEnv, ...Object.assign({}, ...bridges.map((bridge) => bridge.env)) };
+  const options: CodexOptions = { env };
+  // Every real turn goes through --ignore-user-config, including resumes. Only the engine's
+  // freshly generated role and MCP manifests may accompany the built-in profile.
   if (!deps.codexFactory) {
-    const binary = deps.codexPathOverride ?? codexBinaryPath();
-    // A profile-backed turn starts with `--ignore-user-config`, so ambient MCP servers cannot load
-    // in the first place. Asking the one-purpose launcher to run `mcp list` would both fail and
-    // reintroduce the configuration layer we deliberately excluded.
-    if (!deps.codexWorkspaceProfile) {
-      const ambientNames = await discoverCodexMcpServers(binary, cwd, env);
-      disabled = codexMcpDisableOverrides(ambientNames, Object.keys(servers));
-      const unavailable = ambientNames.filter((server) => !Object.hasOwn(servers, server.name)).map((server) => server.name);
-      if (unavailable.length) {
-        handlers.onEvent?.("worker_mcp_unavailable", { provider: "codex", servers: unavailable });
-        observe(() => handlers.onMessage(`Codex: external tools unavailable: ${unavailable.join(", ")}.`, "tool"));
-      }
-    }
-    options.codexPathOverride = binary;
+    if (!deps.codexPathOverride) throw new Error("Missing private Codex launcher");
+    options.codexPathOverride = deps.codexPathOverride;
   }
-  const workspaceConfig = deps.codexPathOverride
-    ? Object.fromEntries(Object.entries(deps.codexWorkspaceConfig ?? {}).filter(([key]) =>
-        !key.startsWith("permissions.neo-project.filesystem.") && !key.startsWith("permissions.neo-project.network.unix_sockets.") &&
-        !key.startsWith("permissions.neo-project.network.domains.")))
-    : deps.codexWorkspaceConfig ?? {};
-  const sideRestrictions: NonNullable<CodexOptions["config"]> = deps.lane?.kind === "read-only"
-    ? { "features.hooks": false, "features.plugins": false, "features.multi_agent": false }
-    : {};
-  options.config = { ...workspaceConfig, ...disabled, ...(deps.codexPlannerConfig ?? {}), ...sideRestrictions, ...(bridges.length ? { mcp_servers: servers } : {}) };
-  if (bridges.length || options.env) options.env = env;
+  options.config = {
+    ...deps.codexPlannerConfig, ...codexFullAccessConfig(),
+    ...(Object.keys(servers).length ? { mcp_servers: servers } : {}),
+  };
+  if (soloEnabled()) {
+    options.config = { ...options.config, forced_login_method: "chatgpt", model_provider: "openai",
+      "features.multi_agent": false, "features.plugins": false, "features.hooks": false };
+    await verifySoloLaunch(order, deps, env);
+    if (interrupted?.() || deps.abortController?.signal.aborted) throw new SoloHold("interrupted");
+  }
   return factory(options);
 }
 
-function codexUnsupportedFields(deps: RunDeps): string[] {
+function codexUnsupportedFields(order: Order, deps: RunDeps): string[] {
   const unsupported = unsupportedRunFields("codex", deps);
-  const servers = Object.values(deps.mcpServers ?? {});
-  const allBridged = servers.every((value) => {
+  const native = codexCodebaseMemory(order, deps);
+  const allBridged = Object.entries(deps.mcpServers ?? {}).every(([name, value]) => {
+    if (native && Object.hasOwn(native, name)) return true;
     const server = value as McpSdkServerConfigWithInstance | undefined;
     return !!server && server.type === "sdk" && !!registeredCodexMcpTools(server);
   });
@@ -1570,9 +1598,10 @@ function codexUnsupportedFields(deps: RunDeps): string[] {
   return typeof deps.taskBudgetTokens === "number" && deps.taskBudgetTokens > 0 ? [...kept, "taskBudgetTokens"] : kept;
 }
 
-function reportCodexExternalMcp(deps: RunDeps, handlers: RunHandlers): void {
+function reportCodexExternalMcp(order: Order, deps: RunDeps, handlers: RunHandlers): void {
+  const native = codexCodebaseMemory(order, deps);
   const unavailable = Object.entries(deps.mcpServers ?? {})
-    .filter(([, config]) => !!config && typeof config === "object" && (config as { type?: string }).type !== "sdk")
+    .filter(([name, config]) => !(native && Object.hasOwn(native, name)) && !!config && typeof config === "object" && (config as { type?: string }).type !== "sdk")
     .map(([name]) => name.replace(/[^a-zA-Z0-9_.-]/g, "?"));
   if (unavailable.length) {
     handlers.onEvent?.("worker_mcp_unavailable", { provider: "codex", servers: unavailable });
@@ -1672,7 +1701,10 @@ async function consumeCodexTurn(
   handlers: RunHandlers,
   spend: SpendRun,
   signal?: AbortSignal,
+  initialTurn = true,
+  onAborted?: () => void,
 ): Promise<RunResult> {
+  const startup = initialTurn ? startupObserver(handlers) : undefined;
   let ok = false;
   let sessionId = thread.id ?? "";
   let summary = "";
@@ -1683,14 +1715,16 @@ async function consumeCodexTurn(
   try {
     const { events } = await thread.runStreamed(input, signal ? { signal } : undefined);
     for await (const event of events) {
-      handlers.onHeartbeat?.();
+      handlers.onHeartbeat?.(true);
       if (event.type === "thread.started") {
         sessionId = event.thread_id;
+        startup?.("ready");
       } else if (event.type === "item.started" || event.type === "item.updated" || event.type === "item.completed") {
         const item = event.item as { type?: string; text?: string; message?: string; [k: string]: unknown };
         if (event.type === "item.completed" && item.type === "agent_message" && typeof item.text === "string" && item.text.trim()) {
           if (!sessionConflict) {
             summary = item.text.trim();
+            startup?.("text");
             handlers.onActivity?.("replying");
             handlers.onMessage(summary, "text");
           }
@@ -1700,6 +1734,7 @@ async function consumeCodexTurn(
           apiError = sessionConflict ? undefined : apiErrorFromCodexMessage(summary);
         } else {
           const label = codexItemActivity(item);
+          if (!sessionConflict && (label || item.type === "web_search")) startup?.("tool");
           if (label) handlers.onActivity?.(label);
           if (event.type === "item.completed") {
             const line = codexItemMilestone(item);
@@ -1732,6 +1767,12 @@ async function consumeCodexTurn(
   } catch (err) {
     const reason = err instanceof Error ? err.message : String(err);
     const conflict = isCodexWriterConflict(reason);
+    // A concurrent permission error or writer conflict is not proof of a
+    // cancelled turn. Continue only on the current controller's own abort.
+    if (signal?.aborted && !turnCompleted && !sessionConflict && !conflict && !apiError &&
+        (err === signal.reason || (err instanceof Error && (err.name === "AbortError" || (err as NodeJS.ErrnoException).code === "ABORT_ERR")))) {
+      onAborted?.();
+    }
     summary = conflict && !sessionConflict ? reason : summary || reason || "interrupted";
     sessionConflict ||= conflict;
     apiError = sessionConflict ? undefined : apiErrorFromCodexMessage(summary);
@@ -1745,14 +1786,14 @@ async function consumeCodexTurn(
 }
 
 function createTextTurnQueue(first: string) {
-  const queue: string[] = [first];
+  const queue: { text: string; queuedAt?: number }[] = [{ text: first }];
   let wake: (() => void) | null = null;
   let closed = false;
 
   return {
     push(text: string) {
       if (closed) return;
-      queue.push(text);
+      queue.push({ text, queuedAt: performance.now() });
       wake?.();
       wake = null;
     },
@@ -1764,7 +1805,7 @@ function createTextTurnQueue(first: string) {
     queued() {
       return queue.length;
     },
-    async next(): Promise<string | undefined> {
+    async next() {
       while (queue.length === 0) {
         if (closed) return undefined;
         await new Promise<void>((resolve) => {
@@ -1872,7 +1913,7 @@ function beginInstructionCheck(order: Order, handlers: RunHandlers, deps: RunDep
   let memoryDir: string | false = false;
   try {
     memoryDir = deps.instructionMemoryDir !== undefined ? deps.instructionMemoryDir
-      : autoMemoryDir(order.folder, { env: runEnv, home: homedir(), gitCommonRoot: (f) => repoOf(f).main }) ?? false;
+      : autoMemoryDir(order.folder, { env: runEnv, home: homedir(), gitCommonRoot: (f) => mainWorktreeOf(f) }) ?? false;
   } catch { /* an observer: the memory folder is then not looked at */ }
   let before: ReturnType<typeof snapshotInstructions> | undefined;
   try {
@@ -1916,6 +1957,7 @@ function beginInstructionCheck(order: Order, handlers: RunHandlers, deps: RunDep
 /** The runs live in each folder right now. Two runs whose lives overlap see each other (`overlap`). */
 interface LiveRun { startedAt: number; overlap: Set<LiveRun>; leave(): void }
 const liveRuns = new Map<string, Set<LiveRun>>();
+export function liveWorkerFolders(): string[] { return [...liveRuns.keys()]; }
 function enterFolder(folder: string): LiveRun {
   const key = resolve(folder);
   const set = liveRuns.get(key) ?? new Set<LiveRun>();
@@ -1942,6 +1984,43 @@ function governedRunDeps(order: Order, deps: RunDeps, handlers: RunHandlers): Ru
   const requested = deps.requestedProvider ?? deps.provider ?? "subscription";
   const provider = effectiveWorkerProvider(order, deps);
   const d: RunDeps = { ...deps, provider };
+  if (soloEnabled()) {
+    assertSoloWorker(order, { ...d, requestedProvider: requested });
+    // Only Neo's in-process tools and individually admitted helper runs are eligible.
+    d.mcpServers = Object.fromEntries(Object.entries(d.mcpServers ?? {}).filter(([, server]) =>
+      (server as { type?: string } | null)?.type === "sdk"));
+    delete d.codexPlanner;
+    if (provider === "subscription") {
+      d.settingSources = [];
+      d.strictMcpConfig = true;
+      d.plugins = [];
+      d.disallowedTools = [...new Set([...(d.disallowedTools ?? []), "Agent", "Task"])];
+      delete d.agents;
+      delete d.advisorModel;
+    }
+  }
+  // The worker gets a single host-owned broker, never an ambient MCP transport.
+  // This restricted broker cannot share a full-access Codex process.
+  if (hasStatusBroker(d)) {
+    d.codexOwnWorkDenied = true;
+    delete d.codebaseMemoryBin;
+    const blocked = d.codexDockerSocket || effectiveWorkerNetwork(order, d) !== "public" || requiresReadOnlyWorker(d) || d.lane || d.mainWorkspace ||
+      order.source !== "neo" || d.workerPath === "ingress" || d.spend?.labels.workClass === "background";
+    d.mcpServers = blocked ? {} : { neo:d.mcpServers!.neo };
+    d.env ??= {};
+    delete d.codexPlanner;
+    delete d.codexPlannerConfig;
+    delete d.codexDockerSocket;
+    delete d.agents;
+    delete d.advisorModel;
+    if (provider === "subscription") {
+      d.disallowedTools = [...new Set([...(d.disallowedTools ?? []), "Agent", "Task"])];
+      d.skills = [];
+      d.strictMcpConfig = true;
+      d.settingSources = [];
+      d.plugins = [];
+    }
+  }
   const previous = deps.provider ?? "subscription";
   if (requested !== provider || previous !== provider) handlers.onEvent?.("worker_provider_route", { requested, previous, provider, reason: "worker-network-capability" });
   if (requested === "codex" && provider === "subscription") {
@@ -1969,6 +2048,9 @@ function governedRunDeps(order: Order, deps: RunDeps, handlers: RunHandlers): Ru
     d.mcpServers = {};
     delete d.agents;
   }
+  if (requested === "codex" && d.codexSandboxMode === "danger-full-access" && !codexOwnWorkPolicy(order, d).fullAccess) {
+    throw new Error("Full Codex execution is not authorized for this worker");
+  }
   return d;
 }
 
@@ -1979,6 +2061,9 @@ export async function runOrder(
   deps: RunDeps = {},
 ): Promise<RunResult> {
   assertMainWorkspaceLaunch(order, deps);
+  const hold = nativeHold(order.folder);
+  if (hold) return { ok: false, sessionId: "", summary: hold, costUsd: 0 };
+  if (soloEnabled() && !handlers.onRateLimit) handlers = { ...handlers, onRateLimit: soloRateLimitSink() };
   deps = sealMainWorkspaceDeps(governedRunDeps(order, deps, handlers));
   const provider = deps.provider === "codex" ? "codex" : "subscription";
   if (provider === "subscription") deps = captureClaudeAuth(deps);
@@ -1998,13 +2083,15 @@ async function runClaudeOrder(
 ): Promise<RunResult> {
   deps = resolvedRunDeps(deps, "subscription", handlers);
   const query: QueryFn = deps.query ?? (realQuery as unknown as QueryFn);
-  const run = (d: RunDeps) => {
+  const run = async (d: RunDeps) => {
     if (d.claudeAuth?.mode === "api") handlers.onEvent?.("worker_claude_auth", { mode: "api", apiKeyEnv: d.claudeAuth.apiKeyEnv });
     handlers.onEvent?.("session_start", { folder: order.folder, resume: !!d.resume });
     const shells = createShellFolderLog();
     const h = withShellFolders(handlers, shells, order.folder);
     const options = sdkOptions(order, h, withLaunchSkills(runConfig(d), d.mainWorkspace?.sdkCwd ?? order.folder),d.outOfFolderWrites, d.projectFence, d.lane, d.causeGate, { shells, blockOutsideWrites: d.blockOutsideWrites, sandbox: claudeWorkerSandbox(order, d), ...runExtras(d), ...(d.instructionFiles ? { instructionFiles: d.instructionFiles, approvedInstructions: d.approvedInstructions } : {}) });
     if (d.abortController) options.abortController = d.abortController;
+    if (soloEnabled()) await verifySoloLaunch(order, d, options.env as Record<string, string>);
+    if (soloEnabled() && d.abortController?.signal.aborted) throw new SoloHold("interrupted");
     return consumeStream(query({ prompt: order.task, options }), h, d);
   };
   const first = await run(deps);
@@ -2030,14 +2117,14 @@ async function runCodexOrder(
   assertCodexLane(deps);
   deps = resolvedRunDeps(deps, "codex", handlers);
   handlers.onEvent?.("session_start", { folder: order.folder, resume: !!deps.resume, provider: "codex" });
-  const unsupported = codexUnsupportedFields(deps);
+  const unsupported = codexUnsupportedFields(order, deps);
   if (unsupported.length) handlers.onEvent?.("worker_compat_warning", { provider: "codex", unsupported });
-  reportCodexExternalMcp(deps, handlers);
-  const turn = await prepareCodexTurn(order, deps);
+  reportCodexExternalMcp(order, deps, handlers);
+  const turn = await prepareCodexTurn(order, deps, handlers);
   try {
     const bridges = await codexMcpBridges(turn.deps);
     try {
-      const client = await makeCodexClient(turn.deps, order.folder, handlers, bridges);
+      const client = await makeCodexClient(turn.deps, order, bridges);
       const options = codexThreadOptions(order, turn.deps);
       const thread = turn.deps.resume ? client.resumeThread(turn.deps.resume, options) : client.startThread(options);
       return await consumeCodexTurn(thread, codexTurnInput(order.task, turn.deps), handlers, createSpendRun("codex", turn.deps, handlers), turn.deps.abortController?.signal);
@@ -2053,6 +2140,21 @@ async function runCodexOrder(
   }
 }
 
+// Live callers release the project admission, registry control and pending turn when
+// done resolves. An authorization hold has the same lifecycle as a failed turn.
+function heldResult(summary: string): RunResult {
+  return { ok: false, sessionId: "", summary, costUsd: 0 };
+}
+function heldSession(summary: string): SessionRun {
+  const result = heldResult(summary);
+  return {
+    followUp: () => {}, close: () => {},
+    interrupt: async (stop) => { if (stop) result.stopped = strongerStop(result.stopped, stop); },
+    queued: () => 0, active: () => false, closed: () => true,
+    done: Promise.resolve(result),
+  };
+}
+
 /** Live session: open `order.folder` and keep it warm for streamed follow-ups. */
 export function startOrder(
   order: Order,
@@ -2060,7 +2162,15 @@ export function startOrder(
   deps: RunDeps = {},
 ): SessionRun {
   assertMainWorkspaceLaunch(order, deps);
-  deps = sealMainWorkspaceDeps(governedRunDeps(order, deps, handlers));
+  const hold = nativeHold(order.folder);
+  if (hold) return heldSession(hold);
+  if (soloEnabled() && !handlers.onRateLimit) handlers = { ...handlers, onRateLimit: soloRateLimitSink() };
+  try {
+    deps = sealMainWorkspaceDeps(governedRunDeps(order, deps, handlers));
+  } catch (err) {
+    if (err instanceof SoloHold) return heldSession(err.message);
+    throw err;
+  }
   const provider: Provider = deps.provider === "codex" ? "codex" : "subscription";
   if (provider === "subscription") deps = captureClaudeAuth(deps);
   const tracked = { ...handlers, onTurnComplete: (result: RunResult) => handlers.onTurnComplete?.({ ...result, provider }) };
@@ -2151,13 +2261,31 @@ function startClaudeOrder(
   let stateEvents = false;
   // A turn the engine closed itself (idle grace, below): a late CLI `idle` for it must not settle twice.
   let inferredIdle = false;
-  const onDeliver = () => {
-    inTurn = true;
+  const followups = new WeakMap<SdkUserMessage, number>();
+  const activateTurn = () => {
     inferredIdle = false;
+    if (inTurn) return;
+    inTurn = true;
+    observe(() => handlers.onTurnActive?.());
+  };
+  let firstInput = true;
+  const onDeliver = (msg: SdkUserMessage) => {
+    clearIdleGrace();
+    clearBgWait();
+    if (firstInput) {
+      firstInput = false;
+      observe(() => handlers.onFirstInput?.());
+    }
+    activateTurn();
+    const queuedAt = followups.get(msg);
+    if (queuedAt !== undefined && msg.priority) {
+      followups.delete(msg); // a rejected resume may replay this same message
+      followupTiming(handlers, msg.priority, queuedAt);
+    }
   };
   // Wraps (never replaces) the caller's own handlers.
   // The running tool calls and their SDK tasks (ADR-0058): /stop, /bg and the console strip act on them.
-  const toolCalls = createToolCalls();
+  let toolCalls = createToolCalls();
   let shells = createShellFolderLog(); // one per query(): a restart starts a new one
   // K.3: the first `idle` comes right after the turn that started a background shell task, before the task's
   // notification wakes the session. Settle only when no backgrounded call is live; the woken turn's idle settles.
@@ -2169,14 +2297,19 @@ function startClaudeOrder(
   };
   const settleUnlessBackground = () => {
     clearBgWait();
+    clearIdleGrace();
     if (toolCalls.liveBackground().length === 0) {
       handlers.onSettled?.();
       return;
     }
+    // The usual next signal is a new turn. If the last task disappears
+    // and that wake never comes, allow the same idle grace as a lost idle.
+    startIdleGrace("background");
     const ceiling = deps.workerShell?.bgWaitCeilingMs ?? 0;
     if (ceiling > 0) {
       bgWait = setTimeout(() => {
         bgWait = undefined;
+        clearIdleGrace();
         handlers.onSettled?.();
       }, Math.min(ceiling, 2_147_483_647));
       bgWait.unref?.();
@@ -2187,18 +2320,39 @@ function startClaudeOrder(
   // missing `idle` must not hold the session "in turn" for ever: after `turnIdleGraceMs` the engine ends the
   // turn itself, from those facts. Any later state change or delivery cancels the wait.
   let idleGrace: ReturnType<typeof setTimeout> | undefined;
+  let deferred: "result" | "background" | undefined;
   const clearIdleGrace = () => {
     if (idleGrace) clearTimeout(idleGrace);
     idleGrace = undefined;
+    deferred = undefined;
   };
   const nothingRunning = () => toolCalls.running().length === 0 && toolCalls.liveTasks() === 0 && channel.queued() === 0;
-  const startIdleGrace = () => {
-    clearIdleGrace();
+  const checkIdleGrace = () => {
+    if (!deferred) return;
     const graceMs = deps.workerShell?.turnIdleGraceMs ?? TURN_IDLE_GRACE_MS_DEFAULT;
-    if (!(graceMs > 0) || !nothingRunning()) return;
+    if (!(graceMs > 0)) return;
+    if (!nothingRunning()) {
+      if (idleGrace) clearTimeout(idleGrace);
+      idleGrace = undefined;
+      return;
+    }
+    if (idleGrace) return;
     idleGrace = setTimeout(() => {
       idleGrace = undefined;
-      if (!inTurn || ended || !nothingRunning()) return;
+      if (!deferred || ended || !nothingRunning()) return;
+      const afterBackground = deferred === "background";
+      deferred = undefined;
+      if (afterBackground) {
+        if (inTurn) return;
+        // The original idle already ended the turn. Only settlement was
+        // withheld. Do not send a second onTurnEnd or race a late wake.
+        inferredIdle = true;
+        clearBgWait();
+        observe(() => handlers.onEvent?.("session_background_settled", { graceMs }));
+        handlers.onSettled?.();
+        return;
+      }
+      if (!inTurn) return;
       observe(() => handlers.onEvent?.("session_idle_inferred", { graceMs }));
       inTurn = false;
       inferredIdle = true;
@@ -2206,6 +2360,11 @@ function startClaudeOrder(
       settleUnlessBackground();
     }, Math.min(graceMs, 2_147_483_647));
     idleGrace.unref?.();
+  };
+  const startIdleGrace = (reason: "result" | "background") => {
+    clearIdleGrace();
+    deferred = reason;
+    checkIdleGrace();
   };
   const tracked: RunHandlers = {
     ...handlers,
@@ -2222,12 +2381,14 @@ function startClaudeOrder(
     },
     onToolResult: (id, isError, text, mainThread) => {
       toolCalls.onToolResult(id, text);
+      checkIdleGrace();
       handlers.onToolResult?.(id, isError, text, mainThread);
       shells.drop(id);
     },
     onTask: (m) => {
       toolCalls.onTask(m);
-      handlers.onTask?.(m);
+      checkIdleGrace();
+      if (m.subtype !== "background_tasks_changed") handlers.onTask?.(m);
     },
     onTurnComplete: (result) => {
       if (!stateEvents) inTurn = false;
@@ -2236,7 +2397,7 @@ function startClaudeOrder(
         observe(() => handlers.onTurnEnd?.());
         settleUnlessBackground();
       } else if (inTurn) {
-        startIdleGrace();
+        startIdleGrace("result");
       }
     },
     onSessionState: (state) => {
@@ -2254,8 +2415,7 @@ function startClaudeOrder(
         settleUnlessBackground();
       } else {
         clearBgWait(); // a woken turn: the task's notification arrived
-        inferredIdle = false;
-        inTurn = true; // running, or requires_action (mid-turn, waiting on a permission)
+        activateTurn(); // running, or requires_action (mid-turn, waiting on a permission)
       }
     },
   };
@@ -2265,14 +2425,27 @@ function startClaudeOrder(
   let queryObj: QueryObject;
   let closeRequested = false;
   let ended = false; // the run is over: its query has no session left to ask
+  let stopped: RunStop | undefined; // set only by interrupt(stop), ADR-0167
+  const withStop = (result: RunResult): RunResult => (stopped ? { ...result, stopped } : result);
 
-  const open = (d: RunDeps) => {
+  const open = async (d: RunDeps) => {
     handlers.onEvent?.("session_start", { folder: order.folder, resume: !!d.resume });
     // Long-running sessions need the CLI's settled signal (see tracked.onSessionState above).
     const withState: RunDeps = { ...d, env: { ...(d.env ?? {}), [SESSION_STATE_EVENTS_ENV]: "1" } };
     shells = createShellFolderLog();
-    queryObj = query({ prompt: channel.iterator, options: sdkOptions(order, tracked, withLaunchSkills(runConfig(withState), withState.mainWorkspace?.sdkCwd ?? order.folder), withState.outOfFolderWrites, withState.projectFence, withState.lane, withState.causeGate, { shells, blockOutsideWrites: withState.blockOutsideWrites, sandbox: claudeWorkerSandbox(order, withState), ...runExtras(withState), ...(withState.instructionFiles ? { instructionFiles: withState.instructionFiles, approvedInstructions: withState.approvedInstructions } : {}) }) });
-    return consumeStream(queryObj, tracked, d);
+    const options = sdkOptions(order, tracked, withLaunchSkills(runConfig(withState), withState.mainWorkspace?.sdkCwd ?? order.folder), withState.outOfFolderWrites, withState.projectFence, withState.lane, withState.causeGate, { shells, blockOutsideWrites: withState.blockOutsideWrites, sandbox: claudeWorkerSandbox(order, withState), ...runExtras(withState), ...(withState.instructionFiles ? { instructionFiles: withState.instructionFiles, approvedInstructions: withState.approvedInstructions } : {}) });
+    if (soloEnabled()) {
+      try { await verifySoloLaunch(order, d, options.env as Record<string, string>); }
+      catch (err) {
+        if (!(err instanceof SoloHold)) throw err;
+        closeRequested = true;
+        channel.close();
+        return heldResult(err.message);
+      }
+      if (closeRequested) return heldResult("interrupted");
+    }
+    queryObj = query({ prompt: channel.iterator, options });
+    return consumeStream(queryObj, { ...tracked, onTurnComplete: (result) => tracked.onTurnComplete?.(withStop(result)) }, d);
   };
 
   const done = (async () => {
@@ -2285,12 +2458,19 @@ function startClaudeOrder(
     // session was given into a fresh channel and start cold ONCE — otherwise each new message
     // resumes the same dead id and the project can never be reached again.
     noteResumeMissing(handlers, order, deps.resume);
+    // A stopped run is not started again.
+    if (stopped) return { ...first, resumeMissing: undefined };
     const replay = channel.history();
     const [head, ...rest] = replay.length > 0 ? replay : [userMessage(order.task)];
     channel = createInputChannel(head!, onDeliver);
     for (const msg of rest) channel.push(msg);
     channel.stopRecording(); // one restart only
     if (closeRequested) channel.close();
+    // Both the SDK's background membership and command handles belong
+    // exclusively to the previous CLI process.
+    clearIdleGrace();
+    clearBgWait();
+    toolCalls = createToolCalls();
     return open({ ...deps, resume: undefined });
   })().finally(() => {
     inTurn = false; // the run is over — it cannot still be processing a turn
@@ -2298,17 +2478,24 @@ function startClaudeOrder(
     clearIdleGrace();
     ended = true;
     observe(() => handlers.onTurnEnd?.());
-  });
+  }).then(withStop);
 
   return {
     // The SDK drains this channel eagerly, so a follow-up reaches the CLI as soon as it is pushed.
     claudeBilling: deps.claudeAuth!.mode,
     // "steer" → priority "next" (attached at the running turn's next tool boundary); "after-turn" →
     // "later". The replay path above re-pushes these same messages, priority included.
-    followUp: (text, timing) => channel.push(userMessage(text, timing === "steer" ? "next" : "later")),
+    followUp: (text, timing) => {
+      assertSoloWorker(order, deps);
+      const msg = userMessage(text, timing === "steer" ? "next" : "later");
+      if (handlers.onEvent) followups.set(msg, performance.now());
+      channel.push(msg);
+    },
     steersMidTurn: true,
-    interrupt: async () => {
+    interrupt: async (stop) => {
+      stopped = strongerStop(stopped, stop);
       closeRequested = true;
+      if (stop) channel.discard(); // a plain interrupt still drains what was accepted
       channel.close();
       try {
         await queryObj?.interrupt?.();
@@ -2322,7 +2509,7 @@ function startClaudeOrder(
       closeRequested = true;
       channel.close();
     },
-    closed: () => closeRequested,
+    closed: () => closeRequested || ended,
     contextUsage: async () => {
       const q = queryObj;
       if (!q?.getContextUsage || ended) return undefined;
@@ -2370,6 +2557,7 @@ function startClaudeOrder(
       },
       logOf: (toolUseId) => toolCalls.logOf(toolUseId),
       liveBackground: () => toolCalls.liveBackground(),
+      taskLogs: () => toolCalls.taskLogs(),
       liveTasks: () => toolCalls.liveTasks(),
     },
     done,
@@ -2388,44 +2576,64 @@ function startCodexOrder(
   let turnSince = 0;
   let interruptRequested = false;
   let closeRequested = false;
+  let stopped: RunStop | undefined; // set only by interrupt(stop), ADR-0167
   // A turn is in flight only while consumeCodexTurn runs (Codex processes one turn at a time); idle
   // otherwise. Same `active()` contract as the Claude path so dispatch's busy/idle decision is
   // provider-neutral.
   let turnActive = false;
+  const closeQueue = () => {
+    closeRequested = true;
+    queue.close();
+  };
 
   const done = (async () => {
     handlers.onEvent?.("session_start", { folder: order.folder, resume: !!deps.resume, provider: "codex" });
-    const unsupported = codexUnsupportedFields(deps);
+    const unsupported = codexUnsupportedFields(order, deps);
     if (unsupported.length) handlers.onEvent?.("worker_compat_warning", { provider: "codex", unsupported });
-    reportCodexExternalMcp(deps, handlers);
+    reportCodexExternalMcp(order, deps, handlers);
     let final: RunResult = { ok: false, sessionId: deps.resume ?? "", summary: "", costUsd: 0 };
     let threadId = deps.resume;
     const spend = createSpendRun("codex", deps, handlers); // one run across the session's turns
+    let initialTurn = true;
+    let preparingFollowUp = false;
     try {
       for (;;) {
         const next = await queue.next();
-        if (next === undefined) break;
+        if (next === undefined || interruptRequested) break;
+        preparingFollowUp = next.queuedAt !== undefined;
         // The Codex SDK starts a new CLI process for every turn. Each process initializes a new
         // MCP session, so its run-scoped servers need a fresh transport and capability each time.
-        const turnDeps = await prepareCodexTurn(order, deps);
+        const turnDeps = await prepareCodexTurn(order, deps, handlers);
         try {
           const bridges = await codexMcpBridges(turnDeps.deps);
           try {
-            const client = await makeCodexClient(turnDeps.deps, order.folder, handlers, bridges);
+            const client = await makeCodexClient(turnDeps.deps, order, bridges, () => interruptRequested);
             if (interruptRequested) break;
             const options = codexThreadOptions(order, turnDeps.deps);
             const thread = threadId ? client.resumeThread(threadId, options) : client.startThread(options);
+            const input = codexTurnInput(next.text, turnDeps.deps);
             currentAbort = new AbortController();
             turnSince = Date.now();
             turnActive = true;
+            observe(() => handlers.onTurnActive?.());
             observe(() => handlers.onTurnStart?.(1));
-            const turn = await consumeCodexTurn(thread, codexTurnInput(next, turnDeps.deps), handlers, spend, currentAbort.signal);
+            if (next.queuedAt !== undefined) followupTiming(handlers, "turn", next.queuedAt);
+            let aborted = false;
+            preparingFollowUp = false;
+            const turn = await consumeCodexTurn(thread, input, handlers, spend, currentAbort.signal, initialTurn, () => { aborted = true; });
+            initialTurn = false;
             final = { ...turn, sessionId: turn.sessionId || threadId || "" };
             if (turn.sessionId) threadId = turn.sessionId;
             turnActive = false;
             observe(() => handlers.onTurnEnd?.());
             currentAbort = undefined;
-            if (!final.ok) break;
+            // /stop targets only this turn. Never retry its prompt or start
+            // another thread. A whole-run interrupt also cancels the backlog.
+            const continueStopped = aborted && !!threadId && !turn.sessionConflict && !turn.apiError && queue.queued() > 0;
+            if (interruptRequested || (!final.ok && !continueStopped)) {
+              closeQueue();
+              break;
+            }
           } finally {
             await Promise.all(bridges.map((bridge) => bridge.close()));
           }
@@ -2434,6 +2642,7 @@ function startCodexOrder(
         }
       }
     } catch (err) {
+      closeQueue();
       if (turnActive) observe(() => handlers.onTurnEnd?.());
       turnActive = false;
       const reason = err instanceof Error ? err.message : String(err);
@@ -2443,27 +2652,32 @@ function startCodexOrder(
         ...(sessionConflict ? { sessionConflict: true } : {}),
       };
     }
+    if (!interruptRequested && !final.ok) {
+      const count = queue.queued() + Number(preparingFollowUp);
+      if (count) {
+        const notice = `${count} queued ${count === 1 ? "message" : "messages"} did not run. Check progress before resending.`;
+        final = { ...final, summary: [final.summary, notice].filter(Boolean).join("\n\n") };
+        observe(() => handlers.onEvent?.("worker_followup_undelivered", { provider: "codex", count }));
+      }
+    }
     if (interruptRequested && !final.summary) {
       handlers.onEvent?.("session_interrupted");
       return { ...final, summary: "interrupted" };
     }
     return final;
-  })();
+  })().finally(closeQueue).then((result): RunResult => (stopped ? { ...result, stopped } : result));
 
   return {
-    followUp: (text) => queue.push(text), // Codex runs one turn per input: the timing does not apply
-    interrupt: async () => {
+    followUp: (text) => { assertSoloWorker(order, deps); queue.push(text); }, // Codex runs one turn per input: the timing does not apply
+    interrupt: async (stop) => {
+      stopped = strongerStop(stopped, stop);
       interruptRequested = true;
-      closeRequested = true;
-      queue.close();
+      closeQueue();
       currentAbort?.abort();
     },
     queued: () => queue.queued(),
     active: () => turnActive,
-    close: () => {
-      closeRequested = true;
-      queue.close();
-    },
+    close: closeQueue,
     closed: () => closeRequested,
     // ADR-0058: Codex has no per-command control. Its one "running call" is the current turn; stop ends
     // that turn (the session stays and takes the next input); background is refused.

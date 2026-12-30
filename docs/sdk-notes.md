@@ -1,8 +1,13 @@
 # Claude Agent SDK — verified notes (Phase 0 spike)
 
-The runtime dependency is pinned to `@anthropic-ai/claude-agent-sdk@0.3.286` in `package.json`.
+The runtime dependency is pinned to `@anthropic-ai/claude-agent-sdk@0.3.356` in `package.json`.
 The Phase 0 observations below were originally verified against `0.3.183` on 2026-06-19 by running
 `src/spike.ts` (now deleted). Phase 1 builds on those observations.
+
+The 0.3.356 bundle (read 2026-12-24) also contains `claude-sonnet-5-6`, `claude-opus-5-6`,
+`claude-fable-5-2` and `claude-haiku-5-5`. These ids were not run against the live API in this check.
+The bump commit from 0.3.328 (`8a5754b2`) changed only `package.json` and `bun.lock`. The list and the
+pinning remarks below are the older 0.3.286 reading.
 
 ## Model ids exposed by the bundle (0.3.286, read 2026-10-01)
 
@@ -23,7 +28,8 @@ canonical id (`c.replace(/\[1m\]$/i,"")`), so `claude-opus-5-5[1m]` is a valid s
 
 An alias is **release-dependent** and the SDK says so itself when one is used in an allowlist: *"it
 names a different model depending on the release and settings. Name the model instead, for example
-`claude-opus-5-5`."* That is why Neo pins ids — see ADR-0005 and `docs/CONFIG.md` "Worker models".
+`claude-opus-5-5`."* Neo pinned ids for this reason (ADR-0005) until 23 December 2026. It now passes the family alias
+(`CLAUDE_TIER_MODELS`, commit `488ed991`); see `docs/CONFIG.md` "Worker models".
 
 `claude-opus-5-5`, `claude-opus-5-5[1m]`, `claude-sonnet-5-5` and `claude-fable-5-1` were each run
 against the live API on 2026-10-01 and accepted. The `[1m]` request reports `message.model` as
@@ -212,19 +218,30 @@ Neo wrapper behavior:
   stateful MCP transport made the tools disappear after the first turn (verified 2026-11-01). Within
   a turn, the main worker and its native subagents each initialize their own server/transport behind
   the same authenticated bridge, so one client's initialization cannot displace another.
-- Codex does **not** expose Claude's `canUseTool` callback or Anthropic's in-process MCP server shape. Neo classifies read-only judge deny-lists independently of network policy. Registered Neo-owned servers are bridged via authenticated loopback; unrelated configured MCP servers are disabled for the run. Unsupported external servers and Claude-only controls are reported. This does not make the Codex sandbox equivalent to the Claude governor.
-- Under ADR-0106, public own-work read-only runs requested on Codex use the existing governed Claude adapter. This includes side lanes, consult/judge deny-lists and explicit read-only mode: a networked read-only filesystem cannot prevent remote mutations. Neo preserves read-only tool/lane denials, models/budgets and actual-provider accounting, and clears foreign SDK resume IDs only on a real provider change. Explicitly disabled/restricted network runs can retain Codex’s native read-only profile, no escalation, and the side lane’s MCP/plugin/hook/subagent exclusions (ADR-0078). Other Codex side-lane kinds retain their existing eligibility restrictions.
+- Codex lacks Claude's `canUseTool` callback and in-process MCP server interface. Neo bridges
+  registered tools over authenticated loopback. A worker can also receive the engine's read-only
+  Codebase Memory manifest. Ambient user MCP definitions stay out of the worker.
+- Public read-only work requested on Codex uses governed Claude (ADR-0106). This includes
+  read-only side lanes, consult and judge deny-lists, and explicit read-only requests.
+  Neo preserves the tool and lane restrictions, reports the effective provider and discards
+  incompatible resume IDs. An isolated or network-disabled job cannot start Codex.
 - With `NEO_CODEX_PLANNER_MODEL` in `workerEnv`, project, dispatch and loop turns register a native
   Codex planner role in a daemon-private temporary role file. The configured planner effort defaults
   to `high`; Neo deletes the file at the end of each turn. The main agent is instructed to invoke
   the planner for substantial planning and review; delegation remains an SDK/model decision. A real
-  SDK 0.166.0 run verified a GPT-6.1 Sol worker spawning a GPT-6 Astra planner on this account.
-- Every Codex process uses a generated native filesystem/network profile, including non-repositories and restricted read-only runs, instead of competing legacy `sandboxMode`/`networkAccessEnabled` options (ADR-0074/0106). `workerNetwork.ownWork` defaults to `public`; the managed proxy allows public hosts with full HTTP methods while retaining private/local restrictions. Explicit customer/strict sandbox restrictions take precedence. The former per-project hostname list is deprecated and does not narrow the public default. Neo passes its
-  exact git-dir/common-git-dir through a short-lived wrapper as TOML tables: the SDK splits dotted
-  path keys incorrectly. The wrapper also adds `codex exec --ignore-user-config`, preventing an
-  ambient legacy sandbox setting from overriding the profile. An explicit Docker socket opt-in
-  enables direct networking on Linux, including other reachable sockets and network endpoints; the
-  Docker socket must also pass normal host UID/GID/mode checks.
+  SDK 0.166.0 run verified a GPT-6.1 Sol worker spawning a GPT-6 Astra planner on this account
+  (historical verification). The 2026-12-29 deployment configuration selects
+  `gpt-6.2-sol` at `medium` effort for workers and inherited execution subagents, and
+  `gpt-6.3-astra` at `high` effort for the planner and final review. Explicit model/effort
+  overrides still win. Updating configuration and the installed SDK does not activate
+  them in the running daemon; use the approved normal reload path at a safe boundary.
+  Configuration checks alone do not claim a live inference run with the new pair.
+- Every new or resumed Neo Codex worker starts with `default_permissions = ":danger-full-access"`,
+  `features.network_proxy = false` and `approvalPolicy: "never"` (ADR-0172). The private launcher
+  adds `exec --ignore-user-config`. The SDK receives no legacy sandbox flags, filesystem grants or
+  socket allowlist. On Linux the managed network proxy can block Docker's local Unix socket.
+  Neo pins the Docker client to a local socket. Host access checks still apply and the process
+  can reach other endpoints available to the service account. Explicit opt-outs block the launch.
 
 ## Resume ids are private to their SDK (verified 2026-07-31)
 

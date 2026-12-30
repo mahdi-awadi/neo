@@ -139,6 +139,22 @@ describe("enabled with no service configured", () => {
 });
 
 describe("a corrupt history.db", () => {
+  test("a repeated recovery keeps earlier files and the entire new database family", () => {
+    const { d } = deps();
+    const base = d.cfg.dbPath + ".corrupt-20261030T091500Z";
+    writeFileSync(base, "earlier");
+    writeFileSync(base + ".1-wal", "earlier WAL");
+    const files = new Map([["", "not a database ".repeat(512)], ["-shm", "shared"], ["-wal", "log"], ["-journal", "journal"]]);
+    for (const [suffix, data] of files) writeFileSync(d.cfg.dbPath + suffix, data);
+    expect(start(d).available).toBe(false);
+    expect(readFileSync(base, "utf8")).toBe("earlier");
+    expect(readFileSync(base + ".1-wal", "utf8")).toBe("earlier WAL");
+    for (const [suffix, data] of files) {
+      expect(readFileSync(base + ".2" + suffix, "utf8")).toBe(data);
+      expect(existsSync(d.cfg.dbPath + suffix)).toBe(false);
+    }
+  });
+
   test("is moved aside with its -wal file, one alert goes out, the seam says history is not available", async () => {
     const { d, alerts, events } = deps();
     const junk = "this is not a sqlite database ".repeat(200);
@@ -188,7 +204,7 @@ describe("heartbeat steps", () => {
     };
     const rt = start(d);
     let rearmed = 0;
-    expect(() => runHeartbeatTick([["history", () => rt.tick()], ["history.feedPrune", () => rt.feedPrune()]], () => void rearmed++, reporter)).not.toThrow();
+    await runHeartbeatTick([["history", () => rt.tick()], ["history.feedPrune", () => rt.feedPrune()]], () => void rearmed++, reporter);
     await flush();
     expect(rearmed).toBe(1);
     expect(logs.some((l) => l.includes("heartbeat.history.feedPrune") && l.includes("prune blew up"))).toBe(true);
@@ -291,4 +307,24 @@ describe("the busy follow-up", () => {
     start(d);
     expect(got).toMatchObject({ cfg: d.cfg, ledger: d.ledger, workRoot: d.workRoot, env: d.env });
   });
+});
+
+test("a loss of capacity cancels an already armed follow-up without blocking normal heartbeats", async () => {
+  let allowed = true;
+  const h = scripted([report({ embedded: 1, backlog: { toEmbed: 4 } })]);
+  const timers = manualTimers();
+  const { d } = deps({ open: () => ({ ...h, canBurst: () => allowed }), timers });
+  const rt = start(d);
+  await rt.tick();
+  expect(timers.pending.size).toBe(1);
+  allowed = false;
+  timers.fire();
+  await flush();
+  expect(h.passes).toBe(1);
+  await rt.tick();
+  expect(h.passes).toBe(2);
+  expect(timers.pending.size).toBe(0);
+  allowed = true;
+  await rt.tick();
+  expect(timers.pending.size).toBe(1);
 });

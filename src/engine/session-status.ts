@@ -7,8 +7,9 @@
 // signals a decision needs — is a turn in flight, how deep is the queue — from the control handle,
 // so no call site can forget them and describe a session from half the facts. That omission is
 // exactly what produced "adminli · running · waiting for 10h" for a healthy project.
+import { realProcFs, runningCallEvidence, type ProcFs } from "./proc-tree";
 import type { Registry } from "./registry";
-import type { SessionInfo } from "../types";
+import type { BlockedOn, SessionInfo } from "../types";
 import {
   DEFAULT_LIVENESS_THRESHOLDS,
   describeLiveness,
@@ -41,6 +42,9 @@ export function liveSignals(registry: Registry, s: SessionInfo): LivenessSignals
   };
 }
 
+/** Safe on both operator and agent channels. Never echo the tool's arguments in a delivery receipt. */
+export const APPROVAL_WAIT = "A tool is waiting for approval. The operator can choose Allow or Deny on the original request.";
+
 /**
  * A brief/answer has been delivered into this session — clear a raised DECISION block, because the
  * message either answers it or supersedes it. Deliberately leaves an `approval` block alone: that
@@ -57,14 +61,74 @@ export function clearDecisionBlock(registry: Registry, id: string): void {
   }
 }
 
+/**
+ * The registry block of a worker held at a big plan (ADR-0036/0052): `hold` sets it, `release` lifts it. Release
+ * clears ONLY the block this helper set: a decision, approval or agent block raised since is never touched.
+ * Observer only: a missing session never throws.
+ */
+export function planApprovalBlock(registry: Registry, id: string, now: () => number): { hold(plan: { title: string }): void; release(): void } {
+  let mine: BlockedOn | undefined;
+  return {
+    hold(plan) {
+      try {
+        mine = { kind: "decision", label: `plan approval: ${plan.title}`, since: now() };
+        registry.noteBlocked(id, mine);
+      } catch {
+        // observer only
+      }
+    },
+    release() {
+      const block = mine;
+      mine = undefined;
+      if (!block) return;
+      try {
+        const cur = registry.get(id)?.blockedOn;
+        if (cur && cur.kind === block.kind && cur.label === block.label && cur.since === block.since) registry.noteBlocked(id, undefined);
+      } catch {
+        // observer only
+      }
+    },
+  };
+}
+
+/** Only a silent, in-flight turn can need a process check. Fresh activity, ordinary idle
+ *  sessions and operator holds never read the process table. */
+function observedSignals(registry: Registry, s: SessionInfo, now: number, th: LivenessThresholds, fs: ProcFs = realProcFs): LivenessSignals {
+  const signals = liveSignals(registry, s);
+  const state = sessionState(s, signals, th, now);
+  if (s.status !== "running" || state === "starting" || state === "awaiting-operator") return signals;
+  const tools = registry.getControl(s.id)?.tools;
+  if (tools) {
+    try {
+      const background = tools.liveBackground?.() ?? [];
+      if (background.length) signals.backgroundTasks = background.length;
+      // An SDK task can outlive its turn. Its own start time is better
+      // evidence than the session clock, which other calls keep refreshing.
+      for (const task of background) {
+        if (task.fileWaitSince !== undefined && (signals.fileWaitSince === undefined || task.fileWaitSince < signals.fileWaitSince)) {
+          signals.fileWaitSince = task.fileWaitSince;
+        }
+      }
+      if (state === "idle" && signals.fileWaitSince === undefined) return signals;
+      const calls = state === "wedged" ? tools.running() : [];
+      if (calls.some(call => call.tool === "Bash")) signals.pendingBash = true;
+      Object.assign(signals, runningCallEvidence(calls, fs, background));
+      // The process marker must identify this particular foreground call.
+      if (signals.liveCommand && !background.length && calls.length === 1) signals.fileWaitSince = calls[0]!.fileWaitSince;
+    } catch { /* Missing process evidence cannot establish command liveness. */ }
+  }
+  return signals;
+}
+
 /** The facts behind a session's state — for logging an abort/alert before it fires. */
 export function sessionEvidence(
   registry: Registry,
   s: SessionInfo,
   now: number,
   th: LivenessThresholds = DEFAULT_LIVENESS_THRESHOLDS,
+  fs?: ProcFs,
 ): LivenessEvidence {
-  return livenessEvidence(s, liveSignals(registry, s), th, now);
+  return livenessEvidence(s, observedSignals(registry, s, now, th, fs), th, now);
 }
 
 /** The one word for what a session is doing (never its registry `status`). */
@@ -74,7 +138,7 @@ export function stateOf(
   now: number,
   th: LivenessThresholds = DEFAULT_LIVENESS_THRESHOLDS,
 ): SessionState {
-  return sessionState(s, liveSignals(registry, s), th, now);
+  return sessionState(s, observedSignals(registry, s, now, th), th, now);
 }
 
 /**
@@ -90,7 +154,7 @@ export function describeSession(
   th: LivenessThresholds = DEFAULT_LIVENESS_THRESHOLDS,
   extras: StatusExtras = {},
 ): string {
-  const line = describeLiveness(s, liveSignals(registry, s), th, now);
+  const line = describeLiveness(s, observedSignals(registry, s, now, th), th, now);
   if (typeof extras.ctxPct !== "number") return line;
   return `${line} · ctx ${Math.round(extras.ctxPct * 100)}%`;
 }
@@ -102,6 +166,14 @@ export interface SessionStatusView {
   /** What it is DOING (starting/working/quiet/idle/awaiting-operator/wedged) — not the lifecycle. */
   state: SessionState;
   line: string;
+}
+
+/** Render the state and its description from one observation, including any process check. */
+export function sessionStatusView(registry: Registry, s: SessionInfo, now: number,
+  th: LivenessThresholds = DEFAULT_LIVENESS_THRESHOLDS): SessionStatusView {
+  const signals = observedSignals(registry, s, now, th);
+  return { name: s.name, folder: s.order.folder, state: sessionState(s, signals, th, now),
+    line: describeLiveness(s, signals, th, now) };
 }
 
 /**
@@ -118,12 +190,7 @@ export function sessionStatuses(
   return registry
     .list()
     .filter((s) => s.id !== defaultId && (s.status === "running" || s.status === "idle"))
-    .map((s) => ({
-      name: s.name,
-      folder: s.order.folder,
-      state: stateOf(registry, s, now, th),
-      line: describeSession(registry, s, now, th),
-    }));
+    .map(s => sessionStatusView(registry, s, now, th));
 }
 
 /** The legend the report carries. The `sessions` tool is read by the company session — an AI that

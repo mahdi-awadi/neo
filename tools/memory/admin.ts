@@ -266,7 +266,7 @@ export function realContext(neoDir = REPO): MemoryAdminCtx {
     neoDir: resolve(neoDir), repos: reposIn(cfg.workRoot), cfg: auto, env: process.env, home: homedir(), fs: nodeNoteFs,
     gitCommonRoot: commonRoot,
     recordEvent: (data) => {
-      ledger ??= openLedger(join(neoDir, LEDGER_PATH));
+      ledger ??= openLedger(join(neoDir, LEDGER_PATH), { noMigrate: true });
       ledger.recordEvent("memory_write", { at: Date.now(), data });
     },
     out: (l) => console.log(l), now: Date.now,

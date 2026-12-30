@@ -3,10 +3,11 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { consolePage, consoleAppJs } from "../src/frontends/web";
 
-// The console is a page shell (src/frontends/web/index.html) plus one browser module (app.ts),
+// The console is a page shell (src/frontends/web/index.html) plus the composer and app bundles,
 // bundled by Bun.build. These tests read the module's source for the behaviours that matter and
 // build the real bundle, so a module that does not compile or parse fails here, not in the browser.
 const APP = readFileSync(join(import.meta.dir, "../src/frontends/web/app.ts"), "utf8");
+const COMPOSER = readFileSync(join(import.meta.dir, "../src/frontends/web/composer.ts"), "utf8");
 /** One top-level function's source, from its header to the next top-level declaration. */
 const fn = (name: string): string => {
   const m = APP.match(new RegExp(`function ${name}\\([^)]*\\)[^{]*\\{[\\s\\S]*?\\n\\}\\n`));
@@ -14,11 +15,24 @@ const fn = (name: string): string => {
   return m[0];
 };
 
+test("the web listener starts the two signed-in bundles before the first page request", () => {
+  const server = readFileSync(join(import.meta.dir, "../src/frontends/web.ts"), "utf8");
+  const boot = server.slice(server.indexOf("export function startWeb("), server.indexOf("return keepBinding("));
+  expect(boot).toContain('bundle("compose-entry.ts")');
+  expect(boot).toContain("consoleAppJsVersion()");
+});
+
 test("the console bundle builds and parses as JavaScript", async () => {
   const js = await consoleAppJs();
   expect(js.length).toBeGreaterThan(0);
   // An ESM bundle with no exports is a plain script: new Function compiles it without running it.
   expect(() => new Function(js)).not.toThrow();
+});
+
+test("the initial console script excludes the syntax highlighting engine", async () => {
+  const js = await consoleAppJs();
+  expect(js.includes("registerLanguage")).toBe(false);
+  expect(js.includes("highlightAuto")).toBe(false);
 });
 
 test("the page shell loads the bundle and embeds the configured feed window", () => {
@@ -82,12 +96,12 @@ test("renderAll skips unchanged sections but always re-renders the clock-depende
 });
 
 test("the console shows each project's ctx% with its band and a Context resets timeline", () => {
-  const html = consolePage();
+  const source = readFileSync(join(import.meta.dir, "../src/frontends/web/index.html"), "utf8");
   expect(APP).toContain("p.ctxBand");
   expect(APP).toContain("p.lastReset");
   expect(APP).toContain("S.contextEvents");
   expect(APP).toContain('t("recent.ctxTitle")');
-  for (const band of ["healthy", "above", "heavy", "emergency"]) expect(html).toContain(`.ctx.${band}`);
+  for (const band of ["healthy", "above", "heavy", "emergency"]) expect(source).toContain(`.ctx.${band}`);
 });
 
 test("the Threads view: rail, filters, list and pane, paged from the history endpoints", () => {
@@ -105,6 +119,6 @@ test("the Threads view: rail, filters, list and pane, paged from the history end
 test("a refused send keeps the composer: /msg 409 → a translated note, the text and chips stay (ADR-0026)", () => {
   const html = readFileSync(new URL("../src/frontends/web/index.html", import.meta.url), "utf8");
   for (const id of ["ffnote", "tformnote"]) expect(html).toMatch(new RegExp(`id="${id}" role="alert"`));
-  expect(APP).toContain('{ expired: "feed.attExpired", command: "feed.attCommand", "no active project": "feed.attNoProject" }');
+  expect(COMPOSER).toContain('{ expired: "feed.attExpired", command: "feed.attCommand", "no active project": "feed.attNoProject" }');
   expect(APP).toContain("if (!sent) return; // refused: the text and the chips stay");
 });

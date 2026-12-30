@@ -98,7 +98,7 @@ export interface CardInboxDeps {
    *  rejects: the result says how it ended. */
   draft(id: string, actor: CardActor, instructions?: string): Promise<{ ok: true } | { ok: false; text: string }>;
   /** Why a draft cannot start at all (customer text needs a zero-tool worker): said before any state changes. */
-  draftBlocked?(actor: CardActor): string | undefined;
+  draftBlocked?(actor: CardActor, id: string): string | undefined;
   /** Absent: no gateway is configured, so Send is `unavailable` before any card is asked. */
   send?(id: string, text: string, draftVersion: number): Promise<CardInboxSendOutcome>;
   patience: ApprovalPatience;
@@ -142,10 +142,13 @@ export function planStamp(p: Pick<PlanRow, "status" | "gate">): string {
   return planState(p);
 }
 
-/** Attention stamp: `<o|s|r>[t<todo id>].<last applied journal id>` (open, snoozed or resolved; its todo; the last card action). */
-export function attentionStamp(r: { resolvedAt?: number; snoozedUntil?: number; todoId?: number }, lastAppliedId: number, now: number): string {
+/** Attention stamp: `<o|s|r>[t<todo id>][h<holder hash>].<last applied journal id>` (open, snoozed or resolved; its todo;
+ *  the holder its Stop names; the last card action). */
+export function attentionStamp(r: { resolvedAt?: number; snoozedUntil?: number; todoId?: number; facts?: Record<string, string | number> }, lastAppliedId: number, now: number): string {
   const state = r.resolvedAt !== undefined ? "r" : r.snoozedUntil !== undefined && r.snoozedUntil > now ? "s" : "o";
-  return `${state}${r.todoId !== undefined ? `t${r.todoId}` : ""}.${lastAppliedId}`;
+  // A card whose Stop names a holder is stale once that holder changes (ADR-0167).
+  const holder = typeof r.facts?.stop === "string" ? `h${Bun.hash(r.facts.stop).toString(36).slice(0, 8)}` : "";
+  return `${state}${r.todoId !== undefined ? `t${r.todoId}` : ""}${holder}.${lastAppliedId}`;
 }
 
 /** The stamp an attention card should carry now (undefined: the item is gone). */
@@ -549,7 +552,7 @@ export function createCardActions(deps: CardActionsDeps): CardActions {
     switch (a.action) {
       case "draft": {
         if (item.status !== "new" && item.status !== "drafted") return fail("refused", "refused", item.status === "with-agent" ? "A draft is already running." : "That message was already replied to.");
-        const blocked = inbox.draftBlocked?.(actor);
+        const blocked = inbox.draftBlocked?.(actor, a.id);
         if (blocked) return fail("refused", "refused", blocked);
         const run = inbox.draft(a.id, actor, a.text?.trim() || undefined); // marks with-agent before its first await
         faults.contain("cards.inboxDraft", async () => {
@@ -567,8 +570,8 @@ export function createCardActions(deps: CardActionsDeps): CardActions {
       case "send": {
         const held = sending.get(a.id);
         if (held) return { outcome: "busy", code: "busy", params: { surface: held } };
+        if (item.status === "with-agent") return fail("refused", "refused", "A draft is running — wait for it.");
         if (a.text?.trim() && a.text.trim() !== item.draft) {
-          if (item.status === "with-agent") return fail("refused", "refused", "A draft is running — wait for it.");
           inbox.setDraft(a.id, a.text.trim());
         }
         const fresh = inbox.get(a.id) ?? item;

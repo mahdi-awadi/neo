@@ -118,7 +118,7 @@ test("targeted conflict retry reuses the same todo at the head and a repeat conf
   await queue.submit({ project: "eticket-v3", brief: "next work", workClass: "interactive" }, deps, 1);
   runs[0].finish(writerConflict());
   await waitFailed(ledger, 1);
-  queue.retry(1);
+  queue.retry(1, { by: "operator" });
   for (let i = 0; i < 100 && runs.length < 2; i++) await settle();
   expect(ledger.todoPaused(folder)).toBeUndefined();
   expect(ledger.todoById(1)?.status).toBe("running");
@@ -139,7 +139,7 @@ test("retrying a conflict never clears a manual project pause", async () => {
   runs[0].finish(writerConflict());
   await waitFailed(ledger, 1);
   expect(ledger.todoPaused(folder)?.reason).toBe("paused by request");
-  queue.retry(1);
+  queue.retry(1, { by: "operator" });
   await settle();
   expect(ledger.todoPaused(folder)?.reason).toBe("paused by request");
   expect(runs).toHaveLength(1);
@@ -192,7 +192,7 @@ test("retrying another failed todo cannot release the conflict owner's pause", a
   await waitFailed(ledger, 1);
   const other = ledger.addTodo({ project: "eticket-v3", folder, brief: "different work", workClass: "interactive", createdBy: "operator" }, 2_000);
   ledger.updateTodo(other.id, { status: "failed" });
-  queue.retry(other.id);
+  queue.retry(other.id, { by: "operator" });
   await settle();
   expect(ledger.todoPaused(folder)?.reason).toBe("session writer conflict on todo #1");
   expect(runs).toHaveLength(1);
@@ -344,7 +344,7 @@ test("retry re-queues a failed todo (same row, new budget); on a `retry` todo it
   await queue.submit({ project: "eticket-v3", brief: "one", workClass: "interactive" }, deps, 1);
   runs[0].finish(bad());
   await settle();
-  expect(queue.retry(1)).toContain("#1");
+  expect(queue.retry(1, { by: "operator" })).toContain("#1");
   await settle();
   expect(ledger.listTodos({})).toHaveLength(1); // no second todo
   expect(ledger.todoById(1)).toMatchObject({ status: "running", attempts: 0 });
@@ -355,12 +355,12 @@ test("retry re-queues a failed todo (same row, new budget); on a `retry` todo it
   runs[1].finish(apiErr("rate_limit"));
   await settle();
   expect(ledger.todoById(1)?.status).toBe("retry");
-  expect(queue.retry(1)).toContain("#1");
+  expect(queue.retry(1, { by: "operator" })).toContain("#1");
   await settle();
   expect(ledger.todoById(1)?.status).toBe("running"); // no wait for the backoff
   expect(runs[2].task).toContain(RETRY_PREAMBLE_MARK);
-  expect(queue.retry(1)).toContain("running");
-  expect(queue.retry(99)).toContain("No todo #99");
+  expect(queue.retry(1, { by: "operator" })).toContain("running");
+  expect(queue.retry(99, { by: "operator" })).toContain("No todo #99");
   // the /todo command and the company tool offer it too
   const cmd = (t: string) => handleCommand(t, 1, { registry, ledger, trust: deps.trust, todo: queue })!.text;
   expect(cmd("/todo retry 1")).toContain("running");

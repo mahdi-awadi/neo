@@ -1,5 +1,8 @@
-import { expect, test } from 'bun:test';
+import { expect, setDefaultTimeout, test } from 'bun:test';
 import { consumerStorageRoot } from '../src/engine/main-workspace-consumer-source';
+// These integration cases create and verify independent Git repositories,
+// including the original and the reconstructed checkout.
+setDefaultTimeout(60_000);
 test('consumer layout uses the entire UUID and rejects project/storage overlap',()=>{
  const id='12345678-1234-1234-1234-123456789abc';
  expect(consumerStorageRoot('/tmp/owned','/tmp/project',id)).toBe('/tmp/owned/consumers/'+id);

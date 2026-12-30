@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { createLedgerMeter, heldByReserve, holdMessage, budgetHoldMessage, type Hold } from "../src/engine/budget";
+import { createLedgerMeter, createMeter, heldByReserve, holdMessage, budgetHoldMessage, type Hold } from "../src/engine/budget";
 import type { RateLimitInfo } from "../src/engine/usage";
 import { ltrIsolate } from "../src/engine/bidi";
 
@@ -23,6 +23,64 @@ function make(over: Partial<Parameters<typeof createLedgerMeter>[0]> = {}) {
     ...over,
   });
 }
+
+describe("interactive reserve boundaries", () => {
+  test("both $100 meters hold exactly at every whole-percent cutoff", () => {
+    for (let pct = 1; pct < 100; pct++) {
+      const cutoff = 100 - pct;
+      const opts = { windowBudgetUsd: 100, reservePct: pct / 100 };
+      let spent = cutoff - 0.01;
+      const memory = createMeter(opts);
+      const ledger = make({ ...opts, costUsdIn: () => spent });
+      memory.note({ costUsd: spent }, NOW);
+      for (const meter of [memory, ledger]) {
+        expect(meter.allowance()).toBe(cutoff);
+        expect(meter.shouldThrottleBackground(NOW)).toBe(false);
+      }
+      memory.note({ costUsd: cutoff - spent }, NOW);
+      spent = cutoff;
+      for (const meter of [memory, ledger]) {
+        expect(meter.remaining(NOW)).toBe(0);
+        expect(meter.shouldThrottleBackground(NOW)).toBe(true);
+        expect(heldByReserve("interactive", meter, NOW)).toBe(false);
+      }
+    }
+  });
+
+  for (const solo of [false, true]) {
+    test(`${solo ? "Solo" : "enforced"} windows hold exactly at every whole-percent cutoff`, () => {
+      let reserve = 0;
+      let utilization = 0;
+      const meter = make({
+        reservePct: () => reserve,
+        guard: () => solo ? "off" : "enforce",
+        solo: () => solo ? { provider: "subscription", maxSampleAgeMs: HOUR } : undefined,
+        limits: () => ["five_hour", "seven_day"].map((rateLimitType) => ({
+          rateLimitType, utilization, resetsAt: FUTURE_S, sampledAt: NOW,
+        })),
+      });
+      for (let pct = 1; pct < 100; pct++) {
+        reserve = pct / 100;
+        const cutoff = (100 - pct) / 100;
+        utilization = cutoff - Number.EPSILON;
+        expect(meter.hold(NOW)).toBeUndefined();
+        utilization = cutoff;
+        expect(meter.hold(NOW)).toMatchObject({ kind: "window", share: cutoff });
+      }
+    });
+  }
+
+  test("fractional percentages keep their original precision", () => {
+    const opts = { windowBudgetUsd: 100, reservePct: 0.7045 };
+    const share = 1 - opts.reservePct;
+    const ledger = make({ ...opts, guard: () => "enforce", limits: () => [
+      { rateLimitType: "five_hour", utilization: share, resetsAt: FUTURE_S },
+    ] });
+    expect(createMeter(opts).allowance()).toBe(100 * share);
+    expect(ledger.allowance()).toBe(100 * share);
+    expect(ledger.hold(NOW)?.kind).toBe("window");
+  });
+});
 
 describe("ledger meter: spent and allowance (A.9)", () => {
   const rows = [
@@ -71,6 +129,70 @@ describe("ledger meter: spent and allowance (A.9)", () => {
     expect(errs.length).toBe(1);
     expect(heldByReserve("background", m, NOW)).toBe(true);
     expect(heldByReserve("interactive", m, NOW)).toBe(false);
+  });
+});
+
+describe("ledger meter: live interactive reserve", () => {
+  test("changing the reserve updates allowance, remaining and dollar holds immediately", () => {
+    let reserve = 0.2;
+    const m = make({ reservePct: () => reserve, costUsdIn: () => 6 });
+    expect(m.allowance()).toBe(8);
+    expect(m.remaining(NOW)).toBe(2);
+    expect(m.hold(NOW)).toBeUndefined();
+    reserve = 0.5;
+    expect(m.allowance()).toBe(5);
+    expect(m.remaining(NOW)).toBe(0);
+    expect(m.hold(NOW)).toEqual({ kind: "budget", spentUsd: 6, allowanceUsd: 5 });
+    reserve = 0;
+    expect(m.remaining(NOW)).toBe(4);
+    expect(m.shouldThrottleBackground(NOW)).toBe(false);
+  });
+
+  for (const solo of [false, true]) {
+    test(`${solo ? "Solo" : "enforced"} windows use one current reserve per check`, () => {
+      let reserve = 0.2;
+      let calls = 0;
+      const m = make({
+        reservePct: () => { calls++; return reserve; },
+        guard: () => solo ? "off" : "enforce",
+        solo: () => solo ? { provider: "subscription", maxSampleAgeMs: HOUR } : undefined,
+        limits: () => ["five_hour", "seven_day"].map((rateLimitType) => ({
+          rateLimitType, utilization: 0.75, resetsAt: FUTURE_S, sampledAt: NOW,
+        })),
+      });
+      expect(m.hold(NOW)).toBeUndefined();
+      reserve = 0.25;
+      expect(m.hold(NOW)).toMatchObject({ kind: "window", share: 0.75 });
+      reserve = 0.2;
+      expect(m.shouldThrottleBackground(NOW)).toBe(false);
+      expect(calls).toBe(3);
+    });
+  }
+
+  test("invalid or throwing getters reserve everything until recovery", () => {
+    let reserve: number | undefined;
+    const m = make({ reservePct: () => {
+      if (reserve === undefined) throw new Error("config unavailable");
+      return reserve;
+    } });
+    for (reserve of [undefined, NaN, Infinity, -0.1, 1.1, 1]) {
+      expect(m.allowance()).toBe(0);
+      expect(m.remaining(NOW)).toBe(0);
+      expect(m.shouldThrottleBackground(NOW)).toBe(true);
+      expect(heldByReserve("interactive", m, NOW)).toBe(false);
+    }
+    reserve = 0.2;
+    expect(m.shouldThrottleBackground(NOW)).toBe(false);
+  });
+
+  test("a failed journal read falls back to the current allowance", () => {
+    let reserve = 0.2;
+    const m = make({ reservePct: () => reserve, costUsdIn: () => { throw new Error("offline"); } });
+    expect(m.spent(NOW)).toBe(8);
+    reserve = 0.5;
+    expect(m.spent(NOW)).toBe(5);
+    expect(m.remaining(NOW)).toBe(0);
+    expect(m.hold(NOW)).toEqual({ kind: "journal", failure: "read" });
   });
 });
 

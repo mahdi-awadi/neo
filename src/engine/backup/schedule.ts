@@ -15,6 +15,9 @@ import { cronDueBetween } from "../trigger";
 import { backupName, type BackupCfg } from "./cfg";
 import { drillArgs } from "./drill";
 import { snapshotArgs } from "./run";
+import { parseSnapshotName } from "./rotate";
+import { checkedFile, snapshotManifest } from "./manifest";
+import { z } from "zod";
 
 export interface BackupJob {
   /** `snapshot:<name>` or `drill`. */
@@ -134,9 +137,14 @@ export function staleTemps(files: string[], job: Pick<BackupJob, "kind" | "name"
 /** `backup_failed <code> <detail>` → code and detail; anything else is `child_failed`. */
 function failureOf(run: ChildRun, timeoutMs: number): { code: string; reason: string } {
   if (run.timedOut) return { code: "timeout", reason: `ended after ${timeoutMs} ms` };
-  const line = run.stderr.trim().split("\n").filter(Boolean).at(-1) ?? "";
-  const m = /^backup_failed (\S+) ?(.*)$/.exec(line);
-  return m ? { code: m[1]!, reason: m[2]! } : { code: "child_failed", reason: line.slice(0, 300) || `exit ${run.code}` };
+  // failLine emits a single bounded line. Never forward arbitrary stderr from the runtime.
+  const stderr = run.stderr.trimEnd();
+  const line = stderr.slice(stderr.lastIndexOf("\n") + 1);
+  if (line.length <= 500 && line.startsWith("backup_failed ")) {
+    const [, code, ...detail] = line.split(" ");
+    if (code && /^[a-z][a-z_]{0,47}$/.test(code)) return { code, reason: detail.join(" ") };
+  }
+  return { code: "child_failed", reason: `exit ${run.code}` };
 }
 
 function lastJsonLine(stdout: string): Record<string, unknown> | undefined {
@@ -149,6 +157,12 @@ function lastJsonLine(stdout: string): Record<string, unknown> | undefined {
   }
 }
 
+const snapshotReceipt = z.object({
+  ok: z.literal(true), file: z.string(), deleted: z.array(z.string()),
+  manifest: snapshotManifest,
+});
+const drillReceipt = z.object({ ok: z.literal(true), checked: z.array(checkedFile) });
+
 export function createBackupSchedule(deps: BackupScheduleDeps): BackupSchedule {
   const { cfg, events } = deps;
   const now = deps.now ?? Date.now;
@@ -160,19 +174,30 @@ export function createBackupSchedule(deps: BackupScheduleDeps): BackupSchedule {
   const failing = new Map<string, BackupFailure>();
   const lastOk: Record<string, number> = {};
 
-  const succeed = (job: BackupJob, out: Record<string, unknown>): void => {
+  const succeed = (job: BackupJob, out: unknown): boolean => {
     if (job.kind === "snapshot") {
-      const m = (out.manifest ?? {}) as { bytes?: number; rawBytes?: number; ms?: number; counts?: Record<string, number> };
-      const counts = Object.values(m.counts ?? {});
+      const receipt = snapshotReceipt.safeParse(out);
+      if (!receipt.success) return false;
+      const { manifest: m, file, deleted } = receipt.data;
+      if (m.name !== job.name || m.file !== file || m.compressed !== cfg.compress) return false;
+      const counts = Object.values(m.counts);
       events("backup_done", {
-        job: job.id, name: job.name, bytes: m.bytes ?? 0, rawBytes: m.rawBytes ?? 0, ms: m.ms ?? 0,
-        tables: counts.length, rows: counts.reduce((a, b) => a + b, 0), deleted: Array.isArray(out.deleted) ? out.deleted.length : 0,
+        job: job.id, name: job.name, bytes: m.bytes, rawBytes: m.rawBytes, ms: m.ms,
+        tables: counts.length, rows: counts.reduce((a, b) => a + b, 0), deleted: deleted.length,
       });
     } else {
-      events("backup_drill", { ok: true, checked: Array.isArray(out.checked) ? out.checked.length : 0 });
+      const receipt = drillReceipt.safeParse(out);
+      if (!receipt.success) return false;
+      const remaining = new Set(cfg.databases.map(db => backupName(db.path)));
+      for (const { name, file } of receipt.data.checked) {
+        if (!remaining.delete(name) || parseSnapshotName(file)?.name !== name) return false;
+      }
+      if (remaining.size) return false;
+      events("backup_drill", { ok: true, checked: receipt.data.checked.length });
     }
     failing.delete(job.id);
     lastOk[job.id] = now();
+    return true;
   };
 
   const failed = (job: BackupJob, code: string, reason: string): void => {
@@ -192,23 +217,29 @@ export function createBackupSchedule(deps: BackupScheduleDeps): BackupSchedule {
     let files: string[];
     try {
       files = readdirSync(cfg.dir);
-    } catch {
-      return; // no folder yet: the child makes it
+    } catch (e) {
+      if ((e as NodeJS.ErrnoException).code === "ENOENT") return; // the child creates it
+      throw e;
     }
     for (const f of staleTemps(files, job)) rmSync(join(cfg.dir, f), { force: true });
   };
 
   const runOne = async (job: BackupJob): Promise<void> => {
-    clearStale(job);
+    try {
+      clearStale(job);
+    } catch {
+      return failed(job, "cleanup_failed", "could not inspect or remove stale temporary files");
+    }
     let run: ChildRun;
     try {
       run = await spawn(job.argv, cfg.timeoutMs);
-    } catch (e) {
-      return failed(job, "spawn_failed", e instanceof Error ? e.message : String(e));
+    } catch {
+      return failed(job, "spawn_failed", "could not start the backup process");
     }
     if (run.code === 0 && !run.timedOut) {
       const out = lastJsonLine(run.stdout);
-      return out ? succeed(job, out) : failed(job, "bad_output", "the child printed no result");
+      if (!succeed(job, out)) failed(job, "bad_output", "missing or inconsistent backup result");
+      return;
     }
     const f = failureOf(run, cfg.timeoutMs);
     failed(job, f.code, f.reason);
@@ -220,9 +251,9 @@ export function createBackupSchedule(deps: BackupScheduleDeps): BackupSchedule {
         running = job.id;
         try {
           await runOne(job);
-        } catch (e) {
+        } catch {
           // An event or alert sink that throws must not stop the queue.
-          console.error(`[backup] ${job.id}: ${e instanceof Error ? e.message : String(e)}`);
+          console.error(`[backup] ${job.id}: unexpected job or reporting failure`);
         }
       }
     } finally {

@@ -1,7 +1,11 @@
-import { describe, expect, test } from "bun:test";
+import { describe, expect, setDefaultTimeout, test } from "bun:test";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+
+// A single case can launch several complete scans of disposable Git trees.
+// Leave each scanner's own deadline and timeout assertions in force.
+setDefaultTimeout(60_000);
 
 // scan.sh driven end to end with a fake `docker` on PATH (ADR-0051). The fake semgrep reports one
 // finding per file and "times out" (exit 124, no output) on a part holding a file named *slow*.
@@ -154,6 +158,8 @@ describe("security scan: osv with Go call analysis (ADR-0066)", () => {
     expect(go).toContain(`OSV_BIN_SHA256=${pin("OSV_BIN_SHA256")}`);
     expect(go).toContain("--memory 2048m --memory-swap 2048m -e GOMEMLIMIT=1740MiB");
     expect(go).toContain("neo-sec-gocache:/neo");
+    expect(go).toContain(" --init ");
+    expect(go).toContain(" -e OSV_LOCK_WAIT_SEC= ");
     expect(go).toContain(`dst=${s.repo},volume-driver=local,volume-opt=type=overlay`);
     expect(go).toMatch(new RegExp(`lowerdir=${s.repo},upperdir=/tmp/neo-sec\\.\\w+/osv-up,workdir=`)); // writes go to the scan's temp dir
     expect(go).not.toContain(`${s.repo}:${s.repo}`);
@@ -177,10 +183,11 @@ describe("security scan: osv with Go call analysis (ADR-0066)", () => {
   });
 
   test("osvGoTags and osvTimeoutSec reach the Go run; tags with other characters are refused", () => {
-    const s = setup(["src/a.ts"], { osvGoTags: "prod,linux", osvTimeoutSec: 99 });
+    const s = setup(["src/a.ts"], { osvGoTags: "prod,linux", osvTimeoutSec: 99, osvLockWaitSec: 12 });
     s.run("push", s.repo);
     expect(goRun(s.log())).toContain("-mod=readonly -tags=prod,linux -e OSV_BIN_URL");
     expect(goRun(s.log())).toContain(" 99 sh /kit/osv-go.sh ");
+    expect(goRun(s.log())).toMatch(/ -e OSV_LOCK_WAIT_SEC=(?:[0-9]|1[0-2]) /);
     const bad = setup(["src/a.ts"], { osvGoTags: "x -toolexec=evil" });
     const r = bad.run("push", bad.repo);
     expect(goRun(bad.log())).not.toContain("toolexec");
@@ -287,7 +294,7 @@ describe("security scan: no fixed limit on tests, locks or the write-time hook (
   test("NEO_SCAN_LOCK_WAIT_S bounds the warm-container lock; the default waits for it", async () => {
     const kit = join(import.meta.dir, "..", "tools", "security");
     const id = Bun.spawnSync(["bash", "-c", `printf '%s' "${kit}" | sha1sum | cut -c1-8`]).stdout.toString().trim();
-    const lock = `/tmp/neo-sec-semgrep-${id}.lock`;
+    const lock = `/tmp/neo-sec-semgrep-${id}-init.lock`;
     const started = (s: ReturnType<typeof setup>) => s.log().includes("run -d --name neo-sec-semgrep");
     const bounded = setup(["src/a.ts"], {}, { NEO_SCAN_LOCK_WAIT_S: "1" });
     let holder = Bun.spawn(["flock", lock, "sleep", "4"]);
@@ -635,4 +642,25 @@ for (const p of hit.length ? hit : ["no sensitive change"]) console.log(p);
     expect(text(r)).toContain("auto push scan: quick");
     expect(text(r)).not.toContain("quick push scan (host.json pushScan)");
   });
+});
+
+test("both reusable scanners start with a child reaper while retaining isolation", () => {
+  const fixture = setup(["src/a.ts"]);
+  fixture.run("file", fixture.repo, join(fixture.repo, "src", "a.ts"));
+  const warm = fixture.log().split("\n").filter(line => line.startsWith("run ") && line.includes("--entrypoint sleep"));
+  expect(warm).toHaveLength(2);
+  for (const command of warm) {
+    expect(command).toMatch(/ --name neo-sec-(semgrep|gitleaks)-[0-9a-f]{8}-init /);
+    expect(command).toContain(" --init ");
+    expect(command).toContain(" --network none ");
+    expect(command).toContain(" --read-only ");
+  }
+});
+
+test("upgrading a kit never executes in or removes a legacy scanner", () => {
+  const fixture = setup(["src/a.ts"]);
+  fixture.run("file", fixture.repo, join(fixture.repo, "src", "a.ts"));
+  const names = fixture.log().match(/neo-sec-(?:semgrep|gitleaks)-[a-f0-9]{8}(?:-init)?\b/g) ?? [];
+  expect(new Set(names).size).toBe(2);
+  expect(names.every(name => name.endsWith("-init"))).toBe(true);
 });

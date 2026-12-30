@@ -4,7 +4,7 @@
 // Allow/Deny approvals out-of-band (the web equivalent of Telegram's inline buttons).
 // All logic lives here (tested); frontends/web.ts is just Bun.serve glue over it.
 import { DEFAULT_TOOL_CONTROL_CFG } from "./tool-control";
-import type { RunningBuild } from "./producers/restart";
+import { buildView, type BuildCheck, type RunningBuild } from "./producers/restart";
 import { attentionDepsFrom, type PrWiring } from "./attention-actions";
 import { DEFAULT_ATTENTION_CFG } from "./producers/engine";
 import { rmSync } from "node:fs";
@@ -28,12 +28,14 @@ import {
   listLoops,
   matchLoop,
   launchLoop,
+  launchTriggeredLoop,
   createLoop as defCreateLoop,
   updateLoop as defUpdateLoop,
   deleteLoop as defDeleteLoop,
   type LoopInfo,
 } from "./loops";
 import type { LoopInput } from "./loop-validate";
+import { folderBusy } from "./scheduler";
 import { DEFAULT_LOOPS_CFG } from "./loop-cfg";
 import { asFireStore, asLedger, setLoopObserve as setLoopObserveFor } from "./loop-fire";
 import { dashboardSnapshot, todoDetail, type DashState, type TodoDetail } from "./dashboard";
@@ -130,18 +132,25 @@ export interface WebChannel {
   stage(file: { name: string; bytes: Uint8Array }, opts?: { threadId?: number }): StagedFile | { error: string };
   /** The operator took a staged file out of the composer: forget it and delete it. False: unknown token. */
   discard(token: string): boolean;
+  /** Reserve a position for a local command. Its text stays on the sending page. */
+  reserveFeedId(): number;
+  /** The same bounded entries a fresh subscription would receive, including open approvals. */
+  feedSnapshot(): ReadonlyArray<{ id: number; e: WebEvent }>;
   /** Subscribe an SSE listener. The replay window is replayed first, then events go live; each
    *  event carries an increasing id. With `after` (a resume point), only later events replay. A
    *  pending escalation older than the window is replayed too (ADR-0014). */
   subscribe(listener: (e: WebEvent, id: number) => void, opts?: { after?: number }): () => void;
   /** Make a project active from a clicked /list chip (the shared engine selectProject). */
   selectProject(id: string): void;
-  /** Kill a project from a clicked ✕ (the shared engine killProject), refreshing the list. */
-  killProject(id: string): void;
+  /** Kill a project from a clicked ✕ (the shared engine killProject), refreshing the list. `target` is the
+   *  run the control showed; when it changed, nothing is stopped. */
+  killProject(id: string, target: string | undefined): { ok: true } | { ok: false; code: "target_changed" };
   /** Start a project from the dashboard's New-work form (folder + task, not a typed command). */
   openProject(folder: string, task: string): Promise<void>;
   /** Run a named loop from a dashboard button. */
   runLoop(name: string): void;
+  /** A signed outside event is background work, independent of the operator's run button. */
+  triggerLoop(name: string): true | { refused: string };
   /** Create a custom loop from the console form (validated; persisted to the ledger). */
   createLoop(input: LoopInput): { ok: boolean; error?: string };
   /** Edit a custom loop (built-ins are rejected). */
@@ -155,7 +164,7 @@ export interface WebChannel {
   /** Switch the worker SDK used for new own-work sessions. */
   setSdk(provider: string): { ok: boolean; error?: string; sdk: WorkerSdkState };
   /** Structured snapshot for the dashboard (projects · usage · loops · recent · repos · todos). */
-  state(): DashState & { loopsObserveDefault: boolean };
+  state(options?: { now?: number; separateSpend?: boolean }): DashState & { loopsObserveDefault: boolean };
   /** A Queue-tab action (`cancel 12`, `up 12`, `pause eticket-v3`, `resume eticket-v3`, or "" to
    *  list) — runs the shared /todo command, so the console and Telegram share one set of rules. */
   todo(args: string): { ok: boolean; text: string };
@@ -170,7 +179,7 @@ export interface WebChannel {
   /** The operator closes a thread (ADR-0038). Undefined: no such thread (or no tracing). */
   closeThread(id: number): (ThreadCloseResult & { ok: true }) | undefined;
   /** The project list (P6, spec §9): one summary per known project, health first, at most PAGE_MAX. */
-  projects(): { rows: ProjectSummary[]; total: number };
+  projects(scope?: "workspace"): { rows: ProjectSummary[]; total: number };
   /** ADR-0065: everything that needs the operator (the pinned strip). */
   needsYou(): NeedsYouItem[];
   /** ADR-0127: the pinned answers, newest first. */
@@ -196,7 +205,7 @@ export function replyLineIds(meta?: { msgId?: number; cause?: { threadId?: numbe
   return knownIds({ msgId: meta?.msgId, threadId: meta?.cause?.threadId, answerTo: meta?.answerTo });
 }
 
-export function createWebChannel(opts: { desk?: EscalationDesk; cards?: CardActions; cardInbox?: CardInboxDeps; engine: EngineDeps; chatId: number; usage?: UsageMeter; requestReload?: () => void; requestReloadWhenIdle?: () => string[]; bus?: OperatorBus; updates?: CommandDeps["updates"]; gated?: CommandDeps["gated"]; deployGap?: CommandDeps["deployGap"]; build?: RunningBuild; neoFolder?: string; pr?: PrWiring; memory?: CommandDeps["memory"]; efficiency?: EfficiencyWiring; deployFront?: DeployFrontendDeps }): WebChannel {
+export function createWebChannel(opts: { desk?: EscalationDesk; cards?: CardActions; cardInbox?: CardInboxDeps; engine: EngineDeps; chatId: number; usage?: UsageMeter; requestReload?: () => void; requestReloadWhenIdle?: () => string[]; bus?: OperatorBus; updates?: CommandDeps["updates"]; gated?: CommandDeps["gated"]; deployGap?: CommandDeps["deployGap"]; buildCheck?: () => BuildCheck | undefined; build?: RunningBuild; neoFolder?: string; pr?: PrWiring; memory?: CommandDeps["memory"]; efficiency?: EfficiencyWiring; deployFront?: DeployFrontendDeps }): WebChannel {
   // The replay window (ADR-0014): only the newest cfg.webFeedWindow feed events are kept. The
   // feed is a live view — the ledger and Telegram keep the record — so older events just drop out.
   const replay: Array<{ id: number; e: WebEvent }> = [];
@@ -205,6 +214,18 @@ export function createWebChannel(opts: { desk?: EscalationDesk; cards?: CardActi
   let lastId = Date.now() * 1000;
   const listeners = new Set<(e: WebEvent, id: number) => void>();
   const pendingEvents = new Map<string, { id: number; e: WebEvent }>(); // escalation id -> its feed event
+
+  function feedSnapshot(after = 0): Array<{ id: number; e: WebEvent }> {
+    if (after >= lastId) return [];
+    const oldest = replay[0]?.id ?? lastId + 1;
+    // An unanswered escalation stays available even after it falls out of the replay window.
+    const rows = [...pendingEvents.values()].filter(p => p.id > after && p.id < oldest);
+    for (const row of replay) {
+      if (row.id <= after || (row.e.type === "escalation" && !pendingEvents.has(row.e.id))) continue;
+      rows.push(row);
+    }
+    return rows;
+  }
 
   function emit(e: WebEvent): number {
     const id = ++lastId;
@@ -484,16 +505,10 @@ export function createWebChannel(opts: { desk?: EscalationDesk; cards?: CardActi
       rmSync(f.path, { force: true });
       return true;
     },
+    reserveFeedId: () => ++lastId,
+    feedSnapshot,
     subscribe(listener, sub) {
-      const after = sub?.after ?? 0;
-      const oldest = replay[0]?.id ?? lastId + 1;
-      // A pending escalation that fell out of the window must still be answerable on this console.
-      for (const p of pendingEvents.values()) if (p.id > after && p.id < oldest) listener(p.e, p.id);
-      for (const { id, e } of replay) {
-        if (id <= after) continue;
-        if (e.type === "escalation" && !pendingEvents.has(e.id)) continue; // answered: nothing to click
-        listener(e, id);
-      }
+      for (const { id, e } of feedSnapshot(sub?.after)) listener(e, id);
       listeners.add(listener);
       return () => void listeners.delete(listener);
     },
@@ -507,15 +522,16 @@ export function createWebChannel(opts: { desk?: EscalationDesk; cards?: CardActi
       });
       emit({ type: "projects", text: result.text, items: result.select ?? [] });
     },
-    killProject(id) {
+    killProject(id, target) {
       const result = engineKillProject(id, opts.chatId, {
         registry: opts.engine.registry,
         ledger: opts.engine.ledger,
         usage: opts.usage,
         trust: opts.engine.trust,
         windowTokensByModel: opts.engine.cfg.contextPolicy.windowTokensByModel,
-      });
+      }, { surface: "web", target });
       emit({ type: "projects", text: result.text, items: result.select ?? [] });
+      return result.code ? { ok: false, code: result.code } : { ok: true };
     },
     openProject(folder, task) {
       // The user used a form; we construct the order. Reuses the governed pipeline.
@@ -525,6 +541,14 @@ export function createWebChannel(opts: { desk?: EscalationDesk; cards?: CardActi
     runLoop(name) {
       const loop = matchLoop(name, opts.engine.ledger);
       if (loop) launchLoop(loop, opts.chatId, { reply: (_c, t) => message(t), store: opts.engine.ledger, cfg: opts.engine.cfg, trace: opts.engine.trace, plans: loopPlans });
+    },
+    triggerLoop(name) {
+      const e = opts.engine;
+      return launchTriggeredLoop(name, {
+        chatId: opts.chatId, reply: (_c, t) => message(t), store: e.ledger, cfg: e.cfg, trace: e.trace, plans: loopPlans,
+        isFolderBusy: (folder) => folderBusy(e.registry, folder),
+        shouldStop: () => !!e.lifecycle?.draining() || e.meter.shouldThrottleBackground() || !!e.cooldown?.activeAt(Date.now()),
+      });
     },
     createLoop(input) {
       const r = defCreateLoop(input, opts.engine.ledger, opts.engine.cfg.workRoot, { observeDefault: loopsObserveDefault() });
@@ -560,22 +584,24 @@ export function createWebChannel(opts: { desk?: EscalationDesk; cards?: CardActi
       if (result.ok) emit({ type: "sdk", sdk: result.sdk });
       return result.ok ? { ok: true, sdk: result.sdk } : { ok: false, error: result.error, sdk: result.sdk };
     },
-    state() {
+    state(options) {
       const deploy = opts.deployGap?.();
       return {
         loopsObserveDefault: loopsObserveDefault(),
         ...dashboardSnapshot({
         ...(deploy ? { deploy } : {}),
-        ...(opts.build ? { build: opts.build } : {}),
+        ...(opts.build ? { build: buildView(opts.build, opts.buildCheck?.()) } : {}),
         registry: opts.engine.registry,
         ledger: opts.engine.ledger,
         usage: opts.usage,
-        ...(opts.efficiency?.spendBook ? { spendBook: opts.efficiency.spendBook, windowGuard: opts.engine.cfg.spend?.windowGuard, spendViewDays: opts.engine.cfg.spend?.viewDays, usageCfg: opts.engine.cfg.usage } : {}),
+        now: options?.now,
+        ...(!options?.separateSpend && opts.efficiency?.spendBook ? { spendBook: opts.efficiency.spendBook, windowGuard: opts.engine.cfg.spend?.windowGuard, spendViewDays: opts.engine.cfg.spend?.viewDays, usageCfg: opts.engine.cfg.usage } : {}),
         ...(opts.efficiency?.spendSince !== undefined ? { spendSince: opts.efficiency.spendSince } : {}),
         chatId: opts.chatId,
         reposRoot: opts.engine.cfg.workRoot, // scan the operator's configured project root
         sdkProvider: opts.engine.cfg.providers.ownWork,
         claudeBilling: opts.engine.cfg.claudeAuth?.mode,
+        soloEnabled: opts.engine.cfg.solo?.enabled,
         windowTokensByModel: opts.engine.cfg.contextPolicy.windowTokensByModel,
         ...(opts.engine.cfg.decisionSettle ? { keepPatterns: opts.engine.cfg.decisionSettle.keepPatterns } : {}),
         }),
@@ -655,9 +681,11 @@ export function createWebChannel(opts: { desk?: EscalationDesk; cards?: CardActi
       // An attention item's snooze button names the configured hours, as on the project page.
       return d ? { ...d, snoozeHours: (opts.engine.cfg.attention ?? DEFAULT_ATTENTION_CFG).snoozeHours } : undefined;
     },
-    projects() {
+    projects(scope) {
       const { ledger, registry, cfg } = opts.engine;
-      return projectSummaries(projectDeps({ ledger, registry, cfg, neoFolder: opts.neoFolder, ...(opts.deployFront?.targets ? { deployTargets: opts.deployFront.targets } : {}) }), Date.now(), PAGE_MAX);
+      // Workspace applies the page limit after ranking the same in-memory summaries by current work.
+      return projectSummaries(projectDeps({ ledger, registry, cfg, neoFolder: opts.neoFolder, ...(opts.deployFront?.targets ? { deployTargets: opts.deployFront.targets } : {}) }), Date.now(),
+        scope === "workspace" ? Number.MAX_SAFE_INTEGER : PAGE_MAX);
     },
     async project(name) {
       const { ledger, registry, cfg } = opts.engine;

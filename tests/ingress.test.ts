@@ -460,3 +460,28 @@ test("IF.19 an ingress run records only instruction_files_changed; its other run
   expect(ledger.listEvents({ kind: "session_start" })).toHaveLength(0);
   expect(ledger.listEvents({ kind: "rate_limit_sample" })).toHaveLength(0);
 });
+
+test("an operator stop of a customer run is recorded as stopped and passes through the run's control", async () => {
+  const registry = createRegistry();
+  const ledger = openLedger(":memory:");
+  registerDefaultProject(registry, ledger, undefined, () => 1);
+  let orderId = "";
+  const fakeRun = async (o: Order): Promise<RunResult> => {
+    orderId = o.id;
+    const own = registry.list().find((s) => s.order.id === o.id)!;
+    await registry.getControl(own.id)!.interrupt({ by: { kind: "operator", surface: "web" }, code: "operator_stop", at: 2 });
+    throw new Error("[ede_diagnostic] result_type=user");
+  };
+
+  const out = await runCompanyBrief("draft a reply", {
+    cfg: { workers: {}, workerEnv: {} } as never, ledger, registry,
+    meter: createMeter({ windowBudgetUsd: 100, reservePct: 0.2 }),
+    trust: openTrustStore(":memory:"),
+    reply: () => {},
+    askApproval: async () => "deny",
+    run: fakeRun as never, now: () => 2,
+  }, { tainted: true });
+
+  expect(out).toStartWith("stopped by you from the console at");
+  expect(ledger.getOutcome(orderId)?.status).toBe("stopped");
+});

@@ -4,9 +4,9 @@
 // no queued todo starts on top of the files. Deterministic: git status, file stats and globs — no AI.
 import { existsSync, statSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
-import { git, headOf } from "./git-read";
-import { uncommittedIn } from "./dispatch-report";
-import { repoOf } from "./plan-execute";
+import { git, headOf, unversionedFolder } from "./git-read";
+import { gitWorktreeState, gitWorktreeStateAsync, uncommittedIn } from "./dispatch-report";
+import { commonDirOf } from "./plan-execute";
 import { trailerLines, type TrailerSet } from "./trailers";
 
 /** Config `commitFinish` (docs/CONFIG.md). */
@@ -56,12 +56,13 @@ export function commitFinishBrief(files: string[], trailers?: readonly string[])
 }
 
 /** What the commit finish achieved, read from git after the run. */
-export type CommitFinishOutcome = { kind: "committed"; head: string } | { kind: "clean" } | { kind: "still"; files: string[] };
+export type CommitFinishOutcome = { kind: "committed"; head: string } | { kind: "clean" } | { kind: "still"; files: string[] } | { kind: "unverified" };
 
 /** The one line the run's result gains (ADR-0037 §5). */
 export function commitFinishLine(o: CommitFinishOutcome): string {
   if (o.kind === "committed") return `committed by resume: ${o.head}`;
   if (o.kind === "clean") return "cleaned by resume (nothing committed)";
+  if (o.kind === "unverified") return "Neo could not verify the commit after one resume. Check git status and HEAD.";
   return `still uncommitted after one resume: ${fileList(o.files)}`;
 }
 
@@ -103,10 +104,10 @@ function hasDotGit(folder: string): boolean {
 
 export const realCommitFinishGit: CommitFinishGit = {
   status: uncommittedIn,
-  root: (folder) => git(folder, ["rev-parse", "--show-toplevel"])?.trim() || undefined,
+  root: (folder) => git(folder, ["rev-parse", "--show-toplevel"])?.replace(/\n$/, "") || undefined,
   head: (folder) => headOf(folder),
   headLine: (folder) => git(folder, ["log", "-1", "--format=%h %s"])?.trim() || undefined,
-  repoKey: (folder) => repoOf(folder).key,
+  repoKey: (folder) => commonDirOf(folder) ?? folder,
   fingerprint: (path) => {
     try {
       const s = statSync(path);
@@ -121,12 +122,18 @@ export const realCommitFinishGit: CommitFinishGit = {
 };
 
 /** Repositories held by running commit finishes: key → each run's hold (two worktrees may both finish). */
-type Hold = { done: Promise<void>; release: () => void };
+type Hold = { done: Promise<void>; release: () => void; folder: string; since: number };
 const holds = new Map<string, Set<Hold>>();
 
 /** True while a commit finish runs in any worktree of `folder`'s repository. */
 export function commitFinishInFlight(folder: string, g: CommitFinishGit = realCommitFinishGit): boolean {
   return holds.size > 0 && holds.has(g.repoKey(folder));
+}
+
+/** The running commit finishes that hold `folder`'s repository, with the folder each one runs in. */
+export function commitFinishHolds(folder: string, g: CommitFinishGit = realCommitFinishGit): Array<{ folder: string; since: number }> {
+  if (holds.size === 0) return [];
+  return [...(holds.get(g.repoKey(folder)) ?? [])].map((h) => ({ folder: h.folder, since: h.since }));
 }
 
 /** Resolves once no commit finish holds `folder`'s repository. Never rejects. */
@@ -146,6 +153,8 @@ export interface CommitFinish {
   ownDirty(): string[] | undefined;
   /** After the run: the outcome (undefined when no follow-up was sent). Releases the repository hold. */
   end(): CommitFinishOutcome | undefined;
+  /** One final status read supplies both the result line and the queue's ownership evidence. */
+  endWithStatus(): { outcome?: CommitFinishOutcome; ownDirty?: string[] };
 }
 
 /** A run's baseline (ADR-0037 §2, ADR-0072): the folder's dirty paths at the run's start, so only the
@@ -153,6 +162,10 @@ export interface CommitFinish {
 export interface RunBaseline {
   /** The repository's top-level folder. */
   root: string;
+  /** HEAD sampled with this canonical baseline. Only for the immediately constructed size guard. */
+  startSha?: string;
+  /** Only a canonical, empty status proves that ownership is independent of path prefixes. */
+  cleanAtStart?: true;
   /** Is this repo-relative path the run's own change: not dirty at the start, or changed since? */
   own(path: string): boolean;
 }
@@ -166,13 +179,35 @@ export type BaselineRead =
 
 /** Read `folder`'s baseline at the run's start, and say why there is none. */
 export function readRunBaseline(folder: string, g: CommitFinishGit = realCommitFinishGit): BaselineRead {
-  const root = g.root(folder);
+  // Only the canonical source can share Git's root, prefix and status. A private workspace
+  // must use its own authority for every read, including the negative discovery probe.
+  const canonical = g === realCommitFinishGit;
+  if (canonical && unversionedFolder(folder)) return { kind: "none", why: "not-git" };
+  return baselineFrom(folder, g, canonical ? gitWorktreeState(folder) : undefined);
+}
+
+/** Only for the canonical checkout. Private executors supply their own Git authority. */
+export async function readRunBaselineAsync(folder: string): Promise<BaselineRead> {
+  if (unversionedFolder(folder)) return { kind: "none", why: "not-git" };
+  return baselineFrom(folder, realCommitFinishGit, await gitWorktreeStateAsync(folder));
+}
+
+function baselineFrom(folder: string, g: CommitFinishGit, snapshot?: ReturnType<typeof gitWorktreeState>): BaselineRead {
+  const root = snapshot ? snapshot.root : g.root(folder);
   if (!root) return g.inRepo?.(folder) ? { kind: "failed", error: "git could not read the repository" } : { kind: "none", why: "not-git" };
-  const dirty = g.status(folder);
-  if (!dirty) return g.ignored?.(folder) ? { kind: "none", why: "ignored" } : { kind: "failed", error: "git status failed" };
+  const dirty = snapshot ? (snapshot.state.kind === "repo" ? snapshot.state.files : undefined) : g.status(folder);
+  if (!dirty) {
+    const ignored = snapshot ? snapshot.state.kind === "unversioned" : g.ignored?.(folder);
+    return ignored ? { kind: "none", why: "ignored" } : { kind: "failed", error: "git status failed" };
+  }
   const print = (p: string) => g.fingerprint(join(root, p));
   const before = new Map<string, string>(dirty.map((p) => [p, print(p)]));
-  return { kind: "ok", baseline: { root, own: (p) => before.get(p) !== print(p) } };
+  // Only previously dirty paths have a fingerprint to compare against.
+  return { kind: "ok", baseline: {
+    root, startSha: snapshot?.head,
+    ...(snapshot && before.size === 0 ? { cleanAtStart: true } : {}),
+    own: (p) => !before.has(p) || before.get(p) !== print(p),
+  } };
 }
 
 /** Record `folder`'s baseline. Call at the run's start. Undefined when git cannot read the folder (not a
@@ -211,6 +246,19 @@ export function createCommitFinish(
   };
   let headAtSend: string | undefined;
   let hold: { key: string; h: Hold } | undefined;
+  const outcome = (files: string[] | undefined): CommitFinishOutcome | undefined => {
+    if (!sent) return undefined;
+    if (!files) return { kind: "unverified" };
+    if (files.length) return { kind: "still", files };
+    const head = g.head(folder);
+    if (!head || !headAtSend) return { kind: "unverified" };
+    return head !== headAtSend ? { kind: "committed", head: g.headLine(folder) ?? head.slice(0, 7) } : { kind: "clean" };
+  };
+  const endWithStatus = () => {
+    drop();
+    const ownDirty = root ? own() : undefined;
+    return { outcome: outcome(ownDirty), ownDirty };
+  };
   return {
     atSettle() {
       if (!root || sent) return undefined;
@@ -221,7 +269,7 @@ export function createCommitFinish(
       const key = g.repoKey(folder);
       let release!: () => void;
       const done = new Promise<void>((r) => (release = r));
-      const h = { done, release };
+      const h = { done, release, folder, since: Date.now() };
       holds.set(key, (holds.get(key) ?? new Set()).add(h));
       hold = { key, h };
       // Bounded: past holdMaxMs the other worktrees go on (the run's own folder stays busy anyway).
@@ -232,13 +280,7 @@ export function createCommitFinish(
     },
     nudged: () => sent,
     ownDirty: () => (root ? own() : undefined),
-    end() {
-      drop();
-      if (!sent) return undefined;
-      const files = own() ?? [];
-      if (files.length) return { kind: "still", files };
-      const head = g.head(folder);
-      return head && head !== headAtSend ? { kind: "committed", head: g.headLine(folder) ?? head.slice(0, 7) } : { kind: "clean" };
-    },
+    endWithStatus,
+    end: () => sent ? endWithStatus().outcome : undefined,
   };
 }

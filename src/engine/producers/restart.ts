@@ -4,10 +4,11 @@
  *  updater results that need a restart, and a config.json that changed since boot. Plain code, no AI. */
 import { basename } from "node:path";
 import type { AttentionDraft, BootRow } from "../ledger";
-import { branchOf, branchTip, commitsAfter, git, hasCommit, headOf, isAncestor, unmergedBranches, type GitRunner } from "../git-read";
+import { branchOf, branchTip, commitsAfter, git, hasCommit, headOf, isAncestor, unmergedBranches, type CommitLine, type GitRunner } from "../git-read";
 
 /** Commits listed in one item's detail. */
 const COMMITS_SHOWN = 20;
+const GAP_LIMIT = COMMITS_SHOWN * 50;
 
 export const RESTART_KINDS = ["restart_gated"] as const;
 
@@ -58,6 +59,13 @@ export interface RestartDeps {
 /** What differs from the running build, as drafts; "error" when git cannot be read or there is no
  *  boot record to compare with — a failed read never resolves anything (spec §7). */
 export function restartDrafts(d: RestartDeps): AttentionDraft[] | "error" {
+  const report = restartReport(d);
+  return report === "error" ? report : report.drafts;
+}
+
+/** Observe both the alerts and the header from the same commit IDs. Only
+ * the alert detail may contain commit subjects. */
+export function restartReport(d: RestartDeps): { drafts: AttentionDraft[]; gap?: IntegrationGap; current?: true } | "error" {
   if (!d.boot) return "error";
   const boot = d.boot;
   const run = d.run ?? git;
@@ -65,19 +73,30 @@ export function restartDrafts(d: RestartDeps): AttentionDraft[] | "error" {
   const head = headOf(d.folder, run);
   const branch = branchOf(d.folder, run);
   if (!head || !branch) return "error";
+  const integTip = d.integrationBranch === branch ? head
+    : d.integrationBranch ? branchTip(d.folder, d.integrationBranch, run) : undefined;
+  const shared = integTip === head;
+  const known = hasCommit(d.folder, boot.headSha, run);
+  const changes = known && head !== boot.headSha
+    ? commitsAfter(d.folder, boot.headSha, shared ? GAP_LIMIT : COMMITS_SHOWN + 1, run, head)
+    : [];
+  if (!changes) return "error";
+  const gap = gapAt(d, integTip, shared ? changes : undefined);
+  if (gap === "error") return "error";
+  const singleAlert = shared && d.integrationBranch === boot.branch;
   const out: AttentionDraft[] = [];
   const short = (sha: string) => sha.slice(0, 7);
-  if (!hasCommit(d.folder, boot.headSha, run)) {
+  if (!known) {
     // History was rewritten (or this is a fresh clone): the running build is not in the repo at all.
     out.push({ ...at, key: "live-code", title: `running build ${short(boot.headSha)} is no longer in the repo (history rewritten) — live HEAD is ${short(head)}` });
   } else if (head !== boot.headSha) {
-    const commits = commitsAfter(d.folder, boot.headSha, COMMITS_SHOWN + 1, run);
-    if (!commits) return "error";
+    const commits = changes;
     const listed = commits.slice(0, COMMITS_SHOWN).map((c) => `${c.sha} ${c.subject}`).join("\n") + (commits.length > COMMITS_SHOWN ? "\n(+more)" : "");
     const n = commits.length > COMMITS_SHOWN ? `${COMMITS_SHOWN}+` : String(commits.length);
     out.push({
       ...at,
       key: "live-code",
+      severity: singleAlert && gap?.high ? "high" : "normal",
       // A reset, rebase or amend: HEAD no longer contains what runs, so "N commits after" would lie.
       title: isAncestor(d.folder, boot.headSha, head, run)
         ? `live code differs from running code: ${n} commit(s) after the boot (${short(boot.headSha)})`
@@ -95,9 +114,7 @@ export function restartDrafts(d: RestartDeps): AttentionDraft[] | "error" {
   const unmerged = unmergedBranches(d.folder, into, run) ?? unmergedBranches(d.folder, boot.headSha, run);
   if (!unmerged) return "error";
   // Finished work on the integration branch that does not run (ADR-0054): one item, never silent.
-  const gap = integrationGap(d);
-  if (gap === "error") return "error";
-  if (gap) {
+  if (gap && !singleAlert) {
     const n = gap.commits;
     out.push({
       ...at,
@@ -107,11 +124,10 @@ export function restartDrafts(d: RestartDeps): AttentionDraft[] | "error" {
       detail: [...(gap.adrs.length ? [`ADRs: ${gap.adrs.join(", ")}`] : []), ...gap.lines].join("\n"),
     });
   }
-  const integTip = d.integrationBranch && d.integrationBranch !== boot.branch ? branchTip(d.folder, d.integrationBranch, run) : undefined;
   for (const u of unmerged) {
     if (u.branch === branch || u.branch === boot.branch || !d.branchPrefixes.some((p) => u.branch.startsWith(p))) continue;
     // Already merged into the integration branch: that item covers it (ADR-0054), no second line.
-    if (integTip && isAncestor(d.folder, u.branch, integTip, run)) continue;
+    if (integTip && d.integrationBranch !== boot.branch && isAncestor(d.folder, u.branch, integTip, run)) continue;
     out.push({ ...at, key: `merge:${u.branch}`, title: `waiting to merge: ${u.branch} — ${u.subject}` });
   }
   for (const u of d.updates) {
@@ -120,7 +136,10 @@ export function restartDrafts(d: RestartDeps): AttentionDraft[] | "error" {
   if (d.configHash && boot.configHash && d.configHash !== boot.configHash) {
     out.push({ ...at, key: "config", title: "config.json changed since boot — keys read at boot apply after a restart" });
   }
-  return out;
+  // No gap AND the integration tip was read AND the running build is in the repo: the tip is inside the build.
+  if (!gap) return known && d.integrationBranch && integTip ? { drafts: out, current: true } : { drafts: out };
+  const { lines: _detail, ...summary } = gap;
+  return { drafts: out, gap: summary };
 }
 
 /** Finished work that does not run (ADR-0054): the integration branch's commits that are not in the
@@ -139,15 +158,17 @@ export interface IntegrationGap {
   adrs: string[];
 }
 
-/** The gap, undefined when there is none (no boot, no such branch, running on it, nothing unrun), or
+/** The gap, undefined when there is none (no boot, no such branch, nothing unrun), or
  *  "error" when git cannot be read. `lines` (the commits shown) is for the restart item's detail. */
 export function integrationGap(d: RestartDeps): (IntegrationGap & { lines: string[] }) | undefined | "error" {
+  if (!d.boot || !d.integrationBranch) return undefined;
+  return gapAt(d, branchTip(d.folder, d.integrationBranch, d.run ?? git));
+}
+
+function gapAt(d: RestartDeps, tip: string | undefined, changes?: CommitLine[]): (IntegrationGap & { lines: string[] }) | undefined | "error" {
   const integ = d.integrationBranch;
-  if (!d.boot || !integ || integ === d.boot.branch) return undefined;
-  const run = d.run ?? git;
-  const tip = branchTip(d.folder, integ, run);
-  if (!tip) return undefined;
-  const commits = commitsAfter(d.folder, d.boot.headSha, COMMITS_SHOWN * 50, run, tip);
+  if (!d.boot || !integ || !tip || tip === d.boot.headSha) return undefined;
+  const commits = changes ?? commitsAfter(d.folder, d.boot.headSha, GAP_LIMIT, d.run ?? git, tip);
   if (!commits) return "error";
   if (!commits.length) return undefined;
   const now = d.now ?? Date.now();
@@ -205,4 +226,25 @@ const VERSION_RE = /^\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.-]{1,32})?$/;
 export function runningBuild(boot: Pick<BootRow, "headSha" | "branch"> | undefined, pkgVersion: string | undefined): RunningBuild | undefined {
   if (!boot) return undefined;
   return { ...(pkgVersion && VERSION_RE.test(pkgVersion) ? { version: pkgVersion } : {}), sha: boot.headSha.slice(0, 7), branch: boot.branch };
+}
+
+/** Is the running build the latest integration branch? Only a successful check can say "current". */
+export type BuildLatest = "current" | "behind" | "unknown";
+
+export interface BuildView extends RunningBuild {
+  latest: BuildLatest;
+  /** Commits on the integration branch that are not running (only when `latest` is "behind"). */
+  behind?: number;
+  integration?: string;
+  /** When the check last read git (epoch ms); absent when never checked. */
+  checkedAt?: number;
+}
+
+/** The last successful read of the one gap computation (restart-scan). */
+export interface BuildCheck { gap?: IntegrationGap; current?: boolean; checkedAt: number }
+
+export function buildView(build: RunningBuild, check: BuildCheck | undefined): BuildView {
+  if (check?.gap) return { ...build, latest: "behind", behind: check.gap.commits, integration: check.gap.integration, checkedAt: check.checkedAt };
+  if (check?.current) return { ...build, latest: "current", checkedAt: check.checkedAt };
+  return { ...build, latest: "unknown" };
 }

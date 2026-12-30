@@ -15,7 +15,9 @@ function fixture() {
   expect(Bun.spawnSync(["git", "init", "--template=", repo]).exitCode).toBe(0);
   const log = join(root, "docker.log");
   writeFileSync(join(bin, "docker"), `#!/bin/bash
-printf '%s\\t' "$@" >> "$ROUTE_LOG"; printf '\\n' >> "$ROUTE_LOG"
+# Scanner subprocesses share this log. Append the arguments and newline in one write.
+printf -v record '%s\\t' "$@"
+printf '%s\\n' "$record" >> "$ROUTE_LOG"
 case "$*" in
  *" inspect "*) exit 1 ;;
  *"semgrep scan"*) printf '{"results":[]}' ;;
@@ -32,6 +34,14 @@ exit 0
 const oldLib = `sec_warn(){ echo "$*" >&2; }
 sec_have_docker(){ docker info; }
 `;
+test("concurrent scanner calls each leave one complete routing record", () => {
+  const f = fixture();
+  const result = Bun.spawnSync(["bash", "-c", 'for i in {1..32}; do "$1" --host demo --config "$i" & done; wait', "bash", join(f.root, "bin", "docker")], { env: f.env });
+  expect(result.exitCode).toBe(0);
+  const rows = readFileSync(f.log, "utf8").trimEnd().split("\n").map(line => line.trimEnd());
+  expect(rows.sort()).toEqual(Array.from({ length: 32 }, (_, i) => `--host\tdemo\t--config\t${i + 1}`).sort());
+});
+
 test("engine scan rejects old, missing and unsupported libraries before any Docker call", () => {
   for (const library of [oldLib, null, `${oldLib}\nSEC_DOCKER_ROUTING_CAPABILITY=unsupported; docker(){ command docker "$@"; }`,
     `${oldLib}\nSEC_DOCKER_ROUTING_CAPABILITY=${capability}`]) {

@@ -5,6 +5,7 @@ import { createRegistry } from "../src/engine/registry";
 import { openLedger } from "../src/engine/ledger";
 import { openTrustStore } from "../src/engine/trust";
 import { readUsageCfg } from "../src/engine/usage-cfg";
+import { demoUsage } from "../tools/console-demo/demo-usage";
 
 const NOW = Date.parse("2026-11-17T12:00:00Z");
 const R = NOW / 1000 + 2.4 * 86_400;
@@ -32,4 +33,24 @@ test("/usage shows the pace line with LTR numbers", () => {
 test("/usage shows no pace line without a share", () => {
   const r = rig({ sample: false });
   expect(handleCommand("/usage", 1, r.deps)!.text).not.toContain("days left");
+});
+
+test("/usage reads one snapshot and labels direct, helper, stale and unknown observations", () => {
+  const ledger = openLedger(":memory:");
+  const { usage, efficiency } = demoUsage(ledger, NOW);
+  const snapshot = usage.snapshot;
+  let reads = 0;
+  usage.snapshot = () => {
+    reads++;
+    return { ...snapshot(), rateLimits: [{ rateLimitType: "seven_day", utilization: 0.75, sampledAt: NOW - 4 * 3_600_000, resetsAt: R }] };
+  };
+  const out = handleCommand("/usage", 1, {
+    ledger, registry: createRegistry(), trust: openTrustStore(":memory:"), usage, ...efficiency, now: () => NOW,
+  })!.text;
+  expect(reads).toBe(1);
+  expect(out).toMatch(/75% used.*Stale/);
+  expect(out).toContain("Claude · Direct helpers");
+  expect(out).toMatch(/Codex · Direct.*Unknown/);
+  expect(out).toMatch(/Codex · Neo.*Stale/);
+  expect(out).not.toMatch(/% left|\$|usage\./);
 });

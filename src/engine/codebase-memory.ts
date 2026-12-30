@@ -7,8 +7,10 @@
 // can lose it in a crash; it hands dispatch the exact project name (ADR-0028).
 // Spec: docs/superpowers/specs/2026-07-21-dispatch-mandatory-codebase-memory-design.md
 import { engineTimeouts, limitMs, startLimitTimer } from "./limits";
-import { spawnSync } from "node:child_process";
+import { DEFAULT_RUN_COMMAND_CFG } from "./run-command";
+import { discoverGit } from "./git-read";
 import { realpathSync } from "node:fs";
+import { constants, getPriority, setPriority } from "node:os";
 import { resolve } from "node:path";
 import type { NeoConfig } from "../config";
 
@@ -49,9 +51,8 @@ export interface IndexStore {
 
 /** The folder's committed state — its HEAD sha — or undefined when it is not a git repo. The index is a
  *  map of committed code; a worker reads its own uncommitted work directly. */
-export function gitHead(folder: string, timeoutMs: number = engineTimeouts().revParseMs): string | undefined {
-  const r = spawnSync("git", ["-C", folder, "rev-parse", "HEAD"], { encoding: "utf8", timeout: limitMs(timeoutMs) });
-  const sha = r.status === 0 ? r.stdout.trim() : "";
+export async function gitHead(folder: string, timeoutMs: number = engineTimeouts().revParseMs): Promise<string | undefined> {
+  const sha = (await discoverGit(folder, "head", timeoutMs))?.trim() ?? "";
   return /^[0-9a-f]{7,64}$/.test(sha) ? sha : undefined;
 }
 
@@ -59,7 +60,7 @@ export function gitHead(folder: string, timeoutMs: number = engineTimeouts().rev
 export const CM_LIST_TIMEOUT_MS_DEFAULT = 15_000;
 export const CM_INDEX_TIMEOUT_MS_DEFAULT = 0; // 0 = no limit
 /** How long a dispatch waits for the index before it starts without it (22 Nov: eticket-v3 sat "preparing" for 10 h). */
-export const CM_DISPATCH_WAIT_MS_DEFAULT = 120_000;
+export const CM_DISPATCH_WAIT_MS_DEFAULT = 150;
 
 /** `p`, or `{}` once `ms` have passed. `p` itself keeps running and its in-flight entry stays until it ends. */
 function boundedWait(p: Promise<IndexResult>, ms: number, onGiveUp: () => void): Promise<IndexResult> {
@@ -86,7 +87,7 @@ function canonical(folder: string): string {
  *  dispatch until a restart. */
 export function makeIndexer(
   client: CodebaseMemoryClient,
-  opts: { log?: (msg: string) => void; store?: IndexStore; fingerprint?: (folder: string) => string | undefined; waitMs?: number } = {},
+  opts: { log?: (msg: string) => void; store?: IndexStore; fingerprint?: (folder: string) => string | undefined | Promise<string | undefined>; waitMs?: number } = {},
 ): CodebaseMemoryIndexer {
   const waitMs = opts.waitMs ?? CM_DISPATCH_WAIT_MS_DEFAULT;
   const log = opts.log ?? (() => {});
@@ -95,21 +96,62 @@ export function makeIndexer(
   const fingerprint = opts.fingerprint ?? gitHead;
   const inFlight = new Map<string, Promise<IndexResult>>();
   const nameOf = (projects: CmProject[], path: string) => projects.find((p) => canonical(p.root_path) === path)?.name;
+  // Share an overlapping read, never a completed result. Confirmation after a
+  // build always asks the server again, even if a warm lookup is in flight.
+  let listing: Promise<CmProject[]> | undefined;
+  const inspect = async (path: string, afterWait: boolean) => {
+    const read = afterWait ? client.listProjects() :
+      (listing ??= client.listProjects().finally(() => { listing = undefined; }));
+    const [projects, head] = await Promise.all([
+      read,
+      Promise.resolve().then(() => fingerprint(path)).catch(() => undefined),
+    ]);
+    return { name: nameOf(projects, path), head };
+  };
+  // Rebuilds can use several GiB each. Serialize only those operations. A
+  // ready project and its HEAD check stay independent of the rebuild queue.
+  let tail: Promise<void> | undefined;
+  const rebuild = async (build: (waited: boolean) => Promise<IndexResult>) => {
+    const previous = tail;
+    const slot = Promise.withResolvers<void>();
+    tail = slot.promise;
+    try {
+      if (previous) await previous;
+      return await build(!!previous);
+    } finally {
+      if (tail === slot.promise) tail = undefined;
+      slot.resolve();
+    }
+  };
 
   const run = async (path: string, onFirstIndex?: () => void | Promise<void>): Promise<IndexResult> => {
     let name: string | undefined;
     try {
-      name = nameOf(await client.listProjects(), path);
-      const head = fingerprint(path);
-      if (name && (head === undefined || store.get(path) === head)) return { project: name }; // present and fresh
-      if (!name && onFirstIndex) await onFirstIndex();
-      log(`codebase-memory: ${name ? "refreshing" : "indexing"} ${path}${head ? ` at ${head.slice(0, 12)}` : ""}`);
-      await client.indexRepository(path);
-      const after = nameOf(await client.listProjects(), path);
-      if (!after) throw new Error("index_repository finished but the project is not listed");
-      if (head) store.set(path, head);
-      log(`codebase-memory: indexed ${path} as ${after}`);
-      return { project: after };
+      // Independent reads. Give a warm index a chance within the launch budget.
+      let head: string | undefined;
+      const fresh = async (afterWait = false) => {
+        ({name, head} = await inspect(path, afterWait));
+        return name && (head === undefined || store.get(path) === head);
+      };
+      if (await fresh()) return { project: name };
+      return await rebuild(async waited => {
+        // A checkout or an external index may have changed while waiting.
+        if (waited && await fresh(true)) return { project: name };
+        if (!name && onFirstIndex) {
+          // A lost chat receipt must never keep the rebuild slot or this
+          // folder's in-flight entry forever.
+          const notice = Promise.resolve().then(onFirstIndex).then(() => ({}));
+          await boundedWait(notice, waitMs > 0 ? Math.min(waitMs, CM_DISPATCH_WAIT_MS_DEFAULT) : CM_DISPATCH_WAIT_MS_DEFAULT,
+            () => log("codebase-memory: proceeding while the first-index notice is pending"));
+        }
+        log(`codebase-memory: ${name ? "refreshing" : "indexing"} ${path}${head ? ` at ${head.slice(0, 12)}` : ""}`);
+        await client.indexRepository(path);
+        const after = nameOf(await client.listProjects(), path);
+        if (!after) throw new Error("index_repository finished but the project is not listed");
+        if (head) store.set(path, head);
+        log(`codebase-memory: indexed ${path} as ${after}`);
+        return { project: after };
+      });
     } catch (e) {
       // Best-effort: indexing must never block a dispatch. Nothing is recorded, so the next dispatch
       // retries. A failed REFRESH still hands out the existing (stale) index — better than none.
@@ -140,20 +182,47 @@ async function callTool(
   name: string,
   args: Record<string, unknown>,
   timeoutMs: number,
+  killGraceMs: number,
+  schedule: typeof startLimitTimer,
 ): Promise<string> {
   const proc = Bun.spawn([bin], { stdin: "pipe", stdout: "pipe", stderr: "ignore" });
+  // Give interactive work precedence under CPU contention. Only the newly
+  // spawned rebuild gets a lower priority. List reads stay on the launch path.
+  if (name === "index_repository" && process.platform === "linux" && proc.pid > 0) {
+    try {
+      const { PRIORITY_LOW, PRIORITY_BELOW_NORMAL } = constants.priority;
+      setPriority(proc.pid, Math.min(PRIORITY_LOW, getPriority(proc.pid) + PRIORITY_BELOW_NORMAL));
+    } catch { /* The process may already be gone, or the host may restrict scheduling. */ }
+  }
   const reader = proc.stdout.getReader();
   const dec = new TextDecoder();
   let buf = "";
-  let timedOut = false;
-  const timer = startLimitTimer(timeoutMs, () => {
-    timedOut = true;
-    try {
-      proc.kill();
-    } catch {
-      /* already gone */
-    }
-  }); // 0 = no limit, no timer
+  const deadline = Promise.withResolvers<never>();
+  let stopping = false, rebuilding = false, forced = false;
+  const timeoutError = () => new Error(`timed out after ${timeoutMs}ms${forced ? " plus the rebuild grace period" : ""}`);
+  let drain: ReturnType<typeof setTimeout> | undefined;
+  // Only signal this client's subprocess handle. Never target a PID by
+  // name, a worker's MCP server or a process group.
+  const stop = () => {
+    if (stopping) return;
+    stopping = true;
+    try { proc.kill("SIGTERM"); } catch { /* already gone */ }
+  };
+  const force = () => {
+    forced = true;
+    try { proc.kill("SIGKILL"); } catch { /* already gone */ }
+  };
+  const timer = schedule(timeoutMs, () => {
+    stop();
+    if (!rebuilding) return deadline.reject(timeoutError());
+    // A rebuild can finish writing its index after TERM. Allow two more
+    // intervals to drain, then release the shared slot even if stdout
+    // never closes. Zero disables the operation deadline altogether.
+    drain = schedule(2 * timeoutMs, () => {
+      force();
+      deadline.reject(timeoutError());
+    });
+  });
   const send = (obj: unknown) => {
     proc.stdin.write(JSON.stringify(obj) + "\n");
     proc.stdin.flush();
@@ -176,7 +245,7 @@ async function callTool(
         nl = buf.indexOf("\n");
       }
       const { value, done } = await reader.read();
-      if (done) throw new Error(timedOut ? `timed out after ${timeoutMs}ms` : "stream closed before response");
+      if (done) throw stopping ? timeoutError() : new Error("stream closed before response");
       buf += dec.decode(value, { stream: true });
     }
   };
@@ -187,39 +256,48 @@ async function callTool(
       method: "initialize",
       params: { protocolVersion: "2024-11-05", capabilities: {}, clientInfo: { name: "neo-engine", version: "1.0.0" } },
     });
-    await waitFor(1);
+    await Promise.race([waitFor(1), deadline.promise]);
     send({ jsonrpc: "2.0", method: "notifications/initialized" });
     send({ jsonrpc: "2.0", id: 2, method: "tools/call", params: { name, arguments: args } });
-    const res = await waitFor(2);
+    rebuilding = name === "index_repository";
+    const res = await Promise.race([waitFor(2), deadline.promise]);
     if (res.error) throw new Error(res.error?.message ?? "mcp error");
     if (res.result?.isError) throw new Error(res.result?.content?.[0]?.text ?? "tool error");
     return res.result?.content?.[0]?.text ?? "";
   } finally {
     if (timer) clearTimeout(timer);
-    try {
-      proc.kill();
-    } catch {
-      /* already gone */
+    if (drain) clearTimeout(drain);
+    void reader.cancel().catch(() => {});
+    try { void Promise.resolve(proc.stdin.end()).catch(() => {}); } catch { /* pipe closed */ }
+    if (!forced) {
+      stop();
+      // Do not delay a completed request while a one-shot server exits.
+      const cleanup = schedule(killGraceMs, force);
+      if (cleanup) {
+        const clear = () => clearTimeout(cleanup);
+        void proc.exited.then(clear, clear);
+      }
     }
   }
 }
 
-/** Real stdio MCP client for the codebase-memory binary. Thin IO adapter (not unit-tested; the
- *  orchestration in makeIndexer is). */
+/** Stdio MCP client for the configured codebase-memory binary. */
 export function stdioCodebaseMemoryClient(
   bin: string,
-  opts: { listTimeoutMs?: number; indexTimeoutMs?: number } = {},
+  opts: { listTimeoutMs?: number; indexTimeoutMs?: number; killGraceMs?: number } = {},
+  schedule = startLimitTimer,
 ): CodebaseMemoryClient {
   const listTimeoutMs = opts.listTimeoutMs ?? CM_LIST_TIMEOUT_MS_DEFAULT;
   const indexTimeoutMs = opts.indexTimeoutMs ?? CM_INDEX_TIMEOUT_MS_DEFAULT;
+  const killGraceMs = limitMs(opts.killGraceMs) ?? DEFAULT_RUN_COMMAND_CFG.killGraceMs;
   return {
     async listProjects() {
-      const text = await callTool(bin, "list_projects", {}, listTimeoutMs);
+      const text = await callTool(bin, "list_projects", {}, listTimeoutMs, killGraceMs, schedule);
       const parsed = JSON.parse(text) as { projects?: CmProject[] };
       return parsed.projects ?? [];
     },
     async indexRepository(repoPath) {
-      await callTool(bin, "index_repository", { repo_path: repoPath }, indexTimeoutMs);
+      await callTool(bin, "index_repository", { repo_path: repoPath }, indexTimeoutMs, killGraceMs, schedule);
     },
   };
 }
@@ -246,7 +324,10 @@ export function sharedCodebaseMemoryIndexer(cfg: NeoConfig, store?: IndexStore):
   if (!bin) return undefined;
   let ix = sharedByBin.get(bin);
   if (!ix) {
-    ix = makeIndexer(stdioCodebaseMemoryClient(bin, { indexTimeoutMs: cfg.codebaseMemoryIndexTimeoutMs, listTimeoutMs: cfg.codebaseMemoryListTimeoutMs }), {
+    ix = makeIndexer(stdioCodebaseMemoryClient(bin, {
+      indexTimeoutMs: cfg.codebaseMemoryIndexTimeoutMs, listTimeoutMs: cfg.codebaseMemoryListTimeoutMs,
+      killGraceMs: cfg.runCommand?.killGraceMs,
+    }), {
       log: (m) => console.log(`  ${m}`),
       ...(store ? { store } : {}),
     });

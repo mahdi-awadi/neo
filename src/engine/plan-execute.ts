@@ -46,12 +46,20 @@ export interface RepoId {
   main: string;
 }
 
-export function repoOf(folder: string, git: GitRunner = defaultGit): RepoId {
-  const common = git(folder, ["rev-parse", "--path-format=absolute", "--git-common-dir"])?.trim();
-  if (!common) return { key: folder, main: folder };
+export function commonDirOf(folder: string, git: GitRunner = defaultGit): string | undefined {
+  const common = git(folder, ["rev-parse", "--path-format=absolute", "--git-common-dir"])?.replace(/\n$/, "");
+  return common ? resolve(common) : undefined;
+}
+
+export function mainWorktreeOf(folder: string, git: GitRunner = defaultGit): string {
   // The main worktree is always the first entry of the list.
   const first = /^worktree (.+)$/m.exec(git(folder, ["worktree", "list", "--porcelain"]) ?? "")?.[1];
-  return { key: resolve(common), main: first ?? folder };
+  return first ?? folder;
+}
+
+export function repoOf(folder: string, git: GitRunner = defaultGit): RepoId {
+  const key = commonDirOf(folder, git);
+  return key ? { key, main: mainWorktreeOf(folder, git) } : { key: folder, main: folder };
 }
 
 /** A file under a `specs/` folder is a spec; anything else under the plan paths is a plan. */

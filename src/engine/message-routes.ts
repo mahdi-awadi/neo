@@ -26,22 +26,25 @@ export interface MessageRoutes {
 /** `cacheCap` bounds the in-memory cache (oldest evicted first); the `ledger`, when given, is the
  *  durable source of truth behind it. Without a ledger it degrades to a pure in-memory cache. */
 export function createMessageRoutes(opts: { ledger?: RouteLedger; cacheCap?: number } = {}): MessageRoutes {
-  const cap = opts.cacheCap ?? 2000;
-  // Map preserves insertion order, so the first key is always the oldest — cheap LRU-by-age.
+  const cap = Math.max(0, opts.cacheCap ?? 2000);
+  // Map preserves insertion order. Warming a miss must respect the same cap as sending a message.
   const cache = new Map<string, RouteTarget>();
   const key = (chatId: number, messageId: number) => `${chatId}:${messageId}`;
+  const store = (id: string, target: RouteTarget) => {
+    cache.set(id, target);
+    if (cache.size > cap) cache.delete(cache.keys().next().value as string);
+  };
 
   return {
     remember(chatId, messageId, target, cause) {
-      cache.set(key(chatId, messageId), target);
-      while (cache.size > cap) cache.delete(cache.keys().next().value as string);
       opts.ledger?.rememberRoute(chatId, messageId, target, cause);
+      store(key(chatId, messageId), target);
     },
     lookup(chatId, messageId) {
       const hit = cache.get(key(chatId, messageId));
       if (hit) return hit;
       const persisted = opts.ledger?.routeFor(chatId, messageId);
-      if (persisted) cache.set(key(chatId, messageId), persisted); // warm the cache for next time
+      if (persisted) store(key(chatId, messageId), persisted);
       return persisted;
     },
   };

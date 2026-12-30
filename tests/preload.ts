@@ -1,9 +1,27 @@
-// Test preload.
-import { afterAll } from "bun:test";
+// Load the fixed argv recorder before installing the global SDK guard.
+import "./record-worker-args";
+import { afterAll, mock } from "bun:test";
+import * as claude from "@anthropic-ai/claude-agent-sdk";
+import * as codex from "@openai/codex-sdk";
 import { mkdtempSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { setNeoNotesDir } from "../src/engine/context-policy";
+
+// A web decision can resume a worker from a fixture. Guard the default SDK entry points as
+// well as injecting test workers. Keep tool builders and all other SDK exports available.
+if (process.env.NEO_SDK_LIVE !== "1") {
+  if (process.env.NEO_LIVE !== "1") {
+    const offline = { ...claude, query: function blockedClaudeQuery(): never {
+      throw new Error("Claude SDK disabled in tests. Please inject a fake worker or query.");
+    } };
+    mock.module("@anthropic-ai/claude-agent-sdk", () => offline);
+  }
+  const offline = { ...codex, Codex: class BlockedCodex {
+    constructor() { throw new Error("Codex SDK disabled in tests. Please inject a fake worker or codexFactory."); }
+  } };
+  mock.module("@openai/codex-sdk", () => offline);
+}
 
 // The test temp root (ADR-0042): one folder per run holds every temp folder the tests make (each
 // `tmpdir()` call and each child process reads TMPDIR), and the run removes it after its last test.

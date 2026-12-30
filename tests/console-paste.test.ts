@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { pastedImages } from "../src/frontends/web/paste";
 
 // Paste-to-attach: an image pasted into the composer goes through the SAME /upload path as 📎.
-const APP = readFileSync(join(import.meta.dir, "../src/frontends/web/app.ts"), "utf8");
+const APP = readFileSync(join(import.meta.dir, "../src/frontends/web/composer.ts"), "utf8");
 const fileItem = (type: string, name = "image.png") => ({ kind: "file", type, getAsFile: () => new File([new Uint8Array([1, 2, 3])], name, { type }) });
 const textItem = (type = "text/plain") => ({ kind: "string", type, getAsFile: () => null });
 

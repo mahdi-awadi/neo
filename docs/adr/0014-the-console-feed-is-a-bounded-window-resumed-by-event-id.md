@@ -19,6 +19,27 @@ minutes. An EventSource reconnect replayed the full history again, so the feed a
 3. **The page keeps the same window** of feed rows and does O(1) work per event: it styles only the
    new row and scrolls at most once per animation frame.
 
+## First connection on a busy console · 21 December 2026
+
+The page asks for the latest 12 events on first connection. If older text is
+available, the server sends the recent rows and all remaining controls, files
+and state changes together in one `recent` event. Its SSE id is the last event
+in the snapshot. There is no await between reading the window and subscribing.
+Older clients and reconnects with a cursor keep the original stream protocol.
+
+The authenticated page reads earlier text, echoes and notices separately
+from `/api/feed?before=<id>`. The response is a finite event stream marked
+`no-store`. It reads only entries still in the same window. Under heavy traffic
+an old row may have left that window by the time the request arrives. The
+ledger remains the record. An interruption displays a localized notice and
+leaves the live connection alone. This request never contains action buttons.
+
+Insert delayed rows in event order, preserve the scroll position and yield
+between frames. A receipt also reserves its place before the reply
+([ADR 0151](0151-early-console-input.md)). The usual live append checks the
+tail. Inserting a late row can shift later entries within the bounded window.
+Both paths trim the oldest ordinary row and keep pending approvals.
+
 ## Considered options
 
 - **Persist the feed and page through it.** Rejected: the feed is a live view. The ledger and

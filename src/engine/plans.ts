@@ -9,6 +9,8 @@ import type { AnswerBy, Cause, Ledger, PlanGate, PlanRow, PlanStatus } from "./l
 import { PAGE_MAX } from "./ledger";
 import { git as defaultGit } from "./dispatch-report";
 import { faults } from "./fault";
+import { requestStop } from "./run-stop";
+import type { Actor } from "./tool-control";
 import type { Trace } from "./trace";
 import type { TodoQueue } from "./todo-queue";
 import type { Registry } from "./registry";
@@ -848,20 +850,39 @@ function heldOnPlan(deps: PlanDeps, plan: PlanRow): boolean {
   return live?.status === "running" && reg!.getControl(live.id)?.held?.() === plan.path;
 }
 
+// A versioned card authorizes its recorded text. The ledger may still describe
+// the previous contents until the writer finishes its run.
+function cardMatches(deps: PlanDeps, plan: PlanRow, folder = plan.folder): boolean {
+  const text = readPlanText(folder, plan.path, deps.cfg.maxBytes, deps.readPlan ?? readPlan);
+  return text !== undefined && reviewHash(text) === plan.sha256;
+}
+
+function changedCard(): PlanActionResult {
+  return { ok: false, text: "The plan changed or is unavailable. Review the current plan before building." };
+}
+
 /** An operator tap (Telegram, web, a command). The plan moves only here and on the checkbox count.
  *  `version`: the card's version — a tap on an older card than the newest sent is refused.
  *  `canResume`: the caller can answer a decision and resume its worker (Telegram, the console). */
+/** Who pressed the card's Stop, as the run's stop records it (ADR-0167). */
+function planStopActor(by?: AnswerBy): Actor {
+  if (by?.via === "web" || by?.via === "telegram") return { kind: "operator", surface: by.via };
+  return by?.via === "company" ? { kind: "company" } : { kind: "engine", reason: "plan stopped" };
+}
+
 export async function applyPlanAction(deps: PlanDeps, planId: number, action: PlanAction, version?: number, opts: { canResume?: boolean; by?: AnswerBy } = {}): Promise<PlanActionResult> {
   const { ledger } = deps;
   const plan = ledger.planById(planId);
   if (!plan) return { ok: false, text: `no plan #${planId}` };
   if (version !== undefined && version !== plan.version) return { ok: false, text: `this card is v${version} — the newest is v${plan.version}; use that card` };
   const builds = action === "approve" || action === "execute" || action === "anyway" || action === "after";
-  // Building acts on the text the operator read: refused when the file changed after the newest card
-  // and that version has not reached them yet (held back by the cap, or its post failed). Only while
-  // a new card can still come: with sending off, there is nothing to wait for.
-  if (builds && deps.postPlan && deps.cfg.send && plan.sentSha256 !== undefined && plan.sentSha256 !== plan.sha256) {
-    return { ok: false, text: `the plan changed after its newest card (v${plan.version}) — wait for the new card, or see /plans` };
+  // Turning off delivery does not transfer a sent card's approval to unsent edits.
+  // An unversioned command can still select the current plan when delivery is off.
+  if (builds && plan.sentSha256 !== undefined && plan.sentSha256 !== plan.sha256) {
+    if (deps.postPlan && deps.cfg.send) {
+      return { ok: false, text: `the plan changed after its newest card (v${plan.version}) — wait for the new card, or see /plans` };
+    }
+    if (version !== undefined) return changedCard();
   }
   if (plan.status === "done" || plan.status === "abandoned") return { ok: false, text: `this plan is already ${plan.status === "done" ? "done" : "dropped"}` };
   // The card's buttons are the rule on every surface: an action its state does not offer is refused.
@@ -898,24 +919,28 @@ export async function applyPlanAction(deps: PlanDeps, planId: number, action: Pl
     }
     case "stop": {
       const live = deps.registry?.findByFolder(plan.folder);
-      if (live?.status === "running") void deps.registry!.getControl(live.id)?.interrupt();
+      if (live?.status === "running") {
+        const by = planStopActor(opts.by);
+        faults.contain("plans.stop", requestStop({ ledger, registry: deps.registry!, now: () => Date.now() }, live.id, { by, code: by.kind === "operator" ? "operator_stop" : "superseded" }), { planId: plan.id });
+      }
       return settle(deps, plan, "abandoned", action, live?.status === "running" ? `Stopped — ${live.name} interrupted` : "Stopped", opts.by);
     }
     case "approve": {
       // A worker held on this plan resumes and builds it: the frontend answers its decision.
       const dec = plan.decisionId ? ledger.decisionById(plan.decisionId) : undefined;
       if (opts.canResume && plan.heldAt !== undefined && dec?.status === "open" && heldOnPlan(deps, plan)) {
+        if (version !== undefined && !cardMatches(deps, plan)) return changedCard();
         const building = ledger.upsertPlan({ ...plan, status: "executing", heldAt: undefined });
         ledger.recordEvent("plan_approved", { folder: plan.folder, data: { planId: plan.id, path: plan.path, resumed: true } });
         await refreshCard(deps, building, opts.by);
         return { ok: true, text: "Approved — the worker that wrote it builds it now", resume: { decisionId: dec.id, answer: approvalAnswer(deps.cfg, plan.path) } };
       }
-      return executePlan(deps, plan, false, false, opts.by);
+      return executePlan(deps, plan, false, false, opts.by, version);
     }
     case "execute":
     case "anyway":
     case "after":
-      return executePlan(deps, plan, action === "anyway", action === "after", opts.by);
+      return executePlan(deps, plan, action === "anyway", action === "after", opts.by, version);
   }
 }
 
@@ -930,19 +955,25 @@ async function settle(deps: PlanDeps, plan: PlanRow, status: PlanStatus, action:
 /** Execute (ADR-0034): judge it first. Only a `run` verdict queues a todo, for the plan row of the
  *  folder that runs it (registered if that folder never sent the plan). Every other verdict is a reply
  *  that says why nothing new started. */
-async function executePlan(deps: PlanDeps, plan: PlanRow, anyway: boolean, after = false, by?: AnswerBy): Promise<PlanActionResult> {
+async function executePlan(deps: PlanDeps, plan: PlanRow, anyway: boolean, after = false, by?: AnswerBy, version?: number): Promise<PlanActionResult> {
   const { ledger } = deps;
   const launcher = deps.todo?.launcher();
   if (!deps.todo || !launcher) return { ok: false, text: "the todo queue is unavailable — Execute needs it" };
+  if (version !== undefined && !cardMatches(deps, plan)) return changedCard();
   const verdict = judgeExecute(deps, plan, { anyway, after });
   if (verdict.kind !== "run") {
     ledger.recordEvent("plan_execute_refused", { folder: plan.folder, data: { planId: plan.id, path: plan.path, verdict: verdict.kind } });
     return { ok: false, text: verdictText(verdict), ...(verdict.kind === "done" ? { offer: "anyway" as const } : verdict.kind === "busy" ? { offer: "after" as const } : {}) };
   }
+  // The execution judge can redirect a worktree to its main checkout.
+  // Recheck the reviewed path there before registering or queueing anything.
+  if (version !== undefined && (verdict.folder === plan.folder || verdict.path !== plan.path)
+    && !cardMatches(deps, plan, verdict.folder)) return changedCard();
   let target = plan;
   if (verdict.folder !== plan.folder || verdict.path !== plan.path) {
     const content = readPlanText(verdict.folder, verdict.path, deps.cfg.maxBytes, deps.readPlan ?? readPlan);
     if (content === undefined) return { ok: false, text: `cannot read ${join(verdict.folder, verdict.path)} — nothing started` };
+    if (version !== undefined && verdict.path === plan.path && reviewHash(content) !== plan.sha256) return changedCard();
     const known = ledger.planByPath(verdict.folder, verdict.path);
     target = registerPlan(ledger, { project: known?.project ?? deps.registry?.findByFolder(verdict.folder)?.name ?? basename(verdict.folder), folder: verdict.folder, path: verdict.path, content }).plan;
   }

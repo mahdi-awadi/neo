@@ -14,17 +14,26 @@ const APP = readFileSync(join(WEB, "app.ts"), "utf8");
 const SHELL = readFileSync(join(WEB, "index.html"), "utf8");
 const CSS = SHELL.match(/<style>([\s\S]*?)<\/style>/)![1]!;
 
-/** The body of the first `@media <query>{…}` block (brace-balanced). */
+/** The full stylesheet can apply the same query to early and later rules.
+ * Collect every matching block in source order, preserving nested braces. */
 function media(query: string): string {
-  const at = CSS.indexOf(`@media ${query}{`);
-  if (at < 0) throw new Error(`no @media ${query}`);
-  let depth = 0;
-  const start = CSS.indexOf("{", at);
-  for (let i = start; i < CSS.length; i++) {
-    if (CSS[i] === "{") depth++;
-    else if (CSS[i] === "}" && --depth === 0) return CSS.slice(start + 1, i);
+  const marker = `@media ${query}{`;
+  const blocks: string[] = [];
+  let at = CSS.indexOf(marker);
+  while (at !== -1) {
+    const start = at + marker.length;
+    let end = start, depth = 1;
+    while (depth && end < CSS.length) {
+      if (CSS[end] === "{") depth++;
+      else if (CSS[end] === "}") depth--;
+      end++;
+    }
+    if (depth) throw new Error(`unbalanced @media ${query}`);
+    blocks.push(CSS.slice(start, end - 1));
+    at = CSS.indexOf(marker, end);
   }
-  throw new Error(`unbalanced @media ${query}`);
+  if (!blocks.length) throw new Error(`no @media ${query}`);
+  return blocks.join("\n");
 }
 
 test("viewport: device width, the safe-area cover and a keyboard that resizes the content (AC5)", () => {

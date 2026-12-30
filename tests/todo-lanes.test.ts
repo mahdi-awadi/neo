@@ -65,6 +65,27 @@ function setup(over: { lanes?: Partial<LanesCfg>; deps?: Partial<DispatchDeps>; 
   return { root, replies, ledger, registry, deps, queue, runs, submit, lanes };
 }
 
+test("a free side lane reads its queue head and measures capacity without loading running briefs", async () => {
+  const s = setup();
+  const folder = join(s.root, "eticket-v3");
+  const first = s.ledger.addTodo({ project: "eticket-v3", folder, lane: "side", laneKind: "ops",
+    brief: "inspect", workClass: "interactive", createdBy: "operator" }, 1);
+  const list = s.ledger.listTodos;
+  const limits: Array<number | undefined> = [];
+  let runningReads = 0;
+  s.ledger.listTodos = opts => {
+    if (opts.lane === "side" && opts.statuses?.includes("queued")) limits.push(opts.limit);
+    if (opts.statuses?.includes("running")) runningReads++;
+    return list(opts);
+  };
+  await s.queue.pump();
+  expect(s.ledger.todoById(first.id)?.status).toBe("running");
+  expect(limits.length).toBeGreaterThan(0);
+  expect(limits.every(n => n === 1)).toBe(true);
+  expect(runningReads).toBe(0);
+  s.runs[0]!.finish(ok());
+});
+
 test("canStartSide: off, provider, per-project cap, host cap and hold each say why", () => {
   const base = { sideRunning: 0, hostRunning: 1, codex: false, hold: undefined };
   expect(canStartSide(base, DEFAULT_LANES_CFG)).toEqual({ ok: true });
@@ -123,7 +144,7 @@ test("Codex main work runs beside a governed Claude read-only side check with th
   const run = s.runs[1]!.deps;
   const side = s.ledger.listTodos({ lane: "side" })[0]!;
   expect(run).toMatchObject({
-    provider: "subscription", model: "claude-sonnet-5-5", taskBudgetTokens: 12_000,
+    provider: "subscription", model: "sonnet", taskBudgetTokens: 12_000,
     lane: { kind: "read-only", projectFolder: join(s.root, "eticket-v3"), todoId: side.id },
     spend: { labels: { source: "dispatch", workClass: "interactive", project: "eticket-v3-side-read-only", todoId: side.id } },
   });
@@ -188,7 +209,7 @@ test("governed read-only side checks beside Codex wait for a slot and keep their
   expect(s.runs[2]!.deps).toMatchObject({ provider: "subscription", lane: { kind: "read-only" } });
 });
 
-test("network-disabled read-only side work keeps Codex and its strict lane", async () => {
+test("network-disabled read-only side work never starts an unrestricted Codex session", async () => {
   configureWorkerNetwork({ ownWork: "disabled" });
   try {
     const s = setup({ deps: { providers: { ownWork: "codex" } as never } });
@@ -196,9 +217,9 @@ test("network-disabled read-only side work keeps Codex and its strict lane", asy
     await settle();
     await s.submit("eticket-v3", "offline inspect", "side", "read-only");
     await settle();
-    expect(s.runs[1]!.deps).toMatchObject({
-      provider: "codex", lane: { kind: "read-only" }, codexSandboxMode: "read-only", codexApprovalPolicy: "never", mcpServers: {},
-    });
+    expect(s.runs).toHaveLength(1);
+    expect(s.runs[0]!.task).toContain("main build");
+    expect(s.ledger.listTodos({ lane: "side", statuses: ["running"] })).toHaveLength(0);
   } finally { configureWorkerNetwork(DEFAULT_WORKER_NETWORK_CFG); }
 });
 
@@ -224,7 +245,15 @@ test("per-project cap: the second side brief waits as a queued side todo and sta
   await settle();
   await s.submit("eticket-v3", "run the CityNet API test", "side", "test");
   await settle();
+  const reply = s.deps.reply;
+  let failed = false;
+  s.deps.reply = (...args) => {
+    if (args[1].includes("queued side")) { failed = true; throw new Error("offline channel"); }
+    return reply(...args);
+  };
   const out = await s.submit("eticket-v3", "check docker", "side", "ops");
+  expect(failed).toBe(true);
+  s.deps.reply = reply;
   await settle();
   expect(out).toContain("side slot");
   expect(s.ledger.listTodos({ lane: "side", statuses: ["queued"] })).toHaveLength(1);
@@ -290,7 +319,7 @@ test("a failed side todo keeps its lane and kind when it is retried, and runs as
   await settle(60);
   const t = s.ledger.listTodos({ lane: "side" })[0]!;
   expect(t).toMatchObject({ status: "failed", lane: "side", laneKind: "ops" });
-  s.queue.retry(t.id);
+  s.queue.retry(t.id, { by: "operator" });
   await s.queue.pump();
   await settle(60);
   expect(s.ledger.todoById(t.id)).toMatchObject({ status: "running", lane: "side" });

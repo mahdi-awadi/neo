@@ -181,9 +181,10 @@ so the brief is not done.
 _Avoid_: finished, done (for a single turn)
 
 **Stall limit**:
-The only automatic abort of a dispatch: true silence (no streamed SDK event) for
-`dispatchStallMs`, not counting time spent waiting on the operator or in an API backoff. A
-dispatch has no wall-clock limit (ADR-0007).
+The silence abort of a dispatch: true silence (no streamed SDK event) for `dispatchStallMs`
+(off by default), not counting time spent waiting on the operator or in an API backoff. A
+dispatch has no wall-clock limit (ADR-0007). One other guard can stop a silent run: after it stops
+a hung command in front of a queued todo, it also stops a run that stays silent (ADR-0167).
 _Avoid_: timeout, ceiling
 
 **Commit finish**:
@@ -223,35 +224,28 @@ _Avoid_: checkpoint
 The governor rule that keeps a dispatched or loop worker, and its helper agents, inside its own
 project. A write, a branch or a commit in another top-level folder under the work root (`/home`) is a
 fenced escalation; reading it, and writing outside the work root, are allowed (ADR-0031).
+Full-execution Codex workers retain assigned-project scope as a workflow rule, without a Codex OS
+filesystem boundary enforcing that scope (ADR-0170).
 _Avoid_: path fence (that is the older "inside the session folder" rule, ADR-0011)
 
-**Codex workspace grant**:
-The narrow filesystem capability Neo gives a writable Codex turn in addition to its project folder:
-only Git's resolved metadata directories, plus one exact Docker socket when that project has
-explicitly opted in. It never means a grant to a work root or `/var/run`.
-_Avoid_: sandbox bypass, broad mount, host access
-
-**Git metadata grant**:
-The exact canonical `git-dir` and `git-common-dir` write rules a Codex worker needs for Git's index
-locks, refs and objects. Git itself resolves them; Neo never guesses by parsing a `.git` pointer.
-_Avoid_: repository mount, Git workaround
-
 **Docker socket grant**:
-One exact project-configured Unix socket in a native Codex permission profile. It is disabled by
-default and does not make Docker itself unprivileged; a project that enables it has the Docker
-daemon authority its host policy permits (ADR-0074).
+The host permissions needed to talk to a local Docker daemon. Neo selects a local socket
+for Codex workers. A Docker socket setting directs the Docker client. It cannot restrict
+a full-access process. An explicit opt-out blocks that process (ADR-0172).
 _Avoid_: Docker sandbox, Docker permission fix
 
 **Host DAC**:
 The operating system's UID, GID, supplementary-group and socket-mode check, which remains in force
-after Codex's sandbox profile allows a path. A profile cannot make an unreadable Docker socket
+after Codex's selected profile allows a path. A profile cannot make an unreadable Docker socket
 usable (ADR-0074).
 _Avoid_: sandbox permission, Docker configuration
 
 **Effective Codex profile**:
-The one native permission profile that remains after Neo excludes ambient Codex user configuration
-for a profile-backed turn. It is run-scoped and contains only that turn's workspace, Git metadata
-and any explicit Docker socket grant (ADR-0074).
+The native permissions of a particular CLI process. Neo launches Codex with full access,
+no native approval prompts and no managed network proxy. Host controls still apply.
+Each accepted turn gets a fresh launch check on the running build and resumes the same SDK
+thread. Trust affects governor approvals. It cannot change a running process or grant
+publication approval (ADRs 0170–0172).
 _Avoid_: user config, global sandbox mode
 
 **Shared browser**:
@@ -278,8 +272,16 @@ A todo run that stopped for a reason outside the task, which a later run can get
 abort, an engine reload or restart, a context checkpoint that could not complete, a worker that
 failed to start, or an API/account error (rate limit, overload, auth, subscription access). Code
 decides it from facts that dispatch reports, never from the result text. Every other bad end is a
-**task failure**: the worker reported that it failed, or the operator stopped it with `/kill`.
+**task failure**: the worker reported that it failed. A **requested stop** by the operator is neither.
 _Avoid_: soft failure, flaky
+
+**Requested stop** (ADR-0167):
+A run that ended because someone asked for it: the operator (from the console, Telegram or a command) or the
+engine (with its reason). The request is recorded before the run is cut: who, from where, which todo, why. An
+operator's stop is not a failure: no attention item, no automatic retry, and no queue pause. The operator puts
+the todo back, or the company does while it answers a later operator message. An engine's stop keeps its own rule (a reload or a stall is a **transient end**). Known from the request
+itself, never from the text the SDK leaves behind. A stop that arrives after the turn succeeded changes nothing.
+_Avoid_: kill (as an outcome), aborted, thread failed, cancelled (a todo that never ran)
 
 **Retry**:
 (1) The status of a todo after a transient end. It waits out a backoff (`todoRetryBackoffMs`), then
@@ -337,6 +339,16 @@ closing, or its session is in a turn or has a follow-up waiting. A brief for a b
 queued, never pushed into the running session.
 _Avoid_: active, running (unqualified)
 
+**Holder** (ADR-0167):
+What keeps a queued todo from starting: a running todo, an open session, a claim that is starting or closing a
+run, or a pending handoff. The decision that refuses the start returns its holder, and every surface shows that
+same one: what it is, its state, since when, its last activity, and what ends it. A holder whose run is gone is a
+**leftover** and is released, not waited for. A holder that is silent, has a running command and uses no CPU is
+**hung**. A command that may run on a server (a remote or database client, an open TCP connection) or a
+migration is never called hung and never stopped for this. A wait with no holder (a pause, a cooldown) says its
+own reason.
+_Avoid_: exclusive run, blocker, owner, lock (to the operator)
+
 **Release**:
 The engine starting a project's next queued todo. It happens when the current todo ends — after its
 result has reached the operator and the dispatcher — and on the engine's regular tick, for queues a
@@ -346,7 +358,7 @@ _Avoid_: dequeue, pop, next
 
 **Failure policy**:
 What a project's todo queue does when a todo ends `failed` (a task failure, or a transient end
-whose retries are used up): `continue` with the next todo and report the failure, or `pause` the
+whose retries are used up; never an operator's stop): `continue` with the next todo and report the failure, or `pause` the
 queue until someone resumes it. A todo that waits as `retry` has not ended, so the policy does not
 apply to it. Never a silent start of the next todo.
 _Avoid_: retry policy, on-error
@@ -431,7 +443,8 @@ _Avoid_: size hint, size flag
 **Upgrade guard**:
 The deterministic check on every tool call of a quick or standard order. It moves the order up a size when the
 call touches a sensitive area (auth, money, migrations, secrets, deploy/CI, prod, a new module) or makes the
-change larger than its size allows (files, changed lines, services). It denies the call that crossed the line,
+change larger than its size allows (files, changed lines, services). A test, view or translation file does not
+move an order up by the words in its path or name; path and name rules and the limits still apply to it. It denies the call that crossed the line,
 tells the worker the rules of its new size and sends the operator one line. It never moves a size down, and it
 never allows a call that the governor denies.
 _Avoid_: size classifier, size escalation (an escalation asks the operator; the guard decides)
@@ -582,23 +595,22 @@ _Avoid_: model, model name, version
 
 **Tier alias**:
 A family word — `opus`, `sonnet`, `haiku`, `fable` — that stands for "the current model of that
-family". Convenient to write and **release-dependent by design**, so it is a spelling the operator
-may use, never a value the engine sends. Every alias is expanded to a **model id** before it reaches
-a worker.
+family". **Release-dependent by design**: the installed SDK resolves it. By default the engine sends
+the alias as it is, so a new release needs no edit (operator order, 2026-12-23; amends ADR-0005).
 _Avoid_: model, shorthand, tier
 
 **Pinned model**:
-The model id the engine actually sends, named in `config.models`. Pinned because the engine chose
-it, not because a release did: the operator can read it, diff it, and roll it back. The opposite of
-an **inherited model** — whatever the subscription happened to default to, which no config records
-and no reload makes visible.
+An exact **model id** that `config.models` sets for a tier or for the default. The engine then sends
+that id: the operator can read it, diff it, and roll it back. By default nothing is pinned. Not the
+same as an **inherited model**: whatever the subscription happened to default to, because the engine
+named none.
 _Avoid_: default model, configured model
 
 **Worker profile**:
-The per-launch-path override of the pinned model and its run settings (`model`, `effort`, `skills`,
+The per-launch-path override of the model and its run settings (`model`, `effort`, `skills`,
 `maxTurns`), one per path — `company`, `project`, `dispatch`, `loop`, `judge`, `ingress`, `handoff`,
-`secretary`. A path only names a model to *differ* from the pinned default; saying nothing means the
-default, not "whatever the SDK picks".
+`secretary`. A path only names a model to *differ* from the role, size or `models.default` choice;
+saying nothing means that choice, not "whatever the SDK picks".
 _Avoid_: worker config, path settings
 
 ### How full a session is
@@ -738,10 +750,18 @@ its tool-use id. The engine keeps a live list of them per session; the console's
 `/stop`, `/bg` and the company's `tool_control` tool act on it.
 _Avoid_: job, process, task (the SDK's word for a backgrounded call)
 
+**Wait loop** (ADR-0166):
+A shell command that only polls: `until|while <read-only test>; do sleep N; done`. It does no work, so the engine
+bounds it: it is stopped when every task log its condition names has ended, or after `toolControl.waitLoopMaxMs`.
+A condition with `||`, or with a part that names no task log, has only the time limit. Foreground or backgrounded.
+A loop with other work in its body is not a wait loop.
+_Avoid_: background task (a wait loop is one kind of it), hung command
+
 **Stop (a tool call)** (ADR-0058):
-The operator ends ONE running tool call and nothing else: its process tree on the host, and the
-processes its `docker exec` calls started inside containers. The worker gets a result saying the
-operator stopped it and not to retry; the session goes on. Not `/kill`, which ends the session.
+The operator, or the engine (a wait loop, ADR-0166; a hung holder, ADR-0167), ends ONE running tool call and
+nothing else: its process tree on the host, and the processes its `docker exec` calls started inside containers.
+The worker is told who stopped it (after an operator's stop, not to retry); the session goes on. Not `/kill`,
+which ends the session.
 _Avoid_: kill (for one call), abort, cancel
 
 **Send to background** (ADR-0058):
@@ -790,7 +810,9 @@ _Avoid_: pending restart, needs reload
 **Trust**:
 A per-folder operator setting. When a folder is trusted, an **escalation** in that folder is
 approved automatically instead of asking the operator. Trust never lifts a **fence escalation**,
-and it never applies to customer-sourced work (ADR-0011).
+and it never applies to customer-sourced work (ADR-0011). It does not select or refresh a native
+Codex execution profile, override a restricted worker, or establish that Docker is available
+(ADR-0171).
 _Avoid_: auto-approve mode, allowlist
 
 **Seen folder**:
@@ -1054,7 +1076,7 @@ _Avoid_: alert, issue, warning, notification
 
 **Needs you**:
 Something only the operator can move: a plan awaiting approval, an open decision card or alert they
-own, a failed todo, or an attention item whose kind is classed needs-you (a failed run, a secret leak,
+own, a failed todo (not one the operator stopped, unless the operator pinned it), or an attention item whose kind is classed needs-you (a failed run, a secret leak,
 a site down; an unknown kind counts as needs-you). Only needs-you items drive a project's ATTENTION
 badge and its count. Classed by kind in code, never by the producer's severity (ADR-0065).
 _Avoid_: urgent, high, important, action required
@@ -1264,8 +1286,10 @@ _Avoid_: tool prompt, tool instructions
 **External MCP capability**:
 A disabled-by-default Neo configuration record that names one Codex MCP server, its exact project
 scope, transport and approved tool names, plus only the NAMES of any authentication environment
-variables. It is the sole way a non-Neo MCP server reaches a Codex worker; an ambient user-configured
-server is not a capability (ADR-0075).
+variables (ADR-0075). General external capability grants remain unimplemented. The configured
+Codebase Memory binary has a separate engine-owned native manifest containing only seven query
+tools (ADR-0168). Ambient user-configured servers are ignored; unsupported supplied MCP definitions
+are reported unavailable.
 _Avoid_: plugin, global MCP, allowed server
 
 **MCP tool manifest**:

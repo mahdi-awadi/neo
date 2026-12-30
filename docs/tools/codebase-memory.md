@@ -19,11 +19,12 @@ usage:
 ---
 ## How to call
 
-The MCP server `codebase-memory` is given to Claude sessions. Useful tools: `search_graph`, `search_code`, `get_architecture`, `get_code_snippet`, `trace_path`, `query_graph`, `detect_changes`.
+With `CODEBASE_MEMORY_BIN` configured, the MCP server `codebase-memory` is available to Claude and Codex operator project workers. Codex exposes only these query tools: `search_graph`, `search_code`, `get_architecture`, `get_code_snippet`, `trace_path`, `query_graph`, `detect_changes`. Customer, consult, restricted, read-only and isolated runs keep their existing exclusions.
 
 - Start with `get_architecture` or `search_graph`, then read the exact snippet with `get_code_snippet`.
 - Use `detect_changes` before a refactor to see what the diff touches.
-- The index is refreshed by the engine before each dispatch. Take the project name from `list_projects` only if a tool asks for it.
+- The engine prepares the index before a dispatch and supplies its exact project name in the brief. Use that name; do not call `list_projects`, `index_status` or `index_repository`.
+- If the brief says no index is available, read the files directly and do not try to index the project yourself.
 
 ## When NOT to use
 

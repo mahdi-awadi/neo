@@ -51,7 +51,9 @@ export const nodeNoteFs: NoteFs = {
   read(path, maxBytes) {
     let fd: number | undefined;
     try {
-      fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW);
+      // Opening a FIFO for a blocking read waits for a writer before fstat
+      // can reject it. A regular note ignores O_NONBLOCK.
+      fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
       if (!fstatSync(fd).isFile()) return undefined;
       if (maxBytes === undefined) return readFileSync(fd, "utf8");
       const buf = Buffer.alloc(maxBytes);
@@ -210,8 +212,8 @@ export function listMemoryNotes(dir: string, fs: NoteFs, linked: ReadonlySet<str
   return out.sort((a, b) => a.file.localeCompare(b.file));
 }
 
-/** The folder's state against the CLI's load limit (a line past either limit is not loaded). Never throws. */
-export function memoryHealth(dir: string, fs: NoteFs, limits: LoadLimit): MemoryHealth {
+/** Only the index determines the CLI's load limit. Checking it never walks the note directory. */
+export function readMemoryIndex(dir: string, fs: Pick<NoteFs, "read">, limits: LoadLimit): { lines: string[]; index: MemoryHealth["index"] } {
   const text = fs.read(join(dir, INDEX)) ?? "";
   const lines = indexLines(text);
   const bytes = Buffer.byteLength(text);
@@ -224,6 +226,16 @@ export function memoryHealth(dir: string, fs: NoteFs, limits: LoadLimit): Memory
     loaded++;
   }
   const notLoadedLines = lines.length - loaded;
+  const near = lines.length >= limits.nearRatio * maxLines || bytes >= limits.nearRatio * maxBytes;
+  return {
+    lines,
+    index: { lines: lines.length, bytes, maxLines: limits.maxLines, maxBytes: limits.maxBytes, notLoadedLines, state: notLoadedLines > 0 ? "over" : near ? "near" : "ok" },
+  };
+}
+
+/** Full note inventory and links for callers that display or act on individual notes. */
+export function memoryHealth(dir: string, fs: NoteFs, limits: LoadLimit): MemoryHealth {
+  const { lines, index } = readMemoryIndex(dir, fs, limits);
   const linked = new Set<string>();
   const order: string[] = [];
   for (const l of lines) for (const t of linkTargets(l)) { if (!linked.has(t)) order.push(t); linked.add(t); }
@@ -231,11 +243,9 @@ export function memoryHealth(dir: string, fs: NoteFs, limits: LoadLimit): Memory
   const have = new Set(notes.map(n => n.file));
   const byType: Record<string, number> = {};
   for (const n of notes) byType[n.type] = (byType[n.type] ?? 0) + 1;
-  const near = lines.length >= limits.nearRatio * maxLines || bytes >= limits.nearRatio * maxBytes;
   const newest = notes.reduce<MemoryNote | undefined>((a, n) => (!a || (n.modified ?? 0) > (a.modified ?? 0) ? n : a), undefined);
   return {
-    dir, notes: notes.length, byType,
-    index: { lines: lines.length, bytes, maxLines: limits.maxLines, maxBytes: limits.maxBytes, notLoadedLines, state: notLoadedLines > 0 ? "over" : near ? "near" : "ok" },
+    dir, notes: notes.length, byType, index,
     dangling: order.filter(t => !have.has(t)),
     unlinked: notes.filter(n => !n.linked).map(n => n.file),
     newest: newest ? { file: newest.file, at: newest.modified ?? 0 } : undefined,

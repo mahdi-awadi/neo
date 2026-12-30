@@ -9,6 +9,7 @@ import { mdToHtml } from "../src/engine/format";
 // keeps its own direction per line.
 const WEB = join(import.meta.dir, "../src/frontends/web");
 const APP = readFileSync(join(WEB, "app.ts"), "utf8");
+const COMPOSER = readFileSync(join(WEB, "composer.ts"), "utf8");
 const HTML = readFileSync(join(WEB, "index.html"), "utf8");
 
 const key = (k: Partial<Parameters<typeof enterKey>[0]> = {}) => ({ key: "Enter", shiftKey: false, ctrlKey: false, metaKey: false, altKey: false, isComposing: false, ...k });
@@ -78,17 +79,18 @@ test("the main, thread and new-project boxes are multi-line compose boxes that s
 });
 
 test("inbox instructions and notes are compose boxes that send; the customer draft and loop prompt only grow", () => {
-  expect(APP).toMatch(/<textarea class="iinp" id="instr-\$\{id\}" rows="1" dir="auto" data-compose="send"/);
-  expect(APP).toMatch(/<textarea class="iinp" id="notes-\$\{id\}" rows="1" dir="auto" data-compose="send"/);
-  expect(APP).toMatch(/<textarea class="itx" id="draft-\$\{id\}" dir="auto" data-compose="text"/);
+  const inbox = readFileSync(join(WEB, "inbox-view.ts"), "utf8");
+  expect(inbox).toContain('box.dataset.compose = draft ? "text" : "send"');
+  for (const name of ["instr", "notes", "draft"]) expect(inbox).toContain('field(id, "' + name + '"');
+  expect(inbox).not.toContain("innerHTML");
   expect(APP).toMatch(/<textarea id="lc-prompt" class="itx" dir="auto" data-compose="text"/);
   expect(APP).not.toMatch(/<input class="iinp"/);
 });
 
 test("ONE compose-box binding for the whole page (delegated), and every send clears through it", () => {
-  expect(APP.match(/bindComposeBoxes\(/g)).toHaveLength(1);
+  expect((COMPOSER + APP).match(/bindComposeBoxes\(/g)).toHaveLength(1);
   // The forms and the new-project box clear with clearBox, so the height shrinks back too.
-  expect(APP.match(/clearBox\(/g)!.length).toBeGreaterThanOrEqual(3);
+  expect((COMPOSER + APP).match(/clearBox\(/g)!.length).toBeGreaterThanOrEqual(3);
   expect(APP).not.toMatch(/as HTMLInputElement\)\.value = ""/);
 });
 

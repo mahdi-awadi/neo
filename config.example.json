@@ -8,14 +8,14 @@
   "// providers.ownWork": "May also be \"codex\" to run operator work through the OpenAI Codex SDK.",
   "subscriptionInteractiveReservePct": 0.2,
 
-  "// models": "Which model workers run. PIN REAL IDS, not the tier aliases: an alias means \"whatever that family points at now\" and moves under you on a release. Aliases below are only a spelling — the engine expands them to ids before the SDK sees them. `default` is the unsized fallback; configured size/path and shipped size/role models take precedence. NEO_WORKER_MODEL overrides that fallback. `[1m]` is the 1M-context tag.",
+  "// models": "Which model workers run. The defaults are the SDK family aliases, so each tier uses the newest model of its family. Set an exact id to pin one tier. `default` is the unsized fallback; configured size/path and shipped size/role models take precedence. NEO_WORKER_MODEL overrides that fallback. `[1m]` is the 1M-context tag.",
   "models": {
-    "default": "claude-opus-5-5",
+    "default": "opus",
     "aliases": {
-      "opus": "claude-opus-5-5",
-      "sonnet": "claude-sonnet-5-5",
-      "haiku": "claude-haiku-4-5",
-      "fable": "claude-fable-5-1"
+      "opus": "opus",
+      "sonnet": "sonnet",
+      "haiku": "haiku",
+      "fable": "fable"
     }
   },
 
@@ -74,9 +74,11 @@
   "// telegramPlanEditRetryMs": "Backoff before one retry of an idempotent plan-card caption edit after Telegram 502/503/504. Invalid values use the dev-safe default of 250 ms.",
   "telegramPlanEditRetryMs": 250,
 
-  "// projects.<name>.codexDockerSocket": "Optional, explicit Docker access for a Codex worker in that named project. It is disabled by default; an absolute socket path grants Docker-daemon authority and direct network access for that project.",
+  "// codexOwnWork": "Ordinary eligible Codex own-work defaults to the native :danger-full-access profile and approval never, including stale on-request input. Full execution has no Codex OS workspace/project boundary; assigned-project scope remains a workflow rule, with host/admin restrictions intact. Explicit scoped settings and project/global opt-outs retain constraints. Docker uses this local endpoint when available and clears inherited contexts; absence does not downgrade full execution. Publication and restart require separate specific approvals; new turns must use the intended engine build.",
+  "codexOwnWork": { "enabled": true, "dockerSocket": "/var/run/docker.sock" },
+  "// projects.<name>.codexDockerSocket": "Optional strict local socket override; invalid or inaccessible explicit paths fail launch. Omit for the shared full-execution default, or set false to retain scoped execution with constrained managed networking and no Docker grant. Malformed project settings also opt out. Docker client routing remains pinned locally; inherited remote Docker hosts and contexts never supply a fallback.",
   "projects": {
-    "example-project": { "codexDockerSocket": "/var/run/docker.sock" }
+    "example-project": { "codexDockerSocket": false }
   },
 
   "// workerNetwork": "Public internet for every new own-work coding-agent session, including company, read-only and resumed sessions. Public read-only work uses governed Claude when the preferred SDK cannot enforce remote-write restrictions. Filesystem/tool/customer/publication restrictions stay separate. Invalid settings fail closed. Reload the intended engine build safely, then relaunch workers.",
@@ -86,6 +88,10 @@
   "workerContext": { "defaultTokens": 200000, "bigTokens": 1000000, "plannerTokens": 200000 },
   "workerToolOutput": { "enabled": true, "maxChars": 8000, "testSuccessLines": false, "artifactDir": ".neo/scratch/tool-results" },
   "workerEnv": {
+    "NEO_CODEX_MODEL": "gpt-6.2-sol",
+    "NEO_CODEX_EFFORT": "medium",
+    "NEO_CODEX_PLANNER_MODEL": "gpt-6.3-astra",
+    "NEO_CODEX_PLANNER_EFFORT": "high",
     "CLAUDE_AUTOCOMPACT_PCT_OVERRIDE": "70",
     "MAX_MCP_OUTPUT_TOKENS": "12000"
   },

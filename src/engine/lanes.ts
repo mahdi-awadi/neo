@@ -260,7 +260,7 @@ export function canStartSide(
   cfg: LanesCfg,
 ): { ok: true } | { wait: string } | { queue: string } {
   if (!cfg.enabled) return { queue: "side lanes are off (lanes.enabled)" };
-  if (s.codex && s.kind !== "read-only") return { queue: "this side lane needs the Claude worker SDK's governor hook; Codex supports read-only side lanes" };
+  if (s.codex && s.kind !== "read-only") return { queue: "this side lane requires the Claude governor. Only public read-only side work can run alongside Codex" };
   if (s.hold) return { wait: s.hold };
   if (s.sideRunning >= cfg.maxSidePerProject) {
     return { wait: `${cfg.maxSidePerProject} side lane${cfg.maxSidePerProject === 1 ? "" : "s"} already run${cfg.maxSidePerProject === 1 ? "s" : ""} in this project (lanes.maxSidePerProject)` };
@@ -289,8 +289,9 @@ export const LANE_GUIDE =
 
 /** Codex cannot enforce Claude's command-level ops, test and code lane restrictions. */
 export const CODEX_LANE_GUIDE =
-  'Codex supports read-only side lanes: for a short inspection beside a busy project use `lane: "side"` and `kind: "read-only"`. ' +
-  'The lane cannot write project files, access the network, Docker or MCP tools, or alter running services. For ops, test and code use `lane: "queue"`; those tasks wait for the main lane.';
+  'For a public read-only inspection beside a busy Codex project, use `lane: "side"` and `kind: "read-only"`. ' +
+  'Neo uses a governed Claude worker for that check. It cannot run shell commands, write files or use MCP tools. ' +
+  'For ops, test and code use `lane: "queue"` to wait for the main lane.';
 
 /** The refusal for `lane: "side"` without a valid kind, else undefined. */
 export function laneArgError(lane: unknown, kind: unknown): string | undefined {

@@ -2,11 +2,11 @@
 // `Touch` from each tool call, measures the run's own change with git at commit points and at the run's end,
 // and is a steer in the governor hook (the seam of the plan hold and the context checkpoint): it only ever
 // DENIES a call or has no opinion, and it only moves the order up. Reads files and git (the bounded sync
-// `git()` of git-read.ts); no ledger, no network. Created by dispatch like createPlanWatch.
+// `gitRun()` of git-read.ts); no ledger, no network. Created by dispatch like createPlanWatch.
 import { closeSync, existsSync, openSync, readSync, statSync } from "node:fs";
 import { isAbsolute, join, relative, resolve } from "node:path";
 import { gitCall, realish, walkBash, writeTargets } from "./bash-walk";
-import { git as realGit, type GitRunner } from "./git-read";
+import { gitRun, type GitRunWithStatus } from "./git-read";
 import type { RunBaseline } from "./commit-finish";
 import type { LaneKind } from "./lanes";
 import { faults } from "./fault";
@@ -85,16 +85,23 @@ export interface ChangeMeasure {
   ignored: Set<string>;
 }
 
-/** Parse `git diff --numstat --summary -z` output into path → changed lines, and the created paths. The
- *  numstat records are NUL-terminated (a rename: `a\td\t\0old\0new\0`); the summary lines follow the last
- *  record, newline-terminated, with repo-relative paths (`prefix` is the folder inside its repo). */
+/** Git emits raw changes before the numstat records. With -z both use the same
+ * literal, folder-relative names. Older snapshots can still carry a summary. */
 export function parseDiff(out: string, prefix: string): { lines: Map<string, number>; created: Set<string> } {
   const lines = new Map<string, number>();
   const created = new Set<string>();
   const tokens = out.split("\0");
   const summary = tokens.pop() ?? "";
   const num = (s: string | undefined) => (s && /^\d+$/.test(s) ? Number(s) : 0); // "-" = binary
-  for (let i = 0; i < tokens.length; i++) {
+  let i = 0;
+  while (tokens[i]?.startsWith(":")) {
+    const header = tokens[i++]!;
+    const status = header.slice(header.lastIndexOf(" ") + 1);
+    const path = tokens[i++];
+    if (status === "A" && path) created.add(path);
+    if (status.startsWith("R") || status.startsWith("C")) i++; // both old and new names
+  }
+  for (; i < tokens.length; i++) {
     // `added\tdeleted\tpath` — the path may itself hold a tab, so split at the first two only.
     const t = tokens[i]!;
     const a = t.indexOf("\t"), d = a < 0 ? -1 : t.indexOf("\t", a + 1);
@@ -129,20 +136,42 @@ export function measureRunChange(o: {
   startSha?: string;
   baseline?: RunBaseline;
   rules: SizeRules;
-  git?: GitRunner;
+  git?: GitRunWithStatus;
   files?: GuardFiles;
 }): ChangeMeasure | undefined {
-  const run = o.git ?? realGit;
-  const files = o.files ?? realGuardFiles;
-  const prefix = run(o.folder, ["rev-parse", "--show-prefix"])?.trim();
-  if (prefix === undefined) return undefined;
-  // check-ignore exits 0 (git returns "") when the folder is ignored: git does not track its files.
-  if (run(o.folder, ["check-ignore", "-q", "."]) !== undefined) return undefined;
-  const diff = run(o.folder, ["diff", "--numstat", "--summary", "-z", "--relative", o.startSha ?? EMPTY_TREE]);
+  const run = o.git ?? gitRun;
+  const read = (args: string[]) => {
+    const result = run(o.folder, args);
+    return result.status === 0 ? result.stdout : undefined;
+  };
+  // Only a path that was already dirty can be excluded by ownership. A
+  // custom baseline can implement any rule and must get the full path.
+  const prefix = o.baseline?.cleanAtStart ? "" : read(["rev-parse", "--show-prefix"])?.replace(/\n$/, "");
+  if (prefix === undefined || prefix.includes("\n")) return undefined;
+  // Only exit 1 confirms the folder is visible. A timeout, signal or Git error leaves that unknown.
+  if (run(o.folder, ["check-ignore", "-q", "."]).status !== 1) return undefined;
+  const diff = read(["diff", "--numstat", "--raw", "-z", "--relative", o.startSha ?? EMPTY_TREE]);
   if (diff === undefined) return undefined;
-  const others = run(o.folder, ["ls-files", "--others", "--exclude-standard", "-z"]);
+  const others = read(["ls-files", "--others", "--exclude-standard", "-z"]);
   if (others === undefined) return undefined;
+  return measureChangeSnapshot({
+    folder: o.folder, baseline: o.baseline, rules: o.rules, files: o.files ?? realGuardFiles,
+    prefix, diff, untracked: others.split("\0").filter(Boolean),
+  });
+}
 
+/** A confined workspace supplies its own complete inventory and file reader under its lease.
+ *  No Git or filesystem fallback is allowed at this boundary. */
+export function measureChangeSnapshot(o: {
+  folder: string;
+  baseline?: RunBaseline;
+  rules: SizeRules;
+  files: GuardFiles;
+  prefix: string;
+  diff: string;
+  untracked: readonly string[];
+}): ChangeMeasure {
+  const { files, diff, prefix } = o;
   const { lines, created } = parseDiff(diff, prefix);
   const out: ChangeMeasure = { files: new Map(), created: new Set(), services: new Set(), lines: 0, ignored: new Set() };
   const hasFile = (rel: string) => files.exists(join(o.folder, rel));
@@ -162,7 +191,7 @@ export function measureRunChange(o: {
   };
   for (const [p, n] of lines) keep(p, created.has(p), () => n);
   const readMax = o.rules.limits.standard.maxFiles;
-  for (const p of others.split("\0").filter(Boolean)) {
+  for (const p of o.untracked) {
     if (lines.has(p)) continue;
     keep(p, true, () => {
       if (out.files.size > readMax) return 0; // big by files already: the lines change nothing
@@ -339,7 +368,7 @@ export interface SizeGuardOpts {
   /** One move up (dispatch: the event, the operator's line, the dispatcher's note, the todo row). */
   onUp: (up: SizeUp) => void;
   now?: () => number;
-  git?: GitRunner;
+  git?: GitRunWithStatus;
   files?: GuardFiles;
   /** Engine-supplied confined measurement. Unavailable never falls back to host Git. */
   measure?: () => ChangeMeasure | undefined;

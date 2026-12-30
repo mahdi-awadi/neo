@@ -11,7 +11,7 @@ import { basename, join } from "node:path";
 import { DEFAULT_TRACE, type NeoConfig, type WorkerPathName, type WorkerProfile } from "../config";
 import type { FollowUpTiming, Order, OrderSource, SessionInfo } from "../types";
 import type { Cause, Ledger, MessageKind } from "./ledger";
-import type { Registry } from "./registry";
+import { trackApprovals, type Registry } from "./registry";
 import { DEFAULT_SIZES_CFG, SIZE_USAGE, parseSizeOverride } from "./order-size";
 import type { Meter, WorkClass } from "./budget";
 import type { UsageMeter } from "./usage";
@@ -22,21 +22,21 @@ import { startOrder, type RunHandlers, type SessionRun, type RunDeps } from "./s
 import { createAnswerPins, readAnswersCfg } from "./answer-pins";
 import { neoMcpServers, operatorTurnMessage, withLiveNotes, type DispatchDeps, type ReplyMeta } from "./dispatch";
 import type { TodoQueue } from "./todo-queue";
-import { flushDispatcherInbox, liveCompanyLink, takeDispatcherInbox, type DispatcherLink } from "./dispatch-report";
+import { claimDispatcherInbox, flushDispatcherInbox, liveCompanyLink, soloDeliveryHold, type DispatcherLink } from "./dispatch-report";
+import { soloEnabled, SoloHold } from "./solo-worker";
+import { captureResumeCache, type ResumeCacheProbe } from "./resume-cache";
 import type { CodebaseMemoryIndexer } from "./codebase-memory";
 import {
   sessionContext,
-  workerSelection, sessionWorkerSelection, legacyAwareWorkerSelection, decideWorkerTransition,
+  workerSelection, sessionWorkerSelection, legacyAwareWorkerSelection, decideWorkerTransition, recoverExpiredSession,
   journalFacts,
   contextWindows,
   recordSessionWindow,
-  recordSessionContextLaunch,
+  recordWorkerLaunch,
   decideContext,
   runHandoff,
   completeHandoff,
   effectiveCacheTtlMs,
-  transcriptLineCount,
-  firstAssistantCacheReadAfter,
   CACHE_OBS_WINDOW,
   awaitHandoff,
   trackHandoff,
@@ -57,7 +57,7 @@ import { engineTimeouts } from "./limits";
 import { createCheckpointWatch, createResumeProbe, type CheckpointWatch, type ResumeProbe } from "./context-checkpoint";
 import { profileDeps } from "./worker-profile";
 import { canResumeWith } from "./sdk-choice";
-import { clearDecisionBlock, describeSession } from "./session-status";
+import { APPROVAL_WAIT, clearDecisionBlock, describeSession, planApprovalBlock } from "./session-status";
 import type { Priority } from "./priority";
 import { patientApproval, noteDenyCorrection, noteCorrection } from "./escalation";
 import { DEFAULT_GOVERNOR_CFG } from "./governor";
@@ -66,7 +66,8 @@ import { faults } from "./fault";
 import { CUSTOMER_CHAT } from "./chats";
 import { profileFor } from "./operator-profile";
 import { CORRECTIONS_DEFAULTS } from "./learn-cfg";
-import { recordRunHeads } from "./run-heads";
+import { recordFinishedOrder, recordStartedOrder } from "./run-heads";
+import { plainRunError, stopLine, strongerStop, type RunStop } from "./run-stop";
 import { createRunCommitsRecorder, runCommitsEnv } from "./run-commits";
 import { createPlanWatch } from "./plan-watch";
 import { DEFAULT_PLANS_CFG, headSha, onRunEndPlans, planDepsFrom, type EditPlanCard, type PostPlan } from "./plans";
@@ -106,7 +107,11 @@ type StartFn = (order: Order, handlers: RunHandlers, deps?: RunDeps) => SessionR
 const resuming = new Set<string>();
 // Operator words for a session whose resume is waiting out a context handoff, keyed by registry id:
 // the resume adds them to the fresh session's brief (or as follow-ups once it is live).
-const joinable = new Map<string, string[]>();
+interface PreparedInput {
+  text: string;
+  undelivered?: () => void;
+}
+const joinable = new Map<string, PreparedInput[]>();
 
 // Registry id → a promise that settles once that entry's current run has ENDED and its completion
 // bookkeeping ran (including starting any context handoff). A message that finds the run's channel
@@ -187,9 +192,8 @@ export interface PipelineDeps {
   /** Test seams for the context policy (default: real transcript measurement + handoff run). */
   signals?: typeof sessionContext;
   handoff?: typeof runHandoff;
-  /** Test seams for the LEARNED-cache-TTL observation helpers (default: real transcript reads). */
-  lineCount?: typeof transcriptLineCount;
-  cacheRead?: typeof firstAssistantCacheReadAfter;
+  /** Capture the pre-resume transcript boundary for the cache observation fallback. */
+  captureCache?: typeof captureResumeCache;
   /** Graceful-reload gate: while draining, no new orders/follow-ups start (see engine/reload.ts). */
   lifecycle?: { draining(): boolean };
   /** Shared API-throttle gate: a session throttled here arms it, and background work reads it
@@ -316,12 +320,12 @@ function recorded(deps: PipelineDeps, inbound: Cause | undefined, target: () => 
 
 /** Apply the context policy to a persisted resume id, at the `resume` boundary (ADR-0021). Returns
  *  the id to actually resume with ("" = start fresh), the idle gap measured at gate time (before the
- *  resume), and — on "keep" — the OLD transcript's line count at that same moment, so the caller can
- *  later scan only the lines a resume appends and find its first (not just its last) post-resume
- *  assistant turn (see firstAssistantCacheReadAfter). Waits for the folder's in-flight handoff first.
+ *  resume) and a reader for the first new assistant usage if the SDK omits it.
+ *  Waits for the folder's in-flight handoff first.
  *  Never throws. An unavailable selection or required unsafe transition holds delivery. */
 async function applyContextPolicy(
   folder: string,
+  resumeChat: number,
   sessionInfo: SessionInfo | undefined,
   resumeId: string,
   deps: PipelineDeps,
@@ -330,7 +334,7 @@ async function applyContextPolicy(
    *  clears the id, and measuring the stale one would run a second, context-free handoff. */
   current: () => string | undefined,
   targetDeps: RunDeps,
-): Promise<{ resumeId: string; idleMs: number; preLines?: number; held?: boolean }> {
+): Promise<{ resumeId: string; idleMs: number; cacheProbe?: ResumeCacheProbe; held?: boolean }> {
   if (!resumeId) return { resumeId: "", idleMs: 0 };
   try {
     // A handoff that outlived its hold may still own the session: hold delivery, touch nothing.
@@ -348,7 +352,13 @@ async function applyContextPolicy(
       safe: true,
       canResumeOldForHandoff: previous !== undefined,
     });
-    if (transition.kind === "wait") return { resumeId, idleMs: sig.idleMs, held: true };
+    if (transition.kind === "wait") {
+      if (transition.reason === "legacy-context" && !previous && sig.source === "none" && sig.contextTokens === undefined &&
+          recoverExpiredSession(folder, resumeChat, resumeId, sessionInfo, policy, { ledger: deps.ledger, registry: deps.registry, notify })) {
+        return { resumeId: "", idleMs: 0 };
+      }
+      return { resumeId, idleMs: sig.idleMs, held: true };
+    }
     const decision: ContextDecision = transition.kind === "handoff"
       ? { verdict: "handoff", band: "healthy", reason: transition.reason }
       : decideContext(sig, policy, ttlMs, { boundary: "resume" });
@@ -356,9 +366,9 @@ async function applyContextPolicy(
     const deferred = decision.verdict !== "keep" && handoffDeferred(folder, decision, { ledger: deps.ledger, boundary: "resume", occupancy: sig.occupancy, sessionId: resumeId });
     if (deferred && (transition.kind === "handoff" || decision.reason === "absolute-checkpoint")) return { resumeId, idleMs: sig.idleMs, held: true };
     if (decision.verdict === "keep" || deferred) {
-      const lineCount = deps.lineCount ?? transcriptLineCount;
-      const preLines = lineCount(folder, resumeId);
-      return { resumeId, idleMs: sig.idleMs, preLines };
+      const capture = deps.captureCache ?? captureResumeCache;
+      const cacheProbe = faults.guard("pipeline.captureCache", () => capture(folder, resumeId));
+      return { resumeId, idleMs: sig.idleMs, cacheProbe };
     }
     if (decision.verdict === "clear") {
       deps.ledger.clearSessionsFor(folder);
@@ -435,6 +445,10 @@ export async function handleMessage(
   let target: string | undefined;
   deps = recorded(deps, cause, () => target);
   const deliver = (id: string): void => void (target = id);
+  // Start acknowledgements in order, including their durable chat records.
+  // A slow transport must not hold an admitted slot or a later follow-up.
+  const acknowledge = (text: string): void =>
+    faults.contain("pipeline.ack", () => deps.reply(chatId, text, undefined, undefined, { kind: "ack" }));
 
   // Anthropic is actively REJECTING a window: say so, with its real reset, then carry on. This sits
   // ahead of every branch below because most operator messages are plain-text follow-ups that
@@ -443,7 +457,9 @@ export async function handleMessage(
   // (ADR 0001). Default priority keeps it in their own chat — a rejected window lasts hours, and an
   // "alert" would repost this line into the unmuted Decisions channel on every message.
   const exhausted = apiExhaustionWarning(deps.usage?.rateLimits(), now());
-  const warn = async ():Promise<void> => { if(exhausted)await deps.reply(chatId,exhausted); };
+  const warn = (): void => {
+    if (exhausted) faults.contain("pipeline.limitWarning", () => deps.reply(chatId, exhausted));
+  };
 
   // 1. Plain-text follow-up. The DEFAULT target is the always-on company (source:"neo"), which
   //    decides what to do with the order. A project is addressed EXPLICITLY and ONE-SHOT: a chat's
@@ -470,18 +486,17 @@ export async function handleMessage(
       // (e.g. runs cut short by a reload), so the dispatcher sees them before it acts (ADR-0007).
       // Taken only on the two delivering paths, never when the message is turned away.
       body: (live, control) => {
-        if (live.id !== registry.getDefault()?.id || control?.closed?.() === true) return text.trim();
-        const pending = takeDispatcherInbox(ledger, now());
-        return pending ? `${pending}\n\n${text.trim()}` : text.trim();
+        const words = text.trim();
+        if (live.id !== registry.getDefault()?.id || control?.closed?.() === true) return { text: words };
+        const pending = claimDispatcherInbox(ledger, now());
+        return pending ? { text: `${pending.text}\n\n${words}`, undelivered: pending.restore } : { text: words };
       },
       closingNotice: (name, why) => deps.reply(chatId, `⏳ ${name} ${why} — your message will follow`),
-      onResume: async (live) => {
-        await deps.reply(chatId, `↩︎ resuming ${live.name}…`, undefined, undefined, { kind: "ack" });
-      },
+      onResume: live => acknowledge(`↩︎ resuming ${live.name}…`),
     });
-    if (out.kind === "steered") await warn();
+    if (out.kind === "steered") warn();
     if (out.kind === "joined") {
-      await deps.reply(chatId, `↩︎ added — ${out.live.name} is handing off its context; the fresh session gets this too`, undefined, undefined, { kind: "ack" });
+      acknowledge(`↩︎ added — ${out.live.name} is handing off its context; the fresh session gets this too`);
       return null;
     }
     if (out.kind === "refused") {
@@ -506,8 +521,12 @@ export async function handleMessage(
     }
     if (out.kind === "steered") {
       if (oneShot) registry.clearFocus(chatId);
+      if (out.held === "approval") {
+        acknowledge(`↩︎ queued for ${out.live.name}. ${APPROVAL_WAIT}`);
+        return null;
+      }
       const when = out.midTurn ? "it'll see this at its next step" : "runs after its current turn";
-      await deps.reply(chatId, `↩︎ queued for ${out.live.name} (${when}) — ${describeSession(registry, out.live, now(), deps.cfg.liveness)}`, undefined, undefined, { kind: "ack" });
+      acknowledge(`↩︎ queued for ${out.live.name} (${when}) — ${describeSession(registry, out.live, now(), deps.cfg.liveness)}`);
       return null;
     }
     if (oneShot) registry.clearFocus(chatId);
@@ -535,17 +554,17 @@ export async function handleMessage(
   if(existing) {
     const out=await deliverToSession(existing,parsed.task,chatId,deps,cause,{now,start,deliver,beforeResume:warn});
     if(out.kind==='resumed')return out.run;
-    if(out.kind==='steered'){await warn();return null;}
-    if(out.kind==='joined'){await deps.reply(chatId,`↩︎ added — ${out.live.name} is handing off its context; the fresh session gets this too`,undefined,undefined,{kind:'ack'});return null;}
+    if(out.kind==='steered'){warn();return null;}
+    if(out.kind==='joined'){acknowledge(`↩︎ added — ${out.live.name} is handing off its context; the fresh session gets this too`);return null;}
     await deps.reply(chatId,out.kind==='refused'?out.text:await holdMessage(existing,parsed.task,chatId,deps,cause,now()));
     return null;
   }
-  const admitted=claimInteractive(deps,parsed.folder);
+  let admitted=claimInteractive(deps,parsed.folder);
   if(admitted && 'wait'in admitted){await deps.reply(chatId,`⏸ ${admitted.wait} — this order was not started`);return null;}
   let transferred=false;
   let created:SessionInfo|undefined;
   try {
-    await warn();
+    warn();
 
   // 4. NO budget gate here — this is the operator's own interactive turn. The interactive reserve
   //    is a ceiling on BACKGROUND work (the scheduler and scheduler-fired dispatches read it), held
@@ -561,29 +580,44 @@ export async function handleMessage(
   const targetDeps = profileDeps(deps.cfg, "project");
   const priorResume = ledger.lastSessionFor(parsed.folder, parsed.chatId, deps.cfg.providers?.ownWork);
   const gate = priorResume
-    ? await applyContextPolicy(parsed.folder, undefined, priorResume, deps, (t, pr) => void deps.reply(chatId, t, undefined, pr), () =>
+    ? await applyContextPolicy(parsed.folder, parsed.chatId, undefined, priorResume, deps, (t, pr) => void deps.reply(chatId, t, undefined, pr), () =>
         ledger.lastSessionFor(parsed.folder, parsed.chatId, deps.cfg.providers?.ownWork),
         targetDeps,
       )
     : { resumeId: "", idleMs: 0 };
   if (gate.held) {
+    // The durable submission may be released as soon as it is saved. It
+    // must not contend with the reservation of this abandoned opening.
+    if (admitted) {
+      deps.admission!.releaseCanonical(admitted);
+      admitted = undefined;
+    }
     const text = deps.todo
       ? await deps.todo.submit({ project: basename(parsed.folder), brief: parsed.task, workClass: "interactive", lane: "queue", ...operatorOrderRef(deps.ledger, cause), ...(cause ? { cause } : {}) }, dispatchDepsFrom(deps, chatId), chatId)
       : `⏸ worker is switching sessions — this order was not delivered; please send it again: "${parsed.task.trim().slice(0, 300)}"`;
-    await deps.reply(chatId, text);
+    faults.contain("pipeline.heldOpen", () => deps.reply(chatId, text));
     return null;
   }
   const resume = gate.resumeId;
 
-  ledger.recordOrder(parsed, cause ? { cause } : undefined);
-  recordRunHeads.start(ledger, parsed.id, parsed.folder);
-  await deps.reply(chatId, `opening ${parsed.folder} (${decision.provider})${resume ? " — resuming" : ""}…`, undefined, undefined, { kind: "ack" });
+  recordStartedOrder(ledger, parsed, cause ? { cause } : undefined);
+  const refuseOpening = () => {
+    const text = "⏸ Project admission changed during preparation. This order was not started. Please send it again.";
+    faults.guard("pipeline.openRefused", () => ledger.recordOutcome(parsed.id, "error", text), { orderId: parsed.id });
+    faults.contain("pipeline.openRefusal", () => deps.reply(chatId, text));
+    return null;
+  };
 
   // 6. Register the project and start its live session (control handle for follow-up/kill/idle).
-  if(realpathSync(parsed.folder)!==parsed.folder || deps.lifecycle?.draining() || admitted&&deps.admission!.recheckCanonical(admitted,{...interactiveHolds,hostCap:(deps.cfg.lanes??DEFAULT_LANES_CFG).maxDispatchesHost}))return null;
+  try { if (realpathSync(parsed.folder) !== parsed.folder) return refuseOpening(); }
+  catch { return refuseOpening(); }
+  if (deps.lifecycle?.draining() || admitted && deps.admission!.recheckCanonical(admitted, {
+    ...interactiveHolds, hostCap: (deps.cfg.lanes ?? DEFAULT_LANES_CFG).maxDispatchesHost,
+  })) return refuseOpening();
   const session = registry.add(parsed, now());
   created=session;
-  if(admitted&&!deps.admission!.bindCanonical(admitted,parsed.id,session.id))return null;
+  if (admitted && !deps.admission!.bindCanonical(admitted, parsed.id, session.id)) return refuseOpening();
+  acknowledge(`opening ${parsed.folder} (${decision.provider})${resume ? " — resuming" : ""}…`);
   deliver(session.id);
   const launched = startSession(
     parsed,
@@ -596,10 +630,10 @@ export async function handleMessage(
       resume: resume || undefined,
       codexDockerSocket: deps.cfg.projects?.[session.name]?.codexDockerSocket,
       codexNetworkDomains: parsed.source === "customer" ? undefined : deps.cfg.projects?.[session.name]?.codexNetworkDomains,
-      mcpServers: neoMcpServers(dispatchDepsFrom(deps), chatId, { dispatch: false, workClass: "interactive", folder: parsed.folder, projectName: session.name, sessionId: session.id, orderId: parsed.id, cause: turnCause(registry, session.id), workCause: () => registry.causeOf(session.id), stitch: true, stitchKey: deps.cfg.stitchApiKey, codebaseMemoryBin: deps.cfg.codebaseMemoryBin, playwright: true, answer: true }),
+      mcpServers: neoMcpServers(dispatchDepsFrom(deps), chatId, { dispatch: false, workClass: "interactive", folder: parsed.folder, projectName: session.name, sessionId: session.id, orderId: parsed.id, initialCause: cause, cause: turnCause(registry, session.id), workCause: () => registry.causeOf(session.id), stitch: true, stitchKey: deps.cfg.stitchApiKey, codebaseMemoryBin: deps.cfg.codebaseMemoryBin, playwright: true, answer: true }),
     },
     gate.idleMs,
-    gate.preLines,
+    gate.cacheProbe,
     cause,
     admitted,
   );
@@ -638,7 +672,7 @@ function claimInteractive(deps:PipelineDeps,folder:string,resume?:SessionInfo):C
  *  its next step; else after its in-flight turn), resumed an idle one, or turned away (still closing, or
  *  already reopening). */
 export type DeliverOutcome =
-  | { kind: "steered"; live: SessionInfo; midTurn: boolean }
+  | { kind: "steered"; live: SessionInfo; midTurn: boolean; held?: "approval" }
   | { kind: "resumed"; live: SessionInfo; run: Promise<SessionRun> }
   | { kind: "held"; live: SessionInfo }
   | { kind: "closing" }
@@ -680,12 +714,12 @@ export async function deliverToSession(
     /** The session the message went to, once known (its lines are filed under the turn's cause). */
     deliver?: (id: string) => void;
     /** The text to deliver (default: the trimmed message). */
-    body?: (live: SessionInfo, control: ReturnType<Registry["getControl"]>) => string;
+    body?: (live: SessionInfo, control: ReturnType<Registry["getControl"]>) => PreparedInput;
     /** Said while waiting for a closing session. */
     closingNotice?: (name: string, why: string) => unknown;
     /** Runs once a resume is under way (e.g. the operator's "resuming…" line). */
-    onResume?: (live: SessionInfo) => Promise<void>;
-    beforeResume?:()=>Promise<void>;
+    onResume?: (live: SessionInfo) => void | Promise<void>;
+    beforeResume?: () => void | Promise<void>;
   },
 ): Promise<DeliverOutcome> {
   const { registry } = deps;
@@ -693,14 +727,18 @@ export async function deliverToSession(
   // Before any follow-up, resume or wait (ADR-0093): a customer session takes no operator input.
   if (addressed.customerDriven) return { kind: "refused", text: CUSTOMER_SESSION_REFUSAL(addressed.name) };
   if (registry.getControl(addressed.id)?.closed?.() === true) {
+    // Dispatch has its own supervisor and does not install a pipeline completion
+    // promise. Never tell the sender a closed queue will accept another input.
+    if (!runEnded.has(addressed.id)) return { kind: "closing" };
     const why = handoffInFlight(addressed.order.folder) ? "is handing off its context" : "is closing";
-    await hooks.closingNotice?.(addressed.name, why);
+    faults.contain("pipeline.closingNotice", () => hooks.closingNotice?.(addressed.name, why));
   }
   const live = registry.getControl(addressed.id)?.closed?.()===true
     ? await pastClose(registry, addressed, handoffHoldMs(deps.cfg.contextPolicy)) : addressed;
-  if (!live) return { kind: "closing" };
+  if (!live || live !== addressed || registry.get(live.id) !== live) return { kind: "closing" };
   const control = registry.getControl(live.id);
-  const body = (): string => hooks.body?.(live, control) ?? text.trim();
+  if (control?.closed?.()) return { kind: "closing" };
+  const body = (): PreparedInput => hooks.body?.(live, control) ?? { text: text.trim() };
   const sized = text.trim().startsWith("/") ? parseSizeOverride(text, deps.cfg.sizes ?? DEFAULT_SIZES_CFG) : undefined;
   if (control && live.status === "running" && sized && live.id !== registry.getDefault()?.id) {
     try {
@@ -719,21 +757,47 @@ export async function deliverToSession(
   if (control && live.status === "running") {
     // Live worker. The words steer: a Claude worker sees them at its next step mid-turn; one that can't
     // steer (Codex) runs them after the in-flight turn.
-    control.followUp(withLiveNotes(deps, live.id, live.order.folder, body(), now()), "steer", cause);
+    const hold = soloDeliveryHold(live, "interactive", control, deps.cfg.providers?.ownWork);
+    if (hold) return { kind: "refused", text: hold };
+    const approval = live.blockedOn?.kind === "approval";
+    const steer = () => {
+      const input = body();
+      try { control.followUp(withLiveNotes(deps, live.id, live.order.folder, input.text, now()), "steer", cause); }
+      catch (error) {
+        if (input.undelivered) faults.guard("pipeline.restoreSteer", input.undelivered);
+        throw error;
+      }
+    };
+    try {
+      // A last-moment refusal must roll back the inbox and notes taken by body().
+      if (soloEnabled()) deps.ledger.transaction(steer);
+      else steer();
+    } catch (error) {
+      if (error instanceof SoloHold) return { kind: "refused", text: error.message };
+      throw error;
+    }
     hooks.deliver?.(live.id);
     registry.touch(live.id, now());
     // The message answers (or replaces) a raised DECISION. A pending approval is left alone — it is still
     // suspending the worker mid-tool and clears on its verdict.
     clearDecisionBlock(registry, live.id);
-    return { kind: "steered", live, midTurn: control.steersMidTurn === true };
+    return { kind: "steered", live, midTurn: control.steersMidTurn === true, ...(approval ? { held: "approval" as const } : {}) };
   }
   // Idle/ended project — resume the SAME registry entry, carrying its sdk session id.
   const joining = joinable.get(live.id);
-  if (joining) { joining.push(text.trim()); return { kind: "joined", live }; }
+  if (joining) {
+    const words = text.trim();
+    joining.push({
+      text: words,
+      undelivered: () => faults.contain("pipeline.joinedNotice", () => deps.reply(chatId,
+        `⚠️ not delivered to ${live.name} — please send again: "${words.slice(0, 300)}"`, live.name, "alert", { cause })),
+    });
+    return { kind: "joined", live };
+  }
   if (resuming.has(live.id)) return { kind: "reopening", live };
   // The run ended but its context handoff is still writing the note: the resume below waits for it.
-  if (handoffInFlight(live.order.folder)) await hooks.closingNotice?.(live.name, "is handing off its context");
-  const run = await resumeSession(live, body, chatId, deps, now, hooks.start, () => hooks.onResume?.(live) ?? Promise.resolve(), cause, sized?.size, hooks.beforeResume);
+  if (handoffInFlight(live.order.folder)) faults.contain("pipeline.closingNotice", () => hooks.closingNotice?.(live.name, "is handing off its context"));
+  const run = await resumeSession(live, body, chatId, deps, now, hooks.start, () => hooks.onResume?.(live), cause, sized?.size, hooks.beforeResume);
   if (!run) {
     if (sized && live.id !== registry.getDefault()?.id && deps.todo) {
       const queued = await deps.todo.submit({ project: live.name, brief: text.trim(), workClass: "interactive", lane: "queue", ...operatorOrderRef(deps.ledger, cause), operatorSize: sized.size, ...(cause ? { cause } : {}) }, dispatchDepsFrom(deps, chatId), chatId);
@@ -764,18 +828,18 @@ async function pastClose(registry: Registry, s: SessionInfo, maxMs: number): Pro
  *  dispatcher wake (deliverToCompany). The caller has already checked `resuming`. */
 async function resumeSession(
   live: SessionInfo,
-  task: string | (() => string),
+  task: string | (() => PreparedInput),
   chatId: number,
   deps: PipelineDeps,
   now: () => number,
   start: StartFn,
-  /** Runs once the entry is marked running, before the (possibly slow) context gate — e.g. the
-   *  operator's "resuming…" line. */
-  announce?: () => Promise<void>,
+  /** Begin the operator's "resuming…" line after admission and context checks. */
+  announce?: () => void | Promise<void>,
   /** The operator message this resume answers (the caller already delivered it to the session). */
   cause?: Cause,
   orderSize?: RunDeps["orderSize"],
-  beforeResume?:()=>Promise<void>,
+  beforeResume?: () => void | Promise<void>,
+  workClass: WorkClass = "interactive",
 ): Promise<SessionRun | null> {
   const { registry, ledger } = deps;
   if(resuming.has(live.id)||registry.get(live.id)!==live)return null;
@@ -786,7 +850,13 @@ async function resumeSession(
   // dispatcher wake) must see this entry as reopening, never resume it a second time. Operator
   // words that arrive meanwhile join this resume (`joinable`) instead of being turned away.
   resuming.add(live.id);
-  const joined: string[] = [];
+  const joined: PreparedInput[] = [];
+  let first: PreparedInput | undefined;
+  let recordedAttempt = false;
+  const returnInputs = (count: number) => {
+    if (first?.undelivered) faults.guard("pipeline.restoreResume", first.undelivered, { orderId: resumed.id });
+    for (const input of joined.slice(0, count)) input.undelivered?.();
+  };
   joinable.set(live.id, joined);
   try {
     // A settle handoff keeps the ended run's admission slot until its note is written, so claiming
@@ -797,25 +867,32 @@ async function resumeSession(
     admitted=claimInteractive(deps,live.order.folder,live);
     if(admitted&&'wait'in admitted){admitted=undefined;return null;}
     await beforeResume?.();
-    const targetDeps = runConfigFor(live.id, registry, deps, chatId, "", resumed.id, orderSize);
+    const targetDeps = runConfigFor(live.id, registry, deps, chatId, "", resumed.id, orderSize, workClass);
     // Resume only under the SDK that minted the id — after `/sdk claude` a Codex thread id (or
     // vice versa) is not a resume target, it is a dead session that kills the run.
     const resumable = live.sdkSessionId && canResumeWith(live.sdkProvider, deps.cfg.providers?.ownWork);
     const gate = resumable
-      ? await applyContextPolicy(live.order.folder, live, live.sdkSessionId, deps, (t, pr) => void deps.reply(chatId, t, live.name, pr), () => registry.get(live.id)?.sdkSessionId, targetDeps)
+      ? await applyContextPolicy(live.order.folder, live.order.chatId, live, live.sdkSessionId, deps, (t, pr) => void deps.reply(chatId, t, live.name, pr), () => registry.get(live.id)?.sdkSessionId, targetDeps)
       : { resumeId: "", idleMs: 0 };
     if (gate.held) return null;
-    if (typeof task === "function") resumed.task = task();
-    if (joined.length) resumed.task = [resumed.task, ...joined.splice(0)].filter(Boolean).join("\n\n");
-    ledger.recordOrder(resumed, cause ? { cause } : undefined);
-    recordRunHeads.start(ledger, resumed.id, resumed.folder);
+    if (workClass === "background" && soloDeliveryHold(live, workClass, undefined, targetDeps.provider)) return null;
+    if (typeof task === "function") {
+      first = task();
+      resumed.task = first.text;
+    }
+    // Keep ownership until the runner takes its first input. A synchronous
+    // start failure or a rejected asynchronous open can still return it.
+    const included = joined.length;
+    if (included) resumed.task = [resumed.task, ...joined.map(item => item.text)].filter(Boolean).join("\n\n");
+    recordStartedOrder(ledger, resumed, cause ? { cause } : undefined);
+    recordedAttempt = true;
     if(registry.get(live.id)!==live||deps.lifecycle?.draining())return null;
-    registry.setStatus(live.id, "running");
+    registry.setStatus(live.id, "running", now());
     marked=true;
     if(admitted&&!deps.admission!.bindCanonical(admitted,resumed.id,live.id))return null;
     registry.touch(live.id, now());
-    await announce?.();
     if(deps.lifecycle?.draining() || admitted&&deps.admission!.recheckCanonical(admitted,{...interactiveHolds,hostCap:(deps.cfg.lanes??DEFAULT_LANES_CFG).maxDispatchesHost}))return null;
+    if (announce) faults.contain("pipeline.resumeNotice", announce, { folder: resumed.folder, orderId: resumed.id });
     const run = startSession(
       resumed,
       live.id,
@@ -825,26 +902,37 @@ async function resumeSession(
       start,
       { ...targetDeps, resume: gate.resumeId || undefined },
       gate.idleMs,
-      gate.preLines,
+      gate.cacheProbe,
       cause,
       admitted,
+      first?.undelivered || included ? () => returnInputs(included) : undefined,
     );
     transferred=true;
     // Words that joined after the brief was built reach the now-live session as follow-ups.
     joinable.delete(live.id);
-    for (const words of joined.splice(0)) registry.getControl(live.id)?.followUp(words, "steer", cause);
+    for (const input of joined.slice(included)) {
+      const current = registry.getControl(live.id);
+      if (!current || current.closed?.()) { input.undelivered?.(); continue; }
+      try { current.followUp(input.text, "steer", cause); }
+      catch (error) {
+        input.undelivered?.();
+        faults.report("pipeline.joinedFollowUp", error, { orderId: resumed.id });
+      }
+    }
     // The company is live again: hand it any dispatch result turned away while it was reopening.
     if (live.id === registry.getDefault()?.id) faults.contain("pipeline.flushDispatcherInbox", () => flushDispatcherInbox(ledger, liveCompanyLink(registry, deps.lifecycle), now()));
     return run;
   } finally {
     if (joinable.get(live.id) === joined) joinable.delete(live.id);
-    // The resume did not happen: words that joined it are never dropped silently.
-    if (!transferred && joined.length) void deps.reply(chatId, `⚠️ not delivered to ${live.name} — please send again: "${joined.splice(0).join(" / ").slice(0, 300)}"`, live.name, "alert");
+    resuming.delete(live.id);
     if(!transferred){
       if(marked&&registry.get(live.id)===live)registry.setStatus(live.id,'idle');
       if(admitted&&!('wait'in admitted))deps.admission!.releaseCanonical(admitted);
+      if (recordedAttempt) faults.guard("pipeline.resumeRefused", () => {
+        if (!ledger.getOutcome(resumed.id)) ledger.recordOutcome(resumed.id, "error", "Resume did not start.");
+      }, { orderId: resumed.id });
+      returnInputs(joined.length);
     }
-    resuming.delete(live.id);
   }
 }
 
@@ -859,21 +947,31 @@ export async function deliverToCompany(
   text: string,
   chatId: number,
   deps: PipelineDeps,
-  opts: { wake: boolean; cause?: Cause },
+  opts: Parameters<DispatcherLink["deliver"]>[1],
 ): Promise<boolean> {
   const { registry } = deps;
   const now = deps.now ?? (() => Date.now());
   const company = registry.getDefault();
   if (!company || deps.lifecycle?.draining()) return false;
   const control = registry.getControl(company.id);
+  if (soloDeliveryHold(company, "background", control, deps.cfg.providers?.ownWork)) return false;
   if (control) {
     if (control.closed?.() === true) return false;
     // A dispatch result carries its thread: the company's turn that reads it is filed there.
     // A dispatch report is an engine brief for the company: it waits for the turn, never steers it.
-    const brief = withLiveNotes(deps, company.id, company.order.folder, text, now());
-    // Its cause is marked engine-written: the turn it starts is not the operator's message (ADR-0072).
-    if (opts.cause) control.followUp(brief, "after-turn", { ...opts.cause, engine: true });
-    else control.followUp(brief, "after-turn");
+    const deliver = () => {
+      const brief = withLiveNotes(deps, company.id, company.order.folder, text, now());
+      // Mark engine input for ADR-0072, independently of the session's original work class.
+      if (opts.cause) control.followUp(brief, "after-turn", { ...opts.cause, engine: true });
+      else control.followUp(brief, "after-turn");
+    };
+    try {
+      if (soloEnabled()) deps.ledger.transaction(deliver);
+      else deliver();
+    } catch (error) {
+      if (error instanceof SoloHold) return false;
+      throw error;
+    }
     registry.touch(company.id, now());
     return true;
   }
@@ -881,7 +979,9 @@ export async function deliverToCompany(
   // it right now — a resume in progress, an ingress brief's one-shot run — and a second resume of
   // the same SDK session would race it. The report stays in the inbox for a later flush.
   if (!opts.wake || company.status === "running" || resuming.has(company.id)) return false;
-  return (await resumeSession(company, text, chatId, deps, now, deps.start ?? startOrder, undefined, opts.cause ? { ...opts.cause, engine: true } : undefined)) !== null;
+  const task = opts.undelivered ? () => ({ text, undelivered: opts.undelivered }) : text;
+  return (await resumeSession(company, task, chatId, deps, now, deps.start ?? startOrder, undefined,
+    opts.cause ? { ...opts.cause, engine: true } : undefined, undefined, undefined, soloEnabled() ? "background" : "interactive")) !== null;
 }
 
 /** The DispatchDeps a worker's in-process tools (and the todo queue's releases) run with: the
@@ -933,6 +1033,7 @@ export function dispatchDepsFrom(deps: PipelineDeps, chatId?: number): DispatchD
     workers: deps.cfg.workers,
     models: deps.cfg.models,
     providers: deps.cfg.providers,
+    codebaseMemoryBin: deps.cfg.codebaseMemoryBin,
     governor: deps.cfg.governor,
     workerContext: deps.cfg.workerContext,
     workerToolOutput: deps.cfg.workerToolOutput,
@@ -984,6 +1085,7 @@ function runConfigFor(
   /** The order this run serves (a resume mints a new one); default the session's first order. */
   orderId?: string,
   orderSize?: RunDeps["orderSize"],
+  workClass: WorkClass = "interactive",
 ): RunDeps {
   const info = registry.get(id);
   const folder = info?.order.folder ?? "/nonexistent-neo-session";
@@ -992,9 +1094,10 @@ function runConfigFor(
     ...(orderSize ? { orderSize } : {}),
     resume: sdkSessionId || undefined,
     restrictedWorkerNetwork: info?.customerDriven === true || info?.lane?.customer === true || info?.order.source === "customer",
-    codexDockerSocket: isCompany ? undefined : deps.cfg.projects?.[info?.name ?? ""]?.codexDockerSocket,
+    codexDockerSocket: deps.cfg.projects?.[isCompany ? basename(deps.cfg.companyFolder) : info?.name ?? ""]?.codexDockerSocket,
     codexNetworkDomains: isCompany || info?.customerDriven || info?.order.source === "customer" ? undefined : deps.cfg.projects?.[info?.name ?? ""]?.codexNetworkDomains,
-    mcpServers: neoMcpServers(dispatchDepsFrom(deps, chatId), chatId, { dispatch: isCompany, workClass: "interactive", folder, projectName: info?.name, sessionId: id, orderId: orderId ?? info?.order.id, cause: turnCause(registry, id), workCause: () => registry.causeOf(id), stitch: true, stitchKey: deps.cfg.stitchApiKey, codebaseMemoryBin: deps.cfg.codebaseMemoryBin, playwright: true, answer: true, ...(neoToolsAlwaysLoad(deps.cfg.workers, isCompany) ? { alwaysLoad: true } : {}) }),
+    ...(workClass === "background" ? { spend: { labels: { source: "company" as const, workClass, folder, project: info?.name, orderId } } } : {}),
+    mcpServers: neoMcpServers(dispatchDepsFrom(deps, chatId), chatId, { dispatch: isCompany, workClass, folder, projectName: info?.name, sessionId: id, orderId: orderId ?? info?.order.id, cause: turnCause(registry, id), workCause: () => registry.causeOf(id), stitch: true, stitchKey: deps.cfg.stitchApiKey, codebaseMemoryBin: deps.cfg.codebaseMemoryBin, playwright: true, answer: true, ...(neoToolsAlwaysLoad(deps.cfg.workers, isCompany) ? { alwaysLoad: true } : {}) }),
   };
   return profileDeps(deps.cfg, isCompany ? "company" : "project", base);
 }
@@ -1017,24 +1120,35 @@ function startSession(
    *  Threaded through so the run.done handler below can record a LEARNED-cache-TTL observation
    *  against a real gapMs once the resumed turn actually completes. */
   resumeIdleMs = 0,
-  /** The OLD transcript's line count at that same gate moment (undefined = unmeasured/fresh start).
-   *  Lets the run.done handler scan only the lines THIS resume appended, so it finds the FIRST
-   *  post-resume assistant turn rather than the run's last one (see firstAssistantCacheReadAfter). */
-  resumePreLines?: number,
+  /** Read only records appended to this same transcript since the resume gate. */
+  cacheProbe?: ResumeCacheProbe,
   /** The operator message the run's first input carries (ADR-0015); none for engine input. */
   initialCause?: Cause,
   admitted?:CanonicalOpenClaim,
+  initialUndelivered?: () => void,
 ): SessionRun {
   // Every line this run sends belongs to this session: its cause files it (spec §4.2).
   const reply = deps.reply;
   deps = { ...deps, reply: (c, t, p, pr, meta) => reply(c, t, p, pr, { session: registryId, ...meta }) };
   const { registry, ledger } = deps;
-  const captured=registry.get(registryId);
-  const releaseAdmission=():void=>{if(admitted)deps.admission!.releaseCanonical(admitted);};
+  const captured = registry.get(registryId);
+  const releaseAdmission = (): void => {
+    if (!admitted) return;
+    const claim = admitted;
+    admitted = undefined;
+    deps.admission!.releaseCanonical(claim);
+  };
   const project = registry.get(registryId)?.name; // tag worker output with the project name
   let runRef: SessionRun | undefined; // set below — the retry pushes the brief back into this run
+  // A runner can signal a turn synchronously, before it returns its control.
+  // Once attached, even a late final callback must still own that exact handle.
+  const replaced = () => {
+    const current = registry.get(registryId);
+    return !!current && (current !== captured || (!!runRef && registry.getControl(registryId) !== control));
+  };
   let apiRetries = 0;
   let order = initialOrder;
+  registry.noteRun(registryId, { orderId: initialOrder.id });
   // A project's first sight: trusted by default when `trustNewProjects` is on (never re-trusts a
   // folder the operator turned off). Before the worker starts, so its first escalation sees it.
   noteProjectStart(deps, order);
@@ -1054,7 +1168,7 @@ function startSession(
       probe = createResumeProbe((r) =>
         faults.contain("pipeline.resumeProbe", () => ledger.updateContextEventDetail(pre.eventId, { ...r, success: r.steps <= policy.handoffOrientationMaxSteps }), ctx),
       );
-    } else if (existsSync(neoNotePath(folder))) {
+    } else if (noteStamp(folder) !== undefined) {
       // Neo's note (ADR-0029) — outside the repo; the project's own HANDOFF.md stays the project's.
       order = { ...order, task: `Read ${neoNotePath(folder)} first — it is Neo's state-of-work note from the previous session.\n\n${order.task}` };
     } else if (existsSync(join(folder, "HANDOFF.md"))) {
@@ -1081,6 +1195,8 @@ function startSession(
   let lastSessionId = runDeps.resume ?? "";
   // An API retry is waiting to push the brief back in: the session must not be closed under it.
   let retryPending = false;
+  /** The newest prose line this run showed the operator: the run end must not post it again as a "result". */
+  let lastShownText: string | undefined;
   let sdkSwitchRequested = false;
   // Set when the settle check closes the run for a handoff; consumed by the run.done handler.
   let pendingClose: PendingClose | undefined;
@@ -1089,14 +1205,14 @@ function startSession(
   // idle sweep remove the registry entry before the run ends, and its end must still answer them.
   let runLast: Cause | undefined;
   const runThreads = new Set<number>();
-  const deliverInput = (cause?: Cause): void => {
-    registry.deliver(registryId, cause);
-    if (!cause) return;
+  const deliverInput = (cause?: Cause): (() => void) => {
+    const withdraw = registry.deliver(registryId, cause);
+    if (!cause) return withdraw;
     runLast = cause;
     runThreads.add(cause.threadId);
     refreshThread(deps, cause.threadId);
+    return withdraw;
   };
-  deliverInput(initialCause);
   /** The cause this run's work is filed under now: the current turn's, else the last answered one. */
   const runCause = (): Cause | undefined => registry.causeOf(registryId) ?? registry.lastCauseOf(registryId) ?? runLast;
   // Plans (ADR-0019): the HEAD this run started from. Each turn's end (and the run's) sends the plan
@@ -1118,10 +1234,12 @@ function startSession(
   };
   // The plan gate (ADR-0036): a big plan this worker writes holds it until Approve & build. Claude
   // only — Codex has no PreToolUse hook to steer through.
+  const planBlock = planApprovalBlock(registry, registryId, now);
   const planWatch =
     deps.postPlan && (deps.cfg.plans ?? DEFAULT_PLANS_CFG).send && runDeps.provider !== "codex"
       ? createPlanWatch(planDepsFrom(deps, deps.cfg.plans), () => ({ project: project ?? basename(folder), folder, startSha: planStart, cause: runCause(), orderId: order.id, chatId }), {
-          onHold: (p) => registry.noteBlocked(registryId, { kind: "decision", label: `plan approval: ${p.title}`, since: now() }),
+          onHold: (p) => planBlock.hold(p),
+          onRelease: () => planBlock.release(),
         })
       : undefined;
   // The notes block (ADR-0043): fresh start only (`!runDeps.resume`, an actual fresh SDK start, never a queued follow-up into a live worker); only where the operator surface
@@ -1160,7 +1278,20 @@ function startSession(
     ...(runDeps.spend ? {} : { spend: { labels: spendLabels } }),
     ...(archiveOn && gcAllowed(archiveCfg!, "project") ? { transcriptGc: true } : {}),
   };
-  const run = start(
+  // A runner can report its first turn synchronously. Publish the input just
+  // before invoking it, and withdraw that exact input if no run was created.
+  const launch: StartFn = (...args) => {
+    const withdraw = deliverInput(initialCause);
+    try { return start(...args); }
+    catch (error) {
+      withdraw();
+      faults.guard("pipeline.startFailure", () => ledger.recordOutcome(order.id, "error", "Worker startup failed."), ctx);
+      if (initialCause) refreshThread(deps, initialCause.threadId);
+      throw error;
+    }
+  };
+  const holdApproval = trackApprovals(registry, registryId);
+  const run = launch(
     order,
     {
       // Every compact boundary is recorded (spec C.6), archive on or off; only the PreCompact copy needs the archive.
@@ -1174,12 +1305,22 @@ function startSession(
         : {}),
       onMessage: (t, kind) => {
         registry.noteOutput(registryId, now());
+        if (kind !== "tool") lastShownText = t.trim();
         void deps.reply(chatId, t, project, undefined, { kind: kind === "tool" ? "progress" : "text" });
       },
+      // The Claude input stream can fail before the SDK has pulled the first message.
+      onFirstInput: () => { initialUndelivered = undefined; },
+      onTurnActive: () => {
+        if (!replaced()) faults.guard("pipeline.turnActive", () => registry.noteTurnActive(registryId, now()), ctx);
+      },
       // A turn took its inputs (Codex: one each); attribution follows what it consumed.
-      onTurnStart: (n) => faults.guard("pipeline.turnStart", () => registry.startTurn(registryId, n), ctx),
+      onTurnStart: (n) => {
+        if (n > 0) initialUndelivered = undefined;
+        if (!replaced()) faults.guard("pipeline.turnStart", () => registry.startTurn(registryId, n), ctx);
+      },
       // The turn is over: every cause it consumed is answered (spec §4.2).
       onTurnEnd: () => {
+        if (replaced()) return;
         const turnCause = runCause(); // read before answerTurn clears the turn
         faults.guard("pipeline.turnEnd", () => answerTurn(deps, registryId), ctx);
         sendPlans(turnCause);
@@ -1187,9 +1328,10 @@ function startSession(
       // Liveness pulse on ANY streamed SDK event — the authoritative clock the watchdog, the idle
       // sweep and every status line read. Without it a worker mid-generation (a long turn writing
       // one huge file) reads as silent and is alerted on / swept as idle (docs/adr/0003-…).
-      onHeartbeat: () => {
+      onHeartbeat: (progress) => {
         try {
           registry.noteHeartbeat(registryId, now());
+          if (progress) registry.noteProgress(registryId, now());
         } catch {
           // observer only — never break the worker path
         }
@@ -1197,11 +1339,7 @@ function startSession(
       // An escalation suspends the worker mid-tool with no SDK events: mark it so it reads as
       // awaiting-operator rather than silent, and clear it the moment the operator answers.
       onEscalation: async (reason, signal, call) => {
-        try {
-          registry.noteBlocked(registryId, { kind: "approval", label: reason, since: now() });
-        } catch {
-          /* observer only */
-        }
+        const release = holdApproval(reason, now());
         try {
           return await patientApproval((signal) => deps.askApproval(chatId, reason, signal, undefined, { project, folder: order.folder, sessionId: registryId }), reason, {
             patience: deps.cfg.governor ?? DEFAULT_GOVERNOR_CFG,
@@ -1226,12 +1364,7 @@ function startSession(
               : undefined,
           });
         } finally {
-          try {
-            registry.noteBlocked(registryId, undefined);
-            registry.touch(registryId, now());
-          } catch {
-            /* observer only */
-          }
+          release(now());
           const c = registry.causeOf(registryId);
           if (c) refreshThread(deps, c.threadId); // no longer waiting on the operator
         }
@@ -1239,7 +1372,11 @@ function startSession(
       // ask_operator is attached exactly when postDecision is wired; the native ask is redirected to it (ADR-0049).
       askOperator: !!deps.postDecision,
       onRateLimit: (info) => deps.usage?.noteRateLimit(info),
-      onEvent: (kind, data) => { if (kind === "worker_context_launch" && data) recordSessionContextLaunch(ledger, data); ledger.recordEvent(kind, { orderId: order.id, folder: order.folder, data }); },
+      onEvent: (kind, data) => {
+        if (kind === "worker_context_launch" && data) return recordWorkerLaunch(ledger, data, { orderId: order.id, folder: order.folder });
+        ledger.recordEvent(kind, { orderId: order.id, folder: order.folder, data });
+      },
+      withWindowBatch: record => ledger.transaction(record),
       onContextWindow: (model, tokens, sid) => { if (sid) recordSessionWindow(ledger, sid, model, tokens); },
       autoApprove: () => deps.trust.isTrusted(order.folder),
       onAutoApprove: (reason) => {
@@ -1278,7 +1415,13 @@ function startSession(
       // A held plan speaks first (ADR-0036), then an armed context checkpoint (ADR-0021).
       contextSteer: watch || planWatch ? (tool, input, call) => planWatch?.steer(tool, input, call) ?? watch?.steer(tool, input, call) : undefined,
       // A task just finished and the session is at rest, its cache warm: the `settled` boundary.
-      onSettled: () => faults.contain("pipeline.contextSettle", () => settleLive(), ctx),
+      onSettled: () => faults.contain("pipeline.contextSettle", async () => {
+        await settleLive();
+        if (deps.todo?.recheckProject && !replaced() && !pendingClose && !retryPending && !sdkSwitchRequested &&
+            !watch?.pending() && !run.closed?.() && run.active?.() === false && !run.queued?.()) {
+          deps.todo.recheckProject(folder);
+        }
+      }, ctx),
       onTurnComplete: (result) => {
         if (result.sessionId) lastSessionId = result.sessionId;
         const kind = result.apiError;
@@ -1311,8 +1454,14 @@ function startSession(
           (deps.sleep ?? realSleep)(delayMs).then(() => {
             retryPending = false;
             registry.touch(registryId, now());
-            deliverInput(registry.lastCauseOf(registryId)); // the retried brief answers the failed turn's cause
-            runRef?.followUp(apiRetryFollowUp(order.task), "after-turn");
+            try {
+              runRef?.followUp(apiRetryFollowUp(order.task), "after-turn");
+              deliverInput(registry.lastCauseOf(registryId)); // the retried brief answers the failed turn's cause
+            } catch (error) {
+              if (!(error instanceof SoloHold)) throw error;
+              runRef?.close();
+              void deps.reply(chatId, error.message, project, "alert");
+            }
           }),
           { project, orderId: order.id, folder: order.folder },
         );
@@ -1323,12 +1472,18 @@ function startSession(
   runRef = run;
   // The operator's own message always wins over an armed checkpoint: it disarms the steer, and the
   // next settle decides afresh (with a full handoff turn if still needed).
+  // Kept here too, so the end rule holds for a run that reports no `stopped` of its own (ADR-0167).
+  let keptStop: RunStop | undefined;
   const control: SessionRun = {
     ...run,
+    interrupt: async (stop) => {
+      keptStop = strongerStop(keptStop, stop);
+      await run.interrupt(keptStop);
+    },
     followUp: (text: string, timing: FollowUpTiming, cause?: Cause) => {
+      run.followUp(text, timing);
       watch?.disarm();
       deliverInput(cause);
-      run.followUp(text, timing);
     },
     held: () => planWatch?.held(),
     closed: () => sdkSwitchRequested || run.closed(),
@@ -1399,7 +1554,31 @@ function startSession(
   // The hold a settle close put on the folder (if any). Taken FIRST, so a throw anywhere in the
   // completion below still releases it (see `ended` rejection) — never only via the hold's bound.
   let closing: PendingClose | undefined;
+  let receivedResult = false;
+  let detached = false;
+  let handoffOwnsClaim = false;
+  // Only after the old stream has drained and released admission. A checkpoint
+  // continuation and an operator reopening the session both take precedence.
+  const wakeIdleQueue = () => faults.guard("pipeline.wakeQueue", () => {
+    if (detached && captured?.status === "idle" && registry.get(registryId) === captured &&
+        !registry.getControl(registryId) && !resuming.has(registryId)) deps.todo?.recheckProject?.(folder);
+  }, ctx);
+  const detachFinished = () => {
+    registry.setStatus(registryId, "idle");
+    registry.touch(registryId, now());
+    registry.noteBlocked(registryId, undefined);
+    registry.detachControl(registryId);
+    detached = true;
+  };
+  const finishInputs = () => {
+    refShown.delete(registryId);
+    registry.endTurn(registryId, { all: true });
+    for (const threadId of runThreads) refreshThread(deps, threadId);
+  };
   const ended = run.done.then((result) => {
+    receivedResult = true;
+    if (!result.ok && initialUndelivered) initialUndelivered();
+    initialUndelivered = undefined;
     // The final line answers the latest cause — read before anything below, and from the run itself
     // when the registry entry is already gone (/kill, idle sweep).
     const finalCause = registry.causeOf(registryId) ?? registry.lastCauseOf(registryId) ?? runLast;
@@ -1408,21 +1587,29 @@ function startSession(
     closing = pc;
     // A REMOVED entry (/kill, idle sweep) still owes its causes an answer and its final line; only a run whose
     // entry or control now belongs to a replacement must not touch it.
-    const current = registry.get(registryId);
-    if(current && (current!==captured || registry.getControl(registryId)!==control)){releaseAdmission();return;}
+    if (replaced()) {
+      pc?.release();
+      releaseAdmission();
+      return;
+    }
     if (result.sessionId) {
       // Tag the id with the SDK that minted it — a later resume under a different worker SDK must
       // start fresh instead of feeding it an id it has never heard of.
       registry.setSdkSessionId(registryId, result.sessionId, result.provider ?? runDeps.provider);
-      ledger.recordSession(order.id, result.sessionId, result.provider ?? runDeps.provider);
     }
-    ledger.recordOutcome(order.id, result.ok ? "done" : "error", result.summary);
-    recordRunHeads.end(ledger, order.id, order.folder);
+    // The operator's own stop is its own outcome, never a failure (ADR-0167). A finished turn stays done.
+    const requested = strongerStop(keptStop, result.stopped);
+    const operatorStop = !result.ok && requested?.by.kind === "operator" ? requested : undefined;
+    const stoppedLine = operatorStop ? stopLine(operatorStop, now()) : undefined;
+    recordFinishedOrder(ledger, order, {
+      status: operatorStop ? "stopped" : result.ok ? "done" : "error", summary: stoppedLine ?? result.summary,
+      sessionId: result.sessionId, provider: result.provider ?? runDeps.provider,
+    });
+    if (operatorStop && plainRunError(result.summary) !== result.summary) {
+      faults.guard("pipeline.runStopped", () => ledger.recordEvent("run_stopped", { orderId: order.id, folder: order.folder, data: { error: result.summary } }), ctx);
+    }
     // Keep the project listed as idle; drop the dead handle so the next follow-up resumes.
-    registry.setStatus(registryId, "idle");
-    registry.touch(registryId, now());
-    registry.noteBlocked(registryId, undefined); // the run is over — nothing is blocked
-    registry.detachControl(registryId);
+    detachFinished();
     // LEARNED cache-TTL observation: this was a resume (runDeps.resume set) — was the prompt
     // cache still warm on the FIRST post-resume turn (not just some later turn in this run, which
     // would already hit the cache that first turn rewarmed)? If the SDK forked a new transcript
@@ -1431,16 +1618,15 @@ function startSession(
     // file, not a real idle-gap miss) — recording it (even as a "skip if unreadable" best effort)
     // would poison the learner with data that doesn't reflect the idle gap being measured. Same
     // "skip, don't guess" rule as everywhere else here: a fork records NOTHING. Only the
-    // non-forked path scans the lines appended after the pre-resume line count captured at gate
+    // non-forked path scans the lines appended after the pre-resume boundary captured at gate
     // time — undefined (unmeasured) also means skip. Best-effort: a broken/unreadable transcript
     // must never misrecord a false miss, so it's skipped rather than recorded as 0.
     if (runDeps.resume && result.sessionId && result.sessionId === runDeps.resume && result.firstCall) {
       // The stream's first main-thread call is the resume's first turn (spec §6.3): no transcript lines to count.
       faults.guard("pipeline.cacheObservation", () => ledger.recordCacheObservation(resumeIdleMs, result.firstCall!.cacheRead > 0), ctx);
-    } else if (runDeps.resume && result.sessionId && result.sessionId === runDeps.resume && resumePreLines !== undefined) {
+    } else if (runDeps.resume && result.sessionId && result.sessionId === runDeps.resume && cacheProbe) {
       try {
-        const cacheReadFn = deps.cacheRead ?? firstAssistantCacheReadAfter;
-        const cacheRead = cacheReadFn(order.folder, result.sessionId, resumePreLines);
+        const cacheRead = cacheProbe();
         if (cacheRead !== undefined) ledger.recordCacheObservation(resumeIdleMs, cacheRead > 0);
       } catch {
         // best-effort — never affects the resume itself
@@ -1461,7 +1647,9 @@ function startSession(
         workClass: "interactive" as WorkClass,
         notify,
       };
-      if (watch?.pending()) {
+      if (operatorStop) {
+        // The operator ended the run: no further turn starts on its behalf.
+      } else if (watch?.pending()) {
         // An SDK end while owned helpers still run cannot authorize a context reset.
       } else if (info && pc?.kind === "checkpoint") {
         // The worker wrote its note in its own context at the checkpoint — no extra handoff turn,
@@ -1488,6 +1676,7 @@ function startSession(
     }
     // The handoff is its own detached unit (ADR-0010): a rejection is reported, never thrown. A
     // checkpoint's task is not done: once the handoff is complete, a continuation picks it up fresh.
+    handoffOwnsClaim = true;
     faults.contain(
       "pipeline.handoff",
       () =>
@@ -1496,33 +1685,57 @@ function startSession(
           .finally(() => {releaseAdmission();}) // also after a rejected handoff, so a failed handoff never leaves the folder's claim behind (#1427)
           .then(async () => {
             const entry = registry.get(registryId);
-            if (pc?.kind !== "checkpoint" || !entry || entry!==captured || deps.lifecycle?.draining()) return;
+            if (operatorStop || pc?.kind !== "checkpoint" || !entry || entry!==captured || deps.lifecycle?.draining()) return;
             if (pc.decision.reason === "absolute-checkpoint" && entry.sdkSessionId) return; // the durable note failed; retain ownership for a later resume
             if (registry.getControl(registryId) || resuming.has(registryId)) return; // the operator already reopened it
             await resumeSession(entry, continuationBrief(), chatId, deps, now, start);
-          }),
+          }).finally(wakeIdleQueue),
       ctx,
     );
     // A completed interactive turn is DONE — it stays in the muted DM firehose (the operator is
     // already in this conversation; it is not a walked-away job, so it is NOT a `result` and must not
     // spam the group). A failed one is an ALERT the operator must see (Decisions). The frontend
     // prepends the single priority accent (🟢/🔴) — no per-call-site glyph here (Feature 2).
-    void deps.reply(chatId, result.ok ? result.summary || "done" : result.summary || "failed", project, result.ok ? "done" : "alert", { cause: finalCause });
+    // The summary is the last turn's text, which the stream already showed. Posted again at a late close (an idle
+    // sweep, a reload) it reads as a new message, e.g. a plan prompt long after its card was answered.
+    const alreadyShown = result.ok && result.summary.trim() !== "" && result.summary.trim() === lastShownText;
+    const finalText = stoppedLine ?? (result.ok ? result.summary || "done" : plainRunError(result.summary) || "failed");
+    if (!alreadyShown) faults.contain("pipeline.result", () => deps.reply(chatId, finalText, project, result.ok || operatorStop ? "done" : "alert", { cause: finalCause }), ctx);
     sendPlans(finalCause);
     // The run is over: whatever it was given and never answered is answered now (spec §5).
-    refShown.delete(registryId);
-    registry.endTurn(registryId, { all: true });
-    for (const threadId of runThreads) refreshThread(deps, threadId);
+    finishInputs();
   });
   faults.contain("pipeline.runDone", ended, ctx);
-  void ended.catch(() => (closing ?? pendingClose)?.release()); // release() is idempotent
-  const endedQuietly = ended.then(
-    () => undefined,
-    () => undefined,
-  );
+  // SDK startup can reject after returning a handle. A failed completion write
+  // is equally terminal for that handle. Neither may leave a dead input queue
+  // attached, or release a claim while a successful handoff still owns it.
+  const endedQuietly = ended.catch(() => {
+    if (!handoffOwnsClaim) {
+      (closing ?? pendingClose)?.release();
+      faults.guard("pipeline.releaseAdmission", releaseAdmission, ctx);
+    }
+    const operatorStop = !receivedResult && keptStop?.by.kind === "operator" ? keptStop : undefined;
+    if (!receivedResult) {
+      initialUndelivered?.();
+      initialUndelivered = undefined;
+      faults.guard("pipeline.rejectedRun", () => ledger.recordOutcome(order.id, operatorStop ? "stopped" : "error", operatorStop ? stopLine(operatorStop, now()) : "Worker ended unexpectedly."), ctx);
+    }
+    const current = registry.get(registryId);
+    if (current && (current !== captured || registry.getControl(registryId) !== (detached ? undefined : control))) return;
+    const cause = runCause();
+    if (current && !detached) detachFinished();
+    finishInputs();
+    const text = operatorStop
+      ? stopLine(operatorStop, now())
+      : receivedResult
+      ? "The worker finished, but Neo could not save its result. Check the project before retrying."
+      : "The worker ended unexpectedly. Some messages may not have run. Check the project before resending.";
+    faults.contain("pipeline.failureNotice", () => deps.reply(chatId, text, project, operatorStop ? "done" : "alert", { cause }), ctx);
+  });
   runEnded.set(registryId, endedQuietly);
   void endedQuietly.then(() => {
     if (runEnded.get(registryId) === endedQuietly) runEnded.delete(registryId);
+    if (!handoffOwnsClaim) wakeIdleQueue();
   });
 
   return run;

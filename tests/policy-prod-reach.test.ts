@@ -6,7 +6,7 @@ import { mkdirSync, mkdtempSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DEFAULT_POLICY_CFG, readPolicyCfg, type PolicyCfg } from "../src/engine/deploy-cfg";
-import { decide, setPolicy } from "../src/engine/governor";
+import { decide, MONITOR_DENY, setPolicy } from "../src/engine/governor";
 import { compilePolicy, policyHit, type PolicyRegistry } from "../src/engine/policy";
 import { buildCanUseTool } from "../src/engine/session-runner";
 
@@ -119,11 +119,11 @@ test("PR.8 boot reads the ADR-0070 identities file (paths only) when sshIdentiti
   expect(decide("Bash", cmd, { folder: ops, outOfFolderWrites: "allow" })).toMatchObject({ escalate: expect.stringContaining("risky") });
 });
 
-test("PR.9 a Monitor command is a shell call too: it asks, fenced, even in a trusted project", async () => {
+test("PR.9 prod-reach recognizes Monitor, but ADR-0126 denies it without escalation even in a trusted project", async () => {
   setPolicy(make());
   expect(policyHit(make(), "Monitor", { command: "ssh deploy@198.51.100.7 tail -f /var/log/app" }, shop)).toMatchObject({ rule: "prod-reach" });
   let asked = 0;
   const can = buildCanUseTool({ onEscalation: async () => (asked++, "deny" as const), autoApprove: () => true } as never, shop, "neo", "allow");
-  expect(await can("Monitor", { command: "ssh deploy@box.prod.test journalctl -f" })).toMatchObject({ behavior: "deny" });
-  expect(asked).toBe(1);
+  expect(await can("Monitor", { command: "ssh deploy@box.prod.test journalctl -f" })).toEqual({ behavior: "deny", message: MONITOR_DENY });
+  expect(asked).toBe(0);
 });

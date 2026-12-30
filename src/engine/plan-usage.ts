@@ -18,6 +18,8 @@ export interface PlanWindow {
   utilization: number | null;
   /** Epoch seconds; null when the plan gave none. */
   resetsAt: number | null;
+  /** Only retained for strict solo checks on the in-memory reading. */
+  overageEnabled?: boolean;
 }
 
 type Raw = Record<string, unknown>;
@@ -45,7 +47,7 @@ function windowOf(type: string, v: Raw): PlanWindow | undefined {
 }
 
 /** The answer's windows; undefined for a shape that does not fit. Unknown window keys with the window shape are kept. */
-export function parsePlanUsage(raw: unknown): { available: boolean; subscriptionType: string | null; windows: PlanWindow[] } | undefined {
+export function parsePlanUsage(raw: unknown, solo = false): { available: boolean; subscriptionType: string | null; windows: PlanWindow[] } | undefined {
   if (!isObj(raw) || typeof raw.rate_limits_available !== "boolean") return undefined;
   const subscriptionType = typeof raw.subscription_type === "string" ? raw.subscription_type : null;
   const rl = raw.rate_limits;
@@ -63,9 +65,12 @@ export function parsePlanUsage(raw: unknown): { available: boolean; subscription
       continue;
     }
     if (k === "extra_usage") {
-      // Utilization only: the money fields (limits, credits, currency) never leave this function.
-      const u = isObj(v) ? fraction(v.utilization) : undefined;
-      if (typeof u === "number") windows.push({ type: k, utilization: u, resetsAt: null });
+      // Keep the explicit switch in solo mode. Money fields never leave this function.
+      if (!isObj(v)) continue;
+      const u = fraction(v.utilization);
+      if (solo && typeof v.is_enabled === "boolean") {
+        windows.push({ type: k, utilization: u ?? null, resetsAt: null, overageEnabled: v.is_enabled });
+      } else if (typeof u === "number") windows.push({ type: k, utilization: u, resetsAt: null });
       continue;
     }
     if (!isObj(v) || !has(v, "utilization") || !has(v, "resets_at")) continue;
@@ -84,7 +89,7 @@ export async function readPlanUsage(q: unknown, timeoutMs: number): Promise<Plan
     const call = Promise.resolve().then(() => (fn as (o: { skipBehaviors: boolean }) => Promise<unknown>).call(q, { skipBehaviors: true }));
     call.catch(() => undefined); // a late rejection after the timeout is not an unhandled one
     const timeout = new Promise<undefined>((resolve) => { timer = setTimeout(() => resolve(undefined), timeoutMs); });
-    const p = parsePlanUsage(await Promise.race([call, timeout]));
+    const p = parsePlanUsage(await Promise.race([call, timeout]), cfg.solo);
     return p?.available ? p.windows : undefined;
   } catch {
     return undefined;
@@ -93,11 +98,11 @@ export async function readPlanUsage(q: unknown, timeoutMs: number): Promise<Plan
   }
 }
 
-let cfg: { read: boolean; everyMs: number; timeoutMs: number } = { read: false, everyMs: 3_600_000, timeoutMs: 5000 };
+let cfg: { read: boolean; everyMs: number; timeoutMs: number; solo?: boolean } = { read: false, everyMs: 3_600_000, timeoutMs: 5000 };
 let lastClaim: number | undefined;
 
 /** Set at boot from `usage.plan` (off by default). A new configuration resets the claim. */
-export function configurePlanUsage(c: { read: boolean; everyMs: number; timeoutMs: number }): void {
+export function configurePlanUsage(c: typeof cfg): void {
   cfg = { ...c };
   lastClaim = undefined;
 }

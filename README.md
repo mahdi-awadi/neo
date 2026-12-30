@@ -13,6 +13,26 @@ and, optionally, customer-message reading (Gemini).
 > subscription by default. You can flip new operator work to OpenAI Codex SDK with `/sdk codex`,
 > the web console switch, or `config.json`.
 
+## Customer email and reminders
+
+The [email and planner guide](docs/roadmap-features.md) covers two optional features. Gemini can prepare email drafts for review outside Solo mode. Workspace can track reminders and outstanding amounts locally, including in Solo mode. Both features default to off.
+
+## Try the multi-project workspace
+
+For the [local acceptance suite and prerequisites](docs/solo-implementation.md#local-acceptance-for-one-operator), run `bun --no-env-file tools/solo/check.ts`. It uses fixtures and requires no outside testers.
+
+Run from a development checkout with Bun 1.3.11. This loopback demo uses ten synthetic projects, a temporary login and read-only phone pairing.
+
+```sh
+bun install --frozen-lockfile
+(cd apps/web && bun install --frozen-lockfile --ignore-scripts)
+NEO_WORKSPACE=1 NEO_WORKSPACE_CONNECTIONS=1 NEO_COMPANION=1 NEO_COMPANION_READ_ONLY=1 bun --no-env-file tools/console-demo/serve.ts --solo en
+```
+
+Open the printed login locally, choose **Workspace**, and select a project. Open **Operations** to inspect queue delays or try adding a disposable development connection with no credentials. Use `--solo ar` for Arabic. Keep the login URL private. Stop with Ctrl+C. For a network-disabled check using a local Docker engine, run `tools/console-demo/check-container.sh`.
+
+[Workspace settings](docs/workspace.md) · [Mobile companion](docs/mobile.md) · [Service evidence](docs/service-evidence.md) · [API and MCP connections](docs/connection-rehearsal.md) · [Private trial](docs/solo-pilot.md) · [Implementation status](docs/solo-implementation.md)
+
 ## Architecture
 
 ```
@@ -33,7 +53,7 @@ Worker    (Claude Agent SDK by default, or Codex    ← does the actual project 
 - **Worker** — a SDK session opened in a project folder. The default Claude adapter uses
   `@anthropic-ai/claude-agent-sdk`, loading `~/.claude` plugins/skills and that folder's
   `CLAUDE.md` / `.mcp.json` / settings. The optional Codex adapter uses `@openai/codex-sdk` threads
-  with Codex sandbox/approval controls.
+  with full host access for authorized operator work (ADR-0172).
 
 ## Features
 
@@ -64,8 +84,9 @@ Worker    (Claude Agent SDK by default, or Codex    ← does the actual project 
   explicit and reverts after a single message (`/pin` to hold it), so stray messages never stick to a
   project. When a project is busy, the reply reports its **real status** — not an opaque "busy".
 - **The "company" — an always-on default project** that answers free-text orders when nothing else
-  is active, and can **dispatch** project work to governed sub-workers. A dispatch has no time limit;
-  only a stall/liveness monitor aborts a truly silent (hung) worker, after a graceful wrap-up window.
+  is active, and can **dispatch** project work to governed sub-workers. A dispatch has no time limit.
+  The opt-in stall monitor (off by default) aborts a truly silent worker after a wrap-up window. While queued
+  work waits, Neo also stops a hung command, and then its run if the run stays silent (ADR-0167).
   The company gets a progress digest while a dispatch runs and always gets its final result,
   including where an interrupted run stopped (ADR-0007). A `sessions`
   tool gives it live awareness of every project's state. Every dispatched brief steers the worker
@@ -237,6 +258,8 @@ Precedence is **environment variable → `config.json` → built-in default**. S
 | `WEB_HOST` | `127.0.0.1` | Interface the web console binds (localhost by default). |
 | `WEB_PORT` | `3003` | Web console port. |
 | `PUBLIC_URL` | *(empty)* | Public HTTPS URL the console is reached at (behind your proxy). |
+| `NEO_GEMINI_EMAIL_MODEL` | *(empty)* | Gemini text model ID for operator-requested email drafts. Disabled in Solo. |
+| `NEO_WORKSPACE_PLANNER` | `0` | Set to `1` with Workspace enabled for private finance and reminders. |
 | `GEMINI_API_KEY` | *(empty)* | Gemini key for the customer-facing path (kept off the subscription). |
 | `STITCH_API_KEY` | *(empty)* | Google Stitch MCP (design generation) for operator workers. Off when empty. |
 | `CODEBASE_MEMORY_BIN` | *(empty)* | Path to the codebase-memory MCP binary (code intelligence). Off when empty. |
@@ -274,8 +297,9 @@ routing, `telegramAllowFrom`, …) are documented in **[docs/CONFIG.md](docs/CON
   warned with the real reset time and started anyway, never refused by the engine.
 - **Approval gate.** The governor is default-escalate: unknown/foreign MCP tools, `WebFetch`, and
   out-of-folder writes ask the operator on the Claude path (autonomous paths auto-deny). File writes
-  are path-fenced to the session's project folder. The Codex path uses Codex sandbox/approval policy;
-  Codex SDK does not expose Claude's `canUseTool` hook.
+  are path-fenced to the session's project folder. Neo launches Codex with its OS sandbox disabled.
+  The SDK lacks Claude's `canUseTool` hook. Public read-only work uses governed Claude, and
+  requests that need isolation cannot start a Codex process.
 
 ## Loops (autonomy)
 
@@ -296,12 +320,17 @@ Stack: **Bun + TypeScript**, test-driven.
 
 ```bash
 bun install
-bun test              # run the suite (818 tests)
+bun --no-env-file test # run local tests without loading .env
 bunx tsc --noEmit     # typecheck
 bun run src/daemon.ts # run the engine
 ```
 
-`@anthropic-ai/claude-agent-sdk` is pinned to an exact version (`0.3.286`) in `package.json`, so
+The Bun test preload blocks the default Claude `query` and Codex constructor. Inject a fake
+worker, query or Codex factory for ordinary tests. Keep `NEO_SDK_LIVE` and `NEO_LIVE` unset
+in the shell. Those flags enable explicit live probes that can consume subscription usage.
+The preload applies to the test process and does not isolate arbitrary subprocesses.
+
+`@anthropic-ai/claude-agent-sdk` is pinned to an exact version in `package.json`, so
 every install of a given commit gets the same worker binary. Bump the pin deliberately, then restart
 the daemon: a worker reads its SDK at launch, so a new version reaches no running worker.
 

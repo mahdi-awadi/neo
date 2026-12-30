@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { dashboardSnapshot, listRepos } from "../src/engine/dashboard";
 import { createRegistry } from "../src/engine/registry";
+import { recordSessionWindow } from "../src/engine/context-policy";
 import { openLedger } from "../src/engine/ledger";
 import type { Order } from "../src/types";
 
@@ -101,15 +102,19 @@ test("dashboardSnapshot threads windowTokensByModel into the signals call, same 
   expect(seenOpts?.windowTokensByModel).toEqual({ "big-model": 1_000_000 });
 });
 
-test("dashboard rows expose ctxPct via the default sessionContext (no signals injected)", () => {
+test("dashboard hides missing context while preserving a measured zero", () => {
   const registry = createRegistry();
   const withId = registry.add(order({ id: "d2", folder: "/p/no-transcript", task: "t" }), 0);
   registry.setSdkSessionId(withId.id, "sess-does-not-exist");
   const noId = registry.add(order({ id: "d3", folder: "/p/other", task: "t" }), 0);
   const ledger = openLedger(":memory:");
   const rows = dashboardSnapshot({ registry, ledger, chatId: 0, now: 10_000 }).projects;
-  expect(rows.find((r) => r.id === "d2")!.ctxPct).toBe(0);
+  expect(rows.find((r) => r.id === "d2")!.ctxPct).toBeUndefined();
   expect(rows.find((r) => r.id === "d3")!.ctxPct).toBeUndefined();
+  recordSessionWindow(ledger, "sess-does-not-exist", "measured-model", 200_000);
+  ledger.sessionFacts = () => ({ contextTokens: 0, model: "measured-model", apiCalls: 1, firstAt: 1, lastAt: 2 });
+  const measured = dashboardSnapshot({ registry, ledger, chatId: 0, now: 10_000 }).projects;
+  expect(measured.find(r => r.id === "d2")!.ctxPct).toBe(0);
 });
 
 // The console has to speak the same vocabulary as /list and `sessions` — a project shown as
@@ -133,12 +138,13 @@ test("dashboardSnapshot carries the derived state and the one-line status per pr
 
 // ADR-0013: the console's ctx% must use the SDK-reported window the ledger holds, merged under the
 // operator's override — the 235–306% the console showed was a 1M Opus session divided by 200k.
-test("dashboardSnapshot measures with the SDK-reported windows from the ledger, override on top", () => {
+test("dashboardSnapshot measures with this session's SDK windows and operator overrides", () => {
   const registry = createRegistry();
   const s = registry.add(order({ id: "d5", folder: "/p/gold", task: "t" }), 0);
   registry.setSdkSessionId(s.id, "sess-y");
   const ledger = openLedger(":memory:");
-  ledger.recordModelWindow("claude-opus-5-5", 1_000_000);
+  ledger.recordModelWindow("claude-opus-5-5", 200_000);
+  recordSessionWindow(ledger, "sess-y", "claude-opus-5-5", 1_000_000);
   let seen: Record<string, number> | undefined;
   dashboardSnapshot({
     registry,
@@ -152,6 +158,29 @@ test("dashboardSnapshot measures with the SDK-reported windows from the ledger, 
     },
   });
   expect(seen).toEqual({ "claude-opus-5-5": 1_000_000, "big-model": 2_000_000 });
+});
+
+test("dashboard reads journal context before transcripts and never borrows another session's window", () => {
+  const registry = createRegistry();
+  const ledger = openLedger(":memory:");
+  const model = "claude-opus-5-5";
+  ledger.recordModelWindow(model, 1_000_000);
+  const tokens = { input: 1, output: 1, cacheRead: 0, cacheCreation: 0, write1h: 0, write5m: 0, costUsd: 0, byModel: {} };
+  for (const id of ["small", "large", "unknown"]) {
+    registry.add(order({ id, folder: "/p/" + id }), 0);
+    registry.setSdkSessionId(id, id);
+    ledger.bookSpend({
+      at: 1, sdkSessionId: id, runKey: id, seq: 1, provider: "claude", source: "dispatch", workClass: "background",
+      rule: "fresh", booked: tokens, spent: tokens, streamed: false, apiCalls: 1, subagentCalls: 0,
+      model, contextTokens: 100_000,
+    });
+  }
+  recordSessionWindow(ledger, "small", model, 200_000);
+  recordSessionWindow(ledger, "large", model, 1_000_000);
+  const read = (windowTokensByModel?: Record<string, number>) =>
+    Object.fromEntries(dashboardSnapshot({ registry, ledger, chatId: 0, now: 2, windowTokensByModel }).projects.map(p => [p.id, p.ctxPct]));
+  expect(read()).toEqual({ small: 50, large: 10, unknown: undefined });
+  expect(read({ [model]: 400_000 })).toEqual({ small: 25, large: 25, unknown: 25 });
 });
 
 test("dashboardSnapshot shows no ctx% while the window is only a guess (never a fake 274%)", () => {
@@ -191,6 +220,20 @@ test("dashboard rows carry the context band and the last reset; the snapshot lis
   expect(row.lastReset).toEqual({ verdict: "handoff", reason: "above-sweet-spot", at: 100 });
   expect(snap.contextEvents.map((e) => [e.project, e.verdict])).toEqual([["waselni", "clear"], ["gold", "resumed"], ["gold", "handoff"]]);
   expect(snap.contextEvents[1]).toMatchObject({ steps: 12, success: true });
+});
+
+test("the dashboard reset survives more than one page of unrelated context events", () => {
+  const ledger = openLedger(":memory:");
+  const registry = createRegistry();
+  registry.add(order({ id: "reader", folder: "/p/alpha" }));
+  ledger.recordContextEvent("/p/alpha", "clear", 0.9, 20);
+  ledger.recordContextEvent("/p/alpha", "fresh", 0, 20, { reason: "new" });
+  for (let i = 0; i < 32; i++) ledger.recordContextEvent("/p/alpha", i % 2 ? "resumed" : "deferred", 0.5, 21 + i);
+  ledger.recordContextEvent("/p/beta", "handoff", 0.7, 100);
+  const snap = dashboardSnapshot({ ledger, registry, chatId: 0, now: 200 });
+  expect(snap.projects[0]?.lastReset).toEqual({ verdict: "fresh", reason: "new", at: 20 });
+  expect(snap.contextEvents).toHaveLength(20);
+  expect(snap.contextEvents[0]).toMatchObject({ project: "beta", verdict: "handoff" });
 });
 
 // AC4.7 (spec §8.5): ctx% over 100 is impossible — the dashboard shows "?" (ctxSuspect), never the number.
@@ -387,4 +430,23 @@ test("U.2 the span is cfg.spend.viewDays and the fresh-start share is split per 
     { carrier: "system", share: 160 / 200, starts: 2 },
     { carrier: "brief", share: 0.1, starts: 1 },
   ]);
+});
+
+test("a project row names what its stop control stops (ADR-0167)", () => {
+  const registry = createRegistry();
+  const ledger = openLedger(":memory:");
+  const running = registry.add(order({ id: "r1", folder: "/p/alpha" }), 1000);
+  ledger.recordOrder(order({ id: "r1", folder: "/p/alpha" }));
+  const todo = ledger.addTodo({ project: "alpha", folder: "/p/alpha", brief: "b", workClass: "interactive", createdBy: "company" });
+  ledger.updateTodo(todo.id, { status: "running", orderId: "r1" });
+  const plain = registry.add(order({ id: "r2", folder: "/p/beta" }), 2000);
+  const done = registry.add(order({ id: "r3", folder: "/p/gamma" }), 3000);
+  ledger.recordOrder(order({ id: "r3", folder: "/p/gamma" }));
+  const old = ledger.addTodo({ project: "gamma", folder: "/p/gamma", brief: "b", workClass: "interactive", createdBy: "company" });
+  ledger.updateTodo(old.id, { status: "done", orderId: "r3" });
+  const rows = dashboardSnapshot({ registry, ledger, chatId: 0, reposRoot: "/nonexistent" }).projects;
+  const stopOf = (id: string) => rows.find((p) => p.id === id)!.stop;
+  expect(stopOf(running.id)).toEqual({ kind: "task", target: `${running.id}:r1`, todoId: todo.id });
+  expect(stopOf(plain.id)).toEqual({ kind: "session", target: `${plain.id}:r2` });
+  expect(stopOf(done.id)).toEqual({ kind: "session", target: `${done.id}:r3` });
 });

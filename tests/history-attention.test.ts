@@ -126,12 +126,15 @@ test("history items resolve themselves on recovery; no report yet keeps them; hi
   const r = runEngineProducer(h.deps, T0 + 4 * 60 * MIN);
   expect(r.resolved.length).toBe(2);
   expect(listOpen(h.ledger, { now: T0 + 4 * 60 * MIN })).toEqual([]);
-  // History turned off in the config: no seam, so an old item resolves too.
-  h.set({ embedder: { state: "off", since: T0, reason: "not_configured" }, vectors: UP });
+  // Both kinds survive a failed poll. Explicitly disabling history clears both.
+  h.set({ embedder: { state: "off", since: T0, reason: "not_configured" }, vectors: { state: "down", since: T0, reason: "vectors_down" } });
   runEngineProducer(h.deps, T0 + 5 * 60 * MIN);
-  expect(listOpen(h.ledger, { now: T0 + 5 * 60 * MIN }).length).toBe(1);
+  expect(listOpen(h.ledger, { now: T0 + 5 * 60 * MIN }).length).toBe(2);
+  h.deps.history!.services = () => { throw new Error("service report unavailable"); };
+  expect(runEngineProducer(h.deps, T0 + 5 * 60 * MIN + 1).resolved).toEqual([]);
+  expect(listOpen(h.ledger, { now: T0 + 5 * 60 * MIN + 1 }).length).toBe(2);
   delete h.deps.history;
-  runEngineProducer(h.deps, T0 + 6 * 60 * MIN);
+  expect(runEngineProducer(h.deps, T0 + 6 * 60 * MIN).resolved.length).toBe(2);
   expect(listOpen(h.ledger, { now: T0 + 6 * 60 * MIN })).toEqual([]);
 });
 
@@ -139,7 +142,12 @@ test("backup_failed: the real schedule's failure streak opens the item with its 
   const h = setup();
   const runs: ChildRun[] = [
     { code: 1, stdout: "", stderr: "backup_failed low_space 3.0 GiB free, need 20 GiB\n", timedOut: false },
-    { code: 0, stdout: JSON.stringify({ ok: true, manifest: { counts: { a: 1 } }, deleted: [] }) + "\n", stderr: "", timedOut: false },
+    { code: 0, stdout: JSON.stringify({
+      ok: true, file: "history-20261031T034100Z.db.gz", deleted: [],
+      manifest: { name: "history", file: "history-20261031T034100Z.db.gz", version: 1, userVersion: 4, compressed: true, source: "/data/test.db",
+        at: Date.parse("2026-10-31T03:41:00.000Z"), createdAt: "2026-10-31T03:41:00.000Z", integrity: "ok",
+        sha256: "a".repeat(64), bytes: 10, rawBytes: 40, ms: 5, counts: { a: 1 } },
+    }) + "\n", stderr: "", timedOut: false },
   ];
   let now = new Date(2026, 9, 30, 3, 40, 0).getTime();
   const schedule = createBackupSchedule({

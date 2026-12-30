@@ -1,6 +1,6 @@
 import { test, expect } from "bun:test";
 import { neoNotePath } from "../src/engine/context-policy";
-import { mkdtempSync, mkdirSync, writeFileSync, appendFileSync, rmSync, readFileSync, statSync } from "node:fs";
+import { mkdtempSync, mkdirSync, writeFileSync, appendFileSync, rmSync, readFileSync, statSync, renameSync, symlinkSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import {
@@ -36,7 +36,7 @@ import { createRegistry } from "../src/engine/registry";
 import { openLedger } from "../src/engine/ledger";
 import type { Order, SessionInfo } from "../src/types";
 import type { ContextSignals } from "../src/engine/context-policy";
-import { runOrder, runConfig } from "../src/engine/session-runner";
+import { runOrder, runConfig, startOrder } from "../src/engine/session-runner";
 import type { RunHandlers } from "../src/engine/session-runner";
 
 const CFG = {
@@ -238,6 +238,23 @@ test("encodeCwd matches Claude Code's project-dir encoding", () => {
   expect(encodeCwd("/home/my.app")).toBe("-home-my-app"); // dots encode too
 });
 
+test("a null record cannot erase first activity or a later escaped usage observation", () => {
+  const projectsDir = mkdtempSync(join(tmpdir(), "neo-ctx-candidate-"));
+  const folder = "/data/ctx-candidate";
+  const project = join(projectsDir, encodeCwd(folder));
+  const now = Date.parse("2026-12-20T08:00:00Z");
+  try {
+    mkdirSync(project);
+    const first = JSON.stringify({ type: "user", timestamp: new Date(now - 8_000).toISOString() });
+    const assistant = JSON.stringify({ type: "assistant", message: { usage: { input_tokens: 27 } } });
+    const escaped = assistant.replace('"usage"', '"\\u0075sage"');
+    writeFileSync(join(project, "sample.jsonl"), ["null", first, "null", escaped].join("\n"));
+    expect(sessionContext(folder, "sample", { projectsDir, now: () => now })).toMatchObject({
+      turns: 1, contextTokens: 27, ageMs: 8_000,
+    });
+  } finally { rmSync(projectsDir, { recursive: true, force: true }); }
+});
+
 test("sessionContext reads occupancy/turns/age from the transcript JSONL", () => {
   const projectsDir = mkdtempSync(join(tmpdir(), "neo-ctx-"));
   const dir = join(projectsDir, encodeCwd("/p/gold"));
@@ -284,20 +301,72 @@ function growing(name: string) {
   const file = join(dir, "s.jsonl");
   const turn = (input: number) => JSON.stringify({ type: "assistant", timestamp: "2026-07-08T00:00:00.000Z", message: { usage: { input_tokens: input } } });
   const read = () => sessionContext(`/p/${name}`, "s", { projectsDir });
-  return { file, turn, read };
+  return { file, turn, read, projectsDir };
 }
 
-test("sessionContext parses only the bytes appended since its last read", () => {
+test("sessionContext detects a changed boundary even when a rewritten transcript is longer", () => {
   const g = growing("grow");
   writeFileSync(g.file, g.turn(10) + "\n" + g.turn(20) + "\n");
   expect(g.read().turns).toBe(2);
-  // Blank out the already-read prefix in place (same size): a full re-read would now see 0 turns there.
+  // This is a replacement, not an append. Keep no turns from the old prefix.
   const size = Bun.file(g.file).size;
   writeFileSync(g.file, " ".repeat(size - 1) + "\n");
   appendFileSync(g.file, g.turn(30) + "\n");
   const sig = g.read();
-  expect(sig.turns).toBe(3);
+  expect(sig.turns).toBe(1);
   expect(sig.occupancy).toBeCloseTo(30 / windowTokensFor(undefined), 8);
+});
+
+test("the context and line readers ignore redirected project directories and session paths", () => {
+  const g = growing("ordinary");
+  try {
+    const opts = { projectsDir: g.projectsDir };
+    const turn = JSON.parse(g.turn(100));
+    turn.message.usage.cache_read_input_tokens = 20;
+    writeFileSync(g.file, JSON.stringify(turn) + "\n");
+    const source = encodeCwd("/p/ordinary");
+    symlinkSync(join(g.projectsDir, source), join(g.projectsDir, encodeCwd("/p/link")));
+    symlinkSync(g.file, join(g.projectsDir, source, "file-link.jsonl"));
+    for (const [folder, sid] of [["/p/link", "s"], ["/p/ordinary", "file-link"], ["/p/ordinary", "../" + source + "/s"]]) {
+      expect(sessionContext(folder, sid, opts).turns).toBe(0);
+      expect(transcriptLineCount(folder, sid, opts)).toBeUndefined();
+      expect(firstAssistantCacheReadAfter(folder, sid, 0, opts)).toBeUndefined();
+    }
+  } finally { rmSync(g.projectsDir, { recursive: true, force: true }); }
+});
+
+test("a replacement of the same size, a rotated file and a link never retain stale context", () => {
+  const g = growing("replaced");
+  try {
+    writeFileSync(g.file, g.turn(10) + "\n");
+    expect(g.read().contextTokens).toBe(10);
+    writeFileSync(g.file, g.turn(55) + "\n");
+    expect(g.read().contextTokens).toBe(55);
+    const next = g.file + ".next";
+    writeFileSync(next, g.turn(40) + "\n" + g.turn(82) + "\n");
+    renameSync(next, g.file);
+    expect(g.read()).toMatchObject({ turns: 2, contextTokens: 82 });
+    renameSync(g.file, next);
+    symlinkSync(next, g.file);
+    expect(g.read().turns).toBe(0);
+    expect(g.read().contextTokens).toBeUndefined();
+  } finally { rmSync(g.projectsDir, { recursive: true, force: true }); }
+});
+
+test("a partial multibyte record is counted once when completed across several chunks", () => {
+  const g = growing("chunked");
+  try {
+    const text = JSON.stringify({ ...JSON.parse(g.turn(48)), text: "أ".repeat(280_000) });
+    const buf = Buffer.from(text);
+    const cut = buf.lastIndexOf(Buffer.from("أ")) + 1;
+    writeFileSync(g.file, g.turn(45) + "\n");
+    appendFileSync(g.file, buf.subarray(0, cut));
+    expect(g.read()).toMatchObject({ turns: 1, contextTokens: 45 });
+    appendFileSync(g.file, buf.subarray(cut));
+    expect(g.read()).toMatchObject({ turns: 2, contextTokens: 48 });
+    appendFileSync(g.file, "\n" + g.turn(51) + "\n");
+    expect(g.read()).toMatchObject({ turns: 3, contextTokens: 51 });
+  } finally { rmSync(g.projectsDir, { recursive: true, force: true }); }
 });
 
 test("sessionContext re-reads from the start when the transcript shrank (rewritten)", () => {
@@ -343,6 +412,99 @@ test("runHandoff runs the handoff turn against the persisted session, then clear
   expect(ledger.listContextEvents()[0]?.verdict).toBe("handoff");
 });
 
+test("a handoff closes its live input only after the SDK settles, without a timeout interrupt", async () => {
+  const registry = createRegistry();
+  const ledger = openLedger(":memory:");
+  const folder = mkdtempSync(join(tmpdir(), "neo-handoff-stream-"));
+  const s = registry.add({ id: "stream", source: "neo", folder, task: "t", chatId: 1, createdAt: 0 }, 0);
+  registry.setSdkSessionId(s.id, "handoff-stream");
+  const seen: string[] = [];
+  const query = ({ prompt }: { prompt: AsyncIterable<unknown> }) => (async function* () {
+    for await (const _ of prompt) {
+      seen.push("input");
+      yield { type: "system", subtype: "session_state_changed", state: "running" };
+      yield { type: "result", subtype: "success", result: "background work in progress", total_cost_usd: 0 };
+      seen.push("background complete");
+      yield { type: "result", subtype: "success", result: "written", total_cost_usd: 0 };
+      seen.push("idle");
+      yield { type: "system", subtype: "session_state_changed", state: "idle" };
+    }
+    seen.push("end");
+  })();
+  try {
+    await runHandoff(s, { ...CFG, handoffTimeoutMs: 2000 }, {
+      registry, ledger,
+      start: (order, handlers, deps) => {
+        const run = startOrder(order, handlers, { ...deps, query: query as never });
+        return { ...run, close: () => { seen.push("close"); run.close(); },
+          interrupt: async () => { seen.push("interrupt"); await run.interrupt(); } };
+      },
+    });
+    expect(seen).toEqual(["input", "background complete", "idle", "close", "end"]);
+    expect(ledger.listContextEvents()[0]?.verdict).toBe("handoff");
+  } finally { rmSync(folder, { recursive: true, force: true }); }
+});
+
+test("a handoff handles synchronous settlement once and waits for cleanup before retiring the session", async () => {
+  const registry = createRegistry();
+  const ledger = openLedger(":memory:");
+  const folder = mkdtempSync(join(tmpdir(), "neo-handoff-sync-"));
+  const s = registry.add({ id: "fast", source: "neo", folder, task: "t", chatId: 1, createdAt: 0 }, 0);
+  registry.setSdkSessionId(s.id, "fast-session");
+  const seen: string[] = [];
+  try {
+    await runHandoff(s, { ...CFG, handoffTimeoutMs: 100 }, {
+      registry, ledger,
+      start: (_order, h) => {
+        h.onSettled?.();
+        h.onSettled?.();
+        return {
+          followUp: () => {}, queued: () => 0, active: () => false, closed: () => false,
+          close: () => { seen.push("close"); },
+          interrupt: async () => { seen.push("interrupt"); },
+          done: Promise.resolve().then(() => {
+            seen.push(registry.get(s.id)?.sdkSessionId ?? "missing");
+            return { ok: true, sessionId: "fast-session", summary: "written", costUsd: 0 };
+          }),
+        };
+      },
+    });
+    expect(seen).toEqual(["close", "fast-session"]);
+    expect(registry.get(s.id)?.sdkSessionId).toBe("");
+  } finally { rmSync(folder, { recursive: true, force: true }); }
+});
+
+test("a Codex handoff saves the settled reply when the worker cannot write the note", async () => {
+  const registry = createRegistry();
+  const ledger = openLedger(":memory:");
+  const folder = mkdtempSync(join(tmpdir(), "neo-handoff-codex-"));
+  const s = registry.add({ id: "codex", source: "neo", folder, task: "t", chatId: 1, createdAt: 0 }, 0);
+  registry.setSdkSessionId(s.id, "old-thread");
+  const resumed: string[] = [];
+  const thread = {
+    id: "old-thread",
+    async runStreamed() {
+      return { events: (async function* () {
+        yield { type: "item.completed", item: { id: "note", type: "agent_message", text: NOTE } };
+        yield { type: "turn.completed" };
+      })() };
+    },
+  };
+  try {
+    await runHandoff(s, { ...CFG, handoffTimeoutMs: 2000 }, {
+      registry, ledger, requireContinuity: true,
+      runDeps: { provider: "codex", codexFactory: async () => ({
+        startThread: () => { throw new Error("unexpected cold start"); },
+        resumeThread: (id: string) => { resumed.push(id); return thread; },
+      } as never) },
+    });
+    expect(resumed).toEqual(["old-thread"]);
+    expect(ledger.listContextEvents()[0]?.verdict).toBe("handoff");
+    expect(readFileSync(neoNotePath(folder), "utf8")).toContain(NOTE);
+    expect(registry.get(s.id)?.sdkSessionId).toBe("");
+  } finally { rmSync(folder, { recursive: true, force: true }); }
+});
+
 test("runHandoff clears even when the handoff turn times out, AND interrupts the abandoned run", async () => {
   const registry = createRegistry();
   const ledger = openLedger(":memory:");
@@ -374,6 +536,21 @@ test("runHandoff puts the facts line before the handoff prompt (ADR-0100)", asyn
   };
   await runHandoff(s, { ...CFG }, { registry, ledger, run: fakeRun as never });
   expect(sawTask).toBe(`${FACTS_LINE}\n\n${handoffPrompt("/p/gold")}`);
+});
+
+test("repeated SDK context windows retain the last change without rewriting every result", () => {
+  const ledger = openLedger(":memory:");
+  const put = ledger.setMeta;
+  let writes = 0;
+  ledger.setMeta = (...args) => { writes++; return put(...args); };
+  for (let i = 0; i < 50; i++) recordSessionWindow(ledger, "first", "model", 200000);
+  recordSessionWindow(ledger, "first", "other", 400000);
+  recordSessionWindow(ledger, "second", "model", 200000);
+  recordSessionWindow(ledger, "first", "model", 1000000);
+  recordSessionWindow(ledger, "first", "model", 1000000);
+  expect(writes).toBe(4);
+  expect(contextWindows(ledger, {}, "first")).toMatchObject({ model: 1000000, other: 400000 });
+  expect(contextWindows(ledger, {}, "second")).toMatchObject({ model: 200000 });
 });
 
 // ADR-0013 — the live bug: transcripts report `claude-opus-5-5` (the SDK strips `[1m]`), the code

@@ -5,12 +5,52 @@
 import type { SpendView, SpendWindowView } from "../../engine/dashboard";
 import type { Pace } from "../../engine/pace";
 import type { Fmt } from "./history";
+import type { RateLimitInfo } from "../../engine/usage";
+import { readingAge } from "../../engine/usage-cfg";
+import { formatStamp } from "./time-format";
+
+/** A missing usage number says nothing about headroom. Keep old samples visibly dated. */
+export function limitPillsHtml(limits: readonly RateLimitInfo[], now: number, maxAgeMs: number | undefined, f: Fmt, lang: string): string {
+  if (!limits.length) return `<div class="ls">${f.t("usage.limitsLater")}</div>`;
+  return limits.map(l => {
+    const name = l.rateLimitType === "five_hour" ? f.t("usage.fiveHour")
+      : l.rateLimitType === "seven_day" ? f.t("usage.sevenDay") : f.iso(l.rateLimitType ?? f.tx("usage.title"));
+    const used = windowUsed(l.rateLimitType, [l]);
+    const age = readingAge(l, now, maxAgeMs);
+    const parts = [name, used === undefined ? f.t("usage.noReading") : f.tx("usage.used", { used: f.ltr(used + "%") })];
+    if (used !== undefined && l.sampledAt !== undefined && age !== "ageUnknown") parts.push(f.ltr(formatStamp(l.sampledAt, now, lang)));
+    if (age && (used !== undefined || age === "stale")) parts.push(f.t(`usage.${age}`));
+    const warn = age === "stale" || l.status === "rejected" || l.status === "allowed_warning" || (used !== undefined && used >= 80);
+    return `<span class="pill${warn ? " warn" : ""}"><span>${parts.join(" · ")}</span></span>`;
+  }).join("");
+}
 
 /** The latest known utilization (0..100) of a limit window, when the sample carries one. */
-function windowUsed(type: SpendWindowView["type"], limits: ReadonlyArray<{ rateLimitType?: string; utilization?: number }>): number | undefined {
-  const l = [...limits].reverse().find((x) => x.rateLimitType === type && typeof x.utilization === "number");
+function windowUsed(type: string | undefined, limits: readonly RateLimitInfo[]): number | undefined {
+  const l = [...limits].reverse().find((x) => x.rateLimitType === type && Number.isFinite(x.utilization));
   if (!l) return undefined;
   return Math.round(l.utilization! <= 1 ? l.utilization! * 100 : l.utilization!);
+}
+
+function observationsHtml(o: NonNullable<SpendView["observed"]>, f: Fmt, tokens: (n: number) => string, lang: string): string {
+  const stamp = (at: number) => f.ltr(formatStamp(at, o.until, lang));
+  let h = `<div class="card" data-usage-observed><h3>${f.t("usage.observed")}</h3>`;
+  const until = f.tx("usage.todayAt", { time: stamp(o.until) });
+  h += `<p class="ls">${f.tx("usage.observedSpan", { from: stamp(o.since), until })}</p>`;
+  for (const row of o.rows) {
+    const detail: string[] = [];
+    if (row.status === "stale") detail.push(`<span class="ibadge">${f.t("usage.stale")}</span>`);
+    if (row.lastAt !== undefined) detail.push(f.tx("usage.lastReading", { when: stamp(row.lastAt) }));
+    if (row.partial) detail.push(f.t("usage.partial"));
+    if (row.helperCalls) detail.push(f.tx("usage.helperCalls", { n: f.ltr(row.helperCalls) }));
+    const value = row.tokens === undefined
+      ? f.t(row.status === "unsupported" ? "usage.unsupported" : "usage.noReading")
+      : f.tx("usage.tokens", { n: f.ltr(tokens(row.tokens)) });
+    h += `<div class="lrow" data-provider="${row.provider}" data-source="${row.source}" data-status="${row.status}">
+      <div class="lm"><div class="lt">${f.t(`usage.provider.${row.provider}`)} · ${f.t(`usage.origin.${row.source}`)}</div>
+      <div class="ls">${detail.join(" · ")}</div></div><div class="${row.tokens === undefined ? "ls" : "lt"}">${value}</div></div>`;
+  }
+  return h + "</div>";
 }
 
 const percent = (part: number, whole: number): number => (whole > 0 ? Math.round((part / whole) * 100) : 0);
@@ -89,13 +129,15 @@ export function spendCardsHtml(
   limits: ReadonlyArray<{ rateLimitType?: string; utilization?: number }>,
   f: Fmt,
   tokens: (n: number) => string,
+  lang = "en",
 ): string {
   if (!spend) return "";
-  let h = "";
+  let h = spend.observed ? observationsHtml(spend.observed, f, tokens, lang) : "";
   if (spend.windows.length || spend.guard || spend.since !== undefined || spend.pace?.length) {
     h += `<div class="card"><h3>${f.t("usage.spendTitleAll")}</h3>`;
     h += paceHtml(spend, f, tokens);
-    h += spend.windows.map((w) => windowHtml(w, limits, f, tokens)).join("");
+    // With the new view the provider readings appear separately, including their age.
+    h += spend.windows.map((w) => windowHtml(w, spend.observed ? [] : limits, f, tokens)).join("");
     if (spend.guard) {
       h += `<div class="ls">${f.tx("usage.guard", { mode: f.esc(f.tx(`usage.guardMode.${spend.guard.mode}`)), n: f.ltr(spend.guard.holds), days: f.ltr(spend.guard.days) })}</div>`;
     }

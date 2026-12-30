@@ -108,6 +108,8 @@ export interface ProducerCtx {
   policy?: ResolvedPolicy; touched: string[]; diff: string; findings: LintFinding[];
   /** Everything collected so far (the reviewer reads it). */
   evidence: readonly Evidence[];
+  /** In-memory digest of complete probe and command results. Only supplied to the final review. */
+  reviewFacts?: string;
   /** `cwd` defaults to the verification worktree (a held-out run passes its own). */
   exec(kind: EvidenceKind, name: string, argv: string[], timeoutMs?: number, cwd?: string): Promise<Evidence>;
   /** `exec` returning the kept output (stdout + stderr) too. */
@@ -140,6 +142,8 @@ export type ProducerKind = Exclude<RequiredKind, "checks">;
 export interface VerifyDeps {
   files?: VerifyFiles;
   cfg: VerifyCfg;
+  /** Solo replays deterministic and held-out checks, even when a whole verdict was cached. */
+  freshEvidence?: boolean;
   run: typeof runCommand;
   git: VerifyGit;
   policyAtHead: (folder: string, sha: string) => Awaitable<PolicyRead>; // for drift lint
@@ -365,7 +369,7 @@ export async function verify(i: VerifyInput, d: VerifyDeps): Promise<VerifyOutco
   } catch { /* the result stands without a row id */ }
   // `blocked` is never cached (it depends on worker-supplied evidence that can be fixed at the same head);
   // a policy with env probes is not cached either (its env id is only known after the probe, AC 1.6.5).
-  if (out.cacheable && out.result !== "blocked" && !s.probed && i.trigger !== "reverify" && i.trigger !== "compat") {
+  if (!d.freshEvidence && out.cacheable && out.result !== "blocked" && !s.probed && i.trigger !== "reverify" && i.trigger !== "compat") {
     if (cache.size >= CACHE_MAX) cache.delete(cache.keys().next().value!);
     cache.set(cacheKey(i, s), v);
   }
@@ -462,7 +466,7 @@ async function core(i: VerifyInput, d: VerifyDeps, s: State): Promise<Outcome> {
   }
 
   // 5. Cache (a policy with env probes is never cached: its env id exists only after the probe).
-  if (i.trigger !== "reverify" && i.trigger !== "compat" && !(policy && policy.envProbe.length > 0)) {
+  if (!d.freshEvidence && i.trigger !== "reverify" && i.trigger !== "compat" && !(policy && policy.envProbe.length > 0)) {
     const hit = cache.get(cacheKey(i, s));
     if (hit && hit.result !== "unavailable") { s.cached = hit; return { result: hit.result, reason: hit.reason }; }
   }
@@ -484,6 +488,9 @@ async function core(i: VerifyInput, d: VerifyDeps, s: State): Promise<Outcome> {
   const envIn = (dir: string | undefined) => ({ ...cfg.env, PATH: `${dir ? join(dir, "node_modules", ".bin") : "node_modules/.bin"}:${runCommandBaseEnv().PATH ?? ""}` });
   const env = envIn(wt);
   const t0 = d.now();
+  // Hash both streams before excerpting. Never persist these fingerprints or give private results to the reviewer.
+  let facts = d.freshEvidence && cfg.review.reuseInSolo && s.required.includes("review") && wt && policy?.envProbe.length
+    ? createHash("sha256").update(s.envId) : undefined;
 
   const execOut: ProducerCtx["execOut"] = async (kind, name, argv, timeoutMs, cwd) => {
     const ev: Evidence = { kind, name, source: "engine", ok: false, cmd: argv };
@@ -492,6 +499,8 @@ async function core(i: VerifyInput, d: VerifyDeps, s: State): Promise<Outcome> {
     if (i.signal?.aborted) return { ev: { ...ev, exit: null, note: "unavailable: aborted" }, output: "" };
     if (kind !== "setup" && cfg.totalTimeoutMs > 0 && d.now() - t0 > cfg.totalTimeoutMs) return { ev: { ...ev, exit: null, note: BUDGET_NOTE }, output: "" };
     const r = await d.run(argv, { cwd: dir, timeoutMs: timeoutMs ?? cfg.checkTimeoutMs, maxOutputChars: cfg.maxOutputChars, env: cwd ? envIn(cwd) : env, ...(i.signal ? { signal: i.signal } : {}) });
+    if (r.exit !== 0 || r.spawnError || r.timedOut || r.truncated) facts = undefined;
+    facts?.update(JSON.stringify([kind, name, argv, r.stdout, r.stderr]));
     const text = r.stdout + (r.stderr ? (r.stdout ? "\n" : "") + r.stderr : "");
     const done: Evidence = {
       ...ev, ok: r.exit === 0 && !r.timedOut && !r.spawnError, exit: r.exit, durationMs: r.durationMs,
@@ -537,6 +546,8 @@ async function core(i: VerifyInput, d: VerifyDeps, s: State): Promise<Outcome> {
     const parts: string[] = [];
     for (const argv of policy.envProbe) {
       const r = await d.run(argv, { cwd: wt, timeoutMs: cfg.checkTimeoutMs, maxOutputChars: cfg.maxOutputChars, env, ...(i.signal ? { signal: i.signal } : {}) });
+      if (facts && (r.exit !== 0 || r.spawnError || r.timedOut || r.truncated || !(r.stdout.trim() || r.stderr.trim()))) facts = undefined;
+      facts?.update(JSON.stringify(["probe", argv, r.stdout, r.stderr]));
       parts.push(`${argv.join(" ")}\0${r.exit}\0${r.stdout}${r.spawnError ? `\0${r.spawnError}` : ""}`);
     }
     s.envId = sha256([baseEnvId(), ...parts].join("\u0001")).slice(0, 16);
@@ -583,7 +594,12 @@ async function core(i: VerifyInput, d: VerifyDeps, s: State): Promise<Outcome> {
   const runProducer = async (kind: ProducerKind): Promise<string | undefined> => {
     const p = d.producers?.[kind];
     if (!p) { missing ??= `evidence producer missing: ${kind}`; return undefined; }
-    const o = await p(ctx());
+    const context = ctx();
+    if (kind === "review" && facts) context.reviewFacts = facts.digest("hex");
+    const o = await p(context);
+    if (d.freshEvidence && kind === "heldout" && !o.unavailable && !o.evidence.some((ev) => ev.kind === "heldout" && ev.private)) {
+      return "held-out suite disappeared during verification";
+    }
     s.evidence.push(...o.evidence);
     if (o.tokens) tokens = o.tokens;
     if (o.acceptancePasses) passes.push(...o.acceptancePasses);

@@ -63,7 +63,7 @@ export interface FireEnd { outcome: LoopOutcome; delivered: boolean }
 const STORE_METHODS = [
   "startLoopRun", "endLoopRun", "loopDaySpend", "getObserve", "setObserve", "quietRuns", "setQuietRuns", "noticeDay", "setNoticeDay",
 ] as const;
-const LEDGER_METHODS = ["transaction", "attentionRows", "insertAttention", "updateAttention", "setPin", "recordEvent"] as const;
+const LEDGER_METHODS = ["transaction", "attentionRows", "attentionByKey", "insertAttention", "updateAttention", "setPin", "recordEvent"] as const;
 
 function hasMethods(x: unknown, names: readonly string[]): boolean {
   if (!x || typeof x !== "object") return false;
@@ -149,7 +149,7 @@ export function dailyTokenCap(loop: LoopDef, loops: Pick<LoopsCfg, "dailyTokenCa
   return caps.length > 0 ? Math.min(...caps) : undefined;
 }
 
-function overCap(loop: LoopDef, tokenCap: number | undefined, spend: { fires: number; tokens: number }): boolean {
+export function overCap(loop: LoopDef, tokenCap: number | undefined, spend: { fires: number; tokens: number }): boolean {
   const b = loop.bounds;
   return (b.dailyFires !== undefined && spend.fires >= b.dailyFires) || (tokenCap !== undefined && spend.tokens >= tokenCap);
 }

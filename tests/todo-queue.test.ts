@@ -15,7 +15,9 @@ import type { DispatchDeps } from "../src/engine/dispatch";
 import type { RunHandlers, RunResult } from "../src/engine/session-runner";
 import { continuationBrief } from "../src/engine/context-policy";
 import { createTodoQueue, projectBusy, todoTitle } from "../src/engine/todo-queue";
+import { requestStop } from "../src/engine/run-stop";
 import { listOpen } from "../src/engine/attention";
+import { waitForObservation } from "./helpers/observe";
 
 const settle = () => new Promise((r) => setTimeout(r, 25));
 
@@ -80,6 +82,62 @@ const bad = (summary = "boom"): RunResult => ({ ok: false, sessionId: "", summar
 
 // --- the ledger store -------------------------------------------------------------------------
 
+test("queue folder selection skips unrelated lanes and preserves project order across lanes", () => {
+  const ledger = openLedger(":memory:");
+  const add = (name: string, lane: "main" | "side") => ledger.addTodo({
+    project: name, folder: `/home/${name}`, brief: lane, lane, laneKind: lane === "side" ? "ops" : undefined,
+    workClass: "interactive", createdBy: "operator",
+  }, 1);
+  add("p", "main");
+  add("q", "side");
+  add("r", "main");
+  const side = add("p", "side");
+  expect(ledger.queuedTodoFolders()).toEqual(["/home/p", "/home/q", "/home/r"]);
+  expect(ledger.queuedTodoFolders("main")).toEqual(["/home/p", "/home/r"]);
+  expect(ledger.queuedTodoFolders("side")).toEqual(["/home/p", "/home/q"]);
+  ledger.updateTodo(side.id, { status: "running" });
+  expect(ledger.queuedTodoFolders("side")).toEqual(["/home/q"]);
+});
+
+test("capacity counts only running rows and separates main work, operator and customer side lanes", () => {
+  const ledger = openLedger(":memory:");
+  const running = (project: string, lane: "main" | "side", createdBy: "operator" | "company" | "customer") => {
+    const todo = ledger.addTodo({ project, folder: `/home/${project}`, brief: lane, lane, laneKind: lane === "side" ? "read-only" : undefined,
+      workClass: "interactive", createdBy }, 1);
+    ledger.updateTodo(todo.id, { status: "running" });
+    return todo.id;
+  };
+  running("p", "main", "operator");
+  running("p", "side", "operator");
+  running("p", "side", "company");
+  const customer = running("p", "side", "customer");
+  running("q", "side", "customer");
+  ledger.addTodo({ project: "p", folder: "/home/p", brief: "waiting", workClass: "interactive", createdBy: "operator" }, 1);
+  expect(ledger.runningTodoCounts("/home/p")).toEqual({ host: 5, main: 1, side: 2, customer: 1 });
+  ledger.updateTodo(customer, { status: "waiting" });
+  expect(ledger.runningTodoCounts("/home/p")).toEqual({ host: 4, main: 1, side: 2, customer: 0 });
+  expect(ledger.runningTodoCounts("/home/q")).toEqual({ host: 4, main: 0, side: 0, customer: 1 });
+});
+
+test("a main-only backlog does not load side work on every pump", async () => {
+  const { queue, ledger, root } = setup();
+  for (const project of ["eticket-v3", "waselni"]) {
+    const folder = join(root, project);
+    ledger.setTodoPaused(folder, "held");
+    ledger.addTodo({ project, folder, brief: "main", workClass: "interactive", createdBy: "operator" }, 1);
+  }
+  const list = ledger.listTodos;
+  let sideReads = 0;
+  ledger.listTodos = opts => {
+    if (opts.lane === "side") sideReads++;
+    return list(opts);
+  };
+  await queue.pump();
+  await queue.pump();
+  expect(sideReads).toBe(0);
+  expect(ledger.queuedTodoFolders()).toHaveLength(2);
+});
+
 test("ledger: todos are durable, numbered, and ordered by position within a project", () => {
   const ledger = openLedger(":memory:");
   const a = ledger.addTodo({ project: "p", folder: "/home/p", brief: "one", workClass: "interactive", createdBy: "operator" }, 10);
@@ -129,6 +187,56 @@ test("a brief to a busy project is queued with its number and position, and noth
   expect(replies.some((r) => r.text.includes("queued #2"))).toBe(true);
 });
 
+test("a stalled queue acknowledgement cannot delay a durable submission or cause a caller to resubmit", async () => {
+  const { queue, deps, ledger } = setup();
+  await queue.submit({ project: "eticket-v3", brief: "first", workClass: "interactive" }, deps, 1);
+  const sent = Promise.withResolvers<void>();
+  const hold = Promise.withResolvers<void>();
+  deps.reply = (_chat, text) => {
+    if (text.includes("queued #2")) { sent.resolve(); return hold.promise; }
+  };
+  let answer = "";
+  const incoming = queue.submit({ project: "eticket-v3", brief: "second", workClass: "interactive" }, deps, 1)
+    .then(text => { answer = text; });
+  try {
+    await Promise.race([incoming, sent.promise]);
+    await new Promise<void>(resolve => setImmediate(resolve));
+    expect(ledger.listTodos({ statuses: ["queued"] })).toHaveLength(1);
+    expect(answer).toContain("queued as #2");
+  } finally {
+    hold.resolve();
+    await incoming;
+  }
+});
+
+test("a stalled start notice cannot hold another project's turn in the same pump", async () => {
+  const { queue, ledger, deps, root, runs } = setup();
+  for (const project of ["eticket-v3", "waselni"]) {
+    ledger.addTodo({ project, folder: join(root, project), brief: project, workClass: "interactive", createdBy: "operator" });
+  }
+  const hold = Promise.withResolvers<void>();
+  const first = Promise.withResolvers<void>();
+  const starts: string[] = [];
+  deps.reply = (_chat, text) => {
+    if (text.includes("(from the queue)")) {
+      starts.push(text);
+      first.resolve();
+      return hold.promise;
+    }
+  };
+  const pump = queue.pump();
+  try {
+    await Promise.race([pump, first.promise]);
+    await new Promise<void>(resolve => setImmediate(resolve));
+    expect(ledger.listTodos({ statuses: ["queued"] })).toHaveLength(0);
+    expect(starts).toHaveLength(2);
+    expect(runs).toHaveLength(2);
+  } finally {
+    hold.resolve();
+    await pump;
+  }
+});
+
 test("two briefs for an idle project in the same instant: the first runs, the second waits", async () => {
   const { queue, runs } = setup();
   const { deps } = queue.launcher()!;
@@ -155,6 +263,45 @@ test("a held brief to an idle project is refused as before (cooldown) and create
   const out = await queue.submit({ project: "eticket-v3", brief: "x", workClass: "interactive" }, { ...deps, cooldown }, 1);
   expect(out).not.toContain("dispatched");
   expect(ledger.listTodos({})).toHaveLength(0);
+});
+
+test("a signed todo stays retryable on cooldown, then queues once without clearing an operator pause", async () => {
+  const { root, ledger, deps, queue, registry, runs } = setup();
+  const { createWebApp } = await import("../src/frontends/web");
+  const { loadConfig } = await import("../src/config");
+  const { openAdminStore } = await import("../src/engine/admin");
+  const { createSessionStore } = await import("../src/engine/web-session");
+  const { readTriggersCfg } = await import("../src/engine/triggers");
+  const { createHash } = await import("node:crypto");
+  const token = crypto.randomUUID();
+  const triggers = readTriggersCfg({ enabled: true, list: [{
+    name: "incoming", kind: "email", tokenSha256: createHash("sha256").update(token).digest("hex"),
+    senders: ["ops@example.test"], action: { todo: { project: "eticket-v3" } },
+  }] });
+  const app = createWebApp({
+    engine: { cfg: { ...loadConfig(root), triggers }, registry, ledger, meter: deps.meter, trust: deps.trust, todo: queue },
+    botToken: "1:x", botUsername: "neo_bot", sessions: createSessionStore({ secret: crypto.randomUUID(), ttlSec: 100 }),
+    admin: openAdminStore(":memory:"),
+  });
+  const post = () => app.fetch(new Request("http://fixture/hooks/incoming", {
+    method: "POST", body: JSON.stringify({ from: "ops@example.test", messageId: "<signed@fixture>", subject: "Do not copy" }),
+    headers: { authorization: "Bearer " + token },
+  }));
+  deps.cooldown = createApiCooldown({ cooldownMs: 60_000 });
+  deps.cooldown.note("rate_limit", 1000);
+  expect((await post()).status).toBe(503);
+  expect(ledger.listEvents({ kind: "trigger_failed" })).toHaveLength(1);
+  expect(ledger.listTodos({})).toHaveLength(0);
+  deps.cooldown = undefined;
+  const folder = join(root, "eticket-v3");
+  ledger.setTodoPaused(folder, "operator pause", 1000);
+  expect((await post()).status).toBe(202);
+  expect((await post()).status).toBe(200);
+  expect(ledger.todoPaused(folder)?.reason).toBe("operator pause");
+  expect(ledger.listTodos({ folder })).toHaveLength(1);
+  expect(ledger.listTodos({ folder })[0]?.brief).not.toContain("Do not copy");
+  expect(ledger.listEvents({ kind: "trigger_fired" })[0]?.data?.result).toBe("accepted todo #1");
+  expect(runs.length).toBe(0);
 });
 
 // --- AC3: release on completion ------------------------------------------------------------------
@@ -333,6 +480,39 @@ test("an operator-opened session mid-turn is busy; once between turns the queue 
   expect(pushed).toHaveLength(1);
   expect(ledger.todoById(1)?.status).toBe("done");
   expect(ledger.todoById(1)?.result).toContain("operator");
+});
+
+test("queue receipts identify approval and background waits even between turns", async () => {
+  for (const approval of [true, false]) {
+    const { queue, ledger, registry, deps, replies } = setup();
+    const folder = join(deps.workRoot!, "eticket-v3");
+    const s = registry.add({ id: "op", source: "neo", folder, task: "op work", chatId: 1, createdAt: 0 }, 0);
+    registry.setStatus(s.id, "running");
+    let active = true, delivered = 0;
+    registry.attachControl(s.id, {
+      followUp() { delivered++; }, interrupt: async () => {}, queued: () => 0, active: () => false, closed: () => false,
+      tools: {
+        provider: "claude", running: () => [],
+        liveBackground: () => active ? [{ toolUseId: "private-id", taskId: "private-task" }] : [],
+        stop: async () => ({ ok: false }), background: async () => ({ ok: false }),
+      },
+    });
+    if (approval) registry.noteBlocked(s.id, { kind: "approval", label: "private-command", since: 1 });
+    const out = await queue.submit({ project: "eticket-v3", brief: "build the mocks", workClass: "interactive" }, deps, 1);
+    const expected = approval ? "Allow or Deny" : "background task";
+    expect(out).toContain("queued as #1");
+    expect(out).toContain(expected);
+    expect(replies.some(r => r.text.includes(expected))).toBe(true);
+    expect(out + JSON.stringify(replies)).not.toContain("private-");
+    await queue.pump();
+    expect(queue.list()).toContain(expected);
+    expect(ledger.todoById(1)?.status).toBe("queued");
+    expect(delivered).toBe(0);
+    registry.noteBlocked(s.id, undefined);
+    active = false;
+    await queue.pump();
+    expect(delivered).toBe(1);
+  }
 });
 
 test("a session held at a big plan is busy: the todo waits queued (never `done`) and runs once the hold lifts", async () => {
@@ -618,7 +798,7 @@ test("a checkpoint continuation becomes the next todo at the head of the queue a
   ledger.updateAttention(item, { todoId: 1 });
   writeFileSync(neoNotePath(folder), "## Goal\nall phases\n## Next steps\n1. phase 3\n");
   runs[0].finish({ ok: true, sessionId: "s1", summary: "note written", costUsd: 0 });
-  await settle();
+  await waitForObservation("checkpoint continuation launch", () => runs.length >= 2);
   const all = ledger.listTodos({ folder });
   const [first, cont, later] = [all.find((t) => t.brief === "build all phases")!, all.find((t) => t.brief === continuationBrief("build all phases"))!, all.find((t) => t.brief === "later work")!];
   expect(first.status).toBe("done");
@@ -656,7 +836,7 @@ test("AC5: a todo for a sibling worktree waits while a commit finish runs, and s
   expect(s.queue.list("proj-wt")).toContain("1. #");
 
   cf.end();
-  await settle();
+  await waitForObservation("sibling worktree launch after commit", () => s.runs.length > 0);
   expect(s.runs).toHaveLength(1); // released as soon as the commit finish ended
   expect(s.runs[0]!.task).toContain("next job");
 });
@@ -722,15 +902,15 @@ test("retry on a running todo in a limit wait resumes it now, once; on a working
   expect(c).toContain(`todo retry ${held.id}`);
   expect(ledger.todoById(held.id)!.status).toBe("running");
 
-  const out = queue.retry(held.id);
+  const out = queue.retry(held.id, { by: "operator" });
   expect(out).toContain(`#${held.id}`);
   expect(out.toLowerCase()).toContain("resumed");
   expect(sent).toEqual(["o-held"]);
   expect(ledger.todoById(held.id)!.status).toBe("running"); // the same run goes on — no new run
-  expect(queue.retry(held.id).toLowerCase()).toContain("working"); // the wait is gone: a second retry is refused
+  expect(queue.retry(held.id, { by: "operator" }).toLowerCase()).toContain("working"); // the wait is gone: a second retry is refused
   expect(sent).toEqual(["o-held"]);
 
-  const refused = queue.retry(working.id);
+  const refused = queue.retry(working.id, { by: "operator" });
   expect(refused.toLowerCase()).toContain("working");
   expect(refused).not.toContain("/kill");
   expect(ledger.listEvents({ kind: "todo_retried" }).map((e) => e.data?.from)).toEqual(["held"]);
@@ -836,4 +1016,90 @@ test("a pending reload holds a queued todo as 'engine reloading' until it clears
   await queue.pump();
   await settle();
   expect(runs).toHaveLength(1);
+});
+
+// --- a requested stop (ADR-0167) ---------------------------------------------------------------
+
+const operatorStop = { by: { kind: "operator" as const, surface: "web" as const }, code: "operator_stop" as const };
+
+async function stopRunning(s: ReturnType<typeof setup>): Promise<void> {
+  s.deps.dispatchGraceMs = 1; // the fake run never settles
+  const session = s.registry.list().find((x) => x.status === "running")!;
+  await requestStop({ ledger: s.ledger, registry: s.registry, now: () => 2_000 }, session.id, operatorStop);
+}
+
+test("an operator stop ends the todo stopped_by_operator, never retries or pauses, and starts the next one", async () => {
+  const s = setup({ onFailure: "pause" });
+  await s.queue.submit({ project: "eticket-v3", brief: "first", workClass: "interactive" }, s.deps, 1);
+  await s.queue.submit({ project: "eticket-v3", brief: "second", workClass: "interactive" }, s.deps, 1);
+  await stopRunning(s); // the fake run never settles: dispatch keeps the stop itself
+  await waitForObservation("the stop and the next start", () => s.ledger.todoById(1)?.status === "failed" && s.ledger.todoById(2)?.status === "running");
+  expect(s.ledger.todoById(1)).toMatchObject({ status: "failed", failure: "stopped_by_operator", attempts: 0 });
+  expect(s.ledger.todoById(1)!.retryAt).toBeUndefined();
+  expect(s.ledger.todoPaused(join(s.root, "eticket-v3"))).toBeUndefined();
+  expect(s.ledger.getOutcome(s.ledger.todoById(1)!.orderId!)?.status).toBe("stopped");
+  const text = s.replies.map((r) => r.text).join("\n");
+  expect(text).toContain("stopped by you from the console at");
+  expect(text).toContain("/todo retry 1 runs it again");
+  expect(text).not.toContain("failed");
+  expect(s.replies.filter((r) => r.priority === "alert")).toEqual([]);
+});
+
+test("the company may retry an operator-stopped todo only after a later operator message", async () => {
+  const s = setup();
+  await s.queue.submit({ project: "eticket-v3", brief: "first", workClass: "interactive" }, s.deps, 1);
+  await stopRunning(s);
+  await waitForObservation("the stopped todo", () => s.ledger.todoById(1)?.status === "failed");
+  expect(s.queue.retry(1, { by: "company" })).toContain("stopped");
+  expect(s.queue.retry(1, { by: "company", operatorMessageAt: 2_000 })).toContain("stopped");
+  expect(s.ledger.todoById(1)).toMatchObject({ status: "failed", failure: "stopped_by_operator" });
+  expect(s.queue.retry(1, { by: "company", operatorMessageAt: 2_001 })).toContain("↻");
+  expect(s.ledger.todoById(1)!.failure).toBeUndefined();
+});
+
+test("the operator's own retry of a stopped todo is allowed and clears the failure", async () => {
+  const s = setup();
+  await s.queue.submit({ project: "eticket-v3", brief: "first", workClass: "interactive" }, s.deps, 1);
+  await stopRunning(s);
+  await waitForObservation("the stopped todo", () => s.ledger.todoById(1)?.status === "failed");
+  expect(s.queue.retry(1, { by: "operator" })).toContain("#1");
+  expect(s.ledger.todoById(1)!.failure).toBeUndefined();
+});
+
+// The hung holder rule stops a run from outside the dispatch (ADR-0167, AC6): it ends as a stall.
+async function stallStop(s: ReturnType<typeof setup>): Promise<void> {
+  s.deps.dispatchGraceMs = 1;
+  const session = s.registry.list().find((x) => x.status === "running")!;
+  await requestStop({ ledger: s.ledger, registry: s.registry, now: () => 2_000 }, session.id, { by: { kind: "engine", reason: "its command was stopped and it stayed silent" }, code: "stall" });
+}
+
+test("an engine stall stop of a run that never settles ends the todo as a stall, to be retried", async () => {
+  const s = setup();
+  await s.queue.submit({ project: "eticket-v3", brief: "first", workClass: "interactive" }, s.deps, 1);
+  await stallStop(s);
+  await waitForObservation("the stalled todo", () => s.ledger.todoById(1)?.status === "retry");
+  expect(s.ledger.todoById(1)).toMatchObject({ status: "retry", failure: "stall", attempts: 1 });
+});
+
+test("an engine stall stop of a run that ends badly is a stall; one that ends well stays done", async () => {
+  for (const [ok, status] of [[false, "retry"], [true, "done"]] as const) {
+    const s = setup();
+    await s.queue.submit({ project: "eticket-v3", brief: "first", workClass: "interactive" }, s.deps, 1);
+    const session = s.registry.list().find((x) => x.status === "running")!;
+    // The interrupt waits for the run to end, so the run ends before the request is awaited.
+    const stopping = requestStop({ ledger: s.ledger, registry: s.registry, now: () => 2_000 }, session.id, { by: { kind: "engine", reason: "silent" }, code: "stall" });
+    s.runs[0]!.finish({ ok, sessionId: "sdk-1", summary: ok ? "all done" : "interrupted", costUsd: 0 });
+    await stopping;
+    await waitForObservation("the ended todo", () => s.ledger.todoById(1)?.status === status);
+    expect(s.ledger.todoById(1)!.failure ?? "none").toBe(ok ? "none" : "stall");
+  }
+});
+
+test("/todo answers the operator: it asks the queue for the operator's wording, command text included", () => {
+  const calls: unknown[][] = [];
+  const todo = { list: (...a: unknown[]) => (calls.push(a), "ok") } as never;
+  const deps = { registry: createRegistry(), ledger: openLedger(":memory:"), todo } as never;
+  handleCommand("/todo", 1, deps);
+  handleCommand("/todo eticket-v3", 1, deps);
+  expect(calls).toEqual([[undefined, "operator"], ["eticket-v3", "operator"]]);
 });

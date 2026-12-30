@@ -1,12 +1,13 @@
 // A local console with seeded needs-you items, for mobile UI checks and the mobile e2e test (ADR-0071): the
 // real web app over an in-memory ledger and a fake worker — nothing runs, nothing reaches Telegram or the
 // subscription. It binds 127.0.0.1 only; its login URL is signed with a throwaway bot token.
-import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
+import { readFileSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { createHash, createHmac, randomBytes } from "node:crypto";
-import { createWebApp } from "../../src/frontends/web";
+import { createWebApp, type WebAppDeps } from "../../src/frontends/web";
 import { loadConfig } from "../../src/config";
+import { reviewHash } from "../../src/engine/plans";
 import { openLedger } from "../../src/engine/ledger";
 import { openAdminStore } from "../../src/engine/admin";
 import { createRegistry } from "../../src/engine/registry";
@@ -23,15 +24,19 @@ import { planDepsFrom } from "../../src/engine/plans";
 import { attentionDepsFrom } from "../../src/engine/attention-actions";
 import { DEFAULT_TOOL_CONTROL_CFG } from "../../src/engine/tool-control";
 import { WEB_CHAT } from "../../src/engine/chats";
+import { demoUsage } from "./demo-usage";
+import { seedSolo } from "./solo";
 import EN from "../../src/frontends/web/locales/en/console.json";
 
-export interface ConsoleDemo {
+type DemoIds = { hidden: string; options: string; card: string; planId: number; todos: { running: number; moved: number; quick: number } };
+
+export interface ConsoleDemo<Ids = DemoIds> {
   /** The one-time login URL (it sets the session cookie, then redirects to the console). */
   loginUrl: string;
   port: number;
   ledger: ReturnType<typeof openLedger>;
-  /** The seeded items: the hidden decision behind the stale reminder, the options decision, the plan card. */
-  ids: { hidden: string; options: string; card: string; planId: number; todos: { running: number; moved: number; quick: number } };
+  ids: Ids;
+  workerStarts(): number;
   /** The engine's escalation desk and the one action path, the same objects both surfaces use. */
   desk: EscalationDesk;
   cards: CardActions;
@@ -41,13 +46,30 @@ export interface ConsoleDemo {
   escalate(reason: string, project?: string): Promise<{ id: string; verdict: Promise<"allow" | "deny"> }>;
   /** A press on the Telegram card: the same `apply` the bot calls, with the Telegram surface as the actor. */
   answerOnTelegram(action: CardAction): Promise<ActionResult>;
-  stop(): void;
+  stop(): Promise<void>;
 }
 
 /** Start the demo console on `port` (0 = any free port). */
-export function startConsoleDemo(port = 0): ConsoleDemo {
-  const token = `0:${randomBytes(16).toString("hex")}`; // throwaway: it signs only this demo's login
-  const work = mkdtempSync(join(tmpdir(), "neo-console-demo-"));
+export function startConsoleDemo(port = 0, opts: DemoOptions = {}): ConsoleDemo {
+  return startDemo(port, seedCards, undefined, opts);
+}
+
+/** Optional header facts for a demo console: the running build and what the last git check found
+ *  (ADR-0056), so the build label and its "latest" status can be seen and tested. */
+export interface DemoOptions {
+  /** Synthetic worker replies to put in the bounded feed before the browser connects. */
+  activity?: readonly { text: string; project: string }[];
+  build?: WebAppDeps["build"];
+  buildCheck?: WebAppDeps["buildCheck"];
+  deployGap?: WebAppDeps["deployGap"];
+}
+
+/** Ten synthetic projects on the normal console. No account, daemon or worker required. */
+export function startSoloDemo(port = 0, lang: "en" | "ar" = "en") {
+  return startDemo(port, (ledger, work, now) => seedSolo(ledger, work, now, lang), lang);
+}
+
+function seedCards(ledger: ConsoleDemo["ledger"], work: string, now: number): DemoIds {
   const project = join(work, "neo");
   mkdirSync(join(project, "docs", "superpowers", "plans"), { recursive: true });
   const planPath = "docs/superpowers/plans/2026-10-30-browser-memory.md";
@@ -81,12 +103,6 @@ export function startConsoleDemo(port = 0): ConsoleDemo {
     ].join("\n"),
   );
 
-  const cfg = { ...loadConfig(mkdtempSync(join(tmpdir(), "neo-console-demo-cfg-"))), telegramToken: token, workRoot: work, mdFiles: { roots: [work], maxBytes: 2 * 1024 * 1024, viewMaxBytes: 256 * 1024 } };
-  const ledger = openLedger(":memory:");
-  const registry = createRegistry();
-  const trace = createTrace({ ledger, registry });
-  const now = Date.now();
-
   // The live case: a decision the operator hid, and its "open 24h" reminder.
   const hidden = ledger.openDecision({ kind: "decision", question: "Should I write a plan to cut the memory each Neo worker uses for browser tools?", folder: project, project: "neo", orderId: crypto.randomUUID() }, now - 26 * 3_600_000);
   ledger.setPin(`dec:${hidden}`, "unpinned", now - 25 * 3_600_000);
@@ -97,7 +113,7 @@ export function startConsoleDemo(port = 0): ConsoleDemo {
   // A decision with options, and a plan waiting for approval.
   const options = ledger.openDecision({ kind: "decision", question: "Which payment provider should eticket use for refunds?", options: ["Qi Card", "ZainCash", "Both"], folder: project, project: "eticket-v3", orderId: crypto.randomUUID() }, now - 3_600_000);
   const card = ledger.openDecision({ kind: "decision", question: `Plan waiting for your approval: ${planPath} — Cut browser memory`, folder: project, project: "neo" }, now - 600_000);
-  const plan = ledger.upsertPlan({ project: "neo", folder: project, path: planPath, title: "Cut browser memory", sha256: "demo", stepsTotal: 3, stepsDone: 0, status: "sent", gate: "approval", version: 1, decisionId: card } as never);
+  const plan = ledger.upsertPlan({ project: "neo", folder: project, path: planPath, title: "Cut browser memory", sha256: reviewHash(readFileSync(join(project, planPath), "utf8")), stepsTotal: 3, stepsDone: 0, status: "sent", gate: "approval", version: 1, decisionId: card } as never);
 
   // ADR-0072: one project's queue with each size — a running standard todo, a quick order the guard moved to
   // big (back at the head of the queue), and a queued quick fix the operator sized.
@@ -114,8 +130,27 @@ export function startConsoleDemo(port = 0): ConsoleDemo {
   });
   const quick = todo("Fix the Arabic filter label", "quick", "operator", now - 5 * 60_000);
 
+  return { hidden, options, card, planId: plan.id, todos: { running: running.id, moved: moved.id, quick: quick.id } };
+}
+
+function startDemo<Ids>(port: number, seed: (ledger: ConsoleDemo["ledger"], work: string, now: number) => Ids, lang?: "en" | "ar", opts: DemoOptions = {}): ConsoleDemo<Ids> {
+  const token = `0:${randomBytes(16).toString("hex")}`; // throwaway: it signs only this demo's login
+  const work = mkdtempSync(join(tmpdir(), "neo-console-demo-"));
+  const configDir = mkdtempSync(join(tmpdir(), "neo-console-demo-cfg-"));
+  if (lang) writeFileSync(join(configDir, "config.json"), JSON.stringify({ solo: { enabled: true } }));
+  const cfg = { ...loadConfig(configDir), telegramToken: token, workRoot: work, ...(lang ? { consoleLang: lang, companyFolder: join(work, "P01") } : {}), mdFiles: { roots: [work], maxBytes: 2 * 1024 * 1024, viewMaxBytes: 256 * 1024 } };
+  const ledger = openLedger(":memory:");
+  const registry = createRegistry();
+  const trace = createTrace({ ledger, registry });
+  const now = Date.now();
+
+  const ids = seed(ledger, work, now);
+  let starts = 0;
   const never = new Promise<RunResult>(() => {});
-  const start = (): SessionRun => ({ followUp: () => {}, interrupt: async () => {}, queued: () => 0, active: () => false, close: () => {}, closed: () => false, done: never });
+  const start = (): SessionRun => {
+    starts++;
+    return { followUp: () => {}, interrupt: async () => {}, queued: () => 0, active: () => false, close: () => {}, closed: () => false, done: never };
+  };
   const admin = openAdminStore(":memory:");
   const engine = { cfg, ledger, registry, meter: createMeter({ windowBudgetUsd: 100, reservePct: 0.2 }), trust: openTrustStore(":memory:"), start, trace };
 
@@ -149,16 +184,36 @@ export function startConsoleDemo(port = 0): ConsoleDemo {
   });
   const app = createWebApp({
     engine,
+    serviceDirectory: join(configDir, "connections"), trialSummary: "",
+    // Both demos own temporary projects. Falling back to process.cwd()
+    // exposes the checkout as a project and loses the seeded row outside neo/.
+    neoFolder: join(work, lang ? "P01" : "neo"),
+    ...(lang ? demoUsage(ledger, now) : {}),
     desk,
     cards,
     bus,
     botToken: token,
     botUsername: "neo_demo_bot",
+    ...(opts.build ? { build: opts.build } : {}),
+    ...(opts.buildCheck ? { buildCheck: opts.buildCheck } : {}),
+    ...(opts.deployGap ? { deployGap: opts.deployGap } : {}),
     sessions: createSessionStore({ secret: randomBytes(32).toString("hex"), ttlSec: 3600 }),
     admin,
   });
 
-  const server = Bun.serve({ hostname: "127.0.0.1", port, idleTimeout: 0, fetch: (req) => app.fetch(req) });
+  for (const line of opts.activity ?? []) bus.mirror("telegram", { kind: "reply", ...line });
+
+  // The production shell links to remote fonts. No demo page should contact a third party.
+  const server = Bun.serve({ hostname: "127.0.0.1", port, idleTimeout: 0, async fetch(req) {
+    const res = await app.fetch(req);
+    if (!res.headers.get("content-type")?.startsWith("text/html")) return res;
+    // The font stylesheet is activated after load. Strip deferred URLs as well as preconnects.
+    return new HTMLRewriter()
+      .on('link[href^="https:"]', { element(el) { el.remove(); } })
+      .on('link[data-href^="https:"]', { element(el) { el.remove(); } })
+      .transform(res);
+  } });
+
   // A Telegram-login URL signed with the throwaway token (the console's real login path).
   const data: Record<string, string> = { id: "555", auth_date: String(Math.floor(Date.now() / 1000)) };
   const dcs = Object.keys(data).sort().map((k) => `${k}=${data[k]}`).join("\n");
@@ -177,7 +232,11 @@ export function startConsoleDemo(port = 0): ConsoleDemo {
       return { id, verdict };
     },
     answerOnTelegram: (action) => cards.apply(action, { surface: "telegram", operatorId: 555, chatId: -1001 }),
-    ids: { hidden, options, card, planId: plan.id, todos: { running: running.id, moved: moved.id, quick: quick.id } },
-    stop: () => server.stop(true),
+    ids,
+    workerStarts: () => starts,
+    async stop() {
+      await server.stop(true);
+      for (const dir of [configDir, work]) rmSync(dir, { recursive: true, force: true });
+    },
   };
 }

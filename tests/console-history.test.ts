@@ -261,7 +261,7 @@ test("the forget dialog isolates the entry's title (direction auto) and its ref 
   const html = forgetEntryHtml("plan:12", "Fees <b>plan</b>", f);
   expect(html).toBe('<bdi dir="ltr" class="ref">plan:12</bdi> <bdi>Fees &lt;b&gt;plan&lt;/b&gt;</bdi>');
   expect(forgetEntryHtml("todo:9", undefined, f)).toBe('<bdi dir="ltr" class="ref">todo:9</bdi>');
-  expect(PANEL).toContain('$("hfentry").innerHTML = forgetEntryHtml(');
+  expect(PANEL).toContain('$("hfentry").replaceChildren(consoleFragment(forgetEntryHtml(');
 });
 
 test("the query string carries only the filled fields", () => {
@@ -290,7 +290,10 @@ test("the tab, the view, the forget dialog and the wiring are on the page", () =
   expect(APP).toContain('"history"');
   expect(APP).toContain('case "history-forget":\n      return historyPanel.forget(el.dataset.ref ?? "");');
   expect(APP).toContain("mountHistory(");
-  expect(APP).toMatch(/#\(project\|history\)=/);
+  expect(APP).toMatch(/#\(project\|history\|task\|project-history\|project-review\)=/);
+  expect(APP).toContain('showProject(name, m[1] === "project-review")');
+  expect(APP).toContain("historyPanel.search(name)");
+  expect(APP).toContain("historyPanel.filterProject(name)");
 });
 
 test("Remember and Forget go through act() (busy + toast); Forget sends nothing without a reason", () => {
@@ -342,4 +345,13 @@ test("the three new attention kinds have a name, a reason and a next step in EN 
     const i = createConsoleI18n(lang);
     for (const kind of ["history_off", "history_degraded", "backup_failed"]) for (const part of ["kind", "why", "next"]) expect(i.exists(`att.${part}.${kind}`), `${lang}:${part}:${kind}`).toBe(true);
   }
+});
+
+test("history snippets accept only highlights and preserve escaped text exactly once", () => {
+  const snippet = 'حجز <mark>1,250</mark> &lt;mark&gt; &amp;lt; <button data-act="other">detail</button>';
+  const html = hitCard({ ...HIT, snippet }, fmt("ar"));
+  expect(html).not.toContain('<button data-act="other">');
+  expect(html).toContain('<mark><bdi dir="ltr" class="n">1,250</bdi></mark>');
+  expect(html).toContain("&lt;mark&gt; &amp;lt; &lt;button");
+  expect(html).toContain("detail&lt;/button&gt;");
 });

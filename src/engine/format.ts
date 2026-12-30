@@ -64,9 +64,24 @@ export interface MdOptions {
 
 /** GFM emphasis without underscores: worker output is full of `__init__`, `__tests__/` and snake_case,
  *  and `_x_` emphasis turning them bold (losing the underscores) costs more than it adds. `*` still works. */
-class NoUnderscoreEmphasis extends Tokenizer {
+class WorkerTokenizer extends Tokenizer {
   override emStrong(src: string, maskedSrc: string, prevChar = ""): Tokens.Em | Tokens.Strong | undefined {
     return src.startsWith("_") ? undefined : super.emStrong(src, maskedSrc, prevChar);
+  }
+
+  // The GFM setext rule scans a paragraph for an underline before falling back to plain text.
+  // Only test it if the current block can contain one. Nested blocks arrive already unindented.
+  override lheading(src: string): Tokens.Heading | undefined {
+    const blank = src.indexOf("\n\n");
+    if (!/\n {0,3}[-=]/.test(blank < 0 ? src : src.slice(0, blank))) return;
+    return super.lheading(src);
+  }
+
+  // This rule runs on every inline token. Bare links require a scheme, www. or an email
+  // address. Leave recognition, punctuation and escaping to marked and the renderer.
+  override url(src: string): Tokens.Link | undefined {
+    if (!/^(?:www\.|[\w.+-]+[:@])/i.test(src)) return;
+    return super.url(src);
   }
 }
 
@@ -273,7 +288,7 @@ export function codeBlock(code: string, lang = "", extraClass = ""): string {
 
 export function mdToHtml(md: string, opts: MdOptions = {}): string {
   const c: Ctx = { web: opts.target === "web", tablesPre: opts.tables === "pre", rtl: RTL_SCRIPT.test(md) };
-  const tokens = new Lexer({ gfm: true, breaks: c.web, tokenizer: new NoUnderscoreEmphasis() }).lex(md);
+  const tokens = new Lexer({ gfm: true, breaks: c.web, tokenizer: new WorkerTokenizer() }).lex(md);
   const out = blocks(tokens, c);
   if (!c.web) return out.replace(/\n+$/, "");
   // A one-paragraph line (most feed lines) needs no block wrapper.

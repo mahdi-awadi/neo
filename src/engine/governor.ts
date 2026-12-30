@@ -5,6 +5,7 @@
 // project's settings allow rules; ADR-0006) and the `canUseTool` callback. Autonomous paths (loops,
 // customer-driven briefs) auto-deny escalations, so for them default-escalate = default-deny.
 import { isForkCall } from "./fork-call";
+import { fileWait } from "./file-wait";
 import { closeSync, constants, openSync, readFileSync, readSync, statSync } from "node:fs";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import type { Verdict } from "../types";
@@ -529,7 +530,10 @@ function decideChecked(tool: string, input: Record<string, unknown>, ctx: Govern
 
   // A waiter loop that matches its own command line never ends (waselni #1517, 26 Nov: two `until ! pgrep -f
   // "security/scan.sh"` loops held the project's slot for 1.5 h). Deterministic and strict: denied, with the fix.
-  if (tool === "Bash" && selfMatchingWaiter(typeof input.command === "string" ? input.command : "")) return { deny: SELF_WAIT_DENY };
+  if (tool === "Bash" && typeof input.command === "string") {
+    if (selfMatchingWaiter(input.command)) return { deny: SELF_WAIT_DENY };
+    if (fileWait(input.command) === "multiple") return { deny: FILE_WAIT_DENY };
+  }
 
   // Worker rules the prompt used to carry as prose (spec 2026-12-10 Design A): deterministic, strict, each with the fix.
   if (tool === "Monitor") return { deny: MONITOR_DENY };
@@ -711,6 +715,7 @@ export function selfMatchingWaiter(command: string): boolean {
 }
 
 export const MONITOR_DENY = "Monitor is not available here. Run the long command in the background (run_in_background) and end the turn, or poll its output in short foreground steps.";
+export const FILE_WAIT_DENY = "This loop can wait forever. With ls, every pattern must match, including each brace alternative. Check the results once or follow the original job. If every file is required, use a counter to bound the checks. Leave the job itself running.";
 export const BASH_TIMEOUT_DENY = "Drop the timeout parameter. Run a long command with run_in_background and read its output when it ends, or poll in short foreground steps.";
 export const NO_VERIFY_DENY = "Git hooks stay on. Fix the finding the hook reports; if you can show it is a false positive, say why in your report and let the operator decide.";
 

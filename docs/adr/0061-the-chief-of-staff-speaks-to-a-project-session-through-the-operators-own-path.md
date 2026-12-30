@@ -29,6 +29,19 @@ and type "resume" or "status?". So, with a session held on a limit wait, it told
    <project>: <text>" of kind `agent_message`, in the project's Telegram stream and the operator's console
    thread (labelled from `threads.agentTo`).
 
+## A message can arrive during an approval · 21 December 2026
+
+The worker can accept a follow-up while a tool is waiting for permission.
+Keep that message and the original approval. Tell the operator and the
+dispatcher that the message is queued and where to choose Allow or Deny.
+Do not repeat the tool arguments in the receipt. An ordinary message cannot
+answer the permission request.
+
+The forwarding report counts new receipts tagged `held: approval` in
+`heldForApproval`. That count is a subset of accepted messages. Older
+receipts lack this field. Delivery time measures acceptance, even when
+execution must wait for the operator.
+
 ## Alternatives rejected
 
 - **A new "send into session" path in dispatch.** A second delivery mechanism that would drift from the

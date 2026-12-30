@@ -58,11 +58,13 @@ function makeDeps(over: Partial<DispatchDeps> = {}) {
 }
 
 function drivenStart() {
+  const started = Promise.withResolvers<void>();
   const ctl: { deps?: import("../src/engine/session-runner").RunDeps; h?: RunHandlers; order?: Order; resolve?: (r: RunResult) => void } = {};
   const start = (o: Order, h: RunHandlers, deps: import("../src/engine/session-runner").RunDeps) => {
     ctl.deps = deps;
     ctl.order = o;
     ctl.h = h;
+    started.resolve();
     return {
       followUp: () => {},
       queued: () => 0,
@@ -73,7 +75,7 @@ function drivenStart() {
       done: new Promise<RunResult>((res) => (ctl.resolve = res)),
     };
   };
-  return { ctl, start };
+  return { ctl, start, started: started.promise };
 }
 const settle = (ms = 30) => new Promise((r) => setTimeout(r, ms));
 const good = (summary = "done"): RunResult => ({ ok: true, sessionId: "s1", summary, costUsd: 0 });
@@ -500,17 +502,22 @@ test("a quick dispatch passes the call's id and shell folder to its guard (ADR-0
 });
 
 
-test("only an explicitly sized big dispatch grants the 1M context capability", async () => {
-  const { root } = project();
-  for (const size of [undefined, "quick", "standard", "big"] as const) {
+for (const size of [undefined, "quick", "standard", "big"] as const) {
+  test(`only an explicitly sized big dispatch grants the 1M context capability (${size ?? "default"})`, async () => {
+    const { root } = project();
     const { d } = makeDeps();
     const f = drivenStart();
-    await dispatchToProject("proj", "bounded task", d, 1, { start: f.start as never, root, ...(size ? { size } : {}) });
-    await settle();
+    const ended = Promise.withResolvers<void>();
+    await dispatchToProject("proj", "bounded task", d, 1, {
+      start: f.start as never, root, ...(size ? { size } : {}), hooks: { onEnd: () => ended.resolve() },
+    });
+    await f.started;
     expect(f.ctl.deps?.orderSize).toBe(size ?? "big");
     expect(f.ctl.deps?.contextTokens).toBe(size === "big" ? 1000000 : 200000);
-  }
-});
+    f.ctl.resolve!(good());
+    await ended.promise;
+  });
+}
 
 test("250k warm big session holds the same queued launch while dirty when no context policy can hand off, before onLaunched", async () => {
   const { root, dir } = project();
@@ -548,6 +555,7 @@ test("dirty idle 250k warm 1M session still hands off once and the new todo star
     handoff: async (prior, _cfg, hd) => {
       handoffs++;
       allowed = hd.allowUncommitted;
+      await settle(20);
       d.registry.setSdkSessionId(prior.id, "");
       d.ledger.clearSessionsFor(dir);
       d.ledger.recordContextEvent(dir, "handoff", .25, 1000, { boundary: "resume", reason: "context-downgrade" });
@@ -558,6 +566,10 @@ test("dirty idle 250k warm 1M session still hands off once and the new todo star
   expect(allowed).toBe(true);
   expect(ctl.deps?.resume).toBeUndefined();
   expect(ctl.deps?.contextTokens).toBe(200000);
+  const timing = d.ledger.listEvents({ kind: "dispatch_start" })[0]!.data!;
+  expect(timing.transitionHandoffMs).toBeGreaterThanOrEqual(10);
+  expect(timing.priorHandoffMs).toBeUndefined();
+  expect(timing.preparationMs).toBeGreaterThanOrEqual(timing.transitionHandoffMs as number);
   ctl.resolve!(good());
   await settle();
 });
@@ -641,6 +653,9 @@ test("a tracked warm handoff completes before transition measurement or a second
   await settle();
   expect(handoffs).toBe(0);
   expect(launched).toBe(1);
+  const timing = d.ledger.listEvents({ kind: "dispatch_start" })[0]!.data!;
+  expect(timing.priorHandoffMs).toBeGreaterThanOrEqual(10);
+  expect(timing.transitionHandoffMs).toBeUndefined();
   expect(ctl.deps?.resume).toBeUndefined();
   ctl.resolve!(good());
   await settle();

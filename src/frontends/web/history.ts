@@ -6,6 +6,8 @@
 // fact; "Forget" behind a confirm dialog that asks for the reason. The render functions are pure (they get
 // the page's escaping and translation helpers) so they are unit-tested; `mountHistory` wires the DOM once.
 // Every string comes from the catalogues; ids, dates, shas and counts are LTR isolates (`ltr`).
+import { snippetParts } from "./console-nodes";
+import { consoleFragment } from "./console-fragment";
 import { RTL_SCRIPT, numbersLtr } from "../../engine/bidi";
 import { QUERY_KINDS } from "../../engine/history/defaults";
 import type { Provenance } from "../../engine/history/provenance";
@@ -146,7 +148,16 @@ export function provenanceHtml(h: HitView, f: Fmt): string {
   );
 }
 
-/** One hit card. Every value is escaped; the snippet is the server's safe HTML, its numbers LTR in Arabic. */
+/** Rebuild only highlights, keeping numbers isolated across the whole RTL snippet. */
+function historySnippet(raw: string, f: Fmt): string {
+  const rtl = RTL_SCRIPT.test(raw);
+  return Array.from(snippetParts(raw), ({ marked, text }) => {
+    const escaped = f.esc(text);
+    const body = rtl ? numbersLtr(escaped) : escaped;
+    return marked ? `<mark>${body}</mark>` : body;
+  }).join("");
+}
+
 export function hitCard(h: HitView, f: Fmt): string {
   const kind = (QUERY_KINDS as readonly string[]).includes(h.kind) ? f.esc(f.tx(`history.kind.${h.kind}`)) : f.ltr(h.kind);
   const meta = [
@@ -156,7 +167,7 @@ export function hitCard(h: HitView, f: Fmt): string {
     f.ltr(f.date(h.at)),
     f.ltr(h.ref),
   ].join(" ");
-  const snippet = h.snippet ? `<div class="hsn" dir="auto">${RTL_SCRIPT.test(h.snippet) ? numbersLtr(h.snippet) : h.snippet}</div>` : "";
+  const snippet = h.snippet ? `<div class="hsn" dir="auto">${historySnippet(h.snippet, f)}</div>` : "";
   const via = h.via.map((v) => `<span class="hvia">${(VIA as readonly string[]).includes(v) ? f.esc(f.tx(`history.via.${v}`)) : f.ltr(v)}</span>`).join("");
   const facts = [
     ...(h.commits.length ? [`<span>${f.esc(f.tx("history.commits"))} ${h.commits.map((c) => f.ltr(c)).join(" ")}</span>`] : []),
@@ -233,6 +244,8 @@ export interface PanelDeps {
 }
 
 export interface HistoryPanel {
+  /** Workspace opens a project filter. Search waits for the operator's words. */
+  filterProject(name: string): void;
   /** Search for `q` now (the `#history=` link, a Telegram `/find` hand-off). */
   search(q: string): void;
   /** The confirm dialog for one card's Forget. */
@@ -249,13 +262,13 @@ export function mountHistory(d: PanelDeps): HistoryPanel {
   const draw = (s: PanelState): void => {
     state = s;
     const box = $("hres");
-    box.innerHTML = resultsHtml(s, f);
+    box.replaceChildren(consoleFragment(resultsHtml(s, f)));
     d.enhance(box);
   };
 
   // The kind chips: one toggle each (aria-pressed), from the engine's own list.
   const kinds = $("hkinds");
-  kinds.innerHTML = QUERY_KINDS.map((k) => `<button class="chip hkc" type="button" aria-pressed="false" data-kind="${f.esc(k)}">${f.esc(f.tx(`history.kind.${k}`))}</button>`).join("");
+  kinds.replaceChildren(consoleFragment(QUERY_KINDS.map((k) => `<button class="chip hkc" type="button" aria-pressed="false" data-kind="${f.esc(k)}">${f.esc(f.tx(`history.kind.${k}`))}</button>`).join("")));
   kinds.onclick = (ev) => {
     const b = (ev.target as HTMLElement).closest<HTMLElement>("[data-kind]");
     if (!b) return;
@@ -265,11 +278,11 @@ export function mountHistory(d: PanelDeps): HistoryPanel {
     b.setAttribute("aria-pressed", String(picked.has(k)));
   };
   // On a phone the filters fold away behind one button.
-  $("hfbtn").onclick = () => {
-    const open = !$("hfil").classList.contains("open");
+  function showFilters(open: boolean) {
     $("hfil").classList.toggle("open", open);
     $("hfbtn").setAttribute("aria-expanded", String(open));
-  };
+  }
+  $("hfbtn").onclick = () => showFilters(!$("hfil").classList.contains("open"));
   $("hfclear").onclick = () => {
     picked.clear();
     kinds.querySelectorAll("[data-kind]").forEach((b) => b.setAttribute("aria-pressed", "false"));
@@ -333,6 +346,14 @@ export function mountHistory(d: PanelDeps): HistoryPanel {
   };
 
   return {
+    filterProject(name) {
+      ctl?.abort();
+      ctl = undefined;
+      ($("hproj") as HTMLInputElement).value = name;
+      showFilters(true);
+      draw({ kind:"idle" });
+      $("hq").focus();
+    },
     search(q) {
       ($("hq") as HTMLInputElement).value = q;
       run();
@@ -341,7 +362,7 @@ export function mountHistory(d: PanelDeps): HistoryPanel {
       if (!forgettable(ref)) return;
       target = ref;
       const hit = state.kind === "done" ? state.hits.find((h) => h.ref === ref) : undefined;
-      $("hfentry").innerHTML = forgetEntryHtml(ref, hit?.title, f);
+      $("hfentry").replaceChildren(consoleFragment(forgetEntryHtml(ref, hit?.title, f)));
       ($("hfreason") as HTMLTextAreaElement).value = "";
       dlg.showModal();
       $("hfreason").focus();

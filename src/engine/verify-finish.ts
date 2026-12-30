@@ -67,6 +67,8 @@ export interface VerifyFinishDeps {
   now: () => number;
   /** Order-scoped event (`verify_started`, `stop_hook_error`) into the ledger. */
   event: (kind: string, data: Record<string, unknown>) => void;
+  /** Expose actual check time (settle, Stop hook and stale-head repeats) to queue telemetry. */
+  onChecking?: (busy: boolean) => void;
   /** True while a turn is in flight (a follow-up arrived): a result is kept but not acted on. Absent → false. */
   inFlight?: () => boolean;
   /** Is the run folder's tree free of own uncommitted changes? undefined/absent → not clean (fail closed). */
@@ -116,6 +118,7 @@ export function createVerifyFinish(ctx: VerifyFinishCtx, deps: VerifyFinishDeps)
   async function runVerify(trigger: VerificationTrigger, claim: Claim, pin?: { endHead: string; endClean: boolean }): Promise<Verification | undefined> {
     running++;
     try {
+      deps.onChecking?.(true);
       const own = deps.ownPaths?.(order.folder);
       const acceptance = typeof ctx.acceptance === "function" ? ctx.acceptance() : ctx.acceptance;
       const doneContract = contractOf(acceptance);
@@ -136,6 +139,7 @@ export function createVerifyFinish(ctx: VerifyFinishCtx, deps: VerifyFinishDeps)
       return v;
     } finally {
       running--;
+      deps.onChecking?.(false);
     }
   }
 

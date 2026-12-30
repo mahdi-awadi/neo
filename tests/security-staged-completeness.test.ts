@@ -1,10 +1,12 @@
-import { afterEach, expect, test } from "bun:test";
+import { afterEach, expect, setDefaultTimeout, test } from "bun:test";
 import { chmodSync, cpSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { runCommand } from "../src/engine/run-command";
 import { createMainWorkspaceSecurity } from "../src/engine/main-workspace-security";
 import { createHash } from "node:crypto";
+// Exercise the real staging script repeatedly with disposable repositories.
+setDefaultTimeout(60_000);
 const roots:string[]=[];
 afterEach(()=>{for(const r of roots.splice(0))rmSync(r,{recursive:true,force:true});});
 const scan=join(import.meta.dir,"../tools/security/scan.sh");
@@ -39,7 +41,7 @@ function setup(fixture="ok",name='src/مرحبا"test.ts') {
  Bun.spawnSync(["git","init","--template=",repo]);Bun.spawnSync(["git","-C",repo,"add","--all"]);
  writeFileSync(join(bin,"docker"),fakeDocker);chmodSync(join(bin,"docker"),0o700);
  writeFileSync(join(bin,"git"),'#!/usr/bin/env bash\nif [[ "$*" == *checkout-index* && "$FIXTURE" == extraction-fail ]]; then exit 128; fi\nif [[ "$*" == *ls-files* && "$FIXTURE" == inventory-fail ]]; then exit 128; fi\nif [[ "$*" == *log* && "$FIXTURE" == log-fail ]]; then exit 128; fi\nexec /usr/bin/git "$@"\n');chmodSync(join(bin,"git"),0o700);
- const env={...process.env,PATH:`${bin}:${process.env.PATH}`,FIXTURE:fixture,SCAN_ARGS:join(root,"args")};
+ const env={...process.env,PATH:`${bin}:${process.env.PATH}`,FIXTURE:fixture,SCAN_ARGS:join(root,"args"),NEO_SEC_OSV_LOCK:join(root,"osv.lock")};
  const run=()=>Bun.spawnSync(["bash",scan,"staged",repo],{env});
  const report=()=>JSON.parse(readFileSync(join(repo,".security/reports",readdirSync(join(repo,".security/reports")).find(x=>x.startsWith("commit-"))!),"utf8"));
  return {root,repo,bin,env,run,report,name};
@@ -66,6 +68,10 @@ test("production default runner scans a trusted installed 0644 kit using its tru
  const r=await gate.scanEdit({path:"src/a.ts",content:"safe",contentHash:hash("safe"),policyHash:"policy"});expect(r.ok).toBe(true);expect(r.signals.available).toBe(true);expect(r.signals.incomplete).toBe(false);expect(r.warning).toBeUndefined();
 });
 
+test("the fake scanner uses a private lock instead of contending with live Go scans",()=>{
+ const x=setup();
+ expect(x.env.NEO_SEC_OSV_LOCK).toBe(join(x.root,"osv.lock"));
+});
 test("full and push inventories retain Unicode and quote filenames through the actual kit",()=>{
  for(const mode of ["full","push"]){const x=setup();expect(Bun.spawnSync(["git","-C",x.repo,"-c","user.name=Test","-c","user.email=test@example.invalid","commit","-qm","fixture"]).exitCode).toBe(0);
  if(mode === "push"){writeFileSync(join(x.repo,"src/second.ts"),"safe");Bun.spawnSync(["git","-C",x.repo,"add","--","src/second.ts"]);expect(Bun.spawnSync(["git","-C",x.repo,"-c","user.name=Test","-c","user.email=test@example.invalid","commit","-qm","second"]).exitCode).toBe(0);}

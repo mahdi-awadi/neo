@@ -47,7 +47,7 @@ export function createHealthMonitor(d: {
   now?: () => number;
   /** A short note on the host (load, CPU steal, swap), read at every sample and added to lag alerts, so the operator can tell a starved host from a blocked engine. Never throws. */
   context?: () => string;
-}): HealthMonitor {
+}): HealthMonitor & { constrained(): boolean } {
   const now = d.now ?? Date.now;
   const send = (text: string) => {
     try {
@@ -57,6 +57,7 @@ export function createHealthMonitor(d: {
     }
   };
   const degraded = new Set<Metric>();
+  let recoverySamples = 0;
   // Lag damping state (see the header).
   const lag = { over: 0, ok: 0, announced: false, lastSentAt: undefined as number | undefined, windowStart: now(), spikes: 0, max: 0 };
   const foldText = (t: number) => ` — lag spiked ${lag.spikes}× in ${span(t - lag.windowStart)}, max ${(lag.max / 1000).toFixed(lag.max < 10_000 ? 1 : 0).replace(/\.0$/, "")}s`;
@@ -122,8 +123,11 @@ export function createHealthMonitor(d: {
     }
   };
   return {
+    // Slow down optional work on the first spike. Alert hysteresis stays independent.
+    constrained: () => recoverySamples > 0 || degraded.size > 0,
     sample({ lagMs }) {
       const cfg = d.cfg();
+      recoverySamples = lagMs > cfg.lagWarnMs ? cfg.lagRecoverSamples : Math.max(0, recoverySamples - 1);
       lagSample(lagMs, cfg);
       let mb: number | undefined;
       try {

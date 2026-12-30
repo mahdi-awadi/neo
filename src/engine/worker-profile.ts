@@ -12,6 +12,7 @@ import { implementerPrompt, plannerPrompt, searcherPrompt } from "./standing-rul
 import { agentCaps } from "./agent-teams";
 import { effectiveWorkerProvider } from "./worker-network";
 import { DEFAULT_INSTRUCTION_FILES_CFG, instructionGuardFor } from "./instruction-files";
+import { codexCodebaseMemory } from "./codex-codebase-memory";
 
 /** What a consult run may never use (ADR-0050 §6): it answers a question and never acts — no writes,
  *  no shell, no helper agents, no slash commands. The read tools and the consult `neo` server stay.
@@ -23,7 +24,7 @@ export const CONSULT_DISALLOWED_TOOLS: readonly string[] = [
 ];
 
 type WorkerProfileConfig = Pick<NeoConfig, "workers" | "workerEnv"> &
-  Partial<Pick<NeoConfig, "workerContext" | "workerToolOutput" | "claudeAuth" | "neoEnv" | "providers" | "models" | "governor" | "workRoot" | "handoffNotesDir" | "planner" | "implementer" | "subagents" | "briefs" | "workerShell" | "ingress">> & {
+  Partial<Pick<NeoConfig, "workerContext" | "workerToolOutput" | "claudeAuth" | "neoEnv" | "providers" | "models" | "governor" | "workRoot" | "handoffNotesDir" | "planner" | "implementer" | "subagents" | "briefs" | "workerShell" | "ingress" | "codebaseMemoryBin">> & {
     /** Plan P2 2.2, 2.5, 2.13 and v2 M.1 (ADR-0122). Absent = the defaults (all off). */
     leads?: LeadsCfg;
     /** The environment this engine host runs in (registry `localEnv()`): `dev` or `staging`. Absent = `dev`. */
@@ -224,6 +225,10 @@ export function profileDeps(
   }
   if (d.governedFallback && cfg.neoEnv?.enabled === true) d.governedFallback.env!.NEO_ENV = cfg.localEnv?.trim() || "dev";
   if (Object.keys(env).length) d.env = env;
+  // ADR-0168: this trusted grant comes from engine config, never an ambient MCP definition or
+  // an inherited worker profile. The native resolver owns the shared authority exclusions.
+  d.codebaseMemoryBin = cfg.codebaseMemoryBin?.trim() || undefined;
+  if (!codexCodebaseMemory({ source: "neo" }, d)) delete d.codebaseMemoryBin;
   return d;
 }
 

@@ -11,6 +11,7 @@ import { openTrustStore } from "../src/engine/trust";
 import type { DispatchDeps, TodoEnd } from "../src/engine/dispatch";
 import type { RunResult } from "../src/engine/session-runner";
 import type { Order } from "../src/types";
+import { readQueueTimeline } from "../src/engine/queue-timing";
 import { createTodoQueue } from "../src/engine/todo-queue";
 import type { AcceptanceItem } from "../src/engine/acceptance";
 import { DEFAULT_VERIFY_CFG } from "../src/engine/verify-cfg";
@@ -44,11 +45,12 @@ function setup(summarize?: (t: TodoRow) => Promise<string | undefined>) {
     return { followUp: () => {}, queued: () => 0, active: () => true, closed: () => false, close: () => {}, interrupt: async () => {}, done };
   };
   const doneTodos: number[] = [];
+  const clock = { at: 1_000 };
   const queue = createTodoQueue({
     ledger, registry, summarize, onFailure: () => "continue", retryBackoffMs: () => [60_000],
     uncommitted: () => undefined,
     onDone: (t) => void doneTodos.push(t.id),
-    dispatchOpts: { start: start as never, now: () => 1_000 },
+    dispatchOpts: { start: start as never, now: () => clock.at },
   });
   queue.setLauncher(() => ({ deps, replyChat: 1 }));
   const folder = join(root, "alpha");
@@ -67,7 +69,10 @@ function setup(summarize?: (t: TodoRow) => Promise<string | undefined>) {
     return ledger.todoById(t.id)!;
   };
   const items = (kind?: string) => ledger.attentionRows("alpha", "verify").filter((r) => !kind || r.kind === kind);
-  return { ledger, registry, queue, folder, replies, add, end, items, doneTodos, runs, deps, nextLaunch };
+  // A boot keeps the SQLite rows and loses both the registry and the queue's in-process leases.
+  const restart = () => createTodoQueue({ ledger, registry: createRegistry(), onFailure: () => "continue", retryBackoffMs: () => [60_000] })
+    .recover({ now: 9_000, lastCommit: () => undefined });
+  return { clock, ledger, registry, queue, folder, replies, add, end, items, doneTodos, runs, deps, nextLaunch, restart };
 }
 
 const ready: TodoVerdictEnd = { verdict: "ready", reason: "3 checks passed at abc1234", claim: "ready" };
@@ -221,7 +226,7 @@ test("boot: verify_started with no dispatch_end, enforce -> failed verify_unavai
   const row = s.ledger.todoById(t.id)!;
   s.ledger.setOrderStart(row.orderId!, { verifyMode: "enforce" });
   s.ledger.recordEvent("verify_started", { orderId: row.orderId!, folder: s.folder, data: { headSha: "abc" } });
-  s.queue.recover({ now: 9_000, lastCommit: () => undefined });
+  expect(s.restart()).toBe(1);
   const r = s.ledger.todoById(t.id)!;
   expect(r.status).toBe("failed");
   expect(r.failure).toBe("verify_unavailable");
@@ -231,17 +236,15 @@ test("boot: verify_started with no dispatch_end, enforce -> failed verify_unavai
 test("boot: without verify_started, or in observe, or after dispatch_end, today's restart retry", async () => {
   const s = setup();
   const a = await s.add("a");
-  const rowA = s.ledger.todoById(a.id)!;
-  s.queue.recover({ now: 9_000, lastCommit: () => undefined });
+  expect(s.restart()).toBe(1);
   expect(s.ledger.todoById(a.id)!.status).toBe("retry");
   expect(s.ledger.todoById(a.id)!.failure).toBe("restart");
-  void rowA;
   const s2 = setup();
   const b = await s2.add("b");
   const rowB = s2.ledger.todoById(b.id)!;
   s2.ledger.setOrderStart(rowB.orderId!, { verifyMode: "observe" });
   s2.ledger.recordEvent("verify_started", { orderId: rowB.orderId!, folder: s2.folder, data: {} });
-  s2.queue.recover({ now: 9_000, lastCommit: () => undefined });
+  expect(s2.restart()).toBe(1);
   expect(s2.ledger.todoById(b.id)!.status).toBe("retry");
   const s3 = setup();
   const c = await s3.add("c");
@@ -249,7 +252,7 @@ test("boot: without verify_started, or in observe, or after dispatch_end, today'
   s3.ledger.setOrderStart(rowC.orderId!, { verifyMode: "enforce" });
   s3.ledger.recordEvent("verify_started", { orderId: rowC.orderId!, folder: s3.folder, data: {} });
   s3.ledger.recordEvent("dispatch_end", { orderId: rowC.orderId!, folder: s3.folder, data: {} });
-  s3.queue.recover({ now: 9_000, lastCommit: () => undefined });
+  expect(s3.restart()).toBe(1);
   expect(s3.ledger.todoById(c.id)!.status).toBe("retry");
 });
 
@@ -288,6 +291,20 @@ async function failedUnavailable(s: ReturnType<typeof setup>, claim: Claim | nul
   expect(r).toMatchObject({ status: "failed", failure: "verify_unavailable" });
   return r;
 }
+
+test("manual recheck separates the operator delay from time spent verifying", async () => {
+  const s = setup();
+  const t = await failedUnavailable(s);
+  s.clock.at += 70;
+  wire(s, fakeHub({ reverify: async () => {
+    s.clock.at += 30;
+    return { ok: true, end: ready, text: "passed" };
+  } }).hub);
+  await s.queue.reverify(t.id, "operator");
+  expect(readQueueTimeline(s.ledger, t.id, 5000)).toMatchObject({
+    phase: "verified", operatorMs: 70, verifyMs: 30, elapsedMs: 100,
+  });
+});
 
 test("C.1 reverify of a failed verify_unavailable todo calls the hub with the order and moves the todo (enforce)", async () => {
   const s = setup();

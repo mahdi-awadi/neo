@@ -55,15 +55,32 @@ export function nextTickDelayMs(nowMs: number, hbMs: number): number {
 /** One heartbeat tick (ADR-0010): each named step is its own unit of work. A step that throws — or
  *  returns a promise that rejects — is reported as an engine fault (`heartbeat.<name>`) and the
  *  remaining steps still run, so one failure cannot stop the watchdog, the scheduler or the todo pump.
- *  `rearm` runs last, always, so the tick chain itself never breaks. */
-export function runHeartbeatTick(
+ *  Give pending I/O a turn between steps without awaiting their network promises. Rearm only
+ *  after the last step, including on failure, unless the daemon has begun draining. */
+export async function runHeartbeatTick(
   steps: Array<[name: string, step: () => unknown]>,
   rearm: () => void,
   r: Pick<FaultReporter, "contain">,
-): void {
+  opts: {
+    draining?: () => boolean;
+    measured?: (steps: Array<[name: string, ms: number]>) => void;
+    now?: () => number;
+    yieldNow?: () => Promise<void>;
+  } = {},
+): Promise<void> {
+  const yieldNow = opts.yieldNow ?? (() => new Promise<void>(resolve => setImmediate(resolve)));
+  const now = opts.now ?? (() => performance.now());
+  const measured: Array<[string, number]> = [];
   try {
-    for (const [name, step] of steps) r.contain(`heartbeat.${name}`, step);
+    for (const [index, [name, step]] of steps.entries()) {
+      if (opts.draining?.()) return;
+      const start = now();
+      r.contain(`heartbeat.${name}`, step);
+      measured.push([name, Math.round(now() - start)]);
+      if (index + 1 < steps.length) await yieldNow();
+    }
+    if (opts.measured) r.contain("heartbeat.timing", () => opts.measured?.(measured));
   } finally {
-    rearm();
+    if (!opts.draining?.()) rearm();
   }
 }

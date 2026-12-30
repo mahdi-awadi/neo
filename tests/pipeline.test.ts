@@ -1,16 +1,23 @@
 import { DEFAULT_WORKER_TOOL_OUTPUT } from "../src/engine/worker-tool-output";
 import { test, expect } from "bun:test";
 import { sessionContext, neoNotePath, recordSessionWindow, contextWindows, recordSessionContextLaunch } from "../src/engine/context-policy";
-import { mkdtempSync, mkdirSync, writeFileSync, appendFileSync, rmSync } from "node:fs";
+import { mkdtempSync, mkdirSync, writeFileSync, appendFileSync, rmSync, symlinkSync } from "node:fs";
 import { basename, dirname, join, relative } from "node:path";
 import { tmpdir, homedir } from "node:os";
-import { handleMessage, deliverToCompany } from "../src/engine/pipeline";
+import { handleMessage, deliverToCompany, dispatchDepsFrom } from "../src/engine/pipeline";
+import { sessionEvidence } from "../src/engine/session-status";
+import { sweepStuck } from "../src/engine/watchdog";
+import { waitForObservation } from "./helpers/observe";
+import { configureSoloWorkers, SoloHold } from "../src/engine/solo-worker";
+import { flushDispatcherInbox, liveCompanyLink } from "../src/engine/dispatch-report";
+import { DEFAULT_CLAUDE_AUTH } from "../src/engine/claude-auth";
 import { openLedger } from "../src/engine/ledger";
 import { createRegistry } from "../src/engine/registry";
 import { createMeter, type Meter } from "../src/engine/budget";
 import { createUsageMeter } from "../src/engine/usage";
 import { openTrustStore } from "../src/engine/trust";
-import { encodeCwd, transcriptLineCount, firstAssistantCacheReadAfter, trackHandoff } from "../src/engine/context-policy";
+import { captureResumeCache } from "../src/engine/resume-cache";
+import { encodeCwd, trackHandoff } from "../src/engine/context-policy";
 import type { NeoConfig } from "../src/config";
 import { DEFAULT_FAULTS, DEFAULT_HEALTH, DEFAULT_MODELS, DEFAULT_UPDATES, DEFAULT_WORKER_SHELL } from "../src/config";
 import type { RunHandlers, RunResult, SessionRun } from "../src/engine/session-runner";
@@ -104,9 +111,9 @@ function fakeStart(opts: { onStart?: (h: RunHandlers) => void; steersMidTurn?: b
   let providerSeen: unknown;
   const followUps: string[] = [];
   const timings: string[] = [];
-  let codexDockerSocket: string | undefined;
+  let codexDockerSocket: string | false | undefined;
   let codexNetworkDomains: string[] | undefined;
-  const start = (_o: Order, h: RunHandlers, d?: { resume?: string; provider?: unknown; codexDockerSocket?: string; codexNetworkDomains?: string[] }): SessionRun => {
+  const start = (_o: Order, h: RunHandlers, d?: { resume?: string; provider?: unknown; codexDockerSocket?: string | false; codexNetworkDomains?: string[] }): SessionRun => {
     resumeSeen = d?.resume;
     providerSeen = d?.provider;
     codexDockerSocket = d?.codexDockerSocket;
@@ -213,6 +220,23 @@ test("a direct Codex project run receives only its exact named Docker opt-in", a
   await run!.done;
 });
 
+test("a direct Codex project preserves Docker opt-out across idle resume", async () => {
+  const dir = scratch();
+  const f = fakeStart();
+  const h = harness({ start: f.start });
+  h.base.cfg.providers.ownWork = "codex";
+  h.base.cfg.projects = { [basename(dir)]: { codexDockerSocket: false } };
+  const run = await handleMessage(`/open ${dir} run local checks`, 4, h.base);
+  expect(f.codexDockerSocket()).toBe(false);
+  f.finish({ ok: true, sessionId: "sdk-docker-off", summary: "done", costUsd: 0 });
+  await run!.done;
+  await new Promise((r) => setTimeout(r, 0));
+  h.registry.setFocus(4, h.registry.list()[0].id, "once");
+  await handleMessage("check again", 4, h.base);
+  expect(f.resumeSeen()).toBe("sdk-docker-off");
+  expect(f.codexDockerSocket()).toBe(false);
+});
+
 test("named project network policy reaches open and refreshed idle resume only", async () => {
   const dir = scratch();
   const f = fakeStart();
@@ -231,6 +255,35 @@ test("named project network policy reaches open and refreshed idle resume only",
   expect(f.resumeSeen()).toBe("sdk-network");
   expect(f.codexNetworkDomains()).toEqual(["api.github.com"]);
 });
+
+for (const socket of [false, "/run/neo/company.sock"] as const) {
+  test(`default company preserves its configured Docker ${socket === false ? "opt-out" : "override"} on launch and idle resume`, async () => {
+    const folder = scratch();
+    const f = fakeStart();
+    const h = harness({ start: f.start });
+    h.base.cfg.providers.ownWork = "codex";
+    h.base.cfg.companyFolder = folder;
+    // A name collision gives the company a display label distinct from its config identity.
+    h.registry.add({ id: "same-label", source: "neo", folder: join(scratch(), basename(folder)), task: "standby", chatId: -1, createdAt: 0 });
+    const company = h.registry.add({ id: "company-docker", source: "neo", folder, task: "standby", chatId: -1, createdAt: 1 });
+    h.registry.setDefault(company.id);
+    h.registry.setStatus(company.id, "idle");
+    expect(company.name).not.toBe(basename(folder));
+    h.base.cfg.projects = {
+      [basename(folder)]: { codexDockerSocket: socket },
+      [company.name]: { codexDockerSocket: "/run/neo/unrelated.sock" },
+    };
+    const run = await handleMessage("run local checks", 9, h.base);
+    expect(f.codexDockerSocket()).toBe(socket);
+    expect(f.resumeSeen()).toBeUndefined();
+    f.finish({ ok: true, sessionId: "sdk-company-docker", summary: "done", costUsd: 0 });
+    await run!.done;
+    await new Promise((r) => setTimeout(r, 0));
+    await handleMessage("check again", 9, h.base);
+    expect(f.resumeSeen()).toBe("sdk-company-docker");
+    expect(f.codexDockerSocket()).toBe(socket);
+  });
+}
 
 test("company resume does not inherit a same-named project network grant", async () => {
   const f = fakeStart();
@@ -292,6 +345,73 @@ test("a follow-up to a completed (idle) session resumes it carrying its sdk id",
   expect(f.resumeSeen()).toBe("sdk-42"); // resumed with the persisted sdk session id
   expect(h.replies.some((r) => r.toLowerCase().includes("resum"))).toBe(true);
   expect(h.registry.list().length).toBe(1); // still the same single project
+});
+
+// 23 Dec 2026: a session closed at a reload, 102 min after its last answer, and the run end posted that answer
+// again as a fresh result line — "Please press Approve & build" with no plan card pending.
+test("a run end does not post the last answer again when it was already shown", async () => {
+  const dir = scratch();
+  let captured!: RunHandlers;
+  const f = fakeStart({ onStart: (h) => void (captured = h) });
+  const h = harness({ start: f.start });
+  const run = await handleMessage(`/open ${dir} start`, 6, h.base);
+  const answer = "The plan is written. Please press Approve & build on the plan card.";
+  captured.onMessage!(answer, "text");
+  f.finish({ ok: true, sessionId: "sdk-42", summary: `${answer}\n`, costUsd: 0 });
+  await run!.done;
+  await new Promise((r) => setTimeout(r, 0));
+  expect(h.replies.filter((r) => r.includes("Approve & build")).length).toBe(1);
+});
+
+test("a run end still posts a final summary that was not shown, and any failure", async () => {
+  const dir = scratch();
+  let captured!: RunHandlers;
+  const f = fakeStart({ onStart: (h) => void (captured = h) });
+  const h = harness({ start: f.start });
+  const run = await handleMessage(`/open ${dir} start`, 7, h.base);
+  captured.onMessage!("working on it", "text");
+  f.finish({ ok: true, sessionId: "sdk-43", summary: "all built and committed", costUsd: 0 });
+  await run!.done;
+  await new Promise((r) => setTimeout(r, 0));
+  expect(h.replies.some((r) => r.includes("all built and committed"))).toBe(true);
+});
+
+test("a failed run end posts its summary even when the same words were shown", async () => {
+  const dir = scratch();
+  let captured!: RunHandlers;
+  const f = fakeStart({ onStart: (h) => void (captured = h) });
+  const h = harness({ start: f.start });
+  const run = await handleMessage(`/open ${dir} start`, 8, h.base);
+  captured.onMessage!("stopped: token budget", "text");
+  f.finish({ ok: false, sessionId: "sdk-44", summary: "stopped: token budget", costUsd: 0 });
+  await run!.done;
+  await new Promise((r) => setTimeout(r, 0));
+  expect(h.replies.filter((r) => r.includes("stopped: token budget")).length).toBe(2);
+});
+
+test("an idle resume and a later wake on the same live control each clear the previous turn label", async () => {
+  const dir = scratch();
+  let clock = 1_000;
+  let handlers!: RunHandlers;
+  const f = fakeStart({ onStart: h => { handlers = h; } });
+  const h = harness({ start: f.start });
+  const base = { ...h.base, now: () => clock };
+  const s = h.registry.add({ id: "idle", createdAt: 0, source: "neo", chatId: 4, folder: dir, task: "prior" }, 0);
+  h.registry.noteActivity(s.id, "waiting", 10);
+  h.registry.setStatus(s.id, "idle");
+  h.registry.setFocus(4, s.id, "once");
+  clock = 4_192_158;
+  const run = await handleMessage("new work", 4, base);
+  expect(s.status).toBe("running");
+  expect(s.activity).toBeUndefined();
+  expect(s.lastActivityAt).toBe(clock);
+  handlers.onActivity!("waiting");
+  clock += 700_000;
+  handlers.onTurnActive!();
+  expect(s.activity).toBeUndefined();
+  expect(s.lastActivityAt).toBe(clock);
+  f.finish({ ok: true, sessionId: "sdk-42", summary: "done", costUsd: 0 });
+  await run!.done;
 });
 
 test("routes a plain-text message to the live session as a follow-up", async () => {
@@ -505,6 +625,70 @@ test("refuses a customer-source order (firewall) and never starts it", async () 
   expect(h.registry.list().length).toBe(0);
 });
 
+test("a long tool approval does not age the command after the worker resumes", async () => {
+  let handlers!: RunHandlers, clock = 10_000;
+  const f = fakeStart({ onStart: h => { handlers = h; } });
+  const h = harness({ start: (...args) => ({ ...f.start(...args), active: () => true }) });
+  const run = await handleMessage(`/open ${scratch()} check`, 9, {
+    ...h.base, now: () => clock, askApproval: async () => {
+      clock += 1_810_818;
+      return "allow";
+    },
+  });
+  const s = h.registry.list()[0]!;
+  handlers.onTurnActive!();
+  handlers.onActivity!("Bash: test");
+  const { lastOutputAt, turnStartedAt } = s;
+  await handlers.onEscalation("test");
+  const released = clock;
+  clock += 5_726;
+  handlers.onHeartbeat!();
+  const warnings: string[] = [];
+  const sweep = (at: number) => sweepStuck(h.registry, {
+    now: at, stuckAfterMs: 600_000, longTurnAlertMs: 1_200_000, alertRepeatMs: 900_000,
+    alert: (_, text) => warnings.push(text),
+  });
+  sweep(released + 6_306);
+  const state = sessionEvidence(h.registry, s, released + 6_306);
+  const early = warnings.length;
+  sweep(clock + 600_000);
+  f.finish({ ok: true, sessionId: "sdk-1", summary: "done", costUsd: 0 });
+  await run!.done;
+  expect(early).toBe(0);
+  expect(state).toMatchObject({ state: "working", lastActivityMs: 580, activityForMs: 6_306, activity: "Bash: test" });
+  expect(s.turnStartedAt).toBe(turnStartedAt);
+  expect(s.lastOutputAt).toBe(lastOutputAt);
+  expect(warnings).toHaveLength(1);
+  expect(warnings[0]).toContain("/list");
+});
+
+test("overlapping tool approvals stay held until the last answer in either order", async () => {
+  for (const first of [1, 0]) {
+    let handlers!: RunHandlers, clock = 20_000;
+    const f = fakeStart({ onStart: h => { handlers = h; } });
+    const h = harness({ start: (...args) => ({ ...f.start(...args), active: () => true }) });
+    const answers = [Promise.withResolvers<"allow">(), Promise.withResolvers<"allow">()];
+    const run = await handleMessage(`/open ${scratch()} check`, 9, {
+      ...h.base, now: () => clock, askApproval: (_, reason) => answers[Number(reason)]!.promise,
+    });
+    const s = h.registry.list()[0]!;
+    const prompts = [handlers.onEscalation("0")];
+    clock += 1_000;
+    prompts.push(handlers.onEscalation("1"));
+    answers[first]!.resolve("allow");
+    await prompts[first];
+    const remaining = sessionEvidence(h.registry, s, clock + 1_900_000);
+    clock += 2_000_000;
+    answers[1 - first]!.resolve("allow");
+    await prompts[1 - first];
+    const resumed = sessionEvidence(h.registry, s, clock);
+    f.finish({ ok: true, sessionId: "sdk-1", summary: "done", costUsd: 0 });
+    await run!.done;
+    expect(remaining).toMatchObject({ state: "awaiting-operator", blockedOn: { label: String(1 - first), since: 20_000 + (1 - first) * 1_000 } });
+    expect(resumed).toMatchObject({ state: "working", lastActivityMs: 0 });
+  }
+});
+
 test("wires worker escalations through askApproval", async () => {
   const dir = scratch();
   let asked = "";
@@ -651,6 +835,53 @@ test("resumes when a prior session id exists for the folder/chat", async () => {
 
   expect(f.resumeSeen()).toBe("sdk-prev");
   expect(h.replies.some((r) => r.toLowerCase().includes("resum"))).toBe(true);
+});
+
+test("operator reopen uses the same durable recovery for an expired completed session", async () => {
+  const dir = scratch();
+  const prior = process.env.CLAUDE_CONFIG_DIR;
+  try {
+    process.env.CLAUDE_CONFIG_DIR = scratch();
+    mkdirSync(join(process.env.CLAUDE_CONFIG_DIR, "projects"));
+    expect(Bun.spawnSync(["git", "init", "-q", dir]).success).toBe(true);
+    const f = fakeStart();
+    const h = harness({ start: f.start });
+    h.ledger.recordOrder({ id: "prior", source: "neo", folder: dir, task: "earlier", chatId: 7, createdAt: 1 });
+    h.ledger.recordSession("prior", "missing-id", "subscription");
+    h.ledger.recordOutcome("prior", "done", "complete");
+    const run = await handleMessage(`/open ${dir} continue`, 7, h.base);
+    expect(run).toBeTruthy();
+    expect(f.resumeSeen()).toBeFalsy();
+    expect(h.ledger.listContextEvents({ folder: dir }).some(e => e.reason === "expired-session")).toBe(true);
+  } finally {
+    if (prior === undefined) delete process.env.CLAUDE_CONFIG_DIR;
+    else process.env.CLAUDE_CONFIG_DIR = prior;
+  }
+});
+
+test("ADR-0167: operator reopen releases a failed session with an empty transcript", async () => {
+  const dir = scratch();
+  const prior = process.env.CLAUDE_CONFIG_DIR;
+  try {
+    process.env.CLAUDE_CONFIG_DIR = scratch();
+    mkdirSync(join(process.env.CLAUDE_CONFIG_DIR, "projects"));
+    expect(Bun.spawnSync(["git", "init", "-q", dir]).success).toBe(true);
+    const transcripts = join(process.env.CLAUDE_CONFIG_DIR, "projects", encodeCwd(dir));
+    mkdirSync(transcripts);
+    writeFileSync(join(transcripts, "empty-id.jsonl"), "");
+    const f = fakeStart();
+    const h = harness({ start: f.start });
+    h.ledger.recordOrder({ id: "prior", source: "neo", folder: dir, task: "earlier", chatId: 7, createdAt: 1 });
+    h.ledger.recordSession("prior", "empty-id", "subscription");
+    h.ledger.recordOutcome("prior", "error", "failed");
+    const run = await handleMessage(`/open ${dir} continue`, 7, h.base);
+    expect(run).toBeTruthy();
+    expect(f.resumeSeen()).toBeFalsy();
+    expect(h.ledger.listContextEvents({ folder: dir }).some(e => e.reason === "expired-session")).toBe(true);
+  } finally {
+    if (prior === undefined) delete process.env.CLAUDE_CONFIG_DIR;
+    else process.env.CLAUDE_CONFIG_DIR = prior;
+  }
 });
 
 test("worker output touches the session so producing output counts as activity", async () => {
@@ -971,13 +1202,12 @@ test("resume records a cache observation from the FIRST post-resume turn, not a 
   const transcriptDir = join(projectsDir, encodeCwd(dir));
   mkdirSync(transcriptDir, { recursive: true });
   const transcriptPath = join(transcriptDir, `${sdkId}.jsonl`);
-  // Pre-resume transcript: one prior turn, newline-terminated like a real transcript — its line
-  // count is the boundary a post-resume scan must start strictly AFTER.
+  // Pre-resume transcript: one prior turn, newline-terminated like a real transcript — its byte length
+  // is the boundary a post-resume scan must start strictly AFTER.
   writeFileSync(transcriptPath, assistantLine(999));
 
   const seams = {
-    lineCount: (folder: string, id: string) => transcriptLineCount(folder, id, { projectsDir }),
-    cacheRead: (folder: string, id: string, afterLine: number) => firstAssistantCacheReadAfter(folder, id, afterLine, { projectsDir }),
+    captureCache: (folder: string, id: string) => captureResumeCache(folder, id, { projectsDir }),
   };
 
   // Open + finish so the session is idle/resumable with its sdk id persisted.
@@ -1027,8 +1257,7 @@ test("resume finds a SINGLE appended post-resume turn (no off-by-one when there'
   writeFileSync(transcriptPath, assistantLine(999)); // pre-resume, newline-terminated
 
   const seams = {
-    lineCount: (folder: string, id: string) => transcriptLineCount(folder, id, { projectsDir }),
-    cacheRead: (folder: string, id: string, afterLine: number) => firstAssistantCacheReadAfter(folder, id, afterLine, { projectsDir }),
+    captureCache: (folder: string, id: string) => captureResumeCache(folder, id, { projectsDir }),
   };
 
   let resolve1!: (r: RunResult) => void;
@@ -1075,10 +1304,9 @@ test("a forked resume (SDK returned a NEW session id, not the one resumed) recor
 
   let cacheReadCalls = 0;
   const seams = {
-    lineCount: (folder: string, id: string) => transcriptLineCount(folder, id, { projectsDir }),
-    cacheRead: (folder: string, id: string, afterLine: number) => {
-      cacheReadCalls++;
-      return firstAssistantCacheReadAfter(folder, id, afterLine, { projectsDir });
+    captureCache: (folder: string, id: string) => {
+      const probe = captureResumeCache(folder, id, { projectsDir });
+      return () => { cacheReadCalls++; return probe?.(); };
     },
   };
 
@@ -1116,14 +1344,12 @@ test("a forked resume (SDK returned a NEW session id, not the one resumed) recor
   expect(h.ledger.listCacheObservations(10)).toHaveLength(0); // and never poisoned with a false miss
 });
 
-test("resume records nothing when the pre-resume line count can't be measured (fail-open, no false miss)", async () => {
+test("resume records nothing when the pre-resume boundary cannot be measured (fail-open, no false miss)", async () => {
   const dir = scratch();
   const sdkId = "sdk-cache-2";
   const missingProjectsDir = join(scratch(), "does-not-exist"); // never created — every read fails open
   const seams = {
-    lineCount: (folder: string, id: string) => transcriptLineCount(folder, id, { projectsDir: missingProjectsDir }),
-    cacheRead: (folder: string, id: string, afterLine: number) =>
-      firstAssistantCacheReadAfter(folder, id, afterLine, { projectsDir: missingProjectsDir }),
+    captureCache: (folder: string, id: string) => captureResumeCache(folder, id, { projectsDir: missingProjectsDir }),
   };
 
   let resolve1!: (r: RunResult) => void;
@@ -1169,13 +1395,34 @@ test("startSession wires onActivity into registry.noteActivity", async () => {
 
 // --- ADR-0007: dispatch results always reach the company (the dispatcher). ---
 
-function idleCompany(h: ReturnType<typeof harness>) {
+function idleCompany(h: Pick<ReturnType<typeof harness>, "registry" | "ledger"> & { base: { cfg: NeoConfig } }) {
   const def = h.registry.add({ id: "def", source: "neo", folder: "/home/neo/agent", task: "init", chatId: -1, createdAt: 1 }, 1);
   h.registry.setDefault(def.id);
   h.registry.setStatus(def.id, "idle");
   h.registry.setSdkSessionId(def.id, "sdk-def");
   recordSessionContextLaunch(h.ledger, { sdkSessionId: "sdk-def", ...profileDeps(h.base.cfg, "company") });
   return def;
+}
+
+for (const consumed of [false, true]) {
+  test(`an automatic dispatcher wake failing ${consumed ? "after" : "before"} first input settles only its own reports`, async () => {
+    let hooks!: RunHandlers;
+    const f = fakeStart({ onStart: handlers => { hooks = handlers; } });
+    const h = harness({ start: f.start });
+    const company = idleCompany(h);
+    const queued = (text: string) => h.ledger.queueDispatcherReport("p", text, 1);
+    queued("owned");
+    const link = dispatchDepsFrom(h.base, 9).dispatcher!;
+    expect(await flushDispatcherInbox(h.ledger, link, 2)).toBe(true);
+    expect(h.ledger.pendingDispatcherReports()).toHaveLength(0);
+    const other = queued("another delivery");
+    h.ledger.setDispatcherReportsDelivered([other], 3);
+    queued("new");
+    if (consumed) hooks.onFirstInput?.();
+    f.finish({ ok: false, summary: "failed", costUsd: 0, sessionId: "" });
+    await waitForObservation("automatic company wake completion", () => !h.registry.getControl(company.id));
+    expect(h.ledger.pendingDispatcherReports().map(r => r.text)).toEqual(consumed ? ["new"] : ["owned", "new"]);
+  });
 }
 
 test("deliverToCompany with wake resumes an idle company with the report, quietly", async () => {
@@ -1189,6 +1436,64 @@ test("deliverToCompany with wake resumes an idle company with the report, quietl
   expect(f.resumeSeen()).toBe("sdk-def");
   expect(seen).toEqual(["[dispatch result] eticket-v3: done"]);
   expect(h.replies).toHaveLength(0); // no "resuming…" chatter per report
+});
+
+test("solo keeps automatic reports in the inbox while background turns lack reserve, live or idle", async () => {
+  for (const provider of ["subscription", "codex"] as const) {
+    const f = fakeStart();
+    const h = harness({ start: f.start });
+    h.base.cfg.providers.ownWork = provider;
+    h.base.cfg.claudeAuth = DEFAULT_CLAUDE_AUTH;
+    h.base.cfg.solo = { enabled: true, overageDisabledUntil: { [provider]: new Date(Date.now() + 60_000).toISOString() } };
+    const def = idleCompany(h);
+    h.registry.setSdkSessionId(def.id, "fixture", provider);
+    configureSoloWorkers({ cfg: h.base.cfg, limits: () => [] });
+    try {
+      expect(await deliverToCompany("result", 9, h.base, { wake: true })).toBe(false);
+      expect(f.resumeSeen()).toBeUndefined();
+      const seen: string[] = [];
+      h.registry.setStatus(def.id, "running");
+      h.registry.attachControl(def.id, { followUp: t => void seen.push(t), interrupt: async () => {} });
+      h.ledger.queueDispatcherReport("sample", "result", 2);
+      expect(await flushDispatcherInbox(h.ledger, liveCompanyLink(h.registry), 3)).toBe(false);
+      expect(h.ledger.pendingDispatcherReports()).toHaveLength(1);
+      expect(await deliverToCompany("progress", 9, h.base, { wake: false })).toBe(false);
+      expect(seen).toEqual([]);
+    } finally { configureSoloWorkers(undefined); }
+  }
+});
+
+test("solo allows an automatic company wake with fresh readings and labels its work as background", async () => {
+  const started: string[] = [];
+  const f = fakeStart();
+  const h = harness({ start: (order, handlers, d) => {
+    started.push((d as import("../src/engine/session-runner").RunDeps | undefined)?.spend?.labels.workClass ?? "");
+    return f.start(order, handlers, d);
+  } });
+  idleCompany(h);
+  const now = Date.now();
+  h.base.cfg.claudeAuth = DEFAULT_CLAUDE_AUTH;
+  h.base.cfg.solo = { enabled: true, overageDisabledUntil: { subscription: new Date(now + 60_000).toISOString() } };
+  configureSoloWorkers({ cfg: h.base.cfg, limits: () => ["five_hour", "seven_day"].map(rateLimitType =>
+    ({ rateLimitType, sampledAt: now, resetsAt: now / 1000 + 1200, utilization: .25 })) });
+  try {
+    expect(await deliverToCompany("result", 9, h.base, { wake: true })).toBe(true);
+    expect(started).toEqual(["background"]);
+  } finally {
+    f.finish({ ok: true, summary: "", costUsd: 0, sessionId: "" });
+    configureSoloWorkers(undefined);
+  }
+});
+
+test("a held follow-up tells the operator and keeps company reports for later delivery", async () => {
+  const h = harness();
+  const company = idleCompany(h);
+  h.registry.setStatus(company.id, "running");
+  h.registry.attachControl(company.id, { followUp() { throw new SoloHold("Solo mode held this worker."); }, interrupt: async () => {} });
+  expect(await deliverToCompany("result", 9, h.base, { wake: true })).toBe(false);
+  expect(liveCompanyLink(h.registry).deliver("result", { wake: true })).toBe(false);
+  await handleMessage("are you there?", 9, h.base);
+  expect(h.replies.join(" ")).toMatch(/solo mode held/i);
 });
 
 test("deliverToCompany without wake does not start an idle company", async () => {
@@ -1422,6 +1727,19 @@ test("a message sent while a session closes for its handoff reaches the fresh se
   expect(f.runs).toHaveLength(2);
   expect(f.runs[1].resume).toBeUndefined(); // a fresh session
   expect(f.runs[1].task).toContain("and then the README");
+});
+
+test("a fresh start never points a worker to a redirected note", async () => {
+  const dir = gitScratch();
+  const target = join(dir, "other.md");
+  writeFileSync(target, "only for the other project");
+  symlinkSync(target, neoNotePath(dir));
+  try {
+    const { f, base } = sweetHarness(0.1);
+    await handleMessage(`/open ${dir} carry on`, 9, base);
+    expect(f.runs[0].task).not.toContain(neoNotePath(dir));
+    expect(f.runs[0].task).not.toContain("only for the other project");
+  } finally { rmSync(neoNotePath(dir), { force: true }); }
 });
 
 test("a fresh start after a handoff gets the note inline and measures its orientation", async () => {
@@ -1678,6 +1996,26 @@ test("tools hint: an operator path gets it only when listed in hintPaths", async
   expect(await run(["project"])).toContain("Ask tools_for for more.");
   expect(await run(["dispatch"])).not.toContain("Ask tools_for");
 });
+
+for (const steersMidTurn of [true, false]) {
+  test(`an operator message during tool approval explains the hold and preserves the request (steer=${steersMidTurn})`, async () => {
+    const f = fakeStart({ steersMidTurn });
+    const h = harness({ start: f.start });
+    await handleMessage(`/open ${scratch()} start`, 5, h.base);
+    const s = h.registry.list()[0]!;
+    h.registry.setFocus(5, s.id, "pinned");
+    const block = { kind: "approval" as const, label: "PRIVATE COMMAND", since: 1 };
+    h.registry.noteBlocked(s.id, block);
+    await handleMessage("continue", 5, h.base);
+    const line = h.replies.find(r => r.startsWith("↩︎"))!;
+    expect(line).toContain("waiting for approval");
+    expect(line).toContain("Allow or Deny");
+    expect(line).not.toContain("next step");
+    expect(line).not.toContain("PRIVATE COMMAND");
+    expect(f.followUps()).toEqual(["continue"]);
+    expect(h.registry.get(s.id)?.blockedOn).toEqual(block);
+  });
+}
 
 test("an operator follow-up to a worker that steers mid-turn is sent as steer and says it lands at the next step", async () => {
   const dir = scratch();
@@ -1953,23 +2291,79 @@ function admissionHarness(){
  facts:t=>({project:t.project,projectFolder:t.folder,configuredSlots:2,hostCap:3,provider:'subscription',gitAvailable:true,sealedProfileAvailable:true,localExecutorAvailable:true,checkImageLocal:true,dockerAvailable:true,frozenChecksAvailable:true})});
  return {...h,f,admission,base:{...h.base,admission,reply:h.base.reply as import('../src/engine/pipeline').PipelineDeps['reply']}};
 }
-test('shared launch admission holds a new open before its opening acknowledgement await',async()=>{
- const h=admissionHarness(),folder=scratch();let release!:()=>void;
- const waiting=new Promise<void>(r=>release=r);let opening=false;
- h.base.reply=(_c,t)=>{if(t.startsWith('opening')){opening=true;return waiting;}h.replies.push(t);};
- const launch=handleMessage(`/open ${folder} first`,1,h.base);
- expect(h.admission.hostRuns()).toBe(1);await tick();expect(opening).toBe(true);
- expect(h.admission.claimCanonical(folder,{...admissionClear,hostCap:3})).toHaveProperty('wait');
- const second=await handleMessage(`/open ${folder} second`,1,h.base);expect(second).toBeNull();expect(h.registry.list()).toHaveLength(0);
- release();const run=await launch;expect(run).not.toBeNull();expect(h.admission.hostRuns()).toBe(1);
- h.f.finish({ok:true,sessionId:'sdk',summary:'done',costUsd:0});await run!.done;await tick();expect(h.admission.hostRuns()).toBe(0);
+test("shared admission starts one worker and accepts a follow-up during a slow opening acknowledgement", async () => {
+  const h = admissionHarness(), folder = scratch();
+  let release!: () => void;
+  const waiting = new Promise<void>(r => release = r);
+  let opening = false;
+  h.base.reply = (_c, t) => {
+    if (t.startsWith("opening")) { opening = true; return waiting; }
+    h.replies.push(t);
+  };
+  const launch = handleMessage(`/open ${folder} first`, 1, h.base);
+  expect(h.admission.hostRuns()).toBe(1);
+  try {
+    await tick();
+    expect(opening).toBe(true);
+    expect(h.admission.claimCanonical(folder, { ...admissionClear, hostCap: 3 })).toHaveProperty("wait");
+    expect(h.registry.list()).toHaveLength(1);
+    expect(await handleMessage(`/open ${folder} second`, 1, h.base)).toBeNull();
+    expect(h.f.followUps()).toEqual(["second"]);
+    expect(h.registry.list()).toHaveLength(1);
+    expect(h.admission.hostRuns()).toBe(1);
+  } finally { release(); }
+  const run = await launch;
+  h.f.finish({ ok: true, sessionId: "sdk", summary: "done", costUsd: 0 });
+  await run!.done; await tick();
+  expect(h.admission.hostRuns()).toBe(0);
 });
-test('held canonical open preserves focus and starts no session; rejected reply releases only its preparation',async()=>{
- const h=admissionHarness(),folder=scratch();const claim=h.admission.claimCanonical(folder,{...admissionClear,hostCap:3});if('wait'in claim)throw Error(claim.wait);
- const run=await handleMessage(`/open ${folder} held`,1,h.base);expect(run).toBeNull();expect(h.registry.list()).toHaveLength(0);expect(h.admission.hostRuns()).toBe(1);
- h.admission.releaseCanonical(claim);h.base.reply=()=>Promise.reject(Error('reply unavailable'));
- await expect(handleMessage(`/open ${folder} reject`,1,h.base)).rejects.toThrow('reply unavailable');expect(h.admission.hostRuns()).toBe(0);expect(h.registry.list()).toHaveLength(0);
+
+test("held canonical open is refused, while a failed acknowledgement leaves an admitted worker running", async () => {
+  const h = admissionHarness(), folder = scratch();
+  const claim = h.admission.claimCanonical(folder, { ...admissionClear, hostCap: 3 });
+  if ("wait" in claim) throw Error(claim.wait);
+  expect(await handleMessage(`/open ${folder} held`, 1, h.base)).toBeNull();
+  expect(h.registry.list()).toHaveLength(0);
+  expect(h.admission.hostRuns()).toBe(1);
+  h.admission.releaseCanonical(claim);
+  h.base.reply = (_c, t) => { if (t.startsWith("opening")) return Promise.reject(Error("reply unavailable")); };
+  const run = await handleMessage(`/open ${folder} accepted`, 1, h.base);
+  expect(h.admission.hostRuns()).toBe(1);
+  expect(h.registry.list()).toHaveLength(1);
+  h.f.finish({ ok: true, sessionId: "sdk", summary: "done", costUsd: 0 });
+  await run!.done; await tick();
+  expect(h.admission.hostRuns()).toBe(0);
 });
+
+test("a resume and a follow-up do not wait on warning or acknowledgement delivery", async () => {
+  const h = admissionHarness(), folder = scratch();
+  const s = h.registry.add({ id: "ack-session", folder, task: "", source: "neo", chatId: 1, createdAt: 1 });
+  h.registry.setStatus(s.id, "idle"); h.registry.setFocus(1, s.id, "pinned");
+  const now = 1_000_000;
+  const usage = { rateLimits: () => [{ status: "rejected", rateLimitType: "five_hour", resetsAt: now / 1000 + 3600 }] } as never;
+  let release!: () => void;
+  const waiting = new Promise<void>(r => release = r);
+  h.base.reply = (_c, t) => { h.replies.push(t); return waiting; };
+  const deps = { ...h.base, now: () => now, usage };
+  let resumed = false, delivered = false;
+  const launch = handleMessage("first", 1, deps).then(r => { resumed = true; return r; });
+  try {
+    await tick();
+    expect(h.replies.some(t => t.includes("rate-limit"))).toBe(true);
+    expect(h.replies.some(t => t.includes("resuming"))).toBe(true);
+    expect(resumed).toBe(true);
+    void handleMessage("second", 1, deps).then(() => { delivered = true; });
+    await tick();
+    expect(h.f.followUps()).toEqual(["second"]);
+    expect(delivered).toBe(true);
+    expect(h.admission.hostRuns()).toBe(1);
+  } finally { release(); }
+  const run = await launch;
+  h.f.finish({ ok: true, sessionId: "sdk", summary: "done", costUsd: 0 });
+  await run!.done; await tick();
+  expect(h.admission.hostRuns()).toBe(0);
+});
+
 test('idle seeded company reserves synchronously before context or announcement and reuses its exact identity',async()=>{
  const h=admissionHarness(),folder=scratch();const s=h.registry.add({id:'stable-company',folder,task:'',source:'neo',chatId:1,createdAt:1});h.registry.setStatus(s.id,'idle');h.registry.setDefault(s.id);
  let release!:()=>void;const wait=new Promise<void>(r=>release=r);h.base.reply=()=>wait;
@@ -1984,7 +2378,7 @@ test('canonical admission precedes the advisory exhaustion reply and a real queu
  const deps={...h.base,usage,reply:(_c:number,t:string)=>{if(t.includes('rate-limit')){warned=true;return wait;}}};
  const launch=handleMessage(`/open ${folder} interactive`,1,deps);expect(warned).toBe(true);expect(h.admission.hostRuns()).toBe(1);
  const todo=h.ledger.addTodo({project:'p',folder,brief:'background',workClass:'background',createdBy:'company'},1);
- expect(h.admission.claim(todo,admissionClear,()=>admissionClear)).toHaveProperty('wait');expect(h.registry.list()).toHaveLength(0);
+ expect(h.admission.claim(todo,admissionClear,()=>admissionClear)).toHaveProperty('wait');expect(h.registry.list()).toHaveLength(1);
  release();const run=await launch;expect(run).not.toBeNull();h.f.finish({ok:true,sessionId:'sdk',summary:'done',costUsd:0});await run!.done;await tick();expect(h.admission.hostRuns()).toBe(0);
 });
 test('context-policy handoff wait retains early canonical ownership before a session exists',async()=>{
@@ -2133,4 +2527,264 @@ test("with no todo queue a held message is quoted back, never dropped silently",
   h.registry.setFocus(77, s.id, "once");
   await handleMessage("keep these words", 77, base, "neo");
   expect(h.replies.join("\n")).toContain("keep these words");
+});
+
+test("a failed SDK start closes the attempted order and frees the project", async () => {
+  const h = admissionHarness(), folder = scratch();
+  let attempted = "";
+  const start = (order: Order): never => { attempted = order.id; throw Error("SDK launch failed"); };
+  await expect(handleMessage(`/open ${folder} resume`, 1, { ...h.base, start })).rejects.toThrow("SDK launch failed");
+  expect(h.admission.hostRuns()).toBe(0);
+  expect(h.registry.list()).toHaveLength(0);
+  expect(h.ledger.getOutcome(attempted)?.status).toBe("error");
+});
+
+for (const failure of ["rejected worker", "failed bookkeeping"]) {
+  test(`interactive completion releases the project after a ${failure}`, async () => {
+    const h = admissionHarness(), folder = scratch();
+    const done = Promise.withResolvers<RunResult>();
+    const start: typeof h.f.start = (...args) => ({ ...h.f.start(...args), done: done.promise });
+    const cause = { msgId: 31, threadId: 12 };
+    const run = await handleMessage(`/open ${folder} first`, 1, { ...h.base, start }, "neo", cause);
+    const session = h.registry.list()[0]!;
+    expect(h.admission.hostRuns()).toBe(1);
+    expect(h.registry.pendingCauses(session.id)).toEqual([cause]);
+    if (failure === "rejected worker") {
+      done.reject(new Error("provider failed before first event"));
+      await expect(run!.done).rejects.toThrow("provider failed");
+    } else {
+      h.ledger.recordOutcome = () => { throw Error("ledger write failed"); };
+      done.resolve({ ok: true, sessionId: "", summary: "finished", costUsd: 0 });
+      await run!.done;
+    }
+    await tick();
+    expect(h.admission.hostRuns()).toBe(0);
+    expect(h.registry.getControl(session.id)).toBeUndefined();
+    expect(session.status).toBe("idle");
+    expect(h.registry.pendingCauses(session.id)).toEqual([]);
+    expect(h.replies.some(t => /unexpect|could not save/i.test(t))).toBe(true);
+    if (failure === "rejected worker") {
+      expect(h.ledger.getOutcome(session.id)?.status).toBe("error");
+      h.registry.setFocus(1, session.id, "pinned");
+      expect(await handleMessage("retry", 1, h.base)).not.toBeNull();
+      expect(h.f.followUps()).toEqual([]);
+    }
+  });
+}
+
+test("interactive completion of a rejected old worker leaves a replacement control and its turn intact", async () => {
+  const h = admissionHarness(), folder = scratch();
+  const done = Promise.withResolvers<RunResult>();
+  let obsolete!: RunHandlers;
+  const start: typeof h.f.start = (...args) => {
+    obsolete = args[1];
+    return { ...h.f.start(...args), done: done.promise };
+  };
+  const run = await handleMessage(`/open ${folder} first`, 1, { ...h.base, start });
+  const session = h.registry.list()[0]!;
+  const replacement = { followUp() {}, interrupt: async () => {} };
+  h.registry.attachControl(session.id, replacement);
+  const cause = { msgId: 32, threadId: 17 };
+  h.registry.deliver(session.id, cause);
+  obsolete.onTurnEnd?.(); // Claude settles its turn in finally before run.done rejects.
+  done.reject(new Error("obsolete"));
+  await expect(run!.done).rejects.toThrow("obsolete");
+  await tick();
+  expect(h.registry.getControl(session.id)).toBe(replacement);
+  expect(h.registry.pendingCauses(session.id)).toEqual([cause]);
+  expect(session.status).toBe("running");
+  expect(h.admission.hostRuns()).toBe(1); // The replacement still owns its active slot.
+  h.registry.remove(session.id);
+  expect(h.admission.hostRuns()).toBe(0); // No leftover reservation from the previous worker.
+});
+
+test("a held opening releases its reservation before a stalled refusal reaches chat", async () => {
+  const h = admissionHarness(), folder = scratch();
+  h.ledger.recordOrder({ id: "legacy", folder, task: "x", source: "neo", chatId: 1, createdAt: 1 });
+  h.ledger.recordSession("legacy", "unknown-sdk");
+  const reply = Promise.withResolvers<void>();
+  let notified = false;
+  const opening = handleMessage(`/open ${folder} first`, 1, {
+    ...h.base,
+    signals: () => ({ contextTokens: 250000, occupancy: 0.25, turns: 5, ageMs: 0, idleMs: 0 }),
+    reply: (_c, t) => { if (t.includes("not delivered")) { notified = true; return reply.promise; } },
+  });
+  try {
+    await tick();
+    expect(notified).toBe(true);
+    expect(h.admission.hostRuns()).toBe(0);
+  } finally { reply.resolve(); }
+  expect(await opening).toBeNull();
+});
+
+for (const why of ["reload", "bind", "recheck"]) {
+  test(`an opening refused at final admission by ${why} has no false acknowledgement or unfinished order`, async () => {
+    const h = admissionHarness(), folder = scratch();
+    let checks = 0;
+    const lifecycle = { draining: () => why === "reload" && ++checks > 2 };
+    const attempted: string[] = [];
+    const record = h.ledger.recordOrder;
+    h.ledger.recordOrder = (...args) => { attempted.push(args[0].id); return record(...args); };
+    if (why === "bind") h.admission.bindCanonical = () => false;
+    if (why === "recheck") h.admission.recheckCanonical = () => ({ wait: "canonical_open_held" });
+    expect(await handleMessage(`/open ${folder} first`, 1, { ...h.base, lifecycle })).toBeNull();
+    expect(h.registry.list()).toHaveLength(0);
+    expect(h.admission.hostRuns()).toBe(0);
+    expect(h.replies.some(t => t.startsWith("opening"))).toBe(false);
+    expect(h.replies.some(t => /not started|refused|send .*again/i.test(t))).toBe(true);
+    if (why === "bind") expect(attempted).toHaveLength(1);
+    for (const id of attempted) expect(h.ledger.getOutcome(id)?.status).toBe("error");
+  });
+}
+
+test("a closing dispatch with no pipeline completion promise never accepts a steer", async () => {
+  const h = admissionHarness(), folder = scratch();
+  const live = h.registry.add({ id: "dispatch", folder, task: "work", source: "neo", chatId: 1, createdAt: 1 });
+  h.registry.setFocus(1, live.id, "pinned");
+  let deliveries = 0;
+  h.registry.attachControl(live.id, { closed: () => true, interrupt: async () => {}, followUp: () => { deliveries++; } });
+  expect(await handleMessage("more", 1, h.base)).toBeNull();
+  expect(deliveries).toBe(0);
+  expect(h.replies.some(t => /still closing|send .*again/i.test(t))).toBe(true);
+  expect(h.registry.getFocus(1)?.session).toBe(live);
+});
+
+test("a failed handoff resume reports joined words and survives a throwing failure notice", async () => {
+  const h = admissionHarness(), folder = scratch();
+  const live = h.registry.add({ id: "idle-joined", folder, task: "old", source: "neo", chatId: 1, createdAt: 1 });
+  h.registry.setStatus(live.id, "idle");
+  h.registry.setSdkSessionId(live.id, "joined-sdk", "subscription");
+  recordSessionContextLaunch(h.ledger, { sdkSessionId: "joined-sdk", ...profileDeps(h.base.cfg, "project") });
+  h.registry.setFocus(1, live.id, "pinned");
+  const gate = Promise.withResolvers<void>();
+  let attempted = "";
+  const deps = {
+    ...h.base,
+    signals: () => ({ occupancy: 0.7, turns: 10, ageMs: 0, idleMs: 0 }),
+    handoff: async () => { await gate.promise; },
+    start: (o: Order): never => { attempted = o.task; throw Error("blocked start"); },
+    reply: (_c: number, t: string) => {
+      h.replies.push(t);
+      if (t.includes("not delivered")) throw Error("chat offline");
+    },
+  };
+  const first = handleMessage("first", 1, deps);
+  await tick();
+  await handleMessage("next request", 1, deps);
+  expect(h.replies.some(t => t.includes("added"))).toBe(true);
+  gate.resolve();
+  await expect(first).rejects.toThrow("blocked start");
+  expect(attempted).toContain("next request");
+  expect(h.replies.some(t => t.includes("not delivered") && t.includes("next request"))).toBe(true);
+  expect(live.status).toBe("idle");
+  expect(h.admission.hostRuns()).toBe(0);
+  expect(await handleMessage("another request", 1, { ...h.base, signals: () => ({ occupancy: 0.1, turns: 1, ageMs: 0, idleMs: 0 }) })).not.toBeNull();
+});
+
+for (const why of ["start", "recheck", "asynchronous startup", "live steer"]) {
+  test(`a company delivery rejected during ${why} restores exactly its own reports`, async () => {
+    const h = admissionHarness();
+    const company = idleCompany(h);
+    const queued = (text: string) => h.ledger.queueDispatcherReport("demo", text, 1);
+    queued("owned");
+    const fail = () => {
+      const other = queued("unrelated");
+      h.ledger.setDispatcherReportsDelivered([other], 7);
+      queued("after");
+    };
+    const done = Promise.withResolvers<RunResult>();
+    const start: typeof h.f.start = (...args) => {
+      if (why === "start") { fail(); throw Error("blocked start"); }
+      return { ...h.f.start(...args), done: done.promise };
+    };
+    if (why === "recheck") h.admission.recheckCanonical = () => { fail(); return { wait: "canonical_open_held" }; };
+    if (why === "live steer") {
+      h.registry.setStatus(company.id, "running");
+      h.registry.attachControl(company.id, { interrupt: async () => {}, followUp: () => { fail(); throw Error("blocked steer"); } });
+    }
+    const attempt = handleMessage("hello", 9, { ...h.base, start });
+    if (why === "recheck") expect(await attempt).toBeNull();
+    else if (why === "asynchronous startup") {
+      const run = await attempt;
+      fail();
+      done.reject(new Error("blocked asynchronously"));
+      await expect(run!.done).rejects.toThrow("blocked asynchronously");
+    } else await expect(attempt).rejects.toThrow("blocked");
+    await tick();
+    const texts = h.ledger.pendingDispatcherReports().map(r => r.text);
+    expect(texts.filter(t => t === "owned" || t === "unrelated" || t === "after")).toEqual(["owned", "after"]);
+    if (why !== "live steer") expect(h.admission.hostRuns()).toBe(0);
+  });
+}
+
+test("the company never replays an inbox block already taken by the SDK even if its stream then fails", async () => {
+  const { startOrder } = await import("../src/engine/session-runner");
+  const h = admissionHarness();
+  idleCompany(h);
+  h.ledger.queueDispatcherReport("demo", "inbox block", 1);
+  let received = false;
+  const query = ({ prompt }: { prompt: AsyncIterable<unknown> }) => (async function* () {
+    const first = await prompt[Symbol.asyncIterator]().next();
+    received = JSON.stringify(first.value).includes("inbox block");
+    throw new Error("stream ended after input");
+  })();
+  const run = await handleMessage("hello", 9, {
+    ...h.base,
+    start: (order, handlers, deps) => startOrder(order, handlers, { ...deps, query: query as never }),
+  });
+  expect((await run!.done).ok).toBe(false);
+  await tick();
+  expect(received).toBe(true);
+  expect(h.ledger.pendingDispatcherReports()).toEqual([]);
+});
+
+const RAW_DIAGNOSTIC = "[ede_diagnostic] result_type=user last_content_type=n/a stop_reason=tool_use";
+
+async function directRun() {
+  const dir = scratch();
+  let handlers!: RunHandlers;
+  const f = fakeStart({ onStart: (h) => void (handlers = h) });
+  const h = harness({ start: f.start });
+  const lines: Array<{ text: string; priority?: string }> = [];
+  h.base.reply = (_c: number, text: string, _p?: string, priority?: string) => void lines.push({ text, priority });
+  const run = await handleMessage(`/open ${dir} do the thing`, 9, h.base);
+  const session = h.registry.list()[0]!;
+  const orderId = h.ledger.listRecent()[0]!.id;
+  const finish = async (r: RunResult) => { f.finish(r); await run!.done; await Bun.sleep(1); };
+  return { h, handlers, lines, session, orderId, finish };
+}
+
+test("a direct session stopped by the operator ends stopped, with a non-alert line and no diagnostic", async () => {
+  const t = await directRun();
+  await t.h.registry.getControl(t.session.id)!.interrupt({ by: { kind: "operator", surface: "telegram" }, code: "operator_stop", at: Date.now() });
+  await t.finish({ ok: false, sessionId: "sdk-s", summary: RAW_DIAGNOSTIC, costUsd: 0 });
+
+  expect(t.h.ledger.getOutcome(t.orderId)?.status).toBe("stopped");
+  const last = t.lines.at(-1)!;
+  expect(last.text).toContain("stopped by you from Telegram at");
+  expect(last.priority).not.toBe("alert");
+  expect(t.lines.some((l) => l.text.includes("ede_diagnostic"))).toBe(false);
+  expect(t.h.ledger.listEvents({ kind: "run_stopped", orderId: t.orderId })[0]?.data).toMatchObject({ error: RAW_DIAGNOSTIC });
+});
+
+test("a direct session error without a stop replies in plain words and keeps the raw text in the ledger", async () => {
+  const t = await directRun();
+  await t.finish({ ok: false, sessionId: "sdk-s", summary: RAW_DIAGNOSTIC, costUsd: 0 });
+
+  expect(t.h.ledger.getOutcome(t.orderId)).toMatchObject({ status: "error", summary: RAW_DIAGNOSTIC });
+  const last = t.lines.at(-1)!;
+  expect(last.text).toContain("ended in the middle of a step");
+  expect(last.priority).toBe("alert");
+  expect(t.lines.some((l) => l.text.includes("ede_diagnostic"))).toBe(false);
+});
+
+test("only a progress heartbeat moves lastProgressAt in a direct session", async () => {
+  const t = await directRun();
+  const before = t.h.registry.get(t.session.id)!.lastProgressAt;
+  await Bun.sleep(2);
+  t.handlers.onHeartbeat!(false);
+  expect(t.h.registry.get(t.session.id)!.lastProgressAt).toBe(before);
+  t.handlers.onHeartbeat!(true);
+  expect(t.h.registry.get(t.session.id)!.lastProgressAt).toBeGreaterThan(before ?? 0);
+  await t.finish({ ok: true, sessionId: "sdk-s", summary: "done", costUsd: 0 });
 });

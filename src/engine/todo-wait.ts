@@ -4,6 +4,7 @@
 // row per waiting todo, so `todo list`, `sessions`, the dispatch reply and the long-wait alert all read
 // the same fact. The row is a note, never authority: the next check re-reads the tree and decides.
 import type { Ledger } from "./ledger";
+import { sameHolders, type HolderRef } from "./queue-holder";
 
 export interface TodoWait {
   /** The refusal code (`worker_transition`, `preparing`, …). */
@@ -14,6 +15,8 @@ export interface TodoWait {
   since: number;
   /** When this text was last written. */
   at: number;
+  /** Who holds the todo (ADR-0167): identity only, the state is read when it is shown. */
+  holder?: HolderRef[];
 }
 
 type WaitLedger = Pick<Ledger, "getMeta" | "setMeta" | "deleteMeta">;
@@ -23,16 +26,19 @@ const TEXT_MAX = 400;
 export function readTodoWait(ledger: Pick<Ledger, "getMeta">, id: number): TodoWait | undefined {
   const v = ledger.getMeta(key(id))?.value as Partial<TodoWait> | undefined;
   if (!v || typeof v.reason !== "string" || typeof v.text !== "string" || typeof v.since !== "number") return undefined;
-  return { reason: v.reason, text: v.text, since: v.since, at: typeof v.at === "number" ? v.at : v.since };
+  const holder = Array.isArray(v.holder)
+    ? v.holder.filter((h) => !!h && typeof h.key === "string" && typeof h.kind === "string" && typeof h.since === "number")
+    : [];
+  return { reason: v.reason, text: v.text, since: v.since, at: typeof v.at === "number" ? v.at : v.since, ...(holder.length ? { holder } : {}) };
 }
 
-/** Record that `id` waits. Writes only when the reason or text changed, so a tick that finds the same
+/** Record that `id` waits. Writes only when the reason, text or holder identity changed, so a tick that finds the same
  *  block costs nothing; `since` always keeps its first value. Returns the row and whether it changed. */
-export function noteTodoWait(ledger: WaitLedger, id: number, reason: string, text: string, now: number): { wait: TodoWait; changed: boolean } {
+export function noteTodoWait(ledger: WaitLedger, id: number, reason: string, text: string, now: number, holder?: HolderRef[]): { wait: TodoWait; changed: boolean } {
   const old = readTodoWait(ledger, id);
   const clipped = text.length > TEXT_MAX ? `${text.slice(0, TEXT_MAX - 1)}…` : text;
-  if (old && old.reason === reason && old.text === clipped) return { wait: old, changed: false };
-  const wait: TodoWait = { reason, text: clipped, since: old?.since ?? now, at: now };
+  if (old && old.reason === reason && old.text === clipped && sameHolders(old.holder, holder)) return { wait: old, changed: false };
+  const wait: TodoWait = { reason, text: clipped, since: old?.since ?? now, at: now, ...(holder?.length ? { holder } : {}) };
   ledger.setMeta(key(id), wait, now);
   return { wait, changed: true };
 }
@@ -42,10 +48,12 @@ export function clearTodoWait(ledger: Pick<Ledger, "deleteMeta">, id: number): v
 }
 
 /** Why a worker transition cannot start yet, in plain words, with what the operator must do. */
-export function transitionWaitText(reason: "active" | "unsafe" | "legacy-context", folder: string): string {
+export function transitionWaitText(reason: "active" | "unsafe" | "legacy-context", folder: string, customerHistory = false): string {
   // A dirty but readable tree no longer holds a todo start (ADR-0021 amendment, 2026-11-18): "unsafe" means git could not be read.
   if (reason === "unsafe") return `Not started: git could not be read in ${folder}, and the project's earlier large session must be handed off to a smaller worker first, which needs a readable tree. It starts by itself once git can be read.`;
   if (reason === "active") return "Not started: the project's session is still working, so its worker cannot be switched yet. It starts by itself when that session is idle.";
+  // A customer order in the session history is never handed off, so only a side lane (no handoff) gets past it.
+  if (customerHistory) return "Not started: the project's earlier session has no verified size record, and a customer order is in its history, so Neo does not hand it off. Waiting will not clear this: cancel the todo and send it again as a side lane.";
   return "Not started: the project's earlier session has no verified size record, so it cannot be handed off safely. Neo keeps the todo and tries again; an operator may need to look at it.";
 }
 
@@ -59,6 +67,11 @@ const WORDS: Record<string, string> = {
   project_capacity: "this project already runs its allowed number of tasks",
   canonical_open_held: "the project is held (pause, reload, limit wait or commit in progress)",
   worker_transition: "the worker switch for this project is not safe yet",
+  customer_history: "a customer order in the project's history blocks the worker switch",
+  exclusive_run: "another run holds this project",
+  exclusive_drain: "the runs in this project must end first",
+  canonical_session: "the project's session is still open",
+  canonical_pool_active: "another run holds this project",
 };
 
 /** A plain sentence for a refusal code, when the refused start gave no text of its own. */
@@ -101,10 +114,15 @@ export const WAIT_REASONS: Readonly<Record<string, WaitGuide>> = {
   best_of_n_orphan: g("never: a best-of-N attempt found without its group (after a restart) is cancelled, never run alone (ADR-0120)", "nothing; the original order runs or ran on its own row"),
   work_kind: g("never by itself: a kind beyond code needs kinds.enabled, Neo's verification and a code lane (ADR-0121)", "turn on kinds.enabled, or cancel the todo and add it again as code work"),
   worker_transition: g("the old session is handed off (a worker note, or Neo's own note after the failure limit)"),
+  customer_history: g("you cancel this todo: it does not clear by itself", "cancel it and send it again as a side lane"),
   plan_held: g("you answer the plan card", "approve or drop the plan"),
+  tool_approval: g("the current run finishes after its approval request is resolved", "check the original approval request in Neo"),
+  background_task: g("the background task and the current run finish", "check the project's background work in /list"),
   customer_fence: g("never: the customer fence refused it", "cancel the todo; it cannot run as written"),
   customer_wait: g("the customer lane is free"),
   guard_mismatch: g("never on its own: the guard settings do not match", "cancel and dispatch it again"),
+  ci_session_open: g("the running session ends and a fresh CI order can start", "let the current session finish"),
+  goal_stale: g("the expired or changed CI assignment is cancelled", "review the current failure before creating a new assignment"),
   lane_unsupported: g("never: this lane cannot run here", "cancel, or dispatch it without the lane"),
   lane_worktree: g("the side-lane worktree can be made"),
   pr_worktree: g("the PR worktree can be made"),

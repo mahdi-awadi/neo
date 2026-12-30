@@ -10,9 +10,13 @@
 //     Whatever is still pending rides along with the next delivery, or is prepended to the
 //     operator's next message to the company (pipeline.ts).
 import { splitCommands } from "./bash-walk";
-import { git, gitRun, uncommittedFrom, type GitRunner, type GitRunWithStatus } from "./git-read";
+import { git, gitRun, gitRunAsync, uncommittedFrom, type GitRun, type GitRunner, type GitRunWithStatus } from "./git-read";
 import type { Cause, Ledger } from "./ledger";
 import type { Registry } from "./registry";
+import { recordedOperatorStop, stopLine } from "./run-stop";
+import type { Provider, SessionControl, SessionInfo } from "../types";
+import type { WorkClass } from "./budget";
+import { assertSoloWorker, soloEnabled, SoloHold } from "./solo-worker";
 import { checkSignature, firstErrorLine } from "./verify";
 
 /** Where an interrupted dispatch stopped — what the dispatcher needs to resume it. */
@@ -30,7 +34,11 @@ export interface StopPoint {
  *  the report. `cause` is the thread the report belongs to: the company's turn that reads it is
  *  filed there (spec §3.3, "the result goes back to its thread"). */
 export interface DispatcherLink {
-  deliver(text: string, opts: { wake: boolean; cause?: Cause }): boolean | Promise<boolean>;
+  /** Optional negative hint. A positive result never authorizes or guarantees a delivery. */
+  available?(): boolean;
+  /** An idle wake may fail after admission. The receiver can return the exact claim
+   *  until the SDK accepts its first input. Restoring it twice is harmless. */
+  deliver(text: string, opts: { wake: boolean; cause?: Cause; undelivered?: () => void }): boolean | Promise<boolean>;
 }
 
 /** Max chars of a worker note quoted in a digest / stop point — one line, never a wall of text. */
@@ -60,17 +68,52 @@ export function uncommittedIn(folder: string): string[] | undefined {
 export type GitState = { kind: "repo"; files: string[] } | { kind: "unversioned" } | { kind: "unreadable" };
 
 export function gitState(folder: string, probe: GitRunWithStatus = gitRun, run: GitRunner = git): GitState {
-  const inside = probe(folder, ["rev-parse", "--is-inside-work-tree"]);
+  return gitWorktreeState(folder, probe, run).state;
+}
+
+type WorktreeSnapshot = { root?: string; head?: string; state: GitState };
+type WorkingFolder = { root: string; head?: string; prefix: string };
+// --revs-only leaves off the SHA in a worktree without its first commit.
+const locationArgs = () => ["rev-parse", "--is-inside-work-tree", "--show-toplevel", "--show-prefix", "--revs-only", "HEAD"];
+const ignoreArgs = () => ["check-ignore", "-q", "."];
+const statusArgs = () => ["status", "--porcelain", "--untracked-files=all", "-z"];
+
+function workingFolder(inside: GitRun, visibility: () => GitRun): WorkingFolder | WorktreeSnapshot {
   // Only a folder inside a working repo that the repo ignores is unversioned. Not in any repo (exit 128), a missing
   // folder, a timeout, a signal, a spawn error or any other failure proves nothing: unreadable (fail closed).
-  if (inside.status !== 0 || inside.stdout.trim() !== "true") return { kind: "unreadable" };
+  const lines = inside.stdout.split("\n");
+  const [yes, root, prefix] = lines;
+  const head = lines.length === 5 ? lines[3] : undefined;
+  // rev-parse uses line delimiters. Reject ambiguous paths, preserving significant spaces.
+  if (inside.status !== 0 || yes !== "true" || !root || lines.at(-1) !== "" || (prefix && !prefix.endsWith("/")) ||
+      (lines.length !== 4 && (!head || !/^[0-9a-f]{40}(?:[0-9a-f]{24})?$/.test(head)))) {
+    return { state: { kind: "unreadable" } };
+  }
   // check-ignore exits 0 when the folder is ignored, 1 when it is not; any other outcome is a failure.
-  const ignored = probe(folder, ["check-ignore", "-q", "."]);
-  if (ignored.status === 0) return { kind: "unversioned" };
-  if (ignored.status !== 1) return { kind: "unreadable" };
-  const out = run(folder, ["status", "--porcelain", "--untracked-files=all"]);
-  if (out === undefined) return { kind: "unreadable" };
-  return { kind: "repo", files: uncommittedFrom(out, run(folder, ["rev-parse", "--show-prefix"])?.trim() ?? "") };
+  const ignored = visibility();
+  if (ignored.status === 0) return { root, state: { kind: "unversioned" } };
+  if (ignored.status !== 1) return { root, state: { kind: "unreadable" } };
+  return { root, head, prefix: prefix ?? "" };
+}
+function worktreeFiles({ root, head, prefix }: WorkingFolder, out: string | undefined): WorktreeSnapshot {
+  if (out === undefined || (out.length > 0 && !out.endsWith("\0"))) return { root, state: { kind: "unreadable" } };
+  return { root, head, state: { kind: "repo", files: uncommittedFrom(out, prefix) } };
+}
+
+/** Read the root, prefix and optional HEAD from the same observation. No result is shared across checks. */
+export function gitWorktreeState(folder: string, probe: GitRunWithStatus = gitRun, run: GitRunner = git): WorktreeSnapshot {
+  const where = workingFolder(probe(folder, locationArgs()), () => probe(folder, ignoreArgs()));
+  return "state" in where ? where : worktreeFiles(where, run(folder, statusArgs()));
+}
+
+/** Let other projects and web commands proceed during a launch inventory.
+ * The two read-only probes are independent. Only a visible worktree needs status. */
+export async function gitWorktreeStateAsync(folder: string, probe: (folder: string, args: string[]) => Promise<GitRun> = gitRunAsync): Promise<WorktreeSnapshot> {
+  const [inside, ignored] = await Promise.all([probe(folder, locationArgs()), probe(folder, ignoreArgs())]);
+  const where = workingFolder(inside, () => ignored);
+  if ("state" in where) return where;
+  const files = await probe(folder, statusArgs());
+  return worktreeFiles(where, files.status === 0 ? files.stdout : undefined);
 }
 
 /** Branch, HEAD (`<sha> <subject>`) and uncommitted paths, read from git — the facts a handoff note
@@ -128,20 +171,47 @@ export function dispatchResultText(p: { project: string; ok: boolean; summary: s
   return stop ? `${head}\n${stop}` : head;
 }
 
+/** A live operator handle can also receive automated reports. Admit each input under its
+ * own class before taking notes or inbox entries, even if the session began interactively. */
+export function soloDeliveryHold(session: SessionInfo, workClass: WorkClass, control?: SessionControl, selected?: Provider): string | undefined {
+  if (!soloEnabled()) return;
+  const sdk = control?.tools?.provider;
+  const provider = sdk === "claude" ? "subscription" : sdk ?? (control ? session.sdkProvider : undefined) ?? selected;
+  if (!provider || session.customerDriven || control?.claudeBilling === "api") return "Solo mode could not confirm this session's subscription.";
+  try {
+    assertSoloWorker(session.order, { provider, lane: session.lane, requestedProvider: selected,
+      spend: { labels: { source: "company", workClass } } });
+  } catch (error) {
+    return error instanceof SoloHold ? error.message : "Solo mode could not confirm the current limits.";
+  }
+}
+
 /** The default link: a follow-up into the company's LIVE control. It cannot wake an idle company
  *  (that needs the pipeline — see pipeline.ts `deliverToCompany`), and it refuses a closing control
  *  or a draining engine, where a pushed follow-up would be lost. */
 export function liveCompanyLink(registry: Registry, lifecycle?: { draining(): boolean }): DispatcherLink {
+  function target() {
+    if (lifecycle?.draining()) return;
+    const company = registry.getDefault();
+    const control = company ? registry.getControl(company.id) : undefined;
+    if (company && control && control.closed?.() !== true) return { company, control };
+  }
   return {
+    available: () => !!target(),
     deliver(text, opts) {
-      if (lifecycle?.draining()) return false;
-      const company = registry.getDefault();
-      const control = company ? registry.getControl(company.id) : undefined;
-      if (!control || control.closed?.() === true) return false;
+      const current = target();
+      if (!current) return false;
+      const { company, control } = current;
+      if (soloDeliveryHold(company, "background", control)) return false;
       // A dispatch result is an engine brief for the company: it waits for the turn, never steers it. Its
       // cause is marked engine-written: the turn it starts is not the operator's message (ADR-0072).
-      if (opts.cause) control.followUp(text, "after-turn", { ...opts.cause, engine: true });
-      else control.followUp(text, "after-turn");
+      try {
+        if (opts.cause) control.followUp(text, "after-turn", { ...opts.cause, engine: true });
+        else control.followUp(text, "after-turn");
+      } catch (error) {
+        if (error instanceof SoloHold) return false;
+        throw error;
+      }
       return true;
     },
   };
@@ -151,36 +221,67 @@ export function liveCompanyLink(registry: Registry, lifecycle?: { draining(): bo
  *  BEFORE the attempt — so a concurrent flush can't send them twice — and put back on failure. The
  *  message carries the newest report's cause (one input has one cause, spec §4.2). */
 export async function flushDispatcherInbox(ledger: Ledger, link: DispatcherLink, now: number): Promise<boolean> {
-  const pending = ledger.pendingDispatcherReports();
-  if (pending.length === 0) return true;
-  const ids = pending.map((r) => r.id);
-  ledger.setDispatcherReportsDelivered(ids, now);
+  // Live-only links have no way to wake an offline recipient. Avoid reading, claiming and
+  // restoring every report on every completion while retaining the empty-inbox success signal.
+  let unavailable: boolean;
+  try { unavailable = link.available?.() === false; }
+  catch { unavailable = true; }
+  if (unavailable) return !ledger.hasPendingDispatcherReports();
+  const claim = claimDispatcherInbox(ledger, now);
+  if (!claim) return true;
   let ok = false;
   try {
-    const cause = pending.findLast((r) => r.cause)?.cause;
-    ok = await link.deliver(pending.map((r) => r.text).join("\n\n"), cause ? { wake: true, cause } : { wake: true });
+    const { cause, text } = claim;
+    ok = await link.deliver(text, { wake: true, ...(cause ? { cause } : {}), undelivered: claim.restore });
   } catch {
     ok = false;
   }
-  if (!ok) ledger.setDispatcherReportsDelivered(ids, null);
+  if (!ok) claim.restore();
   return ok;
+}
+
+/** A delivery owns only the rows it read. A failed launch must not undo an
+ *  unrelated, successful flush or hide reports received during startup. */
+export function claimDispatcherInbox(ledger: Ledger, now: number) {
+  return ledger.transaction(() => {
+    const pending = ledger.pendingDispatcherReports();
+    if (!pending.length) return undefined;
+    const ids = pending.map(r => r.id);
+    ledger.setDispatcherReportsDelivered(ids, now);
+    let restored = false;
+    return {
+      text: pending.map(r => r.text).join("\n\n"),
+      cause: pending.findLast(r => r.cause)?.cause,
+      restore() {
+        if (restored) return;
+        ledger.transaction(() => ledger.setDispatcherReportsDelivered(ids, null));
+        restored = true;
+      },
+    };
+  });
 }
 
 /** Take every pending report as one block (marking them delivered) — for prepending to the
  *  operator's next message to the company. Undefined when the inbox is empty. */
 export function takeDispatcherInbox(ledger: Ledger, now: number): string | undefined {
-  const pending = ledger.pendingDispatcherReports();
-  if (pending.length === 0) return undefined;
-  ledger.setDispatcherReportsDelivered(
-    pending.map((r) => r.id),
-    now,
-  );
-  return pending.map((r) => r.text).join("\n\n");
+  return claimDispatcherInbox(ledger, now)?.text;
 }
 
-/** Boot-time recovery: a `dispatch_start` with no `dispatch_end` (inside `windowMs`) is a run the
- *  daemon died or was reloaded during. Record its missing end and queue a result with its stop
- *  point, so the dispatcher learns it was cut short and where. Idempotent. Returns how many. */
+/** A committed end closes the boot recovery window. When a report is due, it must be
+ *  visible in the same commit. Build the text and read any Git facts before taking the lock. */
+export function recordDispatchEnd(
+  ledger: Ledger,
+  input: NonNullable<Parameters<Ledger["recordEvent"]>[1]>,
+  report?: { project: string; text: string; at: number },
+): void {
+  ledger.transaction(() => {
+    ledger.recordEvent("dispatch_end", input);
+    if (report) ledger.queueDispatcherReport(report.project, report.text, report.at, input.cause);
+  });
+}
+
+/** Recover a missing end, returning the number of reports queued for the live dispatcher.
+ *  The worker outcome may already be durable even if the report transaction was interrupted. */
 export function recoverInterruptedDispatches(
   ledger: Ledger,
   opts: {
@@ -194,27 +295,40 @@ export function recoverInterruptedDispatches(
 ): number {
   const readCommit = opts.lastCommit ?? lastCommitIn;
   const runs = ledger.unfinishedDispatches(opts.now - opts.windowMs);
+  let queued = 0;
   for (const run of runs) {
     const project = run.project ?? run.folder ?? "dispatch";
-    ledger.recordEvent("dispatch_end", {
-      orderId: run.orderId,
-      folder: run.folder,
-      data: { project, ok: false, timedOut: false, interrupted: "engine restart" },
-      at: opts.now,
-      cause: run.cause, // the order's cause: the result goes back to its thread
-    });
+    const outcome = ledger.getOutcome(run.orderId);
+    const completed = outcome?.status === "done";
+    // A run the operator stopped is over, not cut by the restart (ADR-0167): never resume or re-run it.
+    const stop = completed ? undefined : recordedOperatorStop(ledger, run.orderId);
+    const stopped = !completed && (stop !== undefined || outcome?.status === "stopped");
+    const end = {
+      orderId: run.orderId, folder: run.folder, at: opts.now, cause: run.cause,
+      data: { project, ok: completed, timedOut: false, ...(completed ? { recovered: true } : stopped ? { stopped: true } : { interrupted: "engine restart" }) },
+    };
+    if (run.noDispatcher) {
+      recordDispatchEnd(ledger, end);
+      continue;
+    }
     // Read at boot, so it is the folder's HEAD NOW — a later run may have moved it past this one.
-    const head = run.folder ? readCommit(run.folder) : undefined;
-    const kept = opts.todoNote?.(run.orderId);
+    const head = !completed && run.folder ? readCommit(run.folder) : undefined;
+    const kept = stopped ? undefined : opts.todoNote?.(run.orderId);
+    const stoppedText = stopped
+      ? `${stop ? stopLine(stop, opts.now) : outcome!.summary}\nThe operator stopped this run. Do not retry it or send the task again unless the operator asks.`
+      : undefined;
     const text =
       dispatchResultText({
         project,
-        ok: false,
-        summary: kept ? "interrupted by an engine restart before it finished" : "interrupted by an engine restart before it finished — resume it from where it stopped",
+        ok: completed,
+        summary: completed ? outcome.summary
+          : stoppedText ? stoppedText
+          : kept ? "interrupted by an engine restart before it finished" : "interrupted by an engine restart before it finished — resume it from where it stopped",
       }) + (head ? `\nstopped at — folder HEAD now: ${head}` : "") + (kept ? `\n${kept}` : "");
-    ledger.queueDispatcherReport(project, text, opts.now, run.cause);
+    recordDispatchEnd(ledger, end, { project, text, at: opts.now });
+    queued++;
   }
-  return runs.length;
+  return queued;
 }
 
 /** Digests in a row with the same fingerprint before a dispatch counts as spinning (spec §8.1). */

@@ -18,7 +18,7 @@ import {
   type ConsultRunner, type NotesDeps, type ProjectNotes, type SenderCtx,
 } from "../src/engine/project-notes";
 import type { FollowUpTiming, Order, SessionControl } from "../src/types";
-import type { RunHandlers, RunResult, SessionRun } from "../src/engine/session-runner";
+import type { RunResult, SessionRun } from "../src/engine/session-runner";
 
 const settle = (ms = 10) => new Promise((r) => setTimeout(r, ms));
 type Handler = (args: Record<string, unknown>, extra: unknown) => Promise<{ content: Array<{ type: string; text?: string }> }>;
@@ -235,20 +235,24 @@ test("criterion 6: the dispatch stall clock does not run while the worker waits 
   const d = dispatchDeps(r, { notes });
   d.dispatchStallMs = 40;
   d.dispatchGraceMs = 20;
-  let handlers!: RunHandlers;
-  const start = (_o: unknown, h: RunHandlers) => {
-    handlers = h;
-    return { followUp: () => {}, queued: () => 0, active: () => true, interrupt: async () => {}, close: () => {}, done: new Promise<RunResult>(() => {}) };
+  // Hold the stall clock still until the agent wait has actually started.
+  let time = Date.now();
+  const started = Promise.withResolvers<void>();
+  const done = Promise.withResolvers<RunResult>();
+  const start = (): SessionRun => {
+    started.resolve();
+    return { followUp: () => {}, interrupt: async () => {}, queued: () => 0, active: () => true, close: () => {}, closed: () => false, done: done.promise };
   };
-  await dispatchToProject("prod-ops", "task", d, 1, { start: start as never, root: r.root });
-  await settle();
-  expect(handlers).toBeDefined();
+  await dispatchToProject("prod-ops", "task", d, 1, { start, root: r.root, now: () => time });
+  await started.promise;
   const s = registry.findByFolder(join(r.root, "prod-ops"))!;
   const from: SenderCtx = { project: "prod-ops", folder: s.order.folder, chatId: 1, sessionId: s.id, orderId: s.order.id, workClass: "interactive" };
-  void notes.ask(from, { to: "eticket-v3", question: "Which port?" }, Date.now());
+  void notes.ask(from, { to: "eticket-v3", question: "Which port?" }, time);
   await settle(1);
   expect(registry.get(s.id)!.blockedOn).toMatchObject({ kind: "agent", label: "asked eticket-v3" });
-  await settle(250); // ≫ the 40ms stall window
+  time += 250; // ≫ the 40ms stall window
+  await settle(250);
+  done.resolve({ ok: true, sessionId: s.id, costUsd: 0, summary: "finished" });
   expect(r.ledger.listEvents({ limit: 50 }).map((e) => e.kind)).not.toContain("dispatch_abort");
 }, 10_000);
 

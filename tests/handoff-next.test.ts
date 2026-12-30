@@ -1,6 +1,7 @@
 // ADR-0029: after a handoff the engine always says (and does) what happens next — continue, wait on
 // a decision, or idle — and Neo's note lives outside the repo, never in the project's HANDOFF.md.
 import { test, expect, afterEach } from "bun:test";
+import { waitForObservation } from "./helpers/observe";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
@@ -176,7 +177,7 @@ test("a finished task handed off with next steps continues automatically as a to
   await queue.submit({ project: "eticket-v3", brief: "Execute Phase 4", workClass: "interactive" }, queue.launcher()!.deps, 1);
   await queue.submit({ project: "eticket-v3", brief: "later", workClass: "interactive" }, queue.launcher()!.deps, 1);
   runs[0]!.finish(done());
-  await settle();
+  await waitForObservation("first continuation launch", () => runs.length >= 2);
   const cont = ledger.listTodos({}).find((t) => t.brief.startsWith("Continue this task"))!;
   expect(cont).toBeDefined();
   expect(tails).toEqual([`continuing as #${cont.id}`]);
@@ -205,7 +206,7 @@ test("a finished task blocked on its own open decision parks a waiting todo, the
   const resumed = answerDecision({ registry, ledger, parked: (d, a) => !!queue.decisionAnswered(d.id, d.question, a) }, dec, "Minimal public view", 1);
   expect(resumed).toBeUndefined();
   expect(ledger.decisionById(decId)?.status).toBe("answered");
-  await settle();
+  await waitForObservation("answered continuation launch", () => runs.length >= 2);
   expect(ledger.todoById(waiting.id)?.status).toBe("running");
   expect(runs[1]!.task).toContain("Minimal public view");
   expect(runs[1]!.task).toContain("What may /public show?");
@@ -323,7 +324,7 @@ test("an answer that arrives while the handoff is still writing its note joins t
   const r = answerDecision({ registry, ledger, parked: (d, a) => !!q2.decisionAnswered(d.id, d.question, a) }, ledger.decisionById(decId)!, "Minimal public view", 1);
   expect(r).toBeUndefined(); // no operator session seeded
   release();
-  await settle(60);
+  await waitForObservation("launch after releasing the handoff", () => runs.length >= 2);
   const cont = ledger.listTodos({}).find((x) => x.brief.includes("Minimal public view"))!;
   expect(tails[0]).toBe(`continuing as #${cont.id} (with your answer)`);
   expect(runs.filter((x) => x.task.includes("Minimal public view"))).toHaveLength(1);
@@ -367,13 +368,13 @@ test("a continuation whose handoff note lists the same next steps changed nothin
   // The end report goes out while the note is still being written: the head todo does not "start now" —
   // the handoff queues the continuation of this run in front of it.
   expect(ledger.pendingDispatcherReports().map((r) => r.text).join("\n")).not.toContain("starts now");
-  for (let i = 0; i < 100 && runs.length < 2; i++) await settle();
+  await waitForObservation("continuation with the same note", () => runs.length >= 2);
   expect(runs[1]!.task).toContain("Continue this task");
   runs[1]!.finish({ ...done(), sessionId: "s2" }); // the continuation ends with the very same note (NOTE_MORE)
   for (let i = 0; i < 100 && tails.filter(Boolean).length < 2; i++) await settle();
   expect(ledger.listTodos({}).filter((t) => t.brief.startsWith("Continue this task"))).toHaveLength(1);
   expect(tails.filter(Boolean)[1]).toMatch(/^done, idle/);
-  for (let i = 0; i < 100 && runs.length < 3; i++) await settle();
+  await waitForObservation("next job after the repeated note", () => runs.length >= 3);
   expect(runs[2]!.task).toContain("later"); // the queued todo runs next, not a third copy
   expect(replies.join("\n")).not.toContain("starts now");
 });
@@ -382,7 +383,7 @@ test("a continuation whose note shows new next steps still continues (real progr
   const { queue, ledger, runs, tails, setNote } = rig();
   await queue.submit({ project: "eticket-v3", brief: "Execute Phase 4", workClass: "interactive" }, queue.launcher()!.deps, 1);
   runs[0]!.finish(done());
-  await settle();
+  await waitForObservation("continuation before the new note", () => runs.length >= 2);
   setNote("## Next steps\n1. Phase 6: reports\n");
   runs[1]!.finish({ ...done(), sessionId: "s2" });
   for (let i = 0; i < 100 && tails.filter(Boolean).length < 2; i++) await settle();

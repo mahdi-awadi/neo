@@ -7,12 +7,12 @@
 // pass, and while that pass leaves a backlog that can drain, the next pass starts after
 // `indexer.busyPauseMs` instead of at the next heartbeat (so a first backfill takes hours, not days);
 // `feedPrune` keeps the ledger's change feed at `feedKeep` rows, also while history is off.
-import { renameSync, existsSync } from "node:fs";
+import { existsSync, linkSync, unlinkSync } from "node:fs";
 import { fileStamp } from "../backup/rotate";
 import type { GitRead } from "../git-read";
 import type { Ledger } from "../ledger";
 import type { HistoryCfg } from "./defaults";
-import { openTaskHistory, type IndexReport, type ServiceReport, type TaskHistory, type TaskHistoryDeps } from "./index";
+import { openTaskHistory, type IndexReport, type TaskHistory, type TaskHistoryDeps } from "./index";
 import { emptyIndexReport } from "./indexer";
 import { isHistoryStoreError } from "./store";
 
@@ -27,6 +27,7 @@ export interface HistoryTimers {
 }
 
 export interface HistoryRuntimeDeps {
+  constrained?: () => boolean;
   cfg: HistoryCfg;
   ledger: TaskHistoryDeps["ledger"] & Pick<Ledger, "pruneHistoryFeed">;
   workRoot: string;
@@ -70,9 +71,9 @@ export interface HistoryRuntime {
   close(): void;
 }
 
-/** The two service states of a pass report (what the attention producer reads), or undefined before the first pass. */
-export function servicesOf(r: IndexReport | undefined): { embedder: ServiceReport; vectors: ServiceReport } | undefined {
-  return r ? { embedder: r.embedder, vectors: r.vectors } : undefined;
+/** Only service states cross into the attention producer. Before the first pass the state is unknown. */
+export function servicesOf(r: IndexReport | undefined): Pick<IndexReport, "embedder" | "vectors" | "upload"> | undefined {
+  return r ? { embedder: r.embedder, vectors: r.vectors, ...(r.upload ? { upload: r.upload } : {}) } : undefined;
 }
 
 const NODE_TIMERS: HistoryTimers = {
@@ -111,22 +112,24 @@ function unavailableHistory(): TaskHistory {
   };
 }
 
-/** Move a corrupt store and its -wal and -shm files aside; the new name keeps them together. */
+/** Preserve every recovery file before detaching anything. A second failure in the same
+ *  second must not overwrite an earlier recovery or combine files from two attempts. */
 function moveAside(path: string, at: number): string | undefined {
-  const target = `${path}.corrupt-${fileStamp(at)}`;
+  const base = `${path}.corrupt-${fileStamp(at)}`;
+  const family = ["", "-wal", "-shm", "-journal"];
+  let target = base;
+  for (let n = 1; family.some(s => existsSync(target + s)); n++) target = `${base}.${n}`;
+  const files = family.filter(s => !s || existsSync(path + s));
   try {
-    renameSync(path, target);
+    // Same directory, no replacement. Keep the invalid main file in place until the end
+    // so a failed move cannot leave a new empty database beside an unrelated old WAL.
+    for (const suffix of files) linkSync(path + suffix, target + suffix);
+    for (const suffix of files.reverse()) unlinkSync(path + suffix);
+    return target;
   } catch {
+    // Every existing file still has a name, even if some links already succeeded.
     return undefined;
   }
-  for (const suffix of ["-wal", "-shm"]) {
-    try {
-      if (existsSync(`${path}${suffix}`)) renameSync(`${path}${suffix}`, `${target}${suffix}`);
-    } catch {
-      // the main file is aside; a stale side file is recreated or ignored by SQLite
-    }
-  }
-  return target;
 }
 
 export function startTaskHistory(deps: HistoryRuntimeDeps): HistoryRuntime {
@@ -149,7 +152,7 @@ export function startTaskHistory(deps: HistoryRuntimeDeps): HistoryRuntime {
   let available = true;
   try {
     history = (deps.open ?? openTaskHistory)({
-      cfg, ledger, workRoot: deps.workRoot, env: deps.env, events, now,
+      cfg, ledger, workRoot: deps.workRoot, env: deps.env, events, now, constrained: deps.constrained,
       ...(deps.read ? { read: deps.read } : {}), ...(deps.targets ? { targets: deps.targets } : {}), ...(deps.excludeBranchPrefix ? { excludeBranchPrefix: deps.excludeBranchPrefix } : {}), ...(deps.prodTelemetry ? { prodTelemetry: deps.prodTelemetry } : {}),
     });
   } catch (err) {
@@ -181,9 +184,10 @@ export function startTaskHistory(deps: HistoryRuntimeDeps): HistoryRuntime {
       running = false;
     }
     latest = r;
-    if (!closed && backlogDrains(r)) {
+    if (!closed && backlogDrains(r) && history.canBurst?.() !== false) {
       followUp = timers.set(() => {
         followUp = undefined;
+        if (closed || history.canBurst?.() === false) return;
         pass().catch((e: unknown) => deps.report?.("history.followUp", e));
       }, cfg.indexer.busyPauseMs);
     }

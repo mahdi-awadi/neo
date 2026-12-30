@@ -87,3 +87,11 @@ malicious skills. So an install is not left to the autonomous-path rule above:
 
 Rejected: a keyword regex on the command (a skill script run would ask every time); signing or a hub allowlist now
 (no signer exists yet; the card is the gate until one does).
+
+## Follow-up check for memory writes · 21 December 2026
+
+The attention check reads the latest memory writes once per scan. To attribute
+a reported change to Neo, it must read the complete regular file within the
+instruction snapshot byte limit and match the newest recorded digest. Use
+the same nonblocking open as the instruction check. A replaced link, pipe,
+oversized file or incomplete read leaves the change visible.

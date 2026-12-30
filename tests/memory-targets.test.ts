@@ -40,3 +40,22 @@ test("a refresh already running is not started twice", async () => {
   await Promise.all([a, b]);
   expect(calls).toBe(1);
 });
+
+test("history discovery and periodic refresh share the live scan, including failures", async () => {
+  let calls = 0;
+  let fail = false;
+  const list = createTargetList<string>({ now: () => 0, everyMs: 200, load: async () => {
+    calls++;
+    if (fail) throw new Error("scan failed");
+    return [String(calls)];
+  } });
+  const a = list.refresh();
+  expect(await list.discover()).toEqual(["1"]);
+  await a;
+  expect(calls).toBe(1);
+  fail = true;
+  await expect(list.discover()).rejects.toThrow("scan failed");
+  expect(list.get()).toEqual(["1"]);
+  fail = false;
+  expect(await list.discover()).toEqual(["3"]);
+});

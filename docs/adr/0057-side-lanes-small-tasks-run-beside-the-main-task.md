@@ -127,3 +127,15 @@ The handoff exists to keep uncommitted work out of a lossy switch and to give th
 matches the tree; relaxing it for one kind of todo would need a second rule inside the transition and would
 still resume the fat session for no reason. The lane route needs no handoff at all.
 Test: `tests/side-lane-free-project.test.ts`.
+
+## Select work by lane (2026-12-20)
+
+Each queue pass visits only projects with queued work in that lane. Keep each
+project's place based on its oldest queued item across both lanes. Read the
+first side item through the same ordered index as the main queue. A held item
+still allows the engine to look for eligible work further down the queue.
+
+Capacity comes from a single count of running todos. The host total includes
+all projects, and each project keeps separate counts for main work, operator
+side work and customer side work. Idle sessions and waiting todos consume no
+slots. The queue checks the ledger again before each new placement.

@@ -28,7 +28,14 @@ export function createCardInbox(o: CardInboxOpts): CardInboxDeps {
     get: (id) => inbox.get(id),
     setDraft: (id, text) => inbox.setDraft(id, text),
     remove: (id) => inbox.delete(id),
-    draftBlocked: (actor) => ((o.briefDeps(actor).cfg.providers?.ownWork ?? "subscription") !== "subscription" ? new TaintedIsolationUnavailable().message : undefined),
+    draftBlocked(actor, id) {
+      const cfg = o.briefDeps(actor).cfg;
+      if (cfg.geminiEmailModel && inbox.get(id)?.channel === "email") {
+        return cfg.solo?.enabled || !cfg.geminiApiKey || cfg.providers.customerWork !== "gemini"
+          ? "Gemini email drafting is unavailable." : undefined;
+      }
+      return (cfg.providers?.ownWork ?? "subscription") !== "subscription" ? new TaintedIsolationUnavailable().message : undefined;
+    },
     async draft(id, actor, instructions = "") {
       try {
         // draftInboxReply marks the item with-agent before its first await, so a second press sees it at once.

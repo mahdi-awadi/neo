@@ -2,7 +2,7 @@
 // replays and triggered work included, get the Agent SDK's OS sandbox for their shell commands when `sandbox.autonomous`
 // is "on": writes only in the run folder, the system temp folder and `extraWritable`; network only to `allowedDomains`.
 // The governor still judges every call; the sandbox is the second wall when a rule misses. Interactive operator orders,
-// customer work (its own, stricter sandbox, ADR-0093) and Codex runs (their own sandbox policy) are unchanged.
+// customer work (its own, stricter sandbox, ADR-0093) and Codex runs (ADR-0172) are outside this Claude policy.
 // Pure apart from `tmpdir()`; the host check is `sandboxMissing` (customer-session.ts), injected for tests.
 import { tmpdir } from "node:os";
 import { isAbsolute } from "node:path";

@@ -439,3 +439,61 @@ describe("reserved places for curated kinds", () => {
     expect(r.hits.map((h) => h.ref)).not.toContain(ADR);
   });
 });
+
+test("an interactive query uses cached vectors during indexing and reserves time for a follow-up", async () => {
+  const b = setup();
+  seed(b);
+  await index(b);
+  let now = T0;
+  const gate = createQueryGate({ now: () => now, quietMs: 100 });
+  expect((await search(b, "seats released", { gate })).mode.meaning).toBe("on");
+  const calls = b.embedCalls();
+  const end = gate.batch();
+  try {
+    expect((await search(b, "seats released", { gate })).mode.meaning).toBe("on");
+    expect(b.embedCalls()).toBe(calls);
+    expect((await search(b, "different text", { gate })).mode).toEqual({ meaning: "off", reason: "embedder_busy" });
+  } finally { end(); }
+  expect(gate.canBurst()).toBe(false);
+  now += 100;
+  expect(gate.canBurst()).toBe(true);
+});
+
+test("a semantic search prepares cold coverage in bounded slices before reading the result", async () => {
+  const b = setup();
+  seed(b);
+  await index(b);
+  const order: string[] = [];
+  const store: HistoryStore = {
+    ...b.store,
+    prepareWork: async (tag, size) => {
+      expect(tag).toBe(b.embedder.tag);
+      expect(size).toBe(7);
+      order.push("prepare");
+      await b.store.prepareWork(tag, size);
+    },
+    coverage(tag) {
+      order.push("coverage");
+      return b.store.coverage(tag);
+    },
+  };
+  const cfg = { ...b.cfg, indexer: { ...b.cfg.indexer, sliceRows: 7 } };
+  expect((await search(b, "seats released", { store, cfg })).mode.meaning).toBe("on");
+  expect(order).toEqual(["prepare", "coverage"]);
+});
+
+test("the gate protects the entire vector lookup and releases it on failure", async () => {
+  const b = setup();
+  seed(b);
+  await index(b);
+  const gate = createQueryGate();
+  let active: boolean | undefined;
+  const vectors = { ...b.vectors, search: async () => {
+    active = !gate.canBurst();
+    throw new Error("lookup failed");
+  } };
+  const result = await search(b, "seats released", { gate, vectors });
+  expect(active).toBe(true);
+  expect(result.mode).toEqual({ meaning: "off", reason: "vectors_down" });
+  expect(gate.canBurst()).toBe(true);
+});

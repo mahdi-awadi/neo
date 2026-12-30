@@ -8,7 +8,7 @@ import { tmpdir } from "node:os";
 import { spawnSync } from "node:child_process";
 import { openLedger, type Ledger } from "../src/engine/ledger";
 import { applyPlanAction, onRunEndPlans, readPlansCfg, DEFAULT_PLANS_CFG, type PlanDeps, type PostPlan } from "../src/engine/plans";
-import { gatedStep, judgeExecute, repoOf } from "../src/engine/plan-execute";
+import { commonDirOf, gatedStep, judgeExecute, mainWorktreeOf, repoOf } from "../src/engine/plan-execute";
 import { createRegistry } from "../src/engine/registry";
 import type { TodoQueue } from "../src/engine/todo-queue";
 import type { DispatchDeps } from "../src/engine/dispatch";
@@ -91,8 +91,25 @@ test("repoOf: a worktree and its main checkout are one repository; the main chec
   const wt = worktree(main, "booking-timeline");
   expect(repoOf(wt).key).toBe(repoOf(main).key);
   expect(repoOf(wt).main).toBe(main);
+  expect(mainWorktreeOf(wt)).toBe(main);
+  expect(commonDirOf(wt)).toBe(repoOf(main).key);
   const lone = realpathSync(mkdtempSync(join(tmpdir(), "neo-not-repo-")));
   expect(repoOf(lone)).toEqual({ key: lone, main: lone });
+  expect(mainWorktreeOf(lone)).toBe(lone);
+  expect(commonDirOf(lone)).toBeUndefined();
+});
+
+test("main worktree and common directory each need only their own Git read", () => {
+  const calls: string[] = [];
+  const read = (_folder: string, args: string[]) => {
+    calls.push(args[0]!);
+    if (args[0] === "worktree") return "worktree /project \nbranch refs/heads/main\n\nworktree /lane\n";
+    return "/project /.git\n";
+  };
+  expect(mainWorktreeOf("/lane", read)).toBe("/project ");
+  expect(calls).toEqual(["worktree"]);
+  expect(commonDirOf("/lane", read)).toBe("/project /.git");
+  expect(calls).toEqual(["worktree", "rev-parse"]);
 });
 
 test("AC1: every box ticked in the FILE (the row is stale) → done, nothing queued, the counts shown, Run anyway offered", async () => {
@@ -619,4 +636,41 @@ test('finished spec uses semantic inventory and no synchronous Git escape',async
  const spec='specs/semantic.md',plan='plans/semantic.md';let lists=0;
  const progress=finishedUnit(DEFAULT_PLANS_CFG,'/private',spec,'# Spec',()=>{throw Error('host Git forbidden');},(_folder,path)=>path===plan?`# Plan\n${spec}\n- [x] complete`:undefined,(_folder,globs)=>{lists++;expect(globs).toEqual(DEFAULT_PLANS_CFG.paths);return [plan];});
  expect(progress?.finished).toBe(true);expect(lists).toBe(1);
+});
+
+test("versioned plan cards refuse unregistered edits or unavailable files before starting work", async () => {
+  const dir = repo();
+  const { ledger, deps, submitted } = rig();
+  put(dir, PLAN, OPEN);
+  await seen(deps, dir, "gold");
+  const plan = row(ledger, dir, PLAN);
+  put(dir, PLAN, OPEN + "\n- [ ] added after review\n");
+  for (const action of ["approve", "execute", "anyway", "after"] as const) {
+    const result = await applyPlanAction(deps, plan.id, action, plan.version);
+    expect(result.ok).toBe(false);
+    expect(result.text).toContain("changed");
+  }
+  put(dir, PLAN, OPEN);
+  for (const readPlan of [() => undefined, () => { throw Error("offline"); }, () => "x".repeat(deps.cfg.maxBytes + 1)]) {
+    expect((await applyPlanAction({ ...deps, readPlan }, plan.id, "approve", plan.version)).ok).toBe(false);
+  }
+  expect(submitted).toHaveLength(0);
+  expect(row(ledger, dir, PLAN).status).toBe("sent");
+  put(dir, PLAN, OPEN.replace("[x]", "[ ]"));
+  expect((await applyPlanAction(deps, plan.id, "approve", plan.version)).ok).toBe(true);
+  expect(submitted).toHaveLength(1);
+});
+
+test("a versioned worktree card cannot start a different main checkout plan", async () => {
+  const main = repo();
+  put(main, PLAN, OPEN);
+  commit(main);
+  const wt = worktree(main, "review-copy");
+  const { ledger, deps, submitted } = rig();
+  put(wt, PLAN, OPEN + "\n- [ ] worktree only\n");
+  await seen(deps, wt, "gold");
+  const plan = row(ledger, wt, PLAN);
+  expect((await applyPlanAction(deps, plan.id, "approve", plan.version)).ok).toBe(false);
+  expect(submitted).toHaveLength(0);
+  expect(ledger.planByPath(main, PLAN)).toBeUndefined();
 });

@@ -50,10 +50,10 @@ function handled(ledger: Pick<Ledger, "listEvents">): Set<number> {
 /** The todos that qualify now: a verified (`verify_mode` set) `ready` order in the lookback, its todo `done` and made by
  *  the operator or the company, every order of the todo passing the history firewall, and more than `minApiCalls` model
  *  calls booked over its orders. Oldest first; a todo already handled is left out. */
-export function skillCandidates(d: { ledger: SkillLedger; cfg: LearnSkillsCfg; now: number }): SkillCandidate[] {
+export function skillCandidates(d: { ledger: SkillLedger; cfg: LearnSkillsCfg; now: number }): Array<SkillCandidate & { verifiedOrderId: string }> {
   const { ledger, cfg, now } = d;
   const done = handled(ledger);
-  const out: SkillCandidate[] = [];
+  const out: Array<SkillCandidate & { verifiedOrderId: string }> = [];
   const seen = new Set<number>();
   for (const r of ledger.verifiedRows({ since: now - cfg.lookbackHours * HOUR, until: now + 1 })) {
     if (r.todoId === undefined || r.verifyMode === undefined || r.verdict !== "ready") continue;
@@ -71,7 +71,7 @@ export function skillCandidates(d: { ledger: SkillLedger; cfg: LearnSkillsCfg; n
     if (!orderIds.every((id) => ownWorkOrder(ledger, { orderId: id, folder: r.folder, ...window(id) }))) continue;
     const apiCalls = orderIds.reduce((n, id) => n + ledger.orderApiCalls(id), 0);
     if (apiCalls <= cfg.minApiCalls) continue;
-    out.push({ todoId: t.id, project: t.project, folder: t.folder, brief: t.brief, result: t.result ?? "", apiCalls, orderIds });
+    out.push({ todoId: t.id, project: t.project, folder: t.folder, brief: t.brief, result: t.result ?? "", apiCalls, orderIds, verifiedOrderId: r.orderId });
   }
   return out;
 }

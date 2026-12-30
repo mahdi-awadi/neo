@@ -42,7 +42,7 @@ export function findCodeRefs(text: string, ownProject: string | undefined, workR
   return out;
 }
 
-const norm = (l: string): string => l.replace(/\s+$/, "");
+const norm = (l: string): string => l.trimEnd();
 
 /** Compare the named lines of a file at the anchor with the file at HEAD (both whole files as lines; `undefined`
  *  atHead = the file is absent; `undefined` atAnchor = nothing to compare against). Trailing whitespace is ignored.
@@ -53,20 +53,24 @@ export function lineWindowState(atAnchor: string[] | undefined, atHead: string[]
   { state: RefState; nowFrom?: number; nowTo?: number } {
   if (!atAnchor) return { state: "unknown" };
   if (!atHead) return { state: "gone" };
-  const a = atAnchor.map(norm);
-  const h = atHead.map(norm);
   if (from === 0 && to === 0) {
-    return { state: a.length === h.length && a.every((l, i) => l === h[i]) ? "ok" : "changed" };
+    const same = atAnchor.length === atHead.length && atAnchor.every((line, i) => {
+      const current = atHead[i]!;
+      return line === current || norm(line) === norm(current);
+    });
+    return { state: same ? "ok" : "changed" };
   }
-  if (from < 1 || to < from || to > a.length) return { state: "unknown" };
-  const block = a.slice(from - 1, to);
+  if (from < 1 || to < from || to > atAnchor.length) return { state: "unknown" };
+  const origin = from - 1;
+  const block = atAnchor.slice(origin, to).map(norm);
   if (block.every((l) => l === "")) return { state: "unknown" };
-  const at = (start: number): boolean => block.every((l, i) => h[start + i] === l);
-  if (at(from - 1)) return { state: "ok" };
-  let best = -1;
-  for (let s = 0; s + block.length <= h.length; s++) {
-    if (at(s) && (best < 0 || Math.abs(s - (from - 1)) < Math.abs(best - (from - 1)))) best = s;
+  const last = atHead.length - block.length;
+  const at = (start: number) => block.every((line, i) => norm(atHead[start + i]!) === line);
+  if (origin <= last && at(origin)) return { state: "ok" };
+  // Search outwards from the original location. An equal-distance tie belongs to the earlier match.
+  for (let lo = Math.min(origin - 1, last), hi = origin + 1; lo >= 0 || hi <= last; lo--, hi++) {
+    if (lo >= 0 && at(lo)) return { state: "moved", nowFrom: lo + 1, nowTo: lo + block.length };
+    if (hi <= last && at(hi)) return { state: "moved", nowFrom: hi + 1, nowTo: hi + block.length };
   }
-  if (best < 0) return { state: "changed" };
-  return { state: "moved", nowFrom: best + 1, nowTo: best + block.length };
+  return { state: "changed" };
 }

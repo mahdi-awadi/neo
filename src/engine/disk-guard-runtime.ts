@@ -5,7 +5,7 @@
  *  in its own systemd unit (`neo-disk-tier-a`): its own cgroup, so a daemon restart does not kill it
  *  mid-run, one instance at a time, and its output in the journal. Without systemd-run it falls back to a
  *  detached child. Always an argv, never a shell. */
-import { spawn as nodeSpawn, spawnSync } from "node:child_process";
+import { execFile, spawn as nodeSpawn } from "node:child_process";
 import { existsSync, readFileSync, statfsSync } from "node:fs";
 import { engineTimeouts, limitMs } from "./limits";
 import { join } from "node:path";
@@ -25,7 +25,7 @@ export interface DiskGuardStepDeps {
   alert: (text: string) => void;
   /** Tests inject a `df` stand-in; production reads the mount with statfs (no child process). */
   sh?: Sh;
-  spawn?: (argv: string[]) => void;
+  spawn?: (argv: string[]) => void | Promise<void>;
   now?: () => number;
   /** The bun binary that runs the kit (the daemon's own). */
   bunBin?: string;
@@ -49,23 +49,30 @@ function readJson<T>(file: string): T | undefined {
   }
 }
 
+type UnitStart = { ok: boolean; missing?: boolean; error?: string };
+
 /** Start the kit's run in its own systemd unit; a detached child only when systemd-run is not there. A unit
  *  that already exists is a run in progress: that throws (reported), it never starts a second run. */
-export function startTierA(
+export async function startTierA(
   argv: string[],
-  d: { run: (argv: string[]) => { ok: boolean; missing?: boolean; error?: string }; detached: (argv: string[]) => void },
-): void {
-  const r = d.run(["systemd-run", `--unit=${TIER_A_UNIT}`, "--collect", "--quiet", "--", ...argv]);
+  d: { run: (argv: string[]) => Promise<UnitStart>; detached: (argv: string[]) => void },
+): Promise<void> {
+  const r = await d.run(["systemd-run", `--unit=${TIER_A_UNIT}`, "--collect", "--quiet", "--", ...argv]);
   if (r.ok) return;
   if (r.missing) return d.detached(argv);
   throw new Error(`systemd-run failed: ${r.error ?? "unknown error"}`);
 }
 
-const systemdRun = (argv: string[], timeoutMs: number = engineTimeouts().diskKitMs): { ok: boolean; missing?: boolean; error?: string } => {
-  const r = spawnSync(argv[0]!, argv.slice(1), { encoding: "utf8", timeout: limitMs(timeoutMs) });
-  if (r.error) return { ok: false, missing: (r.error as NodeJS.ErrnoException).code === "ENOENT", error: r.error.message };
-  return r.status === 0 ? { ok: true } : { ok: false, error: (r.stderr || r.stdout || `exit ${r.status}`).trim().slice(0, 300) };
-};
+// Only wait for the bounded launcher, never for cleanup itself. A timeout,
+// access error or existing unit must not fall through to a second launch.
+const systemdRun = (argv: string[]): Promise<UnitStart> => new Promise(resolve => {
+  const child = execFile(argv[0]!, argv.slice(1), { encoding: "utf8", timeout: limitMs(engineTimeouts().diskKitMs) },
+    (error, stdout, stderr) => {
+      if (!error) return resolve({ ok: true });
+      resolve({ ok: false, missing: error.code === "ENOENT", error: (stderr || stdout || error.message).trim().slice(0, 300) });
+    });
+  child.stdin?.end();
+});
 
 const detachedChild = (argv: string[]): void => {
   const child = nodeSpawn(argv[0]!, argv.slice(1), { detached: true, stdio: "ignore" });
@@ -74,11 +81,12 @@ const detachedChild = (argv: string[]): void => {
 };
 
 /** One heartbeat step; reads the kit's config each tick, so an edit applies without a restart. */
-export function createDiskGuardStep(d: DiskGuardStepDeps): () => void {
+export function createDiskGuardStep(d: DiskGuardStepDeps): () => Promise<void> {
   const now = d.now ?? Date.now;
   const state = join(d.kitDir, "state");
   let memory: DiskGuardState | undefined; // the newest state, also when the ledger refuses the write
   let lastFailure = ""; // a kit read failure is an event once, not every tick
+  let current: Promise<void> | undefined;
   const usageOf = (mount: string) => {
     if (d.sh) {
       const u = diskUse(d.sh, mount);
@@ -89,6 +97,7 @@ export function createDiskGuardStep(d: DiskGuardStepDeps): () => void {
     return { size: s.blocks * s.bsize, used: (s.blocks - s.bfree) * s.bsize };
   };
   return () => {
+    if (current) return current;
     let cfg: DiskGuardCfg;
     let canRun = true;
     try {
@@ -108,7 +117,7 @@ export function createDiskGuardStep(d: DiskGuardStepDeps): () => void {
         }
       }
     }
-    runDiskGuard({
+    current = runDiskGuard({
       cfg,
       canRun,
       usage: () => usageOf(cfg.mount),
@@ -132,6 +141,7 @@ export function createDiskGuardStep(d: DiskGuardStepDeps): () => void {
       alert: d.alert,
       event: (kind, data) => d.ledger.recordEvent(kind, { data }),
       now,
-    });
+    }).finally(() => { current = undefined; });
+    return current;
   };
 }

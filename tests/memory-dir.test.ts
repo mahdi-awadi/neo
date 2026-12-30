@@ -12,6 +12,18 @@ let root: string;
 beforeEach(() => { root = mkdtempSync(join(tmpdir(), "memdir-")); });
 afterEach(() => rmSync(root, { recursive: true, force: true }));
 
+test("a named pipe in place of a memory index cannot park the heartbeat waiting for a writer", async () => {
+  const file = join(root, "MEMORY.md");
+  expect(Bun.spawnSync(["mkfifo", file]).exitCode).toBe(0);
+  const code = `import { nodeNoteFs } from ${JSON.stringify(join(import.meta.dir, "../src/engine/memory-dir"))};
+    if (nodeNoteFs.read(${JSON.stringify(file)}) !== undefined) process.exit(1);`;
+  // Keep the blocking regression in a disposable process so the suite can report it.
+  const child = Bun.spawn(["bun", "--no-env-file", "-e", code], { stdout: "ignore", stderr: "pipe" });
+  const limit = setTimeout(() => child.kill(), 8000);
+  try { expect(await child.exited).toBe(0); }
+  finally { clearTimeout(limit); }
+}, 15_000);
+
 describe("autoMemoryDir (M.1)", () => {
   const base = { env: {} as Record<string, string | undefined>, home: "/root", gitCommonRoot: (f: string) => f };
 

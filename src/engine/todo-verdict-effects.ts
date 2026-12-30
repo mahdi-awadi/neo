@@ -2,10 +2,10 @@
  * Callers provide the transaction; errors must escape so the complete effect rolls back. */
 import type { Ledger, TodoRow } from "./ledger";
 import { acceptanceState } from "./acceptance";
-import { raise } from "./attention";
+import { raise, type RaiseLedger } from "./attention";
 import { todoEndFor, type TodoVerdictEnd } from "./verdict";
 
-type EffectLedger = Pick<Ledger, "transaction" | "attentionRows" | "insertAttention" | "updateAttention" | "setPin" | "updateTodo" | "todoById" | "recordEvent">;
+type EffectLedger = RaiseLedger & Pick<Ledger, "attentionRows" | "updateTodo" | "todoById" | "recordEvent">;
 
 export function settleTodoVerifyItems(ledger: EffectLedger, t: TodoRow, at: number, keep?: string): void {
   for (const row of ledger.attentionRows(t.project, "verify")) {

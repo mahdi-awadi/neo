@@ -1,4 +1,7 @@
+import { requestStop } from "../src/engine/run-stop";
 import { test, expect } from "bun:test";
+import { waitForObservation } from "./helpers/observe";
+import { sessionEvidence } from "../src/engine/session-status";
 import { neoNotePath } from "../src/engine/context-policy";
 import { mkdtempSync, mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -14,6 +17,7 @@ import { startOrder, type RunHandlers, type RunResult } from "../src/engine/sess
 import { trackHandoff, continuationBrief, type ContextPolicyCfg, type ContextSignals } from "../src/engine/context-policy";
 import { DEFAULT_MODELS } from "../src/config";
 import { createApiWaits } from "../src/engine/api-wait";
+import { SoloHold } from "../src/engine/solo-worker";
 
 // CCR's distinct recovery behavior is preserved through the current dispatch interface. The fake
 // worker observes the fully assembled prompt; the ledger and its event selection remain real.
@@ -204,6 +208,66 @@ function makeDeps() {
   return { d, replies };
 }
 
+for (const stage of ["operator reply", "company wake", "launch alert"] as const) {
+  test(`queue completion does not depend on a stalled ${stage}`, async () => {
+    const root = mkdtempSync(join(tmpdir(), "neo-result-delivery-"));
+    mkdirSync(join(root, "proj"));
+    const { d } = makeDeps();
+    const release = Promise.withResolvers<void>();
+    let operatorCalls = 0, deliveries = 0, completions = 0;
+    d.reply = (_chat, _text, _name, priority) => {
+      if (priority !== "result" && priority !== "alert") return;
+      operatorCalls++;
+      if (stage !== "company wake") return release.promise;
+    };
+    d.dispatcher = { async deliver() {
+      deliveries++;
+      if (stage === "company wake") await release.promise;
+      return false;
+    } };
+    const start = () => {
+      if (stage === "launch alert") throw Error("start refused");
+      return { followUp() {}, queued: () => 0, close() {}, interrupt: async () => {},
+        done: Promise.resolve({ ok: true, sessionId: "s", summary: "done", costUsd: 0 }) };
+    };
+    try {
+      await dispatchToProject("proj", "work", d, 1, {
+        root, start: start as never, hooks: { onEnd: () => { completions++; } },
+      });
+      await waitForObservation("end while transport is pending", () => completions > 0);
+      expect(operatorCalls).toBe(1);
+      expect(deliveries).toBe(1);
+      expect(d.ledger.listEvents({ kind: "dispatch_end" })).toHaveLength(1);
+    } finally { release.resolve(); }
+    await waitForObservation("refused wake returns its report", () => d.ledger.pendingDispatcherReports().length === 1);
+    expect(completions).toBe(1);
+  });
+}
+
+for (const failedStart of [false, true]) {
+  test(`a dispatcher inbox failure keeps the ${failedStart ? "failed launch" : "completed run"} recoverable`, async () => {
+    const root = mkdtempSync(join(tmpdir(), "neo-report-"));
+    mkdirSync(join(root, "proj"));
+    const { d } = makeDeps();
+    const queue = d.ledger.queueDispatcherReport;
+    d.ledger.queueDispatcherReport = (...args) => { queue(...args); throw Error("disk"); };
+    const end = Promise.withResolvers<string>();
+    const start = () => {
+      if (failedStart) throw Error("start refused");
+      return { followUp() {}, queued: () => 0, close() {}, interrupt: async () => {},
+        done: Promise.resolve({ ok: true, sessionId: "s", summary: "done", costUsd: 0 }) };
+    };
+    await dispatchToProject("proj", "work", d, 1, {
+      root, start: start as never, hooks: { onEnd: e => end.resolve(e.orderId) },
+    });
+    const orderId = await end.promise;
+    expect(d.ledger.getOutcome(orderId)?.status).toBe(failedStart ? "error" : "done");
+    expect(d.ledger.listEvents({ kind: "dispatch_end", orderId })).toHaveLength(0);
+    expect(d.ledger.pendingDispatcherReports()).toHaveLength(0);
+    expect(d.ledger.unfinishedDispatches(0).map(e => e.orderId)).toEqual([orderId]);
+  });
+}
+
 for (const thrown of [false, true]) {
   test(`Codex writer conflict ${thrown ? "before launch" : "in a run result"} ends without API retry`, async () => {
     const root = mkdtempSync(join(tmpdir(), "neo-writer-dispatch-"));
@@ -254,7 +318,7 @@ test("a dispatch grants only the named project's configured Codex Docker socket"
     "eticket-v3": { codexDockerSocket: "/run/neo/eticket.sock" },
     other: { codexDockerSocket: "/run/neo/other.sock" },
   };
-  let socket: string | undefined;
+  let socket: string | false | undefined;
   const start = (_order: unknown, _handlers: unknown, runDeps?: import("../src/engine/session-runner").RunDeps) => {
     socket = runDeps?.codexDockerSocket;
     return { followUp() {}, queued: () => 0, interrupt: async () => {}, close() {}, done: Promise.resolve({ ok: true, sessionId: "s", summary: "", costUsd: 0 }) };
@@ -263,6 +327,21 @@ test("a dispatch grants only the named project's configured Codex Docker socket"
   await dispatchToProject("eticket-v3", "use Docker", d, 1, { start: start as never, now: () => 0, root });
 
   expect(socket).toBe("/run/neo/eticket.sock");
+});
+
+test("a dispatch preserves its named project's explicit Docker opt-out", async () => {
+  const root = mkdtempSync(join(tmpdir(), "neo-disp-docker-off-"));
+  mkdirSync(join(root, "gold"));
+  const { d } = makeDeps();
+  d.providers = { ownWork: "codex", customerWork: "gemini" };
+  d.projects = { gold: { codexDockerSocket: false } };
+  let seen: import("../src/engine/session-runner").RunDeps | undefined;
+  const start = (_o: unknown, _h: unknown, runDeps?: import("../src/engine/session-runner").RunDeps) => {
+    seen = runDeps;
+    return { followUp() {}, queued: () => 0, interrupt: async () => {}, close() {}, done: Promise.resolve({ ok: true, sessionId: "s", summary: "", costUsd: 0 }) };
+  };
+  await dispatchToProject("gold", "run local checks", d, 1, { start: start as never, now: () => 0, root });
+  expect(seen?.codexDockerSocket).toBe(false);
 });
 
 test("a dispatch carries only its named project's network policy without Docker", async () => {
@@ -281,25 +360,30 @@ test("a dispatch carries only its named project's network policy without Docker"
   expect(seen?.codexDockerSocket).toBeUndefined();
 });
 
-test("read-only and customer dispatches never receive a project network grant", async () => {
-  for (const customer of [false, true]) {
-    const root = mkdtempSync(join(tmpdir(), "neo-disp-network-boundary-"));
-    mkdirSync(join(root, "gold"));
-    const { d } = makeDeps();
-    d.customerSandboxCheck = () => undefined;
-    d.providers = { ownWork: "codex", customerWork: "gemini" };
-    d.projects = { gold: { codexNetworkDomains: ["github.com"] } };
-    let seen: import("../src/engine/session-runner").RunDeps | undefined;
-    const start = (_o: unknown, _h: unknown, runDeps?: import("../src/engine/session-runner").RunDeps) => {
-      seen = runDeps;
-      return { followUp() {}, queued: () => 0, interrupt: async () => {}, close() {}, done: Promise.resolve({ ok: true, sessionId: "s", summary: "", costUsd: 0 }) };
-    };
-    await dispatchToProject("gold", "inspect remote", d, customer ? CUSTOMER_CHAT : 1, {
-      start: start as never, now: () => 0, root, ...(customer ? {} : { lane: { kind: "read-only" as const } }),
-    });
-    expect(seen).toBeDefined();
-    expect(seen?.codexNetworkDomains).toBeUndefined();
+for (const customer of [false, true]) test(`${customer ? "customer" : "read-only"} dispatch never receives ordinary own-work permissions`, async () => {
+  const root = mkdtempSync(join(tmpdir(), "neo-disp-network-boundary-"));
+  mkdirSync(join(root, "gold"));
+  const { d } = makeDeps();
+  d.customerSandboxCheck = () => undefined;
+  d.providers = { ownWork: "codex", customerWork: "gemini" };
+  d.projects = { gold: { codexNetworkDomains: ["github.com"] } };
+  let seen: import("../src/engine/session-runner").RunDeps | undefined;
+  const start = (_o: unknown, _h: unknown, runDeps?: import("../src/engine/session-runner").RunDeps) => {
+    seen = runDeps;
+    return { followUp() {}, queued: () => 0, interrupt: async () => {}, close() {}, done: Promise.resolve({ ok: true, sessionId: "s", summary: "", costUsd: 0 }) };
+  };
+  const result = await dispatchToProject("gold", "inspect remote", d, customer ? CUSTOMER_CHAT : 1, {
+    start: start as never, now: () => 0, root, ...(customer ? {} : { lane: { kind: "read-only" as const } }),
+  });
+  if (customer) {
+    expect(result).toContain("customer sessions require isolation");
+    expect(seen).toBeUndefined();
+    return;
   }
+  expect(seen?.provider).toBe("subscription");
+  expect(seen?.codexSandboxMode).toBeUndefined();
+  expect(seen?.codexNetworkDomains).toBeUndefined();
+  expect(seen?.codexOwnWorkDenied).toBe(true);
 });
 
 test("dispatch records dispatch_start then dispatch_end in the event log", async () => {
@@ -494,6 +578,28 @@ test("a background dispatch still runs while spend is under the interactive rese
   expect(started).toBe(true);
 });
 
+test("a brief queued during tool approval tells both channels how to continue without copying the command", async () => {
+  const root = mkdtempSync(join(tmpdir(), "neo-held-"));
+  const folder = join(root, "eticket-v3");
+  mkdirSync(folder);
+  const { d, replies } = makeDeps();
+  const s = d.registry.add({ id: "d1", source: "neo", folder, task: "x", chatId: -2, createdAt: 0 }, 0);
+  d.registry.setStatus(s.id, "running");
+  const sent: string[] = [];
+  d.registry.attachControl(s.id, { followUp: (_, when) => void sent.push(when!), queued: () => 1, active: () => true, interrupt: async () => {} });
+  const block = { kind: "approval" as const, label: "PRIVATE COMMAND", since: 1 };
+  d.registry.noteBlocked(s.id, block);
+  const out = await dispatchToProject("eticket-v3", "next job", d, 1, { root, workClass: "interactive" });
+  expect(sent).toEqual(["after-turn"]);
+  expect(d.registry.get(s.id)?.blockedOn).toEqual(block);
+  for (const text of [out, replies[0]!.text]) {
+    expect(text).toContain("waiting for approval");
+    expect(text).toContain("Allow or Deny");
+    expect(text).not.toContain("PRIVATE COMMAND");
+  }
+  expect(d.ledger.listEvents({ kind: "dispatch_queued" })[0]?.data?.held).toBe("approval");
+});
+
 test("a queued-behind-busy dispatch records dispatch_queued (a turn is in flight)", async () => {
   const root = mkdtempSync(join(tmpdir(), "neo-disp-"));
   mkdirSync(join(root, "eticket-v3"));
@@ -664,7 +770,7 @@ test("a silent sub-run is aborted by the STALL limit and the result names the st
     1,
     { start: fakeStart as never, root },
   );
-  await new Promise((r) => setTimeout(r, 80));
+  await waitForObservation("stall interrupt and result", () => interrupted && replies.some(t => t.includes("timed out")));
   expect(interrupted).toBe(true);
   expect(replies.some((t) => t.includes("timed out") && t.includes("stall"))).toBe(true);
 });
@@ -773,7 +879,8 @@ test("a sub-run that goes truly silent after init IS stall-aborted after the gra
     1,
     { start: start as never, root },
   );
-  await new Promise((r) => setTimeout(r, 120));
+  await waitForObservation("silent worker interrupted after grace", () =>
+    interrupted && replies.some(t => t.includes("timed out") && t.includes("stall")));
   expect(interrupted).toBe(true);
   expect(replies.some((t) => t.includes("timed out") && t.includes("stall"))).toBe(true);
 });
@@ -807,7 +914,8 @@ test("on timeout the worker first gets a wrap-up follow-up, and finishing within
     1,
     { start: fakeStart as never, root },
   );
-  await new Promise((r) => setTimeout(r, 120));
+  await waitForObservation("worker finishes wrap-up before interrupt", () =>
+    replies.some(t => t.includes("finished") && t.includes("committed green work")));
   expect(followUps.some((t) => t.toLowerCase().includes("commit") && t.toLowerCase().includes("wip"))).toBe(true);
   expect(interrupted).toBe(false); // wrapped up gracefully — never hard-aborted
   expect(replies.some((t) => t.includes("finished") && t.includes("committed green work"))).toBe(true);
@@ -1166,7 +1274,7 @@ test("Codex company tools describe the side lanes that can actually run", () => 
   const servers = neoMcpServers(d, 1, { dispatch: true, folder: "/tmp" });
   const neo = servers.neo as { instance: { _registeredTools: Record<string, { description: string }> } };
   const description = neo.instance._registeredTools.dispatch!.description;
-  expect(description).toContain("Codex supports read-only side lanes");
+  expect(description).toContain("governed Claude worker");
   expect(description).toContain("ops, test and code");
 });
 
@@ -1501,6 +1609,10 @@ test("dispatch indexes the folder (and emits the operator line) BEFORE starting 
     { start: fakeStart as never, now: () => 0, root },
   );
   await new Promise((r) => setTimeout(r, 0)); // let the background continuation run
+  expect(d.ledger.listEvents({kind:"dispatch_start"})[0]?.data).toMatchObject({
+    preparationMs: expect.any(Number), indexWaitMs: expect.any(Number),
+    contextGateMs: expect.any(Number), contextPackMs: 0,
+  });
   expect(events).toEqual(["index:" + join(root, "eticket-v3"), "start"]);
   expect(replies.some((t) => t.includes("indexing") && t.includes("codebase-memory"))).toBe(true);
 });
@@ -1679,6 +1791,92 @@ function drivenStart() {
 }
 
 const settle = (ms = 10) => new Promise((r) => setTimeout(r, ms));
+
+test("queued approval release resets the worker silence window before any new SDK pulse", async () => {
+  const root = mkdtempSync(join(tmpdir(), "neo-approval-clock-"));
+  mkdirSync(join(root, "project"));
+  const { d } = makeDeps(), { ctl, start } = drivenStart();
+  let clock = 100_000;
+  const phases: string[] = [];
+  const started = Promise.withResolvers<void>(), ended = Promise.withResolvers<void>();
+  const first = Promise.withResolvers<"allow">(), second = Promise.withResolvers<"deny">();
+  d.askApproval = (_, reason) => reason === "first" ? first.promise : second.promise;
+  await dispatchToProject("project", "test", d, 1, {
+    root, now: () => clock, start: (o, h, deps) => {
+      const run = start(o, h, deps!);
+      started.resolve();
+      return { ...run, active: () => true, closed: () => false };
+    },
+    hooks: { onQueuePhase: phase => { phases.push(phase); }, onEnd: () => ended.resolve() },
+  });
+  await started.promise;
+  const session = d.registry.list()[0]!;
+  ctl.h!.onTurnActive!();
+  ctl.h!.onActivity!("Bash: test");
+  const a = ctl.h!.onEscalation("first");
+  clock += 10;
+  const b = ctl.h!.onEscalation("second");
+  clock += 700_000;
+  second.resolve("deny");
+  await b;
+  const holding = sessionEvidence(d.registry, session, clock);
+  clock += 1_000_000;
+  first.resolve("allow");
+  await a;
+  const after = sessionEvidence(d.registry, session, clock + 100);
+  const silent = sessionEvidence(d.registry, session, clock + 600_000);
+  ctl.resolve!({ ok: true, sessionId: "s", summary: "done", costUsd: 0 });
+  await ended.promise;
+  expect(phases.filter(phase => phase === "held" || phase === "resumed")).toEqual(["held", "resumed"]);
+  expect(after).toMatchObject({ state: "working", lastActivityMs: 100, activityForMs: 100 });
+  expect(holding).toMatchObject({ state: "awaiting-operator", blockedOn: { label: "first" } });
+  expect(silent.state).toBe("wedged");
+});
+
+test("a solo hold on a warm dispatch refuses delivery without claiming success", async () => {
+  const root = mkdtempSync(join(tmpdir(), "neo-warm-hold-"));
+  const folder = join(root, "project");
+  mkdirSync(folder);
+  const { d } = makeDeps();
+  const session = d.registry.add({ id: "a", source: "neo", folder, task: "a", chatId: 1, createdAt: 1 });
+  d.registry.attachControl(session.id, {
+    followUp() { throw new SoloHold("Solo mode held this worker."); },
+    interrupt: async () => {},
+  });
+  const seen: string[] = [];
+  const out = await dispatchToProject("project", "hello", d, 1, { root, workClass: "interactive",
+    hooks: { onLaunched: () => void seen.push("launched"), onRefused: reason => void seen.push(reason) } });
+  expect(out).toMatch(/solo mode held/i);
+  expect(seen).toEqual(["budget"]);
+  expect(d.ledger.listEvents({ kind: "dispatch_delivered" })).toHaveLength(0);
+});
+
+for (const waits of [true, false]) test(`a solo hold at retry time settles the dispatch exactly once (wait handle ${waits})`, async () => {
+  const root = mkdtempSync(join(tmpdir(), "neo-retry-hold-"));
+  mkdirSync(join(root, "project"));
+  const { d } = makeDeps();
+  if (waits) d.apiWaits = createApiWaits({ ledger: d.ledger });
+  const { ctl, start } = drivenStart();
+  const sleep = Promise.withResolvers<void>();
+  const started = Promise.withResolvers<void>();
+  const ended: Array<{ ok: boolean; summary: string }> = [];
+  await dispatchToProject("project", "hello", d, 1, { root, sleep: () => sleep.promise,
+    start: (order, handlers, deps) => {
+      const run = start(order, handlers, deps!);
+      started.resolve();
+      return { ...run, closed: () => false, followUp() { throw new SoloHold("Solo mode held this worker."); } };
+    },
+    hooks: { onEnd: end => void ended.push(end) },
+  });
+  await started.promise;
+  ctl.h!.onTurnComplete!({ ok: false, sessionId: "s", summary: "", costUsd: 0, apiError: "rate_limit" });
+  sleep.resolve();
+  for (let i = 0; i < 50 && !ended.length; i++) await settle();
+  expect(ended).toHaveLength(1);
+  expect(ended[0]?.ok).toBe(false);
+  expect(ended[0]?.summary).toMatch(/solo mode held/i);
+  expect(d.registry.list()).toHaveLength(0);
+});
 
 test("the dispatch tool takes no timeout argument and dispatch_start records no ceiling", async () => {
   const root = mkdtempSync(join(tmpdir(), "neo-disp-"));
@@ -1961,8 +2159,11 @@ test("the same digest fingerprint dispatchSpinDigests times → one alert to ope
   while (!ctl.h) await settle(2); // the run starts in the background
   let n = 0;
   const beat = setInterval(() => (ctl.h!.onToolUse!(`b${n}`, "Bash", { command: `bun test --run ${n++}` }), ctl.h!.onActivity!("Bash: bun test (run 3)")), 4);
-  await settle(200);
-  clearInterval(beat);
+  try {
+    // Let progress cross the three-digest boundary even on a busy runner.
+    await waitForObservation("five active progress digests", () =>
+      replies.filter(r => r.text.startsWith("[dispatch progress]")).length >= 5);
+  } finally { clearInterval(beat); }
   const alerts = replies.filter((r) => r.text.includes("no new commit or note"));
   expect(alerts).toHaveLength(1);
   expect(alerts[0]!.priority).toBe("alert");
@@ -2005,27 +2206,39 @@ test("dispatchSpinPolicy wrapup also sends the wrap-up follow-up; a new commit c
   const { d } = makeDeps();
   const { ctl, start } = drivenStart();
   let head = "8694a46 feat: task 5";
+  let clock = Date.now(), reads = 0;
   await dispatchToProject("eticket-v3", "t", { ...d, dispatchProgressMs: 20, dispatchStallMs: 60_000, dispatchSpinDigests: 2, dispatchSpinPolicy: "wrapup" }, 1, {
     start: start as never,
     root,
-    lastCommit: () => head,
+    now: () => clock,
+    lastCommit: () => { reads++; return head; },
   });
-  while (!ctl.h) await settle(2); // the run starts in the background
-  let n = 0;
-  const beat = setInterval(() => (ctl.h!.onToolUse!(`b${n}`, "Bash", { command: `bun test --run ${n++}` }), ctl.h!.onActivity!("Bash: bun test")), 4);
-  await settle(120);
-  expect(ctl.followUps.filter((f) => f.includes("Commit any green work"))).toHaveLength(1);
-  const s = () => d.registry.list().find((x) => x.order.folder === join(root, "eticket-v3"))!;
-  expect(s().spinning).toBeDefined();
-  clearInterval(beat);
-  head = "9f1c2d0 feat: task 6";
-  ctl.h!.onToolUse!("x", "Bash", { command: "bun test" });
-  ctl.h!.onActivity!("Bash: bun test"); // one digest with the new HEAD, then quiet
-  // Observe the clear after the first new-HEAD digest; waiting three digests can mark a new spin.
-  const clearedBy = Date.now() + 1000;
-  while (s().spinning && Date.now() < clearedBy) await settle(2);
-  expect(s().spinning).toBeUndefined();
-  ctl.resolve!({ ok: true, sessionId: "s", summary: "done", costUsd: 0 });
+  while (!ctl.h) await settle(2);
+  // Advance exactly one digest at a time. Activity must be later than the previous tick,
+  // even when a loaded host schedules both callbacks in the same millisecond.
+  const digest = async (n: number) => {
+    const before = reads;
+    clock += 20;
+    ctl.h!.onToolUse!(`b${n}`, "Bash", { command: `bun test --run ${n}` });
+    ctl.h!.onActivity!("Bash: bun test");
+    const deadline = Date.now() + 1000;
+    while (reads === before && Date.now() < deadline) await settle(2);
+    expect(reads).toBe(before + 1);
+  };
+  const session = () => d.registry.list().find(x => x.order.folder === join(root, "eticket-v3"))!;
+  try {
+    await digest(1);
+    expect(session().spinning).toBeUndefined();
+    await digest(2);
+    expect(session().spinning).toBeDefined();
+    await digest(3);
+    expect(ctl.followUps.filter(f => f.includes("Commit any green work"))).toHaveLength(1);
+    head = "9f1c2d0 feat: task 6";
+    await digest(4);
+    expect(session().spinning).toBeUndefined();
+  } finally {
+    ctl.resolve!({ ok: true, sessionId: "s", summary: "done", costUsd: 0 });
+  }
 });
 
 test("the same tool call toolLoopLimit times in one turn → the same alert once; a turn end resets", async () => {
@@ -2134,10 +2347,15 @@ test("digest backstop: a wait loop whose output never changes still gets the dig
       n++;
       ctl.h!.onActivity!("Bash: wait");
     }, 4);
-    await settle(200);
-    clearInterval(beat);
-    expect(replies.filter((r) => r.text.includes("no new commit or note"))).toHaveLength(changing ? 0 : 1);
-    ctl.resolve!({ ok: true, sessionId: "s", summary: "done", costUsd: 0 });
+    try {
+      // Observe well past the three-digest boundary for both the positive and negative case.
+      await waitForObservation("five active progress digests", () =>
+        replies.filter(r => r.text.startsWith("[dispatch progress]")).length >= 5);
+      expect(replies.filter((r) => r.text.includes("no new commit or note"))).toHaveLength(changing ? 0 : 1);
+    } finally {
+      clearInterval(beat);
+      ctl.resolve!({ ok: true, sessionId: "s", summary: "done", costUsd: 0 });
+    }
   }
 });
 
@@ -2205,9 +2423,12 @@ test("a stall-aborted dispatch reports where it stopped: last commit, latest not
   ctl.h!.onMessage("Task 4 complete, starting Task 5.", "text");
   ctl.h!.onActivity!("Agent: Implement Task 5");
   ctl.h!.onMessage("🔧 Bash: go test", "tool"); // a tool line is never the "latest note"
-  await settle(150);
-  const report = sent.find((t) => t.startsWith("[dispatch result]"));
-  expect(report).toBeDefined();
+  // A delayed stall tick must still start the separate wrap-up grace period.
+  const results = () => sent.filter((t) => t.startsWith("[dispatch result]"));
+  await waitForObservation("stall report and operator alert", () =>
+    results().length > 0 && replies.some((r) => r.priority === "alert"));
+  expect(results()).toHaveLength(1);
+  const [report] = results();
   expect(report).toContain("stall");
   expect(report).toContain("2f51a025 feat: task 4");
   expect(report).toContain("Task 4 complete, starting Task 5.");
@@ -2495,7 +2716,14 @@ test("notes: a fresh dispatch gets the notes block; a kept resume and a run with
     tasks.push(o.task);
     return { followUp: () => {}, queued: () => 0, interrupt: async () => {}, done: new Promise<RunResult>(() => {}) };
   };
-  await dispatchToProject("eticket-v3", "BRIEF", { ...d, notes }, 99, { start: fakeStart as never, now: () => 1, root });
+  const recorded: string[] = [];
+  const record = d.ledger.recordOrder;
+  d.ledger.recordOrder = (order, opts) => { recorded.push(order.task); record(order, opts); };
+  const codebaseMemory = { ensureIndexed: async () => ({ project: "fixture-index" }) };
+  await dispatchToProject("eticket-v3", "BRIEF", { ...d, notes, codebaseMemory }, 99, { start: fakeStart as never, now: () => 1, root });
+  expect(tasks[0]).toContain("fixture-index");
+  // The initial durable order and one complete context update. Never persist a partial notes-only prompt.
+  expect(recorded.filter(text => text.includes("[PROJECT NOTES"))).toEqual([tasks[0]!]);
   expect(tasks[0]).toContain("[PROJECT NOTES");
   expect(tasks[0]).toContain(`#${id} [finding/high] from prod-ops: stale pnr`);
 
@@ -2589,15 +2817,38 @@ test('a switch during context handoff preserves the accepted SDK and drops the h
   expect(seen).toEqual({ provider: 'subscription', resume: undefined });
 });
 
-test('Codex dispatch is not instructed to use the unavailable codebase-memory server', async () => {
-  const root = mkdtempSync(join(tmpdir(), 'neo-codex-index-')); mkdirSync(join(root, 'project'));
-  const { d } = makeDeps(); d.providers = { ownWork: 'codex', customerWork: 'gemini' };
-  d.codebaseMemory = { ensureIndexed: async () => ({ project: 'sample-index' }) } as never;
-  let task = '';
-  await dispatchToProject('project', 'work', d, 1, { root, start: ((order: Order) => { task = order.task; return { followUp() {}, interrupt: async () => {}, close() {}, queued: () => 0, done: Promise.resolve({ ok: true, sessionId: 'new', summary: 'done', costUsd: 0 }) }; }) as never });
-  for (let n = 0; n < 100 && !task; n++) await new Promise(resolve => setTimeout(resolve, 5));
-  expect(task).toContain('read the files directly');
-  expect(task).not.toContain('REQUIRED — use the `codebase-memory` MCP FIRST');
+test('Codex codebase-memory dispatch prepares the exact index across operator projects', async () => {
+  const { dispatchDepsFrom } = await import('../src/engine/pipeline');
+  for (const project of ['project-a', 'project-b']) {
+    const root = mkdtempSync(join(tmpdir(), 'neo-codex-index-')); const folder = join(root, project); mkdirSync(folder);
+    const base = makeDeps().d;
+    const d = dispatchDepsFrom({ ...base, cfg: { providers: { ownWork: 'codex', customerWork: 'gemini' }, codebaseMemoryBin: '/tools/memory' } } as never);
+    const indexedFolders: string[] = [];
+    d.codebaseMemory = { ensureIndexed: async (folder) => { indexedFolders.push(folder); d.codebaseMemoryBin = ''; return { project: `actual-${project}` }; } };
+    let task = ''; let bin: string | undefined;
+    await dispatchToProject(project, 'work', d, 1, { root, start: ((order: Order, _handlers: RunHandlers, deps: import('../src/engine/session-runner').RunDeps) => { task = order.task; bin = deps.codebaseMemoryBin; return { followUp() {}, interrupt: async () => {}, close() {}, queued: () => 0, done: Promise.resolve({ ok: true, sessionId: 'new', summary: 'done', costUsd: 0 }) }; }) as never });
+    await waitForObservation('Codex dispatch with index', () => !!task);
+    expect(indexedFolders).toEqual([folder]);
+    expect(bin).toBe('/tools/memory'); // accepted launch configuration survives a later config edit
+    expect(task).toContain(`indexed as \`actual-${project}\``);
+    expect(task).toContain('REQUIRED — use the `codebase-memory` MCP FIRST');
+  }
+});
+
+test('Codex codebase-memory dispatch falls back without a configured binary or usable index', async () => {
+  for (const scenario of ['unset', 'blank', 'empty', 'failure'] as const) {
+    const root = mkdtempSync(join(tmpdir(), 'neo-codex-index-')); mkdirSync(join(root, 'project'));
+    const { d } = makeDeps(); d.providers = { ownWork: 'codex', customerWork: 'gemini' };
+    d.codebaseMemoryBin = scenario === 'unset' ? undefined : scenario === 'blank' ? '  ' : '/tools/memory';
+    let indexCalls = 0;
+    d.codebaseMemory = { ensureIndexed: async () => { indexCalls++; if (scenario === 'failure') throw Error('unavailable'); return {}; } };
+    let task = '';
+    await dispatchToProject('project', 'work', d, 1, { root, start: ((order: Order) => { task = order.task; return { followUp() {}, interrupt: async () => {}, close() {}, queued: () => 0, done: Promise.resolve({ ok: true, sessionId: 'new', summary: 'done', costUsd: 0 }) }; }) as never });
+    await waitForObservation('Codex dispatch fallback', () => !!task);
+    expect(indexCalls).toBe(scenario === 'unset' || scenario === 'blank' ? 0 : 1);
+    expect(task).toContain('read the files directly');
+    expect(task).not.toContain('REQUIRED — use the `codebase-memory` MCP FIRST');
+  }
 });
 
 test("ADR-0094 item 17: a handoff after an interactive dispatch has no guard; after a background one it is denied", async () => {
@@ -2632,4 +2883,125 @@ test("a fresh dispatch checkpoint uses its observed SDK session window on the ne
   await tick();
   expect(d.ledger.listEvents({ kind: "context_checkpoint_armed" })[0]?.data?.occupancy).toBe(0.82);
   expect(d.ledger.modelWindows()).toEqual({});
+});
+
+test("delivery of the launch notice cannot hold an admitted worker", async () => {
+  const root = mkdtempSync(join(tmpdir(), "neo-disp-"));
+  mkdirSync(join(root, "eticket-v3"));
+  const { d } = makeDeps();
+  const notice = Promise.withResolvers<void>();
+  const order: string[] = [];
+  const start = () => {
+    order.push("start");
+    return { followUp() {}, queued: () => 0, interrupt: async () => {}, done: new Promise<RunResult>(() => {}) };
+  };
+  const accepted = dispatchToProject("eticket-v3", "task", { ...d,
+    reply: () => { order.push("notice"); return notice.promise; },
+  }, 1, { root, start: start as never });
+  try {
+    await Promise.race([accepted, Bun.sleep(750)]);
+    expect(order).toEqual(["notice", "start"]);
+  } finally { notice.resolve(); await accepted; }
+});
+
+// --- a requested stop (ADR-0167) ---------------------------------------------------------------
+
+async function stoppable(done: Promise<RunResult> = new Promise<RunResult>(() => {})) {
+  const root = mkdtempSync(join(tmpdir(), "neo-stop-"));
+  mkdirSync(join(root, "proj"));
+  const { d, replies } = makeDeps();
+  d.dispatchGraceMs = 1;
+  const reports: string[] = [];
+  d.dispatcher = { async deliver(text) { reports.push(text); return true; } };
+  let handlers!: RunHandlers;
+  const stops: unknown[] = [];
+  const start = (_order: Order, h: RunHandlers) => {
+    handlers = h;
+    return { followUp() {}, queued: () => 0, close() {}, interrupt: async (stop?: unknown) => void stops.push(stop), done };
+  };
+  await dispatchToProject("proj", "task", d, 1, { root, start: start as never, now: () => 1_000 });
+  const session = d.registry.list()[0]!;
+  const control = () => d.registry.getControl(session.id)!;
+  const stop = (by: "operator" | "engine") => control().interrupt({ at: 1_000, ...(by === "operator"
+    ? { by: { kind: "operator", surface: "telegram" }, code: "operator_stop" }
+    : { by: { kind: "engine", reason: "reload" }, code: "engine_reload" }) });
+  const ended = () => waitForObservation("the dispatch end", () => reports.length > 0);
+  const outcome = () => d.ledger.listEvents({ kind: "dispatch_end" })[0];
+  return { d, replies, reports, session, stop, stops, ended, outcome, handlers: () => handlers };
+}
+
+test("an operator stop ends the dispatch as stopped even when the run never settles", async () => {
+  const s = await stoppable();
+  await s.stop("operator");
+  await s.ended();
+  expect(s.d.ledger.getOutcome(s.outcome()!.orderId!)?.status).toBe("stopped");
+  expect(s.stops[0]).toMatchObject({ code: "operator_stop" });
+  const said = s.replies.map((r) => r.text).join("\n");
+  expect(said).toContain("stopped by you from Telegram at 00:00 UTC");
+  expect(s.replies.filter((r) => r.priority === "alert")).toEqual([]);
+  expect(s.reports.join("\n")).toContain("Do not retry it or send the task again unless the operator asks.");
+});
+
+test("a stall stop from outside on a run that never settles ends the dispatch as timed out", async () => {
+  const s = await stoppable();
+  await s.d.registry.getControl(s.session.id)!.interrupt({ at: 1_000, by: { kind: "engine", reason: "it stayed silent" }, code: "stall" });
+  await s.ended();
+  expect(s.outcome()!.data).toMatchObject({ ok: false, timedOut: true });
+});
+
+test("an operator stop wins over a reload stop that came first", async () => {
+  const s = await stoppable();
+  s.d.dispatchGraceMs = 30;
+  const reload = s.stop("engine");
+  await Promise.all([reload, s.stop("operator")]);
+  await s.ended();
+  expect(s.d.ledger.getOutcome(s.outcome()!.orderId!)?.status).toBe("stopped");
+});
+
+test("a diagnostic with no stop is an error with a plain sentence; the raw text stays in the run-end event", async () => {
+  const raw = "[ede_diagnostic] result_type=user last_content_type=n/a";
+  const s = await stoppable(Promise.resolve({ ok: false, sessionId: "s", summary: raw, costUsd: 0 }));
+  await s.ended();
+  expect(s.d.ledger.getOutcome(s.outcome()!.orderId!)?.status).toBe("error");
+  expect([...s.replies.map((r) => r.text), ...s.reports].join("\n")).not.toContain("ede_diagnostic");
+  expect(s.replies.map((r) => r.text).join("\n")).toContain("the SDK gave no reason");
+  expect(s.outcome()!.data?.error).toBe(raw);
+});
+
+test("a successful turn followed by a stop stays done", async () => {
+  const result = Promise.withResolvers<RunResult>();
+  const s = await stoppable(result.promise);
+  result.resolve({ ok: true, sessionId: "s", summary: "all green", costUsd: 0 });
+  await s.stop("operator");
+  await s.ended();
+  expect(s.d.ledger.getOutcome(s.outcome()!.orderId!)?.status).toBe("done");
+});
+
+test("only SDK progress moves lastProgressAt", async () => {
+  const s = await stoppable();
+  s.handlers().onHeartbeat?.(false);
+  expect(s.d.registry.get(s.session.id)!.lastProgressAt).toBeUndefined();
+  s.handlers().onHeartbeat?.(true);
+  expect(s.d.registry.get(s.session.id)!.lastProgressAt).toBe(1_000);
+});
+
+test("a stop on a reused idle session lands on the new run's order", async () => {
+  const root = mkdtempSync(join(tmpdir(), "neo-stop-"));
+  mkdirSync(join(root, "proj"));
+  const { d } = makeDeps();
+  d.dispatchGraceMs = 1;
+  d.dispatcher = { async deliver() { return true; } };
+  let calls = 0;
+  const orders: string[] = [];
+  const start = (order: Order) => {
+    orders.push(order.id);
+    const done = ++calls === 1 ? Promise.resolve({ ok: true, sessionId: "", summary: "done", costUsd: 0 }) : new Promise<RunResult>(() => {});
+    return { followUp() {}, queued: () => 0, close() {}, interrupt: async () => {}, done };
+  };
+  await dispatchToProject("proj", "first", d, 1, { root, start: start as never });
+  await waitForObservation("the first run to end", () => d.registry.list()[0]?.status === "idle");
+  await dispatchToProject("proj", "second", d, 1, { root, start: start as never });
+  await waitForObservation("the second run to start", () => !!d.registry.getControl(d.registry.list()[0]!.id));
+  await requestStop({ ledger: d.ledger, registry: d.registry, now: () => 5 }, d.registry.list()[0]!.id, { by: { kind: "operator", surface: "web" }, code: "operator_stop" });
+  expect(d.ledger.listEvents({ kind: "run_stop_requested" })[0]?.orderId).toBe(orders[1]!);
 });

@@ -7,8 +7,9 @@
 // Source of truth: ~/.claude/projects/<encoded-cwd>/<session-id>.jsonl, where each assistant
 // turn carries message.usage = {input_tokens, cache_creation_input_tokens,
 // cache_read_input_tokens, output_tokens}.
-import { readdirSync, readFileSync, statSync, existsSync } from "node:fs";
+import { lstatSync, readdirSync, readFileSync, existsSync } from "node:fs";
 import { join } from "node:path";
+import { decodeUsageLines, mayContainUsage, readTranscript, type TranscriptState } from "./transcript-reader";
 
 export type UsageTurn = {
   ts: number; // epoch ms (from the line's ISO timestamp)
@@ -31,6 +32,10 @@ export type WindowUsage = {
  * SECONDS) are what Claude itself reports — far better than a guessed cap. */
 export type RateLimitInfo = {
   status?: string; // allowed | allowed_warning | rejected
+  isUsingOverage?: boolean;
+  overageInUse?: boolean;
+  overageEnabled?: boolean;
+  overageStatus?: string;
   rateLimitType?: string; // five_hour | seven_day | seven_day_opus | seven_day_sonnet | overage
   resetsAt?: number; // epoch seconds
   utilization?: number; // present as you approach the limit
@@ -40,9 +45,24 @@ export type RateLimitInfo = {
 
 /** The newer info for one window type (ADR-0113 §5): for the same reset, a sample without a number keeps the held
  *  number (and its age); a new reset replaces everything. */
-export function mergeRateLimit(held: RateLimitInfo | undefined, next: RateLimitInfo): RateLimitInfo {
+export function mergeRateLimit(held: RateLimitInfo | undefined, next: RateLimitInfo, solo = false): RateLimitInfo {
+  // Plan readings supply numbers without the SDK's extra-billing flags. A read of the
+  // same window cannot silently erase evidence that the provider allows overages.
+  if (solo && held && held.resetsAt === next.resetsAt) {
+    for (const key of ["isUsingOverage", "overageInUse", "overageEnabled", "overageStatus"] as const) {
+      if (held[key] !== undefined && next[key] === undefined) next = { ...next, [key]: held[key] };
+    }
+  }
   if (!held || typeof next.utilization === "number" || typeof held.utilization !== "number" || held.resetsAt !== next.resetsAt) return next;
   return { ...next, utilization: held.utilization, ...(held.sampledAt !== undefined ? { sampledAt: held.sampledAt } : {}) };
+}
+
+/** The SDK can send an account-level signal without naming a limit window. */
+export function reportsOverage(info: RateLimitInfo): boolean {
+  return !!(info.isUsingOverage || info.overageInUse || info.overageEnabled
+    || info.overageStatus === "allowed" || info.overageStatus === "allowed_warning"
+    || info.rateLimitType === "overage"
+    || (info.rateLimitType === "extra_usage" && typeof info.utilization === "number" && info.utilization > 0));
 }
 
 /** A reported utilization as a fraction: a value over 1 is a percent (spec 4.7). The one normaliser for the guard and `/usage`. */
@@ -73,14 +93,39 @@ export const WINDOW_MS = { hourly: 3600_000, daily: 86400_000, weekly: 604800_00
 // --- pure functions (the unit-test surface) -------------------------------
 
 export function parseTranscriptUsage(jsonl: string): UsageTurn[] {
+  const rows = copyUsage();
+  addUsage(rows, jsonl);
+  return [...rows.turns.values()];
+}
+
+type UsageRows = {
+  turns: Map<string | symbol, UsageTurn>;
+  expired?: Set<string>;
+};
+
+function copyUsage(prior?: UsageRows): UsageRows {
+  return { turns: new Map(prior?.turns), ...(prior?.expired ? { expired: new Set(prior.expired) } : {}) };
+}
+
+function collectUsage(rows: UsageRows, cutoff: number, out?: UsageTurn[]): void {
+  for (const [id, turn] of rows.turns) {
+    if (turn.ts >= cutoff) out?.push(turn);
+    else {
+      // The first observation owns the response's timestamp even after its
+      // counters age out. A repeated ID may arrive on a much later append.
+      if (typeof id === "string") (rows.expired ??= new Set()).add(id);
+      rows.turns.delete(id);
+    }
+  }
+}
+
+function addUsage(rows: UsageRows, jsonl: string): void {
   // One API response is written as several lines that share message.id, each repeating the
   // usage. Count the response once: keep the largest value of each field, and the timestamp
   // of its first line. Lines without an id each stand alone. Order follows first occurrence.
-  const turns: UsageTurn[] = [];
-  const byId = new Map<string, UsageTurn>();
   for (const line of jsonl.split("\n")) {
+    if (!mayContainUsage(line)) continue;
     const trimmed = line.trim();
-    if (!trimmed) continue;
     let obj: { type?: string; timestamp?: string; message?: { id?: string; usage?: Record<string, number> } };
     try {
       obj = JSON.parse(trimmed);
@@ -90,8 +135,10 @@ export function parseTranscriptUsage(jsonl: string): UsageTurn[] {
     if (obj?.type !== "assistant") continue;
     const u = obj?.message?.usage;
     if (!u) continue;
-    const ts = obj.timestamp ? Date.parse(obj.timestamp) : NaN;
+    const ts = typeof obj.timestamp === "string" ? Date.parse(obj.timestamp) : NaN;
     if (Number.isNaN(ts)) continue;
+    const counts = [u.input_tokens, u.cache_creation_input_tokens, u.cache_read_input_tokens, u.output_tokens];
+    if (!counts.some(n => n != null) || counts.some(n => n != null && (!Number.isSafeInteger(n) || n < 0))) continue;
     const turn: UsageTurn = {
       ts,
       input: u.input_tokens ?? 0,
@@ -99,19 +146,18 @@ export function parseTranscriptUsage(jsonl: string): UsageTurn[] {
       cacheRead: u.cache_read_input_tokens ?? 0,
       output: u.output_tokens ?? 0,
     };
-    const id = obj.message?.id;
-    const seen = typeof id === "string" && id ? byId.get(id) : undefined;
-    if (seen) {
-      seen.input = Math.max(seen.input, turn.input);
-      seen.cacheCreation = Math.max(seen.cacheCreation, turn.cacheCreation);
-      seen.cacheRead = Math.max(seen.cacheRead, turn.cacheRead);
-      seen.output = Math.max(seen.output, turn.output);
-      continue;
-    }
-    if (typeof id === "string" && id) byId.set(id, turn);
-    turns.push(turn);
+    const id = typeof obj.message?.id === "string" && obj.message.id ? obj.message.id : Symbol();
+    if (typeof id === "string" && rows.expired?.has(id)) continue;
+    const seen = rows.turns.get(id);
+    // Keep the previous snapshot immutable while reading an append that could still fail.
+    rows.turns.set(id, seen ? {
+      ts: seen.ts,
+      input: Math.max(seen.input, turn.input),
+      cacheCreation: Math.max(seen.cacheCreation, turn.cacheCreation),
+      cacheRead: Math.max(seen.cacheRead, turn.cacheRead),
+      output: Math.max(seen.output, turn.output),
+    } : turn);
   }
-  return turns;
 }
 
 export function turnTotalTokens(t: UsageTurn): number {
@@ -187,6 +233,12 @@ export function computeUsageSnapshot(
 // --- meter: aggregates transcripts across all projects --------------------
 
 export interface UsageMeter {
+  /** Daemon reads use the background reader. Standalone callers can read synchronously. */
+  reader?: {
+    read(now: number): Promise<UsageSnapshot | undefined>;
+    peek(now: number): UsageSnapshot | undefined;
+    close(): void;
+  };
   snapshot(now?: number): UsageSnapshot;
   /** The live rate-limit windows alone, straight from memory — NO transcript walk. `snapshot()`
    *  re-reads every file under ~/.claude/projects, which is fine for `/usage` but far too heavy for
@@ -202,11 +254,13 @@ export interface UsageMeter {
  * prunes turns older than a week, and produces the snapshot /usage renders. */
 export function createUsageMeter(opts: {
   projectsDir: string;
+  solo?: boolean;
   claudeJsonPath?: string;
   caps?: UsageCaps;
 }): UsageMeter {
-  const files = new Map<string, { offset: number; turns: UsageTurn[] }>();
+  const files = new Map<string, TranscriptState<UsageRows>>();
   const rateLimits = new Map<string, RateLimitInfo>(); // latest per rateLimitType
+  let accountRisk: RateLimitInfo | undefined;
 
   function listTranscripts(): string[] {
     const out: string[] = [];
@@ -219,7 +273,7 @@ export function createUsageMeter(opts: {
     for (const d of dirs) {
       const sub = join(opts.projectsDir, d);
       try {
-        if (!statSync(sub).isDirectory()) continue;
+        if (!lstatSync(sub).isDirectory()) continue;
         for (const e of readdirSync(sub)) if (e.endsWith(".jsonl")) out.push(join(sub, e));
       } catch {
         continue;
@@ -231,31 +285,18 @@ export function createUsageMeter(opts: {
   function refresh(now: number): UsageTurn[] {
     const cutoff = now - WINDOW_MS.weekly;
     const all: UsageTurn[] = [];
-    for (const file of listTranscripts()) {
-      let size = 0;
+    const paths = new Set(listTranscripts());
+    for (const file of files.keys()) if (!paths.has(file)) files.delete(file);
+    for (const file of paths) {
       try {
-        size = statSync(file).size;
+        const state = readTranscript(file, files.get(file), { copy: copyUsage, add: addUsage, decode: decodeUsageLines });
+        if (!state) continue;
+        collectUsage(state.current, cutoff, all);
+        if (state.complete !== state.current) collectUsage(state.complete, cutoff);
+        files.set(file, state);
       } catch {
-        continue;
+        // A disappearing or incomplete read never advances this file's cursor.
       }
-      const state = files.get(file) ?? { offset: 0, turns: [] };
-      if (size < state.offset) {
-        state.offset = 0;
-        state.turns = [];
-      } // truncated/rotated -> reparse
-      if (size > state.offset) {
-        let chunk = "";
-        try {
-          chunk = readFileSync(file, "utf8").slice(state.offset);
-        } catch {
-          chunk = "";
-        }
-        state.turns.push(...parseTranscriptUsage(chunk));
-        state.offset = size;
-      }
-      state.turns = state.turns.filter((t) => t.ts >= cutoff); // prune aged-out turns
-      files.set(file, state);
-      all.push(...state.turns);
     }
     return all;
   }
@@ -277,9 +318,14 @@ export function createUsageMeter(opts: {
         rateLimits: [...rateLimits.values()],
       });
     },
-    rateLimits: () => [...rateLimits.values()],
+    rateLimits: () => accountRisk ? [...rateLimits.values(), accountRisk] : [...rateLimits.values()],
     noteRateLimit(info) {
-      if (info.rateLimitType) rateLimits.set(info.rateLimitType, mergeRateLimit(rateLimits.get(info.rateLimitType), info));
+      if (opts.solo) {
+        // Never invent a window, quota or reset for an account-level warning.
+        if (!info.rateLimitType && reportsOverage(info)) accountRisk = info;
+        else if (info.overageEnabled === false) accountRisk = undefined;
+      }
+      if (info.rateLimitType) rateLimits.set(info.rateLimitType, mergeRateLimit(rateLimits.get(info.rateLimitType), info, opts.solo));
     },
     seed(samples) {
       for (const info of samples) {

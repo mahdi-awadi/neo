@@ -16,6 +16,7 @@ import { ensureLocalExclude } from "./git-local-exclude";
 import { CHECKS_PATH, parseChecksFile } from "./verify-policy";
 import type { HistoryQuery, HistoryResult } from "./history/search";
 import type { LeadsCfg } from "./leads-cfg";
+import { schemaFactLine, type SchemaFact } from "./source-record";
 
 export const CONTEXT_PACK_PATH = ".neo/scratch/context-pack.md";
 /** The local exclude line (anchored to the repository root). */
@@ -29,9 +30,12 @@ export interface PackFacts {
   commits: Array<{ sha: string; subject: string }>;
   notes?: string;
   checks: string[];
+  schemaFacts?: readonly SchemaFact[];
 }
 
 export interface PackDeps {
+  /** Optional project schema readings generated for this dispatch. No source fetch in the pack. */
+  schemaFacts?: readonly SchemaFact[];
   /** The task history search; absent = no history (no paths, no commits). */
   search?: (q: HistoryQuery) => Promise<HistoryResult>;
   git?: GitRunner;
@@ -65,6 +69,7 @@ export async function gatherPackFacts(
   const run = d.git ?? gitRead;
   const exists = d.exists ?? existsSync;
   const facts: PackFacts = { project, paths: [], commits: [], checks: [], ...(d.notes ? { notes: d.notes.trim() } : {}) };
+  if (d.schemaFacts) facts.schemaFacts = d.schemaFacts.filter((f) => f.record?.project === project);
   const topic = packTopic(task);
   if (d.search && topic) {
     try {
@@ -109,6 +114,8 @@ export function renderContextPack(f: PackFacts, maxChars: number): string {
     "## Checks to run (.neo/checks.json)",
     ...(f.checks.length ? f.checks.map((c) => `- ${c}`) : ["- none declared"]),
   ];
+  const schemas = f.schemaFacts?.flatMap((s) => schemaFactLine(f.project, s));
+  if (schemas?.length) lines.push("", "## Package schema evidence", ...schemas);
   if (f.notes) lines.push("", "## Open project notes", f.notes);
   const text = `${lines.join("\n")}\n`;
   return text.length <= maxChars ? text : `${text.slice(0, Math.max(0, maxChars - 20))}\n… (cut)\n`;

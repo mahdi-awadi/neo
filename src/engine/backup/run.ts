@@ -10,9 +10,13 @@
 //   6. rotate this database's snapshots (rotate.ts; other files are never touched)
 // Exit 0 with one JSON line on stdout; on a failure, exit 1 with one line `backup_failed <code> <detail>`
 // on stderr, and no temp file left behind.
+import type { Manifest } from "./manifest";
+export type { Manifest } from "./manifest";
 import { Database } from "bun:sqlite";
+import { integrityOf, syncFile } from "./files";
+export { integrityOf } from "./files";
 import { createHash } from "node:crypto";
-import { chmodSync, closeSync, createReadStream, createWriteStream, existsSync, fsyncSync, mkdirSync, openSync, readdirSync, renameSync, rmSync, statSync, statfsSync, writeFileSync } from "node:fs";
+import { chmodSync, createReadStream, createWriteStream, existsSync, mkdirSync, readdirSync, renameSync, rmSync, statSync, statfsSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { pipeline } from "node:stream/promises";
 import { createGzip } from "node:zlib";
@@ -33,26 +37,6 @@ export interface SnapshotDeps {
   freeBytes?: (dir: string) => number;
   /** `PRAGMA integrity_check` of a file, joined (tests inject a corrupt answer). */
   integrity?: (path: string) => string;
-}
-
-export interface Manifest {
-  version: 1;
-  name: string;
-  file: string;
-  source: string;
-  /** When the snapshot started (ms, and ISO). */
-  at: number;
-  createdAt: string;
-  compressed: boolean;
-  sha256: string;
-  /** Size of the snapshot file, and of the database copy before compression. */
-  bytes: number;
-  rawBytes: number;
-  /** Rows of each ordinary table (virtual tables are counted through their shadow tables). */
-  counts: Record<string, number>;
-  userVersion: number;
-  integrity: "ok";
-  ms: number;
 }
 
 /** A consistent copy of a SQLite file while writers write: a read-only connection, then `VACUUM INTO` the
@@ -85,16 +69,6 @@ const freeBytesOf = (dir: string): number => {
   return Number(s.bavail) * Number(s.bsize);
 };
 
-/** `PRAGMA integrity_check` of a file, read-only; the answer lines joined. */
-export function integrityOf(path: string): string {
-  const db = new Database(path, { readonly: true });
-  try {
-    return (db.query("PRAGMA integrity_check").all() as Array<{ integrity_check: string }>).map((r) => r.integrity_check).join("\n");
-  } finally {
-    db.close();
-  }
-}
-
 /** The row count of each ordinary table, and `user_version`. Table names come from `sqlite_master` and are
  *  quoted as identifiers (an identifier cannot be a bound parameter). */
 export function countsOf(path: string): { counts: Record<string, number>; userVersion: number } {
@@ -119,16 +93,6 @@ export async function sha256Of(path: string): Promise<string> {
   const h = createHash("sha256");
   for await (const chunk of createReadStream(path)) h.update(chunk as Buffer);
   return h.digest("hex");
-}
-
-/** fsync a file (by path). */
-function syncFile(path: string): void {
-  const fd = openSync(path, "r");
-  try {
-    fsyncSync(fd);
-  } finally {
-    closeSync(fd);
-  }
 }
 
 /** fsync a folder so a rename in it is durable; best effort (not every filesystem allows it). */

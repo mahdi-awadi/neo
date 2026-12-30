@@ -2,33 +2,20 @@
 // already escaped; here they get syntax colours and a copy button. Highlighting is lazy — a block is
 // coloured only when it scrolls into view, once — so a long feed stays fast. highlight.js core with a
 // small set of registered languages (no auto-detection: it is slow and guesses wrong on short output).
-import hljs from "highlight.js/lib/core";
-import bash from "highlight.js/lib/languages/bash";
-import css from "highlight.js/lib/languages/css";
-import diff from "highlight.js/lib/languages/diff";
-import dockerfile from "highlight.js/lib/languages/dockerfile";
-import go from "highlight.js/lib/languages/go";
-import ini from "highlight.js/lib/languages/ini";
-import javascript from "highlight.js/lib/languages/javascript";
-import json from "highlight.js/lib/languages/json";
-import markdown from "highlight.js/lib/languages/markdown";
-import python from "highlight.js/lib/languages/python";
-import sql from "highlight.js/lib/languages/sql";
-import typescript from "highlight.js/lib/languages/typescript";
-import xml from "highlight.js/lib/languages/xml";
-import yaml from "highlight.js/lib/languages/yaml";
+import { consoleFragment } from "./console-fragment";
 
-const LANGS = { bash, css, diff, dockerfile, go, ini, javascript, json, markdown, python, sql, typescript, xml, yaml };
-for (const [name, def] of Object.entries(LANGS)) hljs.registerLanguage(name, def);
-
-/** Fence names and file extensions that mean one of the registered languages. */
-const ALIASES: Record<string, keyof typeof LANGS> = {
-  sh: "bash", shell: "bash", zsh: "bash", console: "bash",
-  ts: "typescript", tsx: "typescript", mts: "typescript",
-  js: "javascript", jsx: "javascript", mjs: "javascript", cjs: "javascript",
-  yml: "yaml", html: "xml", svg: "xml", golang: "go", py: "python",
-  docker: "dockerfile", toml: "ini", env: "ini", md: "markdown", patch: "diff",
+/** Fence names and extensions for the registered languages. */
+const aliases = {
+  bash: ["sh", "shell", "zsh", "console"], css: [], diff: ["patch"], dockerfile: ["docker"], go: ["golang"],
+  ini: ["toml", "env"], javascript: ["js", "jsx", "mjs", "cjs"], json: [], markdown: ["md"], python: ["py"],
+  sql: [], typescript: ["ts", "tsx", "mts"], xml: ["html", "svg"], yaml: ["yml"],
 };
+export type BlockLanguage = keyof typeof aliases;
+const languages = new Map<string, BlockLanguage>();
+for (const name of Object.keys(aliases) as BlockLanguage[]) {
+  languages.set(name, name);
+  for (const alias of aliases[name]) languages.set(alias, name);
+}
 
 /** Blocks larger than this stay plain: highlighting them costs more than it helps. */
 export const HIGHLIGHT_MAX = 20_000;
@@ -46,19 +33,25 @@ export function shouldCollapse(text: string): boolean {
   return lineCount(text) > COLLAPSE_LINES;
 }
 
-export function resolveLang(name: string): string | undefined {
-  const n = name.trim().toLowerCase();
-  if (!n) return undefined;
-  if (n in LANGS) return n;
-  return ALIASES[n];
+export function resolveLang(name: string): BlockLanguage | undefined {
+  return languages.get(name.trim().toLowerCase());
 }
 
-/** Highlighted HTML for a block's text (highlight.js escapes the text itself), or undefined when the
- *  block should stay plain: no or unknown language, or too large. */
-export function highlightHtml(text: string, lang: string): string | undefined {
+// The server supplies a fixed, content-versioned URL at bundle time.
+// Direct tests of the source module import the adjacent file.
+declare const NEO_HIGHLIGHTER_URL: string;
+
+/** The escaped server text and copy controls stay usable if the optional module fails. */
+export async function highlightHtml(text: string, lang: string): Promise<string | undefined> {
   const language = resolveLang(lang);
   if (!language || text.length > HIGHLIGHT_MAX) return undefined;
-  return hljs.highlight(text, { language, ignoreIllegals: true }).value;
+  try {
+    const path = typeof NEO_HIGHLIGHTER_URL === "undefined" ? "./code-highlighter" : NEO_HIGHLIGHTER_URL;
+    const { highlight } = await import(path) as typeof import("./code-highlighter");
+    return highlight(text, language);
+  } catch {
+    return undefined;
+  }
 }
 
 export interface CodeEnhancer {
@@ -71,12 +64,14 @@ export interface CodeEnhancer {
 /** Wire the enhancer once, for every feed row, thread pane and card.
  *  `label(key, vars)` reads the console catalogue (code.copy / copied / copyFailed / expand / collapse). */
 export function createCodeEnhancer(label: (key: string, vars?: Record<string, number>) => string): CodeEnhancer {
-  const colour = (pre: HTMLElement) => {
+  const colour = async (pre: HTMLElement) => {
     const code = pre.querySelector("code");
     if (!code) return;
-    const html = highlightHtml(code.textContent ?? "", pre.dataset.lang ?? "");
-    if (html !== undefined) {
-      code.innerHTML = html;
+    const text = code.textContent ?? "";
+    const lang = pre.dataset.lang ?? "";
+    const html = await highlightHtml(text, lang);
+    if (html !== undefined && code.isConnected && pre.contains(code) && code.textContent === text && pre.dataset.lang === lang) {
+      code.replaceChildren(consoleFragment(html));
       code.classList.add("hljs");
     }
   };

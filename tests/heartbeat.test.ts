@@ -1,5 +1,50 @@
 import { test, expect } from "bun:test";
-import { heartbeatMs, nextTickDelayMs, CRON_RESOLUTION_MS, MIN_TICK_FLOOR_MS } from "../src/engine/heartbeat";
+import { heartbeatMs, nextTickDelayMs, runHeartbeatTick, CRON_RESOLUTION_MS, MIN_TICK_FLOOR_MS } from "../src/engine/heartbeat";
+import { faults } from "../src/engine/fault";
+
+test("the console can run between heartbeat steps, even while a remote step stays pending", async () => {
+  const order: string[] = [];
+  const remote = Promise.withResolvers<void>();
+  const done = runHeartbeatTick([
+    ["idle", () => { order.push("first"); setImmediate(() => order.push("console")); }],
+    ["remote", () => { order.push("remote"); return remote.promise; }],
+    ["scheduler", () => { order.push("last"); }],
+  ], () => void order.push("rearm"), faults);
+  expect(order).toEqual(["first"]);
+  await done;
+  expect(order).toEqual(["first", "console", "remote", "last", "rearm"]);
+  remote.resolve();
+});
+
+test("shutdown during a yield prevents the rest of the tick from launching new work", async () => {
+  let draining = false;
+  const order: string[] = [];
+  await runHeartbeatTick([
+    ["first", () => { order.push("first"); }],
+    ["todo", () => { order.push("todo"); }],
+    ["scheduler", () => { order.push("last"); }],
+  ], () => void order.push("rearm"), faults, {
+    yieldNow: async () => { draining = true; },
+    draining: () => draining,
+  });
+  expect(order).toEqual(["first"]);
+});
+
+test("heartbeat timing counts only synchronous work and still re-arms if reporting fails", async () => {
+  let t = 0;
+  const order: string[] = [];
+  const measured: Array<[string, number]> = [];
+  await runHeartbeatTick([
+    ["a", () => { t += 33; }],
+    ["b", () => { t += 12; }],
+  ], () => void order.push("rearm"), faults, {
+    now: () => t,
+    yieldNow: async () => { t += 9000; order.push("yield"); },
+    measured: steps => { measured.push(...steps); throw new Error("telemetry failed"); },
+  });
+  expect(measured).toEqual([["a", 33], ["b", 12]]);
+  expect(order).toEqual(["yield", "rearm"]);
+});
 
 test("heartbeat derives from enabled triggers: cron resolution by default, faster only if a shorter interval loop is enabled", () => {
   expect(heartbeatMs([])).toBe(CRON_RESOLUTION_MS); // nothing enabled → cron resolution floor

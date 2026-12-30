@@ -454,7 +454,7 @@ describe("6.2.6 / 6.2.8 leg states from todo facts, live, done", () => {
     const head = await liveLeg("expand", "shop");
     expect(state("expand")).toBe("live");
     await ticks(2);
-    const web = await (async () => { endLeg("consumer:shop-web"); return git(w.folders["shop-web"]!, "rev-parse", "HEAD"); })();
+    const web = endLeg("consumer:shop-web");
     endLeg("consumer:shop-app");
     await ticks(3);
     setLive("shop-web", web);
@@ -465,19 +465,19 @@ describe("6.2.6 / 6.2.8 leg states from todo facts, live, done", () => {
     expect(["consumer:shop-web", "consumer:shop-app"].map((k) => state(k))).toEqual(["live", "live"]);
     await ticks(2);
     expect(state("contract")).toBe("queued");
-    endLeg("contract");
+    const contract = endLeg("contract");
     await ticks(6);
     // shop-app is an app whose live version Neo cannot see: the gap is one coverage decision
     await answer("changeset-leg", legDecisionRef(1, "contract", "coverage"), "confirmAll");
     await ticks(3);
-    setLive("shop", git(w.folders.shop!, "rev-parse", "HEAD"));
+    setLive("shop", contract);
     await ticks(3);
     expect(head).toBeTruthy();
     expect(cs().state).toBe("done");
     expect(legs().every((l) => l.state === "live")).toBe(true);
     expect(w.said.filter((s) => s.priority === "result").length).toBe(1);
     for (const l of legs()) if (l.handoffPath) expect(existsSync(join(l.folder, l.handoffPath))).toBe(false);
-  });
+  }, 30_000); // Four real Git commits, two environments and the full gate sequence.
 });
 
 describe("6.2.9 a failed leg: one decision, downstream paused, retry, skip, keep both", () => {
@@ -1260,7 +1260,7 @@ describe("review: Wait on a coverage card", () => {
     await ticks(4);
     expect(w.cells.length).toBeGreaterThan(before);
     expect(state("contract", id)).toBe("ready");
-  });
+  }, 30_000); // Real repositories and two rounds through the compatibility gate.
 });
 
 describe("review: a throwing hub never passes a leg gate", () => {

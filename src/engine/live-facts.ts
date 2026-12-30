@@ -7,7 +7,7 @@ import type { ComponentType } from "./catalog";
 import type { Environment } from "./deploy-types";
 import type { LiveFact, LiveSource } from "./changeset-types";
 import { readLive } from "./deploy-runner";
-import { createGitRead, git, hasCommit, isAncestor as gitIsAncestor } from "./git-read";
+import { createGitRead, git, gitRun, hasCommit, type GitRunWithStatus } from "./git-read";
 
 const isRec = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
 const ENVS: readonly Environment[] = ["dev", "staging", "prod"];
@@ -49,7 +49,7 @@ export interface LiveDeps {
   ledger: Pick<Ledger, "getMeta">;
   git: {
     isAncestor(folder: string, a: string, b: string): boolean | undefined; // undefined: git could not say
-    hasObject(folder: string, sha: string): boolean;
+    hasObject(folder: string, sha: string): boolean; // must resolve to a local commit
     fetch(folder: string): Promise<boolean>;
     remoteTip(folder: string, branch: string): string | undefined;
     releaseTags(folder: string): Promise<Array<{ tag: string; sha: string }> | undefined>;
@@ -59,11 +59,16 @@ export interface LiveDeps {
 }
 
 /** The real git behind LiveDeps.git (git-read helpers; `fetch` never merges, ADR-0081). */
-export function createLiveGit(o: { timeoutMs: number; remote?: string } = { timeoutMs: 15_000 }): LiveDeps["git"] {
+export function createLiveGit(o: { timeoutMs: number; remote?: string } = { timeoutMs: 15_000 }, run: GitRunWithStatus = gitRun): LiveDeps["git"] {
   const read = createGitRead({ timeoutMs: o.timeoutMs });
   const remote = o.remote ?? "origin";
   return {
-    isAncestor: (f, a, b) => (hasCommit(f, a) && hasCommit(f, b) ? gitIsAncestor(f, a, b) : undefined),
+    isAncestor(f, a, b) {
+      // Git resolves both commits in this read. Only exit 1 is a definite
+      // negative. Missing objects, a timeout and a killed process are unknown.
+      const { status } = run(f, ["merge-base", "--is-ancestor", "--", a, b]);
+      return status === 0 ? true : status === 1 ? false : undefined;
+    },
     hasObject: (f, s) => hasCommit(f, s),
     fetch: async (f) => (await read.git(f, ["fetch", "--no-tags", remote])).ok,
     remoteTip: (f, branch) =>
@@ -89,6 +94,9 @@ async function contains(folder: string, head: string, shown: string, orderId: st
     if (!once.fetched) { once.fetched = true; await d.git.fetch(folder); }
     if (!d.git.hasObject(folder, shown)) return undefined;
   }
+  // The full ID names the same commit just verified in this folder. Never
+  // infer containment from a prefix, a moving ref or a previous observation.
+  if (head === shown && /^[0-9a-f]{40}(?:[0-9a-f]{24})?$/.test(shown)) return true;
   let unsure = false;
   const heads = [head];
   const merge = orderId ? d.mergeShaOf(orderId) : undefined;

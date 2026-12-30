@@ -49,13 +49,16 @@ prompt:
 
 ## Current status
 
-Phases 1-3 are done and many engine features are live or restart-gated (project notes with
-questions and live notes, the tools catalogue, loops, plans, context policy, memory Phase 2). The
-feature-by-feature list is in `docs/HISTORY.md` ("Status list moved from CLAUDE.md").
+The [main plan](MVP-PLAN.md) covers the original engine, operator console, loop runtime,
+opt-in Gemini email drafts and Workspace planner. Run `bun --no-env-file tools/mvp-check.ts`
+for local checks in phase order. See [feature setup](docs/roadmap-features.md) and
+[the separate Solo backlog](docs/solo-implementation.md). Local checks do not establish live status.
 
-Next: harden the Codex SDK adapter (Codex uses sandbox/approval policy, not `canUseTool`), later
-context-efficiency phases (2026-07-23 spec), then **Phase 3b** (deferred Gemini customer path), then
-Phase 4 (finance/board). Keep building **phase by phase, TDD**, per `MVP-PLAN.md`.
+Neo starts Codex only with `:danger-full-access` and native approval `never` (ADR-0172).
+Public read-only requests use governed Claude. Never upgrade restricted work to full access.
+For context efficiency, follow the later decisions on project auto-memory
+(ADR 0100), worker skills (ADR 0112) and usage pacing (ADR 0113) when reviewing the July design.
+Historical milestones are in [HISTORY.md](docs/HISTORY.md).
 
 ## How to work here
 

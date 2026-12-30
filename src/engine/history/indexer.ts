@@ -3,7 +3,7 @@
 // the weekly cron), extracts each row (sources.ts, through the firewall), writes the changed ones to
 // `history.db` in slices of at most `sliceRows` rows per transaction, embeds the chunks that have no vector
 // (a query in flight goes first; a timed-out batch is halved and sent again, and grows back after
-// `indexer.embedGrowAfter` successes), uploads the points that wait, sends the queued point deletes, re-uploads
+// `indexer.embedGrowAfter` full successes), uploads the points that wait, sends the queued point deletes, re-uploads
 // on drift without embedding, and retires an old model tag. A pass is single-flight, stops when another
 // process holds the writer lock, catches the error of each step and goes on with the next, and always
 // returns an `IndexReport`. A pass may outlast `store.lockStaleMs`, so it renews the lock before each write
@@ -15,8 +15,8 @@ import { cronDueBetween } from "../trigger";
 import type { HistoryCfg } from "./defaults";
 import type { Embedder } from "./embedder";
 import type { GitRead } from "../git-read";
-import { candidateRefs, createPathChecker } from "./provenance";
-import { relinkedMeta, type HeadMove, type RepoBatch, type RepoFeed, type RepoOp } from "./repo-feed";
+import { candidateRefs, createPathChecker, markChangedPaths } from "./provenance";
+import { relinkedMeta, type RepoBatch, type RepoFeed, type RepoOp } from "./repo-feed";
 import { paragraphHashes } from "./extract";
 import { countRule, type FirewallCounts, type FirewallRule } from "./firewall";
 import type { MeaningOffReason, QueryGate } from "./services";
@@ -44,6 +44,8 @@ export interface IndexReport {
   reconcile?: { reason: ReconcileReason; done: boolean; position: string };
   embedder: ServiceReport;
   vectors: ServiceReport;
+  /** Present while writes to the vector store are failing independently of reads. */
+  upload?: ServiceReport;
   backlog: { feed: number; toEmbed: number; toUpload: number; pendingDeletes: number };
   coverage: number;
   /** Another process holds the writer lock: this pass did nothing, or stopped where it lost the lock. */
@@ -157,7 +159,7 @@ interface Lane {
   indexesReady: boolean;
   /** Texts per embed request now: `embedder.batch`, halved on each timeout, doubled back on a streak. */
   batch: number;
-  /** Embed requests in a row that succeeded at this `batch`. */
+  /** Consecutive successful requests that filled this `batch`. */
   streak: number;
 }
 
@@ -217,6 +219,7 @@ export function createIndexer(deps: IndexerDeps): Indexer {
   // ── Service states ──────────────────────────────────────────────────────────────────────────────────
 
   function setService(l: Lane, which: "emb" | "vec", next: { state: "up" } | { state: "down" | "off"; reason: MeaningOffReason }, now: number): void {
+    if (which === "emb" && next.state !== "up") l.streak = 0;
     const prev = l[which];
     const reason = next.state === "up" ? undefined : next.reason;
     if (prev.state === next.state && prev.reason === reason && prev.since !== 0) return;
@@ -591,7 +594,6 @@ export function createIndexer(deps: IndexerDeps): Indexer {
         const nextSt: ReconcileState = res.done ? { ...st, phase: "orphans", after: undefined } : { ...st, after: res.project };
         await writeRepo(res.batch, now, r, rules, () => saveReconcile(nextSt));
         reportRepos(res.batch, now, r);
-        headMoves.push(...res.batch.moves);
         st = nextSt;
         budget -= Math.max(1, res.batch.report.items);
         continue;
@@ -662,8 +664,6 @@ export function createIndexer(deps: IndexerDeps): Indexer {
   /** After the ledger tables the weekly reconcile checks the repositories (when there is a repo feed). */
   const tailPhase = (reason: ReconcileReason): ReconcileState["phase"] => (reason === "weekly" && repoFeed ? "repos" : "orphans");
   const repoErrorAt = new Map<string, number>();
-  /** Moves of HEAD the repo steps reported, for the next paths step (§6.3 step 4). */
-  const headMoves: HeadMove[] = [];
 
   function applyRepoOp(o: RepoOp, now: number, r: IndexReport, rules: FirewallCounts): void {
     if (o.op === "put") {
@@ -680,6 +680,7 @@ export function createIndexer(deps: IndexerDeps): Indexer {
     const size = Math.max(1, cfg.indexer.sliceRows);
     const finish = () => {
       batch.commit(store);
+      if (provenanceOn) markChangedPaths(store, batch.moves);
       last();
     };
     if (!batch.ops.length) {
@@ -719,14 +720,12 @@ export function createIndexer(deps: IndexerDeps): Indexer {
     const batch = await repoFeed.next(now, Math.max(1, cfg.repos.itemsPerPass));
     await writeRepo(batch, now, r, rules, () => {});
     reportRepos(batch, now, r);
-    headMoves.push(...batch.moves);
   }
 
   /** The paths step: anchor pending references and re-check those a move of HEAD touched (§6.3). */
   async function paths(now: number): Promise<void> {
-    const moves = headMoves.splice(0);
     if (!checker) return;
-    const rep = await checker.step(moves, now);
+    const rep = await checker.step([], now);
     if (rep.checked > 0) events("history_paths", { ...rep });
   }
 
@@ -740,12 +739,18 @@ export function createIndexer(deps: IndexerDeps): Indexer {
     }
     for (const l of lanes) {
       const tag = l.embedder.tag;
+      await store.prepareWork(tag, walk, yieldNow);
+      hold();
       for (let i = 0; l.emb.state === "up" && i < cfg.indexer.embedBatchesPerPass; i++) {
+        if (i > 0 && !deps.gate.canBurst()) break;
         const texts = store.textsWithoutVector(tag, l.batch);
         if (!texts.length) break;
         await deps.gate.idle(); // a query goes first
         hold(); // the request may take up to the embed timeout
         const ended = deps.gate.batch(); // and a query that comes now does not queue behind this request
+        // A short final request or a failure tells us nothing about capacity at the full size.
+        const previous = l.streak;
+        l.streak = 0;
         let res: Awaited<ReturnType<Embedder["embed"]>>;
         try {
           res = await l.embedder.embed(texts.map((t) => t.text));
@@ -761,7 +766,10 @@ export function createIndexer(deps: IndexerDeps): Indexer {
           setService(l, "emb", { state: stateOf(res.reason), reason: res.reason }, now);
           break;
         }
-        if (++l.streak >= cfg.indexer.embedGrowAfter && l.batch < cfg.embedder.batch) resize(l, Math.min(cfg.embedder.batch, l.batch * 2));
+        if (texts.length === l.batch && l.batch < cfg.embedder.batch) {
+          l.streak = previous + 1;
+          if (l.streak >= cfg.indexer.embedGrowAfter) resize(l, Math.min(cfg.embedder.batch, l.batch * 2));
+        }
         hold(); // still ours after the wait
         store.putVectors(tag, texts.map((t, j) => ({ textHash: t.textHash, vec: res.vectors[j]! })));
         r.embedded += texts.length;
@@ -795,6 +803,8 @@ export function createIndexer(deps: IndexerDeps): Indexer {
         const tag = l.embedder.tag;
         let after = 0;
         for (let i = 0; l.vec.state === "up" && i < cfg.indexer.uploadBatchesPerPass; i++) {
+          if (i > 0 && !deps.gate.canBurst()) break;
+          await deps.gate.idle();
           tried = true;
           const pts = store.pointsToUpload(tag, Math.max(1, cfg.vectors.uploadBatch), after);
           if (!pts.length) break;
@@ -887,6 +897,7 @@ export function createIndexer(deps: IndexerDeps): Indexer {
     const tag = active.embedder.tag;
     r.embedder = { ...active.emb };
     r.vectors = { ...active.vec };
+    if (uploadDown) r.upload = { ...uploadDown };
     try {
       const bounds = ledger.historyFeedBounds();
       r.backlog.feed = Math.max(0, bounds.newest - Number(store.getState(K.cursor) ?? "0"));
@@ -923,8 +934,10 @@ export function createIndexer(deps: IndexerDeps): Indexer {
     }
     const rules: FirewallCounts = {};
     let boilerplate: ReadonlySet<string> = new Set();
+    const stepMs: Record<string, number> = {};
     const step = async (name: string, fn: () => Promise<void> | void): Promise<void> => {
       if (r.locked) return;
+      const before = performance.now();
       try {
         await fn();
       } catch (e) {
@@ -934,7 +947,11 @@ export function createIndexer(deps: IndexerDeps): Indexer {
           return;
         }
         events("history_step_error", { step: name });
+      } finally {
+        stepMs[name] = Math.round(performance.now() - before);
       }
+      // A resolved promise alone does not give pending console requests a turn.
+      await yieldNow();
     };
     await step("probe", () => probe(now));
     await step("boilerplate", () => void (boilerplate = store.boilerplate(cfg.sources.boilerplateMinRows)));
@@ -945,12 +962,14 @@ export function createIndexer(deps: IndexerDeps): Indexer {
     await step("embed", () => embed(now, r));
     await step("upload", () => upload(now, r));
     await step("retire", () => retire(now));
+    const beforeFinish = performance.now();
     finish(r, started);
+    stepMs.finish = Math.round(performance.now() - beforeFinish);
     if (Object.keys(rules).length) events("history_firewall_skip", { ...rules });
     const changed = r.repos.items + r.sources.indexed + r.sources.archived + r.sources.removedFirewall + r.chunks.deleted + r.embedded + r.uploaded + r.pointsDeleted;
     if (changed > 0 || r.feed.gap) {
       events("history_pass", {
-        ms: r.ms, feed: r.feed.read, gap: r.feed.gap, ...r.sources, ...r.chunks,
+        ms: r.ms, stepMs, feed: r.feed.read, gap: r.feed.gap, ...r.sources, ...r.chunks,
         embedded: r.embedded, uploaded: r.uploaded, pointsDeleted: r.pointsDeleted, coverage: r.coverage,
       });
     }

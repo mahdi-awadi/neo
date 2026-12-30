@@ -6,9 +6,16 @@
 import type { WorkClass } from "./budget";
 import type { Delta, Reading, TallySpan } from "./spend";
 
-export type SpendSource =
-  | "dispatch" | "project" | "company" | "loop" | "judge" | "review" | "consult" | "ingress"
-  | "summary" | "handoff" | "secretary" | "dream" | "replay" | "direct" | "unlabelled";
+const SPEND_SOURCES = [
+  "dispatch", "project", "company", "loop", "judge", "review", "consult", "ingress",
+  "summary", "handoff", "secretary", "dream", "replay", "direct", "unlabelled",
+] as const;
+export type SpendSource = typeof SPEND_SOURCES[number];
+
+/** A two-way Neo/direct split would misattribute an unknown or unlabelled source. */
+export function attributedSource(source: string): boolean {
+  return source !== "unlabelled" && SPEND_SOURCES.some(s => s === source);
+}
 
 /** What a run was launched for: the source, the work class and the ids a spend entry carries. */
 export interface SpendLabels {

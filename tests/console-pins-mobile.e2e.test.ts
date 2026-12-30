@@ -2,14 +2,16 @@
 // answered by typing; a plan pin shows the plan, rendered, with a Download link, before Approve or Drop.
 // Runs the real console (tools/console-demo) on 127.0.0.1 with Chromium from the local Playwright cache;
 // skipped when that browser is not installed. NEO_SHOTS_DIR=<dir> also saves the screenshots.
-import { test, expect, beforeAll, afterAll, beforeEach, afterEach } from "bun:test";
+import { browserTests } from "./browser-process";
+import { switchToArabic } from "./helpers/console-language";
+import { expect, beforeAll, afterAll, beforeEach, afterEach } from "bun:test";
 import { existsSync, mkdirSync } from "node:fs";
 import { join } from "node:path";
 import { chromium, type Browser, type Page } from "playwright-core";
 import { startConsoleDemo, type ConsoleDemo } from "../tools/console-demo/demo";
 
 const exe = chromium.executablePath();
-const run = existsSync(exe);
+const { check, run } = browserTests(import.meta.path, existsSync(exe));
 const SHOTS = process.env.NEO_SHOTS_DIR;
 const PHONE = { viewport: { width: 390, height: 844 }, deviceScaleFactor: 2, isMobile: true, hasTouch: true };
 
@@ -31,8 +33,7 @@ afterEach(() => demo?.stop());
 async function phone(lang: "en" | "ar" = "en"): Promise<Page> {
   const page = await browser.newPage({ ...PHONE, locale: lang });
   await page.goto(demo.loginUrl);
-  if (lang === "ar") await page.evaluate(() => (document.cookie = "neo_lang=ar; path=/"));
-  if (lang === "ar") await page.reload();
+  if (lang === "ar") await switchToArabic(page);
   await page.locator("#pins .pinr").first().waitFor();
   return page;
 }
@@ -43,7 +44,7 @@ async function shot(page: Page, name: string): Promise<void> {
 }
 const row = (page: Page, text: string) => page.locator("#pins .pinr", { hasText: text });
 
-test.skipIf(!run)(
+check(
   "Open on the stale reminder lands on the question; the operator types an answer and the pin goes",
   async () => {
     const page = await phone();
@@ -71,7 +72,7 @@ test.skipIf(!run)(
   60_000,
 );
 
-test.skipIf(!run)(
+check(
   "a decision with options is answered with one tap",
   async () => {
     const page = await phone();
@@ -85,7 +86,7 @@ test.skipIf(!run)(
   60_000,
 );
 
-test.skipIf(!run)(
+check(
   "Review on a plan pin shows the plan rendered and readable, a Download link, and Approve & build / Drop",
   async () => {
     const page = await phone();
@@ -110,6 +111,7 @@ test.skipIf(!run)(
     // A long plan: the action bar sticks to the bottom of the sheet, in view without scrolling to the end.
     const approve = sheet.locator(".acts.stick button", { hasText: "Approve & build" });
     await expect(approve.count()).resolves.toBe(1);
+    expect(await approve.isEnabled()).toBe(true);
     await expect(sheet.evaluate((el) => el.scrollHeight > el.clientHeight * 2)).resolves.toBe(true);
     const ab = (await approve.boundingBox())!;
     expect(ab.y).toBeGreaterThan(0);
@@ -125,7 +127,7 @@ test.skipIf(!run)(
   60_000,
 );
 
-test.skipIf(!run)(
+check(
   "Arabic (RTL): the opened item reads right-to-left, its labels are Arabic, and numbers stay left-to-right",
   async () => {
     const page = await phone("ar");
@@ -143,3 +145,47 @@ test.skipIf(!run)(
   },
   60_000,
 );
+
+check("a plan cannot start work while its preview is pending or unavailable", async () => {
+  const page = await phone();
+  const gate = Promise.withResolvers<void>();
+  try {
+    await page.route("**/md-file?*view=html", async route => {
+      await gate.promise;
+      await route.fulfill({ status: 404, body: "plan missing" });
+    });
+    await row(page, "Plan waiting for your approval").locator(".pinact").click();
+    const sheet = page.locator("#tdsheet");
+    const approve = sheet.locator(".acts.stick button", { hasText: "Approve & build" });
+    await approve.waitFor();
+    expect(await approve.isDisabled()).toBe(true);
+    gate.resolve();
+    await sheet.locator(".plandoc", { hasText: "plan missing" }).waitFor();
+    expect(await approve.isDisabled()).toBe(true);
+    expect(await sheet.locator("a.mdl").isVisible()).toBe(false);
+    expect(await sheet.locator(".acts.stick button", { hasText: "Drop" }).isEnabled()).toBe(true);
+  } finally { gate.resolve(); await page.close(); }
+}, 60_000);
+
+check("a large plan offers download before enabling approval", async () => {
+  const page = await phone();
+  try {
+    await page.route("**/md-file?*view=html", route => route.fulfill({
+      status: 413, headers: { "x-neo-md-download": "available" }, body: "download required",
+    }));
+    await row(page, "Plan waiting for your approval").locator(".pinact").click();
+    const sheet = page.locator("#tdsheet");
+    const approve = sheet.locator(".acts.stick button", { hasText: "Approve & build" });
+    await sheet.locator(".plandoc", { hasText: "download required" }).waitFor();
+    expect(await approve.isDisabled()).toBe(true);
+    const failOnce = /\/md-file\?path=[^&]+$/;
+    await page.route(failOnce, route => route.fulfill({ status: 404 }), { times: 1 });
+    await sheet.locator("a.mdl").click();
+    await sheet.locator(".plandoc", { hasNotText: "download required" }).waitFor();
+    expect(await approve.isDisabled()).toBe(true);
+    const download = page.waitForEvent("download");
+    await sheet.locator("a.mdl").click();
+    expect(await (await download).failure()).toBeNull();
+    expect(await approve.isEnabled()).toBe(true);
+  } finally { await page.close(); }
+}, 60_000);

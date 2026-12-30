@@ -296,7 +296,7 @@ export function legQueueOf(todo: ChangesetBootDeps["todo"]): LegQueue {
         launcher.deps, launcher.replyChat,
       );
     },
-    retry: (id) => todo.retry(id),
+    retry: (id) => todo.retry(id, { by: "operator" }),
     cancel: (id) => todo.cancel(id, { by: "changeset" }),
   };
 }

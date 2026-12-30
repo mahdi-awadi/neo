@@ -287,7 +287,7 @@ test('regression: enforce resolver outage records unavailable finalization',asyn
 
 test('regression: progress facts failure must settle main SDK before finalization',async()=>{
  const f=fixture();const done=deferred<RunResult>();try{
- let failNext=false,interrupts=0,sdkSettled=false;const final=deferred<void>();
+ let failNext=false,interrupts=0,sdkSettled=false;const final=deferred<boolean>();
  f.deps.dispatchProgressMs=8;f.deps.dispatchStallMs=0;
  runtimeProducer(f,undefined,deps=>{const lifetime=deps.executorDeps.lifetime!;deps.executorDeps.lifetime=async(op,lease)=>{
  if(failNext&&op.kind==='git'&&op.request.kind==='facts'){failNext=false;return {ok:true,value:{containerId:'owned',image:'image',exit:1,stdout:'',stderr:'temporary facts outage',timedOut:false,truncated:false,durationMs:0}};}
@@ -297,9 +297,8 @@ test('regression: progress facts failure must settle main SDK before finalizatio
  await dispatchToProject('project','work',f.deps,1,{root:f.root,todoId:f.todo.id,mainWorkspace:f.prepared,start:((_o:Order,handlers:any,deps:any)=>{
  emitLaunch(handlers,deps,'active-private');setTimeout(()=>{failNext=true;handlers.onActivity('still working');},2);
  return {followUp(){},queued:()=>0,active:()=>true,close(){},interrupt:async()=>{interrupts++;done.resolve({ok:false,summary:'interrupted',sessionId:'active-private',costUsd:0});},done:done.promise};
- }) as never,hooks:{onLaunched:id=>f.deps.ledger.updateTodo(f.todo.id,{status:'running',orderId:id}),onEnd:()=>{},onFinalized:()=>{final.resolve();}}});
- await Promise.race([final.promise,new Promise((_,reject)=>setTimeout(()=>reject(Error('no finalization')),1000))]);
- expect(sdkSettled).toBe(true);expect(interrupts).toBe(1);
+ }) as never,hooks:{onLaunched:id=>f.deps.ledger.updateTodo(f.todo.id,{status:'running',orderId:id}),onEnd:()=>{},onFinalized:()=>{final.resolve(sdkSettled);}}});
+ expect(await final.promise).toBe(true);expect(interrupts).toBe(1);
  }finally{done.resolve({ok:false,summary:'fixture cleanup',sessionId:'active-private',costUsd:0});f.cleanup();}
 });
 test('monitor observation failure cancels facade calls and waits for delayed SDK settlement before transfer',async()=>{

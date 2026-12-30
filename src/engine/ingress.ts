@@ -5,11 +5,13 @@ import type { Order } from "../types";
 import { runOrder, type RunResult } from "./session-runner";
 import { CUSTOMER_CHAT, neoMcpServers, type DispatchDeps } from "./dispatch";
 import type { TrustStore } from "./trust";
+import { TAINTED_DISALLOWED_TOOLS } from "./tainted-tools";
 import { profileDeps } from "./worker-profile";
 import type { SpendLabels } from "./spend-sink";
 import { faults } from "./fault";
 import type { Cause } from "./ledger";
 import { CUSTOMER_ENV, CUSTOMER_SANDBOX_REFUSAL, NO_DISPATCHER, customerSandbox, sandboxMissing } from "./customer-session";
+import { plainRunError, stopLine, strongerStop, type RunStop } from "./run-stop";
 import { mkdtempSync, rmSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { join, resolve } from "node:path";
@@ -32,21 +34,7 @@ export function denyAllTrust(): TrustStore {
   return { isTrusted: () => false, setTrust: () => {}, list: () => [], noteProject: () => false };
 }
 
-/** Tools stripped from a TAINTED brief (one that embeds untrusted customer content, e.g. an
- *  inbox draft). The worker can only read project context and produce text. Defense in depth:
- *  the hardened governor default-escalates anything missed here, and this path auto-denies. */
-export const TAINTED_DISALLOWED_TOOLS = [
-  "Bash",
-  "Write",
-  "Edit",
-  "NotebookEdit",
-  "WebFetch",
-  "WebSearch",
-  "Task",
-  "Agent",
-  "SlashCommand",
-  "KillShell",
-];
+export { TAINTED_DISALLOWED_TOOLS };
 
 /** Env for a TAINTED brief (an alias of the customer env, ADR-0093: one source): Claude Code auto-memory OFF (ADR-0020). The company folder sits in
  *  the /home/neo repo, so auto-memory would load the operator's own MEMORY.md (prod hosts, open
@@ -129,8 +117,8 @@ export async function runCompanyBrief(
   deps: IngressDeps,
   opts: { tainted?: boolean } = {},
 ): Promise<string> {
-  // Codex's read-only sandbox still permits tools. Customer-tainted text requires a true
-  // zero-tool worker, so do not run or silently fall back to the other operator SDK.
+  // Customer-tainted text requires a zero-tool worker. Full-access Codex cannot enforce
+  // that restriction. Never silently switch the operator SDK.
   if (opts.tainted && (deps.cfg.providers?.ownWork ?? "subscription") !== "subscription") {
     throw new TaintedIsolationUnavailable();
   }
@@ -171,7 +159,8 @@ export async function runCompanyBrief(
   const own = deps.registry.add(order, now(), { lane });
   // /kill reaches this session (ADR-0093): its control aborts the run.
   const abort = new AbortController();
-  deps.registry.attachControl(own.id, { followUp: () => {}, interrupt: async () => abort.abort(), close: () => abort.abort(), queued: () => 0, active: () => true });
+  let stopped: RunStop | undefined;
+  deps.registry.attachControl(own.id, { followUp: () => {}, interrupt: async (stop) => { stopped = strongerStop(stopped, stop); abort.abort(); }, close: () => abort.abort(), queued: () => 0, active: () => true });
 
   /** Customer-driven work is never the operator's own turn: booked as background (spec §4.5). */
   const spendLabels: SpendLabels = { source: "ingress", workClass: "background", project: company.name, orderId: order.id };
@@ -195,7 +184,7 @@ export async function runCompanyBrief(
         : profileDeps(deps.cfg, "ingress", {
             spend: { labels: spendLabels },
             // Never resume: a customer session is always fresh (ADR-0093).
-            // The Codex read-only lane cannot attach MCP tools, so the run-level lane is for Claude only.
+            // Only the Claude governor enforces this lane. Codex admission refuses ingress.
             ...((deps.cfg.providers?.ownWork ?? "subscription") === "subscription" ? { lane } : {}),
             env: CUSTOMER_ENV,
             blockOutsideWrites: true,
@@ -211,8 +200,11 @@ export async function runCompanyBrief(
           }),
     );
   } catch (e) {
-    deps.ledger.recordOutcome(order.id, "error", e instanceof Error ? e.message : String(e));
-    return `The company hit an error: ${e instanceof Error ? e.message : String(e)}`;
+    const message = e instanceof Error ? e.message : String(e);
+    // An aborted run throws: the operator's own stop is its own outcome, never an error (ADR-0167).
+    if (stopped?.by.kind === "operator") return recordStopped(deps.ledger, order, stopped, now(), message);
+    deps.ledger.recordOutcome(order.id, "error", message);
+    return `The company hit an error: ${plainRunError(message)}`;
   } finally {
     deps.registry.remove(own.id);
     rmSync(scratch, { recursive: true, force: true });
@@ -223,6 +215,17 @@ export async function runCompanyBrief(
   if (result.sessionId && !opts.tainted) {
     deps.ledger.recordSession(order.id, result.sessionId, deps.cfg.providers?.ownWork);
   }
+  const requested = strongerStop(stopped, result.stopped);
+  if (!result.ok && requested?.by.kind === "operator") return recordStopped(deps.ledger, order, requested, now(), result.summary);
   deps.ledger.recordOutcome(order.id, result.ok ? "done" : "error", result.summary ?? "");
-  return result.summary || (result.ok ? "Done." : "The company couldn't complete that.");
+  return plainRunError(result.summary ?? "") || (result.ok ? "Done." : "The company couldn't complete that.");
+}
+
+/** The end of a customer run the operator stopped: the raw text stays in the ledger (ADR-0167). */
+function recordStopped(ledger: IngressDeps["ledger"], order: Order, stop: RunStop, now: number, raw: string): string {
+  const line = stopLine(stop, now);
+  ledger.recordOutcome(order.id, "stopped", line);
+  // Only an SDK diagnostic: a customer run's own text stays out of the operator's ledger.
+  if (plainRunError(raw) !== raw) ledger.recordEvent("run_stopped", { orderId: order.id, folder: order.folder, data: { error: raw } });
+  return line;
 }

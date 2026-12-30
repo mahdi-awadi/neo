@@ -40,13 +40,18 @@ test("defaults match spec section 10", () => {
   expect(c.captures).toEqual({ maxFiles: 24, maxBytes: 10_485_760 });
   expect(c.review).toEqual({
     enabled: true, minSize: "standard", maxDeficiencies: 10, maxTurns: 0,
-    timeoutMs: 0, diffMaxChars: 60_000, attempts: 2, loadProjectRules: false,
+    timeoutMs: 0, diffMaxChars: 60_000, attempts: 2, loadProjectRules: false, reuseInSolo: false,
   });
   expect(c.securitySignals).toEqual({ enabled: true, scanPath: join(homedir(), ".claude/security/scan.sh"), timeoutMs: 0 });
   expect(c.heldOut.root).toBe(join(NEO, "company/heldout"));
   expect(c.pathKinds.docs).toContain("docs/**");
   expect(c.projects).toEqual({});
   expect(DEFAULT_VERIFY_CFG.mode).toBe("off");
+});
+
+test("solo review reuse requires an explicit boolean opt-in", () => {
+  expect(readVerifyCfg({ review: { reuseInSolo: true } }, NEO).review.reuseInSolo).toBe(true);
+  expect(readVerifyCfg({ review: { reuseInSolo: "true" } }, NEO).review.reuseInSolo).toBe(false);
 });
 
 test("non-object input gives defaults", () => {

@@ -2,6 +2,9 @@
 
 **Status:** accepted (2026-10-04)
 
+**Amended by ADR-0167:** one silence case can now stop a run: a hung command in front of a queued todo,
+when the run stays silent after Neo stops that command. There is still no wall-clock limit.
+
 A dispatch had two limits. One was a wall-clock ceiling: 15 min by default, raised per call by
 `timeoutMinutes`, and capped at 2 h. The other was a stall limit: 5 min with no streamed SDK
 event. The operator's order (2026-10-04) was: "we don't need any limits, some tasks take hours;
@@ -58,19 +61,21 @@ Task 4". The ledger and the transcript show the real cause:
    cannot be delivered yet stays in the inbox. Examples: during a reload drain, while the company
    is reopening, or while something else is running the company (an ingress brief). Dispatch never
    wakes a company that is already `running`, because two resumes of one SDK session would race.
-   The report is queued in the same synchronous step as `dispatch_end`, so no crash can end a run
-   with no report. A queued report is sent by a later delivery, by a live-only flush right after the
+   The report and `dispatch_end` commit together in SQLite. An inbox error leaves the end open
+   for recovery and preserves the worker outcome. A queued report is sent by a later delivery, by a live-only flush right after the
    company reopens and on every daemon tick, or it is prepended to the next message the operator
    sends the company. A brief pushed into a session the **operator** opened is not covered by any
    dispatch report, and the reply to the company says so.
 6. **Where it stopped.** An abnormal end gets a "stopped at" line: the last commit in the folder,
    the worker's latest note and its last activity. Abnormal ends are a stall abort, an error, a
-   crash, an API give-up and an interrupt. At boot, a `dispatch_start` with no `dispatch_end` means
-   the daemon died or was reloaded during that run. Boot records the missing end
+   crash, an API give-up and an interrupt. At boot, a `dispatch_start` with no `dispatch_end`
+   requires recovery. When a completed outcome is already durable, recover its summary and
+   skip the instruction to resume. Otherwise boot records the missing end
    (`interrupted: "engine restart"`) and puts a report in the inbox. The report gives the folder's
    HEAD *now*, labelled as such, because a later run may have moved it. Recovery runs first at
    boot, before anything can start a new dispatch. A run that wraps up during a reload drain is
    reported as cut short for the reload, with its stop point.
+   Recovery closes customer and replay records without sending their details to the company.
    Boot does not wake the company. A reload is an operator action, so the report waits for the
    operator's next message.
 
@@ -92,3 +97,14 @@ Task 4". The ledger and the transcript show the real cause:
 - **Count background tasks from `task_started`/`task_notification` pairs.** Rejected. The SDK
   itself says the edge events can be missed. The `session_state_changed` level signal is the
   documented one.
+
+## Delivery when the company is offline (2026-12-20)
+
+The ledger stores each final result first. A live-only link can report that it has no
+recipient. In that case the engine checks the pending index for the empty-inbox result
+and leaves all reports untouched. This avoids rereading and rewriting the entire backlog
+on each completion while the company is offline, closing or draining.
+
+Links that can wake the company still attempt delivery. When a recipient appears, the
+engine claims the pending rows in one transaction, rechecks the control and admission
+policy on delivery, and restores exactly the claimed rows if the attempt fails.

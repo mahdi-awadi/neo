@@ -302,6 +302,192 @@ describe("verify wiring", () => {
   });
 });
 
+describe("solo review reuse", () => {
+  const tokens = { input: 120, output: 25, cacheRead: 40, cacheCreation: 8 };
+  const probe = { envProbe: [["compiler", "--version"]] };
+  const acceptance: VerifyInput["acceptance"] = [{ id: "a1", kind: "required-auto", text: "works", check: ["unit-test"] }];
+  const solo = (reuseInSolo: boolean, run: (argv: string[]) => RunCommandResult, enabled = true) => rig({
+    neoCfg: { solo: { enabled } },
+    cfg: {
+      review: { ...DEFAULT_VERIFY_CFG.review, reuseInSolo },
+      securitySignals: { ...DEFAULT_VERIFY_CFG.securitySignals, enabled: false },
+    },
+    review: { called: true, tokens, costUsd: 0, deficiencies: [] }, run,
+  });
+  function order(h: Rig, r: Repo) {
+    const f = h.hub.freeze(r.dir, r.base, "proj") as { resolvedHash: string };
+    h.ledger.acceptPolicy(r.dir, f.resolvedHash, "operator");
+    return vin(r, h, { workKind: "feature", size: "standard", workClass: "interactive", claim: claim(), acceptance });
+  }
+  function suite(h: Rig) {
+    const dir = join(h.heldRoot, "proj");
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(join(dir, "run.json"), JSON.stringify({ run: [["hidden-test"]] }));
+  }
+
+  test("paired replay saves one review with identical acceptance, detects private regression and invalidates lockfile change", async () => {
+    const r = mkRepo("unit-test", { ...probe, heldOut: true });
+    let fail = false;
+    const run = ([cmd]: string[]) => cmd === "hidden-test" ? { ...ok("private-result"), exit: fail ? 1 : 0 } : ok("v1");
+    const arms = [false, true].map((on) => {
+      const h = solo(on, run);
+      suite(h);
+      return { h, input: order(h, r), outcomes: [] as Awaited<ReturnType<Rig["hub"]["verify"]>>[] };
+    });
+    for (const step of ["first", "duplicate", "hidden-failure", "recovered", "lockfile"]) {
+      fail = step === "hidden-failure";
+      if (step === "lockfile") {
+        writeFileSync(join(r.dir, "bun.lock"), "new-version\n");
+        sh(r.dir, "add", "-A");
+        sh(r.dir, "commit", "-qm", "change lockfile");
+      }
+      for (const arm of arms) arm.outcomes.push(await arm.h.hub.verify(arm.input));
+    }
+    const proof = arms.map(({ h, input, outcomes }) => {
+      expect(outcomes.map((v) => v.result)).toEqual(["pass", "pass", "fail", "pass", "pass"]);
+      expect(outcomes[2]!.evidence.some((e) => e.private && !e.ok)).toBe(true);
+      expect(outcomes[4]!.headSha).not.toBe(outcomes[3]!.headSha);
+      expect(h.reviews.every((i) => !JSON.stringify(i).includes("private-result") && !i.evidence.some((e) => e.private))).toBe(true);
+      expect(h.calls.filter((c) => c.argv[0] === "hidden-test")).toHaveLength(5);
+      expect(h.calls.filter((c) => c.argv[0] === "unit-test")).toHaveLength(10);
+      expect(h.ledger.verificationsForOrder(input.orderId)).toHaveLength(5);
+      const accepted = outcomes.map((v) => [input.acceptance, v.acceptancePasses, v.result]);
+      return { calls: h.reviews.length, acceptanceHash: createHash("sha256").update(JSON.stringify(accepted)).digest("hex"),
+        tokens: (["input", "output", "cacheRead", "cacheCreation"] as const).map((k) => outcomes.reduce((t, v) => t + (v.tokens?.[k] ?? 0), 0)) };
+    });
+    const revisions = arms.map((arm) => arm.outcomes.map((v) => [v.headSha, v.policyHash]));
+    expect(revisions[0]).toEqual(revisions[1]);
+    expect(proof[0]!.acceptanceHash).toEqual(proof[1]!.acceptanceHash);
+    expect(proof[0]!.acceptanceHash).toBe("26c817f944c82ccd570fe617a9046d72df4b8c997de7f8d2bbde0726a78d277b");
+    expect(proof.map((p) => [p.calls, ...p.tokens])).toEqual([[4, 480, 100, 160, 32], [3, 360, 75, 120, 24]]);
+    const { h, outcomes } = arms[1]!;
+    const duplicate = h.ledger.verificationById(outcomes[1]!.id!)!;
+    expect(duplicate.evidence.find((e) => e.kind === "review")).toMatchObject({ ok: true, reusedFrom: outcomes[0]!.id });
+    expect(outcomes[1]!.tokens).toBeUndefined();
+  });
+
+  test("eligibility binds project, toolchain, acceptance and check output, bypassing operator reverify", async () => {
+    const r = mkRepo("unit-test", probe);
+    const other = { ...r, dir: join(tmp("neo-peer-"), "proj") };
+    sh(r.dir, "clone", "-q", "--local", r.dir, other.dir);
+    expect(sh(other.dir, "rev-parse", "HEAD")).toBe(r.head);
+    let version = "v1", output = "a", durationMs = 0;
+    const h = solo(true, ([cmd]) => ({ ...ok(cmd === "compiler" ? version : output), durationMs: ++durationMs }));
+    const i = order(h, r);
+    const verify = (input = i) => h.hub.verify(input);
+    await verify();
+    await verify();
+    expect(h.reviews).toHaveLength(1);
+    version = "v2";
+    await verify();
+    output = "b";
+    await verify();
+    await verify({ ...i, acceptance: [{ ...acceptance[0]!, text: "different" }] });
+    await verify({ ...i, trigger: "reverify" });
+    await verify();
+    await verify(order(h, other)); // same project name, order id, filenames and revision, different folder
+    expect(h.reviews).toHaveLength(7);
+  });
+
+  test("the source must be recorded, approved and clean, including after a change of policy", async () => {
+    const r = mkRepo("unit-test", probe);
+    let write = false;
+    const h = rig({
+      neoCfg: { solo: { enabled: true } },
+      cfg: { review: { ...DEFAULT_VERIFY_CFG.review, reuseInSolo: true }, securitySignals: { ...DEFAULT_VERIFY_CFG.securitySignals, enabled: false } },
+      run: ([cmd], cwd) => {
+        if (write && cmd === "unit-test") writeFileSync(join(cwd, "src.ts"), "dirty");
+        return ok("v1");
+      },
+    });
+    const i = order(h, r);
+    const v1 = await h.hub.verify(i);
+    const v2 = await h.hub.verify(i);
+    expect(v2.evidence.find((e) => e.kind === "review")?.reusedFrom).toBe(v1.id);
+    write = true;
+    await h.hub.verify(i);
+    write = false;
+    await h.hub.verify(i);
+    expect(h.reviews).toHaveLength(3);
+    const next = commitPolicy(r, "new-check");
+    const f = h.hub.freeze(r.dir, next, "proj");
+    if (f.kind !== "frozen" || !f.drift) throw new Error("expected a new policy");
+    h.ledger.acceptPolicy(r.dir, f.drift.hash, "operator");
+    // Simulate an order still bound to the older, immutable revision and start policy.
+    const pinned = { ...i, endHead: r.head, endClean: true };
+    await h.hub.verify(pinned);
+    await h.hub.verify(pinned);
+    expect(h.reviews).toHaveLength(5);
+  });
+
+  test("losing a required held-out suite during a run cannot authorize a review or a pass", async () => {
+    const r = mkRepo("unit-test", { ...probe, heldOut: true });
+    let lose = false;
+    const h = solo(true, () => {
+      if (lose) writeFileSync(join(h.heldRoot, "proj", "run.json"), "{}");
+      return ok("v1");
+    });
+    suite(h);
+    const i = order(h, r);
+    expect((await h.hub.verify(i)).result).toBe("pass");
+    lose = true;
+    expect((await h.hub.verify(i)).result).toBe("unavailable");
+    expect(h.reviews).toHaveLength(1);
+  });
+
+  test("a vote policy or unavailable security scan disables plain review reuse", async () => {
+    const h = solo(true, () => ok("v1"));
+    const i = order(h, mkRepo("unit-test", probe));
+    h.cfg.reviewVote = { ...h.cfg.reviewVote, enabled: true };
+    await h.hub.verify(i);
+    await h.hub.verify(i);
+    h.cfg.reviewVote = { ...h.cfg.reviewVote, enabled: false };
+    h.cfg.securitySignals = { ...h.cfg.securitySignals, enabled: true };
+    await h.hub.verify(i);
+    await h.hub.verify(i);
+    expect(h.reviews).toHaveLength(4);
+  });
+
+  test("a dirty source lockfile at the same HEAD cannot reuse the previous review", async () => {
+    const r = mkRepo("unit-test", probe);
+    const h = solo(true, () => ok("v1"));
+    const i = order(h, r);
+    await h.hub.verify(i);
+    writeFileSync(join(r.dir, "bun.lock"), "uncommitted change\n");
+    await h.hub.verify(i);
+    expect(h.reviews).toHaveLength(2);
+    expect((await h.hub.verify({ ...i, ownPaths: ["bun.lock"] })).result).toBe("blocked");
+  });
+
+  test("a missing probe still reruns held-out checks, even with identical HEAD", async () => {
+    let fail = false;
+    const h = solo(true, ([cmd]) => ({ ...ok(), exit: fail && cmd === "hidden-test" ? 1 : 0 }));
+    suite(h);
+    const i = order(h, mkRepo("unit-test", { heldOut: true }));
+    expect((await h.hub.verify(i)).result).toBe("pass");
+    expect((await h.hub.verify(i)).result).toBe("pass");
+    expect(h.reviews).toHaveLength(2);
+    fail = true;
+    expect((await h.hub.verify(i)).result).toBe("fail");
+  });
+
+  test("untrusted probes, incomplete evidence and disabled solo never seed reuse", async () => {
+    const r = mkRepo("unit-test", probe);
+    for (const value of [ok(" "), { ...ok("v1"), exit: 1 }, { ...ok("v1"), truncated: true }, { ...ok("v1"), timedOut: true }]) {
+      const h = solo(true, ([cmd]) => cmd === "compiler" ? value : ok());
+      const i = order(h, r);
+      await h.hub.verify(i);
+      await h.hub.verify(i);
+      expect(h.reviews).toHaveLength(2);
+    }
+    const normal = solo(true, () => ok("v1"), false);
+    const i = order(normal, r);
+    await normal.hub.verify(i);
+    await normal.hub.verify(i);
+    expect(normal.reviews).toHaveLength(2);
+  });
+});
+
 describe("held-out suites, roots and programs", () => {
   test("heldOutRoots lists the resolved root and its .work", () => {
     const h = rig();

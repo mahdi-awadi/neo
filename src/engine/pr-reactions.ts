@@ -311,7 +311,7 @@ export function decideWhere(
   const blocked = (why: string, detail: string): Where => ({ kind: "blocked", why, detail });
   if (!remote) return blocked("no remote", `No git remote of ${link.folder} names ${link.repo}, so a round cannot push or fetch.`);
   // Codex has no governor hook to hold a round's one push, so no round runs under it, in a lane or in the folder.
-  if (ownWork === "codex") return blocked("codex", "A PR round needs the Claude worker's governor; Codex runs only read-only side lanes.");
+  if (ownWork === "codex") return blocked("codex", "A PR round requires the Claude worker's governor. Full-access Codex cannot run a PR side lane.");
   if (co && co.folder === link.folder) return { kind: "main", remote };
   if (co) return blocked("worktree", `Branch ${link.headBranch} is checked out in ${co.folder}. Finish or remove that worktree first.`);
   return { kind: "pr", remote };

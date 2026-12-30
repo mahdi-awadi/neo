@@ -1,4 +1,4 @@
-import { afterEach, expect, test } from "bun:test";
+import { afterEach, expect, setDefaultTimeout, test } from "bun:test";
 import { mkdtemp, mkdir, writeFile, readFile, copyFile, rm, symlink, chmod, link } from "node:fs/promises";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
@@ -9,6 +9,9 @@ import { makeMainCheckout, makeCanonicalHookReader, type MainImportApproval, typ
 import type { MainWorkspace, BoundWorkspaceAttempt } from "../src/engine/main-workspace-types";
 import type { MainContainerOperation, ContainerResult } from "../src/engine/main-check-executor";
 
+// Each case builds a fresh Git repository. The import and recovery cases
+// also create bundles, inspect hooks and recheck ownership at every step.
+setDefaultTimeout(60_000);
 const directories: string[] = [];
 afterEach(async () => { for (const path of directories.splice(0)) await rm(path, { recursive: true, force: true }); });
 const result = (stdout = ""): ContainerResult => ({ exit: 0, stdout, stderr: "", timedOut: false, truncated: false, durationMs: 0, containerId: "a".repeat(64), image: "fixture" });

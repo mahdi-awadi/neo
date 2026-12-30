@@ -1,6 +1,6 @@
 // ADR-0058: stop or background ONE running tool call — the seam, the marker sweep and the docker sweep.
 import { test, expect } from "bun:test";
-import { controlTool, readToolControlCfg, DEFAULT_TOOL_CONTROL_CFG } from "../src/engine/tool-control";
+import { callPids, controlTool, readToolControlCfg, DEFAULT_TOOL_CONTROL_CFG } from "../src/engine/tool-control";
 import { markedPids, treeOf, killPids, type ProcFs } from "../src/engine/proc-tree";
 import { execTarget, execPidsFor, type DockerApi } from "../src/engine/docker-exec";
 import { createRegistry } from "../src/engine/registry";
@@ -118,7 +118,7 @@ test("Codex: stop ends the turn (said plainly); background is refused", async ()
 });
 
 test("config: defaults, and a bad value keeps its default", () => {
-  expect(DEFAULT_TOOL_CONTROL_CFG).toEqual({ killGraceMs: 5000, noticeAfterMs: 120000, dockerSocket: "/var/run/docker.sock", cardSweepMs: 5000, cardRemoveAttempts: 5 });
+  expect(DEFAULT_TOOL_CONTROL_CFG).toEqual({ killGraceMs: 5000, noticeAfterMs: 120000, dockerSocket: "/var/run/docker.sock", cardSweepMs: 5000, cardRemoveAttempts: 5, waitLoopEndedGraceMs: 60000, waitLoopMaxMs: 7200000 });
   expect(readToolControlCfg({ killGraceMs: -1, noticeAfterMs: 60000, dockerSocket: "relative", cardSweepMs: 0, cardRemoveAttempts: 2 })).toEqual({ ...DEFAULT_TOOL_CONTROL_CFG, noticeAfterMs: 60000, cardRemoveAttempts: 2 });
 });
 
@@ -264,4 +264,200 @@ test("a compose exec with no readable folder and no -p matches nothing", async (
 test("the call's own shell is found by its command line (its environ predates the export)", () => {
   const fs = fakeProc({ 40: { ppid: 5, argv: ["/bin/bash", "-c", "export NEO_TOOL_USE_ID=toolu_Q; while true; do sleep 1; done"] }, 41: { ppid: 5, argv: ["/bin/bash", "-c", "export NEO_TOOL_USE_ID=toolu_QQ; x"] } });
   expect(markedPids(fs, "toolu_Q")).toEqual([40]);
+});
+
+test("repeat liveness checks revalidate the marker before rescanning the host, even on PID reuse", async () => {
+  const { runningCallAlive } = await import("../src/engine/proc-tree");
+  const table = { 12: { ppid: 1, env: M("a") }, 15: { ppid: 1, env: M("other") } };
+  const fs = fakeProc(table);
+  const list = fs.list;
+  let scans = 0;
+  fs.list = () => { scans++; return list(); };
+  const calls = [{ toolUseId: "a", tool: "Bash", since: 0, summary: "" }];
+  for (let i = 0; i < 10; i++) expect(runningCallAlive(calls, fs)).toBe(true);
+  expect(scans).toBe(1);
+  table[12].env = M("ab");
+  table[15].env = M("a");
+  expect(runningCallAlive(calls, fs)).toBe(true);
+  expect(scans).toBe(2);
+  table[15].env = M("other");
+  expect(runningCallAlive(calls, fs)).toBe(false);
+  expect(scans).toBe(3);
+});
+
+test("the first status check looks under the worker before scanning unrelated host processes", async () => {
+  const { runningCallAlive } = await import("../src/engine/proc-tree");
+  const table = {
+    10: { ppid: process.pid },
+    11: { ppid: 10, argv: ["bash", "-c", "export NEO_TOOL_USE_ID=example; build"] },
+    12: { ppid: 10, env: M("example_other") },
+    13: { ppid: 1, env: M("other") },
+  };
+  const fs = fakeProc(table);
+  const list = fs.list;
+  let scans = 0;
+  fs.list = () => { scans++; return list(); };
+  fs.children = pid => pid === process.pid ? [10] : pid === 10 ? [11, 12] : [];
+  const calls = [{ toolUseId: "example", tool: "Bash", since: 0, summary: "" }];
+  expect(runningCallAlive(calls, fs)).toBe(true);
+  expect(scans).toBe(0);
+  table[11].argv = ["ls"];
+  table[13].env = M("example");
+  expect(runningCallAlive(calls, fs)).toBe(true);
+  expect(scans).toBe(1);
+  // A control operation has to find *all* marked processes, including detached ones.
+  table[11].argv = ["bash", "-c", "export NEO_TOOL_USE_ID=example; build"];
+  expect(markedPids(fs, "example")).toEqual([11, 13]);
+  expect(scans).toBe(2);
+});
+
+test("tools that never receive a shell marker do not scan the process table", async () => {
+  const { runningCallAlive } = await import("../src/engine/proc-tree");
+  const fs = fakeProc({});
+  let scans = 0;
+  fs.list = () => { scans++; return []; };
+  for (const tool of ["Read", "Write", "Agent", "Codex"]) {
+    expect(runningCallAlive([{ tool, toolUseId: "other", since: 0, summary: "" }], fs)).toBe(false);
+  }
+  expect(scans).toBe(0);
+});
+
+test("controlTool stops a BACKGROUND call by id (and by default when it is the only one); background on it is refused", async () => {
+  const stops: string[] = [];
+  const r = rig(claudeTools({ running: () => [], liveBackground: () => [{ toolUseId: "toolu_L", taskId: "t1", waitLoop: { since: 7, names: [] } }], stop: async (id: string) => (stops.push(id), { ok: true, taskId: "t1" }) }));
+  const deps = { registry: r.registry, ledger: r.ledger, reply: r.reply, cfg: DEFAULT_TOOL_CONTROL_CFG, proc: fakeProc({}), sleep: async () => {} };
+  const bg = await controlTool(deps, { sessionId: r.s.id, toolUseId: "toolu_L", action: "background", by: { kind: "company" } });
+  expect(bg).toMatchObject({ ok: false, outcome: "not_running" });
+  expect(bg.text).toContain("already in the background");
+  const out = await controlTool(deps, { sessionId: r.s.id, toolUseId: "toolu_L", action: "stop", by: { kind: "engine", reason: "too long" }, note: "NOTE." });
+  expect(out).toMatchObject({ ok: true, outcome: "stopped", toolUseId: "toolu_L", command: "wait loop t1 (background)" });
+  expect(r.steers[0]).toBe("steer: Neo stopped your wait loop (too long). NOTE. Do not start another polling loop: end your turn and the SDK wakes you when a background task ends, or read the file once.");
+  expect(r.ledger.listEvents({ kind: "tool_control" }).find((e) => (e.data as { action?: string }).action === "stop")!.data).toMatchObject({ by: "engine", outcome: "stopped" });
+  expect(r.lines[0]).toContain("Neo's wait-loop guard");
+  expect(stops).toEqual(["toolu_L"]);
+});
+
+test("controlByProject: a lone background loop with no id or pick is stopped; with a running call it is listed", async () => {
+  const { controlByProject } = await import("../src/engine/tool-control");
+  const bgOnly = rig(claudeTools({ running: () => [], liveBackground: () => [{ toolUseId: "toolu_L", taskId: "t1", waitLoop: { since: 7, names: [] } }, { taskId: "t2" }] }));
+  const mk = (r: ReturnType<typeof rig>) => ({ registry: r.registry, ledger: r.ledger, cfg: DEFAULT_TOOL_CONTROL_CFG, proc: fakeProc({}), sleep: async () => {}, now: () => 65_000 });
+  expect(await controlByProject(mk(bgOnly), { project: "eticket-v3", action: "stop", by: { kind: "company" } })).toMatchObject({ ok: true, toolUseId: "toolu_L" });
+  const both = rig(claudeTools({ liveBackground: () => [{ toolUseId: "toolu_L", taskId: "t1", waitLoop: { since: 7, names: [] } }] }));
+  const list = await controlByProject(mk(both), { project: "eticket-v3", action: "stop", by: { kind: "company" } });
+  expect(list.ok).toBe(false);
+  expect(list.text).toContain("2. Bash 1m: wait loop t1 (background)");
+});
+
+test("controlByProject: two background calls list as two distinct lines with real ages", async () => {
+  const { controlByProject } = await import("../src/engine/tool-control");
+  const r = rig(claudeTools({
+    running: () => [],
+    liveBackground: () => [
+      { toolUseId: "toolu_X", taskId: "bx1", since: 5_000 },
+      { toolUseId: "toolu_Y", taskId: "bw2", since: 35_000, waitLoop: { since: 35_000, names: [] } },
+    ],
+  }));
+  const deps = { registry: r.registry, ledger: r.ledger, cfg: DEFAULT_TOOL_CONTROL_CFG, proc: fakeProc({}), sleep: async () => {}, now: () => 65_000 };
+  const list = await controlByProject(deps, { project: "eticket-v3", action: "stop", by: { kind: "operator", surface: "command" } });
+  const lines = list.text.split("\n").filter((l) => /^\d\. /.test(l));
+  expect(lines).toHaveLength(2);
+  expect(new Set(lines).size).toBe(2);
+  expect(lines[0]).toContain("background task bx1 (background)");
+  expect(lines[1]).toContain("wait loop bw2 (background)");
+  expect(list.text).not.toContain("493");
+});
+
+// ADR-0167: the pid lookup the hung-holder rule shares with a stop.
+const lookup = (proc: ProcFs, docker: DockerApi = fakeDocker([])) => callPids({ cfg: DEFAULT_TOOL_CONTROL_CFG, proc, docker }, { toolUseId: "toolu_A" });
+const execDocker = () => fakeDocker([{ id: "e1", running: true, pid: 900, cmd: ["psql"] }]);
+
+test("callPids: attached marked processes, detached ones apart, and the docker exec processes", async () => {
+  const fs = fakeProc({
+    20: { ppid: 5, env: M("toolu_A"), argv: ["bash", "-c", "x"] },
+    21: { ppid: 20, env: M("toolu_A"), argv: ["docker", "exec", "eticket-db", "psql"] },
+    30: { ppid: 1, env: M("toolu_A"), argv: ["tmux"] },
+    900: { ppid: 1, argv: ["psql"] },
+    901: { ppid: 900, argv: ["psql-child"] },
+  });
+  const out = await lookup(fs, execDocker());
+  expect(out.host.sort((a, b) => a - b)).toEqual([20, 21]);
+  expect(out.detached).toEqual([30]);
+  expect(out.container.sort((a, b) => a - b)).toEqual([900, 901]);
+  expect(out.unknown).toBe(false);
+});
+
+test("callPids: a container lookup that finds nothing, or a docker client other than exec, is unknown", async () => {
+  const missing = fakeProc({ 21: { ppid: 20, env: M("toolu_A"), argv: ["docker", "exec", "gone", "psql"] } });
+  expect((await lookup(missing)).unknown).toBe(true);
+  for (const argv of [["docker", "build", "."], ["docker", "compose", "up"], ["/usr/bin/docker", "run", "img"], ["docker-compose", "up"], ["podman", "build", "."]]) {
+    const fs = fakeProc({ 20: { ppid: 5, env: M("toolu_A"), argv: ["bash"] }, 21: { ppid: 20, argv } });
+    expect((await lookup(fs)).unknown).toBe(true);
+  }
+});
+
+test("callPids: the compose plugin child of a resolved compose exec is not a second, unknown client", async () => {
+  const docker: DockerApi = { get: async (p) => (p.startsWith("/containers/json") ? [{ Id: "c1", Labels: { "com.docker.compose.project.working_dir": "/w" } }] : p.startsWith("/containers/") ? { ExecIDs: ["e1"] } : { Running: true, Pid: 900, ProcessConfig: { entrypoint: "psql", arguments: [] } }) };
+  const fs = fakeProc({
+    21: { ppid: 20, env: M("toolu_A"), argv: ["docker", "compose", "exec", "db", "psql"], cwd: "/w" },
+    22: { ppid: 21, env: M("toolu_A"), argv: ["/usr/libexec/docker/cli-plugins/docker-compose", "compose", "exec", "db", "psql"], cwd: "/w" },
+    900: { ppid: 1, argv: ["psql"] },
+  });
+  expect(await lookup(fs, docker)).toMatchObject({ unknown: false, container: [900] });
+});
+
+test("an engine stop of a silent command: its own wording, no command text in the event or the worker's steer", async () => {
+  const r = rig(claudeTools());
+  const out = await controlTool(
+    { registry: r.registry, ledger: r.ledger, reply: r.reply, cfg: DEFAULT_TOOL_CONTROL_CFG, proc: fakeProc({}), sleep: async () => {} },
+    { sessionId: r.s.id, toolUseId: "toolu_A", action: "stop", by: { kind: "engine", reason: "it was silent and used no CPU", hung: true } },
+  );
+  expect(out.ok).toBe(true);
+  expect(r.steers[0]).toContain("Neo stopped your command (it was silent and used no CPU)");
+  expect(r.steers[0]).not.toContain("git push");
+  expect(r.steers[0]).not.toContain("wait loop");
+  const ev = r.ledger.listEvents({ kind: "tool_control" })[0]!;
+  expect(ev.data).toMatchObject({ by: "engine", toolUseId: "toolu_A", outcome: "stopped" });
+  expect(JSON.stringify(ev.data)).not.toContain("git push");
+  expect(r.lines[0]).not.toContain("wait-loop");
+});
+
+/** One marked process of toolu_A; `alive` and `signal` are fakes. */
+function oneProcess() {
+  const sent: number[] = [];
+  return { sent, deps: { proc: fakeProc({ 40: { ppid: 5, env: M("toolu_A"), argv: ["sleep", "inf"] } }), signal: (p: number) => (sent.push(p), true), alive: () => false, sleep: async () => {} } };
+}
+const stopReq = { sessionId: "s1", toolUseId: "toolu_A", action: "stop" as const, by: { kind: "operator" as const, surface: "web" as const } };
+
+test("stop: an SDK stop that never answers, or throws, still kills the call's processes and says so", async () => {
+  for (const stop of [() => new Promise<never>(() => {}), async () => { throw new Error("boom"); }]) {
+    const r = rig(claudeTools({ stop }));
+    const p = oneProcess();
+    const out = await controlTool({ registry: r.registry, ledger: r.ledger, cfg: DEFAULT_TOOL_CONTROL_CFG, reply: r.reply, stopWaitMs: 15, ...p.deps }, stopReq);
+    expect(p.sent).toEqual([40]);
+    expect(out).toMatchObject({ ok: true, outcome: "stopped" });
+    expect(out.text).toContain("the SDK did not confirm the stop");
+    expect(out.text).not.toContain("the session goes on");
+    expect(r.lines.join("\n")).toContain("the SDK did not confirm the stop");
+    expect(r.ledger.listEvents({ kind: "tool_control" })[0]!.data).toMatchObject({ outcome: "stopped", sdkUnconfirmed: true });
+  }
+});
+
+test("stop: the SDK wait is a real timer, so an instant fake sleep does not end it", async () => {
+  const r = rig(claudeTools({ stop: async () => (await Bun.sleep(10), { ok: true, taskId: "bx1" }) }));
+  const out = await controlTool({ registry: r.registry, ledger: r.ledger, cfg: DEFAULT_TOOL_CONTROL_CFG, ...oneProcess().deps }, stopReq);
+  expect(out.text).toContain("the session goes on");
+});
+
+test("stop: no SDK answer and nothing killed is not reported as stopped", async () => {
+  const r = rig(claudeTools({ stop: () => new Promise<never>(() => {}) }));
+  const out = await controlTool({ registry: r.registry, ledger: r.ledger, cfg: DEFAULT_TOOL_CONTROL_CFG, stopWaitMs: 15, ...oneProcess().deps, proc: fakeProc({}) }, stopReq);
+  expect(out).toMatchObject({ ok: false, outcome: "refused" });
+  expect(out.text).toContain("Could not confirm the stop");
+});
+
+test("stop: a Codex turn stop that never answers is reported as unconfirmed, not as nothing running", async () => {
+  const r = rig(claudeTools({ provider: "codex", stop: () => new Promise<never>(() => {}) }));
+  const out = await controlTool({ registry: r.registry, ledger: r.ledger, cfg: DEFAULT_TOOL_CONTROL_CFG, stopWaitMs: 15 }, stopReq);
+  expect(out).toMatchObject({ ok: false, outcome: "refused" });
+  expect(out.text).toContain("Could not confirm the stop");
 });

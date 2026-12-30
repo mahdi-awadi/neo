@@ -22,15 +22,51 @@ function setup(osvBody = '#!/bin/sh\necho "{\\"args\\":\\"$*\\"}"\n') {
   for (const m of mods) mkdirSync(m, { recursive: true });
   writeFileSync(join(dir, "modules.txt"), `${mods.join("\n")}\n`);
   const sha = createHash("sha256").update(osvBody).digest("hex");
-  const run = (shaPin = sha) =>
+  const run = (shaPin = sha, lockWait = "") =>
     Bun.spawnSync(["sh", SCRIPT, repo, join(dir, "modules.txt"), join(dir, "versions.txt"), join(dir, "cache")], {
-      env: { ...process.env, PATH: `${bin}:${process.env.PATH}`, OSV_BIN_URL: "https://example.invalid/osv", OSV_BIN_SHA256: shaPin },
+      env: { ...process.env, PATH: `${bin}:${process.env.PATH}`, OSV_BIN_URL: "https://example.invalid/osv", OSV_BIN_SHA256: shaPin, OSV_LOCK_WAIT_SEC: lockWait },
     });
   const calls = () => (existsSync(join(dir, "calls")) ? readFileSync(join(dir, "calls"), "utf8") : "");
   return { dir, repo, mods, sha, run, calls, served };
 }
 
 describe("osv-go.sh (ADR-0066)", () => {
+  test("a bounded wait works with the pinned image's BusyBox flock flags", () => {
+    const s = setup();
+    const path = join(s.dir, "bin", "flock");
+    writeFileSync(path, '#!/bin/sh\n[ "$1" != -w ] || exit 1\nPATH=${PATH#*:} exec flock "$@"\n', { mode: 0o755 });
+    expect(s.run(s.sha, "2").exitCode).toBe(0);
+    expect(s.run(s.sha, "0").exitCode).toBe(0);
+  });
+
+  test("the scanner keeps an independent lock in the shared cache through exec", () => {
+    const s = setup(`#!/bin/sh
+if flock -n "$(dirname "$0")/../osv-go.lock" true; then echo unlocked; exit 1; fi
+echo held
+`);
+    const result = s.run();
+    expect(result.stdout.toString().trim()).toBe("held");
+    expect(result.exitCode).toBe(0);
+    expect(Bun.spawnSync(["flock", "-n", join(s.dir, "cache", "osv-go.lock"), "true"]).exitCode).toBe(0);
+  });
+
+  test("a surviving scan with no host launcher prevents another download or Go analysis", () => {
+    const s = setup();
+    const cache = join(s.dir, "cache");
+    mkdirSync(cache);
+    const result = Bun.spawnSync(["flock", join(cache, "osv-go.lock"), "sh", SCRIPT,
+      s.repo, join(s.dir, "modules.txt"), join(s.dir, "versions.txt"), cache], {
+      env: { ...process.env, PATH: `${join(s.dir, "bin")}:${process.env.PATH}`, OSV_BIN_URL: "https://example.invalid/osv",
+        OSV_BIN_SHA256: s.sha, OSV_LOCK_WAIT_SEC: "0" },
+      timeout: 5000,
+    });
+    expect(result.exitCode).toBe(97);
+    expect(result.stdout.toString()).toBe("");
+    expect(result.stderr.toString()).toContain("cache lock");
+    expect(s.calls()).toBe("");
+    expect(s.run().exitCode).toBe(0);
+  });
+
   test("downloads the pinned binary once, writes each module's selected versions, runs osv on the repo", () => {
     const s = setup();
     const r = s.run();

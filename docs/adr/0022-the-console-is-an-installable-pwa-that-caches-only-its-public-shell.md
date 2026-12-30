@@ -32,3 +32,17 @@ like `/app.js` and served from `/sw.js` (scope `/`).
 - Installed and browser tabs share the session cookie; nothing about auth changes.
 - Push notifications and background sync stay out of scope (they would need the operator's yes and
   a new ADR).
+
+## Addendum · Receive shared content
+
+On supported devices the installed console accepts a multipart share at `POST /share`.
+The service worker keeps one pending share in a separate origin-local cache. A new
+share replaces it. The next signed-in console load consumes it once and discards
+items older than one hour. Expiry is checked on access, so bytes can remain on the
+device until the next load. Use this on a trusted device.
+
+The review dialog renders plain text and file names. Discard closes the dialog.
+Add to draft preserves existing text and stages files through the usual authenticated
+upload endpoint. Sending still takes a separate action. The service worker never
+sends the message. If the POST reaches the server instead, the handler ignores
+the body and redirects to localized help without changing the session.

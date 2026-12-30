@@ -1,3 +1,4 @@
+import { stopTarget } from "../src/engine/run-stop";
 import { DEFAULT_WORKER_TOOL_OUTPUT } from "../src/engine/worker-tool-output";
 import { test, expect } from "bun:test";
 import { existsSync, mkdtempSync } from "node:fs";
@@ -5,6 +6,7 @@ import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { createEscalationDesk } from "../src/engine/escalation";
 import { createWebChannel, type WebEvent } from "../src/engine/web-channel";
+import { createSpendBook } from "../src/engine/spend-book";
 import { createOperatorBus, type BusLine, type OperatorSink } from "../src/engine/operator-bus";
 import { openLedger } from "../src/engine/ledger";
 import { createRegistry } from "../src/engine/registry";
@@ -108,6 +110,19 @@ function engine(start: ReturnType<typeof fakeStart>["start"]) {
     start,
   };
 }
+
+test("the daemon state path skips the synchronous spend scan while a direct state still uses it", () => {
+  const eng = engine(fakeStart(() => {}).start);
+  const spendBook = createSpendBook({ ledger: eng.ledger, limits: () => [], now: () => 1000 });
+  let windows = 0;
+  const read = spendBook.inLimitWindow;
+  spendBook.inLimitWindow = (...args) => { windows++; return read(...args); };
+  const ch = createWebChannel({ engine: eng, chatId: 42, efficiency: { spendBook } });
+  expect(ch.state({ separateSpend: true, now: 1000 }).spend).toBeUndefined();
+  expect(windows).toBe(0);
+  expect(ch.state({ now: 1000 }).spend?.observed?.until).toBe(1000);
+  expect(windows).toBe(1);
+});
 
 test("send drives the pipeline and emits worker messages as events", async () => {
   const dir = scratch();
@@ -213,7 +228,9 @@ test("killProject removes the session and emits a refreshed projects event", asy
   await ch.send(`/open ${dir2} b`);
 
   const id = eng.registry.list()[0].id;
-  ch.killProject(id);
+  expect(ch.killProject(id, "stale:target")).toEqual({ ok: false, code: "target_changed" });
+  expect(eng.registry.get(id)).toBeDefined();
+  expect(ch.killProject(id, stopTarget(eng.registry.get(id)!))).toEqual({ ok: true });
 
   expect(eng.registry.get(id)).toBeUndefined();
   const proj = events.filter((e) => e.type === "projects").pop() as { items: unknown[] } | undefined;

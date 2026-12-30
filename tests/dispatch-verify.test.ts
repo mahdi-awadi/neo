@@ -440,10 +440,14 @@ test("observe: the todo end is today's; the verification starts after onEnd; one
       evidence: [{ kind: "check", name: "test", source: "engine", ok: result === "pass" }], findings: [], headSha: head, envId: "e", startedAt: 0, endedAt: 1,
     });
     const ends: TodoEnd[] = [];
+    const phases: string[] = [];
     let callsAtEnd = -1;
     const { d, replies } = makeDeps({ verify: rig.hub });
     const { ctl, start } = drivenStart();
-    await dispatchToProject("proj", "build it", d, 1, { start: start as never, root, todoId: 7, hooks: { onEnd: (e) => { callsAtEnd = rig.calls.length; ends.push(e); } } });
+    await dispatchToProject("proj", "build it", d, 1, { start: start as never, root, todoId: 7, hooks: {
+      onQueuePhase: (phase) => phases.push(phase),
+      onEnd: (e) => { callsAtEnd = rig.calls.length; phases.push("reported"); ends.push(e); },
+    } });
     await wait();
     rig.claims.set(ctl.order!.id, claim("ready"));
     await finishTurn(ctl);
@@ -451,9 +455,10 @@ test("observe: the todo end is today's; the verification starts after onEnd; one
     expect(ctl.closes).toBe(1);
     ctl.resolve!(good);
     await wait(60);
-    return { rig, ends, callsAtEnd, replies, d, id: ctl.order!.id };
+    return { rig, ends, phases, callsAtEnd, replies, d, id: ctl.order!.id };
   };
   const agree = await drive("pass");
+  expect(agree.phases).toEqual(["started", "reported", "verifying", "verified"]);
   expect(agree.ends[0]!.verdict).toBeUndefined();
   expect(agree.ends[0]).toMatchObject({ ok: true });
   expect(agree.callsAtEnd).toBe(0);
@@ -463,6 +468,7 @@ test("observe: the todo end is today's; the verification starts after onEnd; one
   expect(agree.replies.find((r) => r.text.startsWith("proj finished:"))?.text).not.toContain("verdict:");
   expect(agree.d.ledger.orderFacts(agree.id)).toMatchObject({ verdict: "ready" });
   const differ = await drive("fail");
+  expect(differ.phases).toEqual(["started", "reported", "verifying", "closed"]);
   const lines = differ.replies.filter((r) => r.text.includes("🔎"));
   expect(lines).toHaveLength(1);
   expect(lines[0]!.text).toContain("claimed ready; Neo's check: failed");

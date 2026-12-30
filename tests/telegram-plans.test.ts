@@ -1,11 +1,11 @@
 // Task 2.2 (ADR-0019) on Telegram: the plan poster, its buttons, and the plan:<id>:<action> taps.
 import { test, expect } from "bun:test";
-import { mkdtempSync } from "node:fs";
+import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { Api } from "grammy";
 import { createTelegramBot, createPlanEditor, createPlanPoster, installFloodGate, planKeyboard } from "../src/frontends/telegram";
-import { planActions, PLAN_LABELS, type EditPlanCard } from "../src/engine/plans";
+import { reviewHash, planActions, PLAN_LABELS, type EditPlanCard } from "../src/engine/plans";
 import en from "../src/frontends/web/locales/en/console.json";
 import ar from "../src/frontends/web/locales/ar/console.json";
 import { loadConfig } from "../src/config";
@@ -96,6 +96,10 @@ test("createPlanPoster: the file as a document in the target chat, with its capt
 });
 
 function rig(o: { held?: boolean } = {}) {
+  const folder = mkdtempSync(join(tmpdir(), "neo-held-plan-"));
+  const content = "# A\nBuild a widget.\n";
+  mkdirSync(join(folder, "plans"));
+  writeFileSync(join(folder, "plans/a.md"), content);
   const ledger = openLedger(":memory:");
   const admin = openAdminStore(":memory:");
   admin.claimAdmin(ADMIN);
@@ -112,7 +116,7 @@ function rig(o: { held?: boolean } = {}) {
   const registry = createRegistry();
   if (o.held) {
     // The writer is still held on the plan (a resume needs that, see applyPlanAction).
-    const s = registry.add({ id: "o-writer", source: "neo", folder: "/home/gold", task: "write the plan", chatId: ADMIN, createdAt: 0 }, 0);
+    const s = registry.add({ id: "o-writer", source: "neo", folder, task: "write the plan", chatId: ADMIN, createdAt: 0 }, 0);
     registry.attachControl(s.id, { followUp: () => {}, interrupt: async () => {}, held: () => "plans/a.md" });
     registry.setStatus(s.id, "running");
   }
@@ -134,8 +138,8 @@ function rig(o: { held?: boolean } = {}) {
   };
   /** A sent plan with its open review decision. */
   const plan = () => {
-    const p = ledger.upsertPlan({ project: "gold", folder: "/home/gold", path: "plans/a.md", title: "A", sha256: "s", status: "sent", stepsTotal: 0, stepsDone: 0, version: 1, gate: "approval", cardChatId: -100, cardMessageId: 9, ...(o.held ? { heldAt: 1 } : {}) });
-    const decisionId = ledger.openDecision({ kind: "decision", project: "gold", folder: "/home/gold", chatId: ADMIN, question: "Plan waiting for your approval: plans/a.md — A", options: ["Approve & build", "Changes", "Drop"] });
+    const p = ledger.upsertPlan({ project: "gold", folder, path: "plans/a.md", title: "A", sha256: reviewHash(content), status: "sent", stepsTotal: 0, stepsDone: 0, version: 1, gate: "approval", cardChatId: -100, cardMessageId: 9, ...(o.held ? { heldAt: 1 } : {}) });
+    const decisionId = ledger.openDecision({ kind: "decision", project: "gold", folder, chatId: ADMIN, question: "Plan waiting for your approval: plans/a.md — A", options: ["Approve & build", "Changes", "Drop"] });
     return ledger.upsertPlan({ ...p, decisionId });
   };
   return { ledger, calls, press, plan, edits, text };
@@ -151,6 +155,17 @@ test("Approve & build on a held plan answers its decision, resumes the worker, a
   expect(r.ledger.decisionById(p.decisionId!)).toMatchObject({ status: "answered", answer: expect.stringContaining("Approved by the operator. Execute the plan at plans/a.md") });
   // The separate "answered — resuming" message is gone (ADR-0102): the card's answer line says it (Task 5).
   expect(r.edits).toEqual([{ messageId: 9, actions: ["done", "drop"], caption: expect.stringContaining("🔨 building") }]);
+});
+
+test("a held plan changed after Telegram showed it cannot resume the worker", async () => {
+  const r = rig({ held: true });
+  const p = r.plan();
+  writeFileSync(join(p.folder, p.path), "# A\nBuild something else.\n");
+  await r.press(`plan:${p.id}:1:approve:awaiting`);
+  expect(r.ledger.planById(p.id)!.status).toBe("sent");
+  expect(r.ledger.decisionById(p.decisionId!)!.status).toBe("open");
+  expect(r.calls.find(c => c.method === "answerCallbackQuery")?.payload.text).toContain("plan changed");
+  expect(r.edits).toEqual([]);
 });
 
 test("Drop redraws the card: dropped, no buttons", async () => {

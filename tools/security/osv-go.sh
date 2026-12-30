@@ -10,6 +10,25 @@
 # the analysis).
 set -eu
 repo=$1 modules=$2 versions=$3 cache=$4
+# A disconnected Docker client can release the host lock while the container
+# is still running. Hold this descriptor across exec so the kernel releases it
+# with the scanner. An empty wait is unlimited. Zero means no time remains.
+mkdir -p "$cache"
+exec 9>"$cache/osv-go.lock"
+take_cache_lock() {
+  # The pinned Go image supplies BusyBox flock, which lacks -w.
+  case "${OSV_LOCK_WAIT_SEC:-}" in
+    "") flock 9 ;;
+    0) flock -n 9 ;;
+    *[!0-9]*) return 1 ;;
+    *) timeout "$OSV_LOCK_WAIT_SEC" flock 9 ;;
+  esac
+}
+if ! take_cache_lock; then
+  echo "could not acquire the Go analysis cache lock" >&2
+  exit 97
+fi
+
 bin="$cache/bin/osv-scanner-$OSV_BIN_SHA256"
 matches() { echo "$OSV_BIN_SHA256  $1" | sha256sum -c >/dev/null 2>&1; }
 

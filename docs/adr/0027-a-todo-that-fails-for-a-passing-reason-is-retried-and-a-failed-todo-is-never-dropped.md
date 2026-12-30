@@ -4,6 +4,9 @@
 `session_conflict`: hold the project queue and require targeted same-todo recovery after
 ownership inspection, rather than automatic transient backoff or default continuation.
 
+**Amendment:** ADR-0167 makes an operator's stop (`/kill` included) a requested stop, not a task failure:
+no automatic retry, no queue pause and no attention item.
+
 **Status:** accepted (2026-10-08) · amends ADR-0008 (the todo queue): its "re-run the interrupted
 todo at boot — rejected" option and its failure policy.
 
@@ -94,6 +97,16 @@ The operator's order (2026-10-08): a failed todo is **kept, never dropped, and r
 - **Match a new brief to an old failed todo by its text.** Rejected. It is fuzzy, and it is not the
   engine's job to guess. The 2026-10-08 RESUME briefs ran in a new thread, so even the thread rule
   would not have linked them. Automatic retry removes the need for those briefs.
+
+## Closing and retaining tasks (2026-12-21)
+
+Close the older tasks and prune their history and metadata in one ledger
+transaction. A cleanup error must leave the tasks eligible for the same
+retry. Count terminal rows through the status index up to twice the
+retention limit plus one. When all rows fit, skip the sort and delete.
+Otherwise find the same ID cutoff from whichever end requires fewer rows.
+The cap still counts protected rows before filtering out every protected
+reference. Failed and retrying tasks never contribute to the count.
 
 ## Consequences
 

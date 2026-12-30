@@ -194,6 +194,132 @@ describe("P.4 anchors and dropped paths", () => {
 });
 
 describe("bounds and failures", () => {
+  test("a failed path invalidation cannot advance the repository cursor past the change", async () => {
+    const dir = repo();
+    const original = commit(dir, "Initial reference", { "src/a.ts": lines(30), [ADR_PATH]: adr("See src/a.ts:10-12.") });
+    const r = rig();
+    r.targets.push(target(dir));
+    await r.settle();
+    expect(r.rows()[0]).toMatchObject({ state: "ok", checkedHead: original });
+    const next = commit(dir, "Replace referenced lines", { "src/a.ts": lines(30, "changed") });
+    const store = r.b.store;
+    const touch = store.touchSourcePaths;
+    let attempts = 0;
+    store.touchSourcePaths = () => { attempts++; throw new Error("could not persist invalidation"); };
+    try { await r.settle(1); } finally { store.touchSourcePaths = touch; }
+    expect(attempts).toBe(1);
+    expect(store.repoHead("shop")?.filesHead).toBe(original);
+    // A new indexer sees the same outstanding change using only durable state.
+    const again = rig(undefined, dir, read, r.b);
+    again.targets.push(target(dir));
+    await again.settle();
+    expect(again.rows()[0]).toMatchObject({ state: "changed", checkedHead: next });
+  });
+
+  function references(n: number) {
+    const dir = repo();
+    const head = commit(dir, "Add a.ts", { "src/a.ts": lines(30) });
+    const b = bench();
+    benches.push(b);
+    const { store } = b;
+    store.putRepoHead({ project: "shop", folder: dir, tips: {}, fails: 0 });
+    store.putSource({ ref: REF, kind: "note", project: "shop", at: T0, title: "fixture", hash: "h", meta: {} }, [], T0);
+    store.setSourcePaths(REF, Array.from({ length: n }, (_, i) => ({ project: "shop", path: "src/a.ts", from: i + 1, to: i + 1 })));
+    return { dir, head, store, cfg: b.cfg };
+  }
+
+  test("rechecking saved anchors commits in bounded slices and gives commands a turn between writes", async () => {
+    const { head, store, cfg } = references(11);
+    for (const row of store.sourcePathsOf([REF])) store.resolveSourcePath(row, { state: "ok", anchor: head, checkedAt: 1, checkedHead: head });
+    store.touchSourcePaths("shop", [{ path: "src/a.ts" }]);
+    let writing = false, writes = 0, logs = 0, pulses = 0, reads = 0, observed = false;
+    const batches: number[] = [];
+    const wrapped: typeof store = {
+      ...store,
+      transaction<T>(fn: () => T) {
+        writing = true;
+        const before = writes;
+        try { return store.transaction(fn); } finally {
+          writing = false;
+          if (writes > before) batches.push(writes - before);
+          if (writes === 4) setImmediate(() => { observed = true; });
+        }
+      },
+      resolveSourcePath(row, result) {
+        writes++;
+        if (writes === 5) expect(observed).toBe(true);
+        store.resolveSourcePath(row, result);
+      },
+    };
+    const counting: GitRead = { ...read, async git(folder, args) {
+      expect(writing).toBe(false);
+      reads++;
+      if (args[0] === "log") logs++;
+      return read.git(folder, args);
+    } };
+    const checker = createPathChecker({
+      read: counting, store: wrapped, cfg: { ...cfg, indexer: { ...cfg.indexer, sliceRows: 4 } },
+      beforeEach: () => { expect(writing).toBe(false); pulses++; },
+    });
+    expect(await checker.step([], T0)).toEqual({ checked: 11, stale: 0, backlog: 0 });
+    expect(batches).toEqual([4, 4, 3]);
+    expect(logs).toBe(0);
+    expect(pulses).toBeLessThanOrEqual(reads + batches.length + 1);
+    expect(store.sourcePathsOf([REF]).every(r => r.checkedAt === T0)).toBe(true);
+  });
+
+  test("several immutable file revisions share a read and unresolved files still use the ordinary check", async () => {
+    const { dir, head, store, cfg } = references(3);
+    const newer = commit(dir, "Change a line", { "src/a.ts": "changed\n" + lines(30) });
+    for (const row of store.sourcePathsOf([REF])) store.resolveSourcePath(row, { state: "ok", anchor: head, checkedAt: 1, checkedHead: head });
+    store.touchSourcePaths("shop", [{ path: "src/a.ts" }]);
+    const batches: string[][] = [], single: string[] = [];
+    const counted: GitRead = {
+      ...read,
+      async git(folder, args) {
+        if (args[0] === "show") single.push(args[1]!);
+        return read.git(folder, args);
+      },
+      async blobs(folder, specs) {
+        expect(folder).toBe(dir);
+        batches.push([...specs].sort());
+        // A partial result still leaves the other revision to the regular path.
+        return new Map([[`${head}:src/a.ts`, lines(30)]]);
+      },
+    };
+    const result = await createPathChecker({ read: counted, store, cfg }).step([], T0);
+    expect(result).toEqual({ checked: 3, stale: 3, backlog: 0 });
+    expect(batches).toEqual([[`${head}:src/a.ts`, `${newer}:src/a.ts`].sort()]);
+    expect(single).toEqual([`${newer}:src/a.ts`]);
+    expect(store.sourcePathsOf([REF]).map(r => r.nowFrom)).toEqual([2, 3, 4]);
+  });
+
+  test("losing the writer lock during the final Git read leaves the check pending", async () => {
+    const { store, cfg } = references(1);
+    let lost = false;
+    const interrupted: GitRead = { ...read, async git(folder, args) {
+      const result = await read.git(folder, args);
+      if (args[0] === "show") lost = true;
+      return result;
+    } };
+    const checker = createPathChecker({ read: interrupted, store, cfg, beforeEach() {
+      if (lost) throw new Error("writer lock lost");
+    } });
+    await expect(checker.step([], T0)).rejects.toThrow("writer lock lost");
+    expect(store.countPendingSourcePaths()).toBe(1);
+  });
+
+  test("the anchor search and comparison use the same head even if the checkout moves", async () => {
+    const { dir, head, store, cfg } = references(1);
+    const changing: GitRead = { ...read, async git(folder, args) {
+      const result = await read.git(folder, args);
+      if (args[0] === "rev-parse" && args.at(-1) === "HEAD") commit(dir, "Later version", { "src/a.ts": "other lines" });
+      return result;
+    } };
+    await createPathChecker({ read: changing, store, cfg }).step([], T0);
+    expect(store.sourcePathsOf([REF])[0]).toMatchObject({ anchor: head, checkedHead: head, state: "ok" });
+  });
+
   test("maxPathsPerSource keeps the first N references of one entry", () => {
     const text = "see src/a.ts:1 and src/b.ts:2 and src/c.ts:3";
     const src = { kind: "adr" as const, project: "shop", title: "t", text };

@@ -11,6 +11,7 @@ import { safeFtsQuery } from "../src/engine/fts-query";
 import type { HistoryCfg } from "../src/engine/history/defaults";
 import { modelTag, openEmbedder, type Embedder } from "../src/engine/history/embedder";
 import { createIndexer, type IndexerDeps } from "../src/engine/history/indexer";
+import { servicesOf } from "../src/engine/history/runtime";
 import { normalize } from "../src/engine/history/normalize";
 import { createQueryGate } from "../src/engine/history/services";
 import { openHistoryStore, pointIdOf, type HistoryStore } from "../src/engine/history/store";
@@ -60,6 +61,31 @@ describe("freshness and the feed", () => {
     expect(again.sources).toMatchObject({ indexed: 0 });
     expect(again.embedded + again.uploaded).toBe(0);
     expect(b.embedCalls()).toBe(calls);
+  });
+
+  test("a pass yields after boilerplate and reports elapsed time by step", async () => {
+    const b = setup();
+    const ix = indexer(b);
+    await ix.tick(T0);
+    const thread = operatorThread(b.led);
+    b.led.addTodo(todo({ brief: "Check the refund path when a passenger cancels a confirmed booking.", cause: { msgId: thread, threadId: thread } }));
+    const turns: string[] = [];
+    const boilerplate = b.store.boilerplate.bind(b.store);
+    b.store.boilerplate = min => {
+      setImmediate(() => turns.push("pending callback"));
+      return boilerplate(min);
+    };
+    const bounds = b.led.historyFeedBounds.bind(b.led);
+    b.led.historyFeedBounds = () => {
+      turns.push("feed");
+      return bounds();
+    };
+    await ix.tick(T0 + MIN);
+    expect(turns.slice(0, 2)).toEqual(["pending callback", "feed"]);
+    const event = b.events.find(e => e.kind === "history_pass");
+    const steps = event?.data.stepMs as Record<string, number>;
+    expect(Object.keys(steps)).toEqual(["probe", "boilerplate", "feed", "reconcile", "repos", "paths", "embed", "upload", "retire", "finish"]);
+    for (const ms of Object.values(steps)) expect(ms).toBeGreaterThanOrEqual(0);
   });
 
   test("the feed cursor survives a reopen of the store", async () => {
@@ -482,9 +508,13 @@ describe("upload health", () => {
     await ix.tick(T0 + 2 * MIN);
     await ix.tick(T0 + 3 * MIN);
     expect(ix.services().upload).toEqual({ state: "down", since: T0 + 2 * MIN, reason: "upload_failed" });
+    const down = ix.latest();
+    expect(servicesOf(down)?.upload).toEqual(ix.services().upload);
     broken = false;
     expect((await ix.tick(T0 + 4 * MIN)).uploaded).toBe(2);
     expect(ix.services().upload).toBeUndefined();
+    expect(servicesOf(ix.latest())?.upload).toBeUndefined();
+    expect(servicesOf(down)?.upload?.since).toBe(T0 + 2 * MIN);
   });
 });
 
@@ -673,8 +703,8 @@ describe("the adaptive embed batch", () => {
   const cfgOf = (growAfter: number, perPass = 50) => (c: HistoryCfg): HistoryCfg => ({
     ...c, embedder: { ...c.embedder, batch: 8 }, indexer: { ...c.indexer, embedBatchesPerPass: perPass, embedGrowAfter: growAfter },
   });
-  function orders(b: Bench, n: number): void {
-    for (let i = 1; i <= n; i++) b.led.recordOrder(order({ id: `batch${i}`, task: `Adaptive batch ${i}: a brief long enough to be indexed.` }));
+  function orders(b: Bench, n: number, from = 1): void {
+    for (let i = from; i < from + n; i++) b.led.recordOrder(order({ id: `batch${i}`, task: `Adaptive batch ${i}: a brief long enough to be indexed.` }));
   }
   const key = (texts: string[]) => texts.join("\u0000");
 
@@ -716,6 +746,47 @@ describe("the adaptive embed batch", () => {
     expect(b.store.countWithoutVector(TAG)).toBe(0);
   });
 
+  test("a short tail cannot justify a larger batch or carry the previous streak forward", async () => {
+    const b = setup({ cfg: cfgOf(4) });
+    const sent: string[][] = [];
+    let cap = 4;
+    const ix = indexer(b, { embedder: capped(b.embedder, () => cap, sent) });
+    orders(b, 13);
+    await ix.tick(T0);
+    expect(sent.map(t => t.length)).toEqual([8, 4, 4, 4, 1]);
+    expect(b.store.countWithoutVector(TAG)).toBe(0);
+    cap = 8;
+    orders(b, 24, 14);
+    await ix.tick(T0 + MIN);
+    expect(sent.slice(5).map(t => t.length)).toEqual([4, 4, 4, 4, 8]);
+    expect(b.store.countWithoutVector(TAG)).toBe(0);
+  });
+
+  for (const failed of ["request", "probe"] as const) {
+    test(`a failed embedder ${failed} interrupts the streak even when the size is unchanged`, async () => {
+      const b = setup({ cfg: cfgOf(2, 1) });
+      const sent: string[][] = [];
+      let interrupt = false;
+      const base = capped(b.embedder, () => 4, sent);
+      const ix = indexer(b, { embedder: {
+        ...base,
+        probe: () => interrupt && failed === "probe" ? Promise.resolve({ state: "down", reason: "embedder_down" }) : base.probe(),
+        embed: t => interrupt && failed === "request" ? Promise.resolve({ ok: false, reason: "embedder_down" }) : base.embed(t),
+      } });
+      orders(b, 16);
+      await ix.tick(T0); // 8 timed out, next size is 4
+      await ix.tick(T0 + MIN); // first successful four
+      interrupt = true;
+      expect((await ix.tick(T0 + 2 * MIN)).embedder.state).toBe("down");
+      interrupt = false;
+      await ix.tick(T0 + 3 * MIN);
+      expect(b.events.filter(e => e.kind === "history_embed_batch").map(e => e.data.size)).toEqual([4]);
+      await ix.tick(T0 + 4 * MIN);
+      expect(b.events.filter(e => e.kind === "history_embed_batch").map(e => e.data.size)).toEqual([4, 8]);
+      expect(sent.map(t => t.length)).toEqual([8, 4, 4, 4]);
+    });
+  }
+
   test("a timeout at one chunk ends the embedding of this pass as embedder_slow, without sending it again", async () => {
     const b = setup({ cfg: cfgOf(2) });
     orders(b, 3);
@@ -725,4 +796,22 @@ describe("the adaptive embed batch", () => {
     expect(r.embedded).toBe(0);
     expect(r.embedder).toMatchObject({ state: "down", reason: "embedder_slow" });
   });
+});
+
+test("pressure limits catch-up to one batch per service while preserving progress", async () => {
+  const b = setup();
+  let constrained = true;
+  const gate = createQueryGate({ constrained: () => constrained });
+  const ix = indexer(b, { gate, cfg: { ...b.cfg, embedder: { ...b.cfg.embedder, batch: 1 }, vectors: { ...b.cfg.vectors, uploadBatch: 1 } } });
+  await ix.tick(T0);
+  for (let n = 0; n < 4; n++) b.led.recordOrder(order({ id: "p" + n, task: "Verify passenger refunds for confirmed trip number " + n }));
+  const limited = await ix.tick(T0 + MIN);
+  expect(limited.embedded).toBe(1);
+  expect(limited.uploaded).toBe(1);
+  expect(limited.backlog.toEmbed).toBe(3);
+  constrained = false;
+  const recovered = await ix.tick(T0 + 2 * MIN);
+  expect(recovered.embedded).toBe(3);
+  expect(recovered.uploaded).toBe(3);
+  expect(recovered.coverage).toBe(1);
 });

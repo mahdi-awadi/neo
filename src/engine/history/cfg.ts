@@ -205,6 +205,7 @@ function readProvenance(raw: unknown, d: ProvenanceCfg): ProvenanceCfg {
     enabled: bool(r.enabled, d.enabled),
     kinds: kindList(r.kinds, d.kinds),
     checksPerPass: int(r.checksPerPass, d.checksPerPass),
+    batchBytes: int(r.batchBytes, d.batchBytes, 0),
     maxPathsPerSource: int(r.maxPathsPerSource, d.maxPathsPerSource, 0),
   };
 }

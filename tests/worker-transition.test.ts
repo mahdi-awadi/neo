@@ -94,3 +94,14 @@ test("no inference for a Codex target", () => {
   const ledger = openLedger(":memory:");
   expect(legacyAwareWorkerSelection(ledger, "old", 250000, { ...target, provider: "codex" })).toBeUndefined();
 });
+
+test("keeping a worker or waiting for it to finish does not need a repository scan", () => {
+  let checks = 0;
+  const safe = () => { checks++; return false; };
+  expect(decideWorkerTransition({ ...input, target: old, safe })).toEqual({ kind: "keep" });
+  expect(decideWorkerTransition({ ...input, safe, active: true })).toEqual({ kind: "wait", reason: "active" });
+  expect(checks).toBe(0);
+  expect(decideWorkerTransition({ ...input, safe })).toEqual({ kind: "wait", reason: "unsafe" });
+  expect(checks).toBe(1);
+  expect(decideWorkerTransition({ ...input, safe: () => true }).kind).toBe("handoff");
+});

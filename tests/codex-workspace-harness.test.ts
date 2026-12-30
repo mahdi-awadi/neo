@@ -115,12 +115,31 @@ test("a target disappearing after a sandbox denial cannot pass", async () => {
   })).rejects.toBeInstanceOf(harness.HarnessUnavailable);
 });
 
+test("the standalone CLI fixture encodes dotted paths and never grants Docker in restricted modes", async () => {
+  const { diagnosticProfile } = await import("../tools/verify-codex-workspace");
+  const dockerSocket = "/run/docker.sock";
+  const dirs = ["/repo/.git", "/repo/.git/worktrees/my.task"];
+  const parse = (options: Parameters<typeof diagnosticProfile>[1]) => {
+    const config = diagnosticProfile(dirs, options);
+    return (Bun.TOML.parse(profileToml(config)) as any).permissions["neo-project"];
+  };
+  const full = parse({ readOnly: false, network: "public", dockerSocket });
+  expect(full.filesystem).toEqual({ [dirs[0]!]: "write", [dirs[1]!]: "write" });
+  expect(full.network.unix_sockets).toEqual({ [dockerSocket]: "allow" });
+  for (const options of [{ readOnly: true, network: "public" }, { readOnly: false, network: "disabled" }] as const) {
+    expect(() => parse({ ...options, dockerSocket })).toThrow("Docker diagnostics");
+    const scoped = parse(options);
+    expect(scoped.network.unix_sockets).toEqual({});
+    if (options.readOnly) expect(scoped.filesystem).toEqual({});
+    else expect(scoped.network.enabled).toBe(false);
+  }
+});
+
 test("actual generated profile controls managed boundary orchestration", async () => {
   const harness = await import("../tools/verify-codex-workspace");
-  const { codexPermissionProfile } = await import("../src/engine/codex-workspace");
   for (const readOnly of [false, true]) {
     const options = { readOnly, network: "public" as const };
-    const config = codexPermissionProfile([], undefined, undefined, { sandboxMode: readOnly ? "read-only" : "workspace-write", network: "public" });
+    const config = harness.diagnosticProfile([], options);
     const calls: string[] = [];
     const message = await harness.verifyProfileBoundaries(options, config, {
       fixtures: async (use) => use(harness.boundaryProbes({ tcpPort: 12345, unixPath: "/tmp/owned.sock", pid: 12346 })),
@@ -143,7 +162,7 @@ test("actual generated profile controls managed boundary orchestration", async (
   for (const network of ["public", "disabled"] as const) {
     const dockerSocket = network === "public" ? "/disposable/docker.sock" : undefined;
     const options = { readOnly: false, network, dockerSocket: dockerSocket ? "/alias/docker.sock" : undefined };
-    const config = codexPermissionProfile([], dockerSocket, undefined, { sandboxMode: "workspace-write", network });
+    const config = harness.diagnosticProfile([], { ...options, dockerSocket });
     const message = await harness.verifyProfileBoundaries(options, config, { fixtures: async () => { throw new Error("must not start"); }, run: async () => { throw new Error("must not run"); } });
     expect(message).not.toContain("PASS");
     expect(message).toContain(network === "public" ? "privileged direct" : "disabled");

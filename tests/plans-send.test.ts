@@ -563,7 +563,7 @@ test("the '+N more' count includes plans whose post failed earlier in the same r
   expect(landed.map((c) => c.split("\n")[0])).toEqual(["📄 plan · gold · A", "📄 plan · gold · B", "📄 plan · gold · D · +2 more: /plans"]);
 });
 
-test("with sending turned off after a card, approve and execute are not blocked by an unsent edit", async () => {
+test("turning sending off preserves direct commands but cannot retarget an old card", async () => {
   const dir = repo();
   const { ledger, deps } = rig();
   put(dir, PLAN, BODY);
@@ -572,7 +572,9 @@ test("with sending turned off after a card, approve and execute are not blocked 
   put(dir, PLAN, BODY + "- [ ] more\n");
   await onRunEndPlans(off, { project: "gold", folder: dir, chatId: 42 });
   const { todo } = fakeTodo(ledger);
-  expect(await applyPlanAction({ ...off, todo }, ledger.planByPath(dir, PLAN)!.id, "approve")).toMatchObject({ ok: true, text: expect.stringContaining("as todo #1") });
+  const current = ledger.planByPath(dir, PLAN)!;
+  expect((await applyPlanAction({ ...off, todo }, current.id, "approve", current.version)).ok).toBe(false);
+  expect(await applyPlanAction({ ...off, todo }, current.id, "approve")).toMatchObject({ ok: true, text: expect.stringContaining("as todo #1") });
 });
 
 test("every plan write moves updatedAt, so /plans stays newest first", async () => {

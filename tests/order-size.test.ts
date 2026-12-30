@@ -56,7 +56,7 @@ test("readSizesCfg: well-typed values are kept", () => {
     override: { quick: ["/fast"], big: ["/full", "full flow"] },
     quick: { maxFiles: 3, resultMaxLines: 5 },
     standard: { maxServices: 2 },
-    guard: { rules: [{ name: "billing", to: "big", words: ["billing"] }], serviceMarkers: ["go.mod"], ignore: ["vendor/**"] },
+    guard: { rules: [{ name: "billing", to: "big", words: ["billing"] }], serviceMarkers: ["go.mod"], ignore: ["vendor/**"], noWords: ["e2e/**"] },
     attention: { dirty: "standard" },
     projects: { "eticket-v3": { rules: [{ name: "charter", to: "big", paths: ["**/charter/**"] }], except: ["tools/**"] } },
   });
@@ -66,7 +66,7 @@ test("readSizesCfg: well-typed values are kept", () => {
   expect(c.override).toEqual({ quick: ["/fast"], big: ["/full", "full flow"] });
   expect(c.quick).toEqual({ ...DEFAULT_SIZES_CFG.quick, maxFiles: 3, resultMaxLines: 5 });
   expect(c.standard).toEqual({ ...DEFAULT_SIZES_CFG.standard, maxServices: 2 });
-  expect(c.guard).toEqual({ rules: [{ name: "billing", to: "big", words: ["billing"] }], serviceMarkers: ["go.mod"], ignore: ["vendor/**"] });
+  expect(c.guard).toEqual({ rules: [{ name: "billing", to: "big", words: ["billing"] }], serviceMarkers: ["go.mod"], ignore: ["vendor/**"], noWords: ["e2e/**"] });
   expect(c.attention).toEqual({ dirty: "standard" });
   expect(c.projects["eticket-v3"]).toEqual({ rules: [{ name: "charter", to: "big", paths: ["**/charter/**"] }], except: ["tools/**"] });
 });

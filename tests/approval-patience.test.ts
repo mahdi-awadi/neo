@@ -22,11 +22,13 @@ test("a long wait re-notifies the operator on the Decisions surface", async () =
   const said: Said[] = [];
   let answer!: (d: "allow" | "deny") => void;
   const p = patientApproval(() => new Promise((r) => (answer = r)), "risky shell command: git push", {
-    patience: { approvalRemindMs: 15, approvalTimeoutMs: 0 },
-    say: (text, priority) => said.push({ text, priority }),
+    patience: { approvalRemindMs: 15, approvalTimeoutMs: 3000 },
+    say: (text, priority) => {
+      said.push({ text, priority });
+      // Wait for the second reminder even if the event loop missed a tick.
+      if (said.length === 2) answer("allow");
+    },
   });
-  await sleep(50);
-  answer("allow");
   expect(await p).toBe("allow");
   expect(said.length).toBeGreaterThanOrEqual(2);
   expect(said[0]!.priority).toBe("decision");

@@ -13,7 +13,7 @@ import { makeGoalCheck, type Goal, type GoalCheck } from "./goal";
 import type { Trigger } from "./trigger";
 import { isScriptOnly, type LoopGate } from "./loop-types";
 import { DEFAULT_LOOPS_CFG } from "./loop-cfg";
-import { asFireStore, asLedger, failFire, finishFire, preFire, READONLY_DENY, setLoopObserve, type FireDeps } from "./loop-fire";
+import { asFireStore, asLedger, dailyTokenCap, dayStart, effectiveObserve, failFire, finishFire, overCap, preFire, READONLY_DENY, setLoopObserve, type FireDeps } from "./loop-fire";
 import { openDecisionsRule } from "./loop-gate";
 import { briefKeepsDecision } from "./daily-brief";
 import { DEFAULT_PR_CFG, type PrCfg } from "./pr-cfg";
@@ -29,9 +29,10 @@ import { LOOP_PUSH_RULE, PUSH_RULE, loopBrief, loopRulesBlock, standingRulesBloc
 import { validateLoopInput, type LoopInput } from "./loop-validate";
 import { profileDeps, searcherOn } from "./worker-profile";
 import { autonomousSandbox, inAutonomousScope } from "./autonomous-sandbox";
-import { sessionContext, contextWindows, recordSessionWindow, recordSessionContextLaunch, workerSelection, sessionWorkerSelection, legacyAwareWorkerSelection, decideWorkerTransition, handoffDeferred, gitUnreadable, decideContext, effectiveCacheTtlMs, CACHE_OBS_WINDOW, windowTokensFor } from "./context-policy";
+import { sessionContext, contextWindows, recordSessionWindow, recordWorkerLaunch, workerSelection, sessionWorkerSelection, legacyAwareWorkerSelection, decideWorkerTransition, handoffDeferred, gitUnreadable, decideContext, effectiveCacheTtlMs, CACHE_OBS_WINDOW, windowTokensFor } from "./context-policy";
 import { DEFAULT_TRACE, type NeoConfig } from "../config";
 import type { Ledger, DecisionRow } from "./ledger";
+import { nativeLeases, overlapsCheckout } from "./native-lock";
 import { faults } from "./fault";
 import { headSha, onRunEndPlans, type PlanDeps } from "./plans";
 import { refSuffix, type Cause, type Trace } from "./trace";
@@ -881,6 +882,7 @@ function loopRunExtras(
   gateResume?: (id: string, target?: RunDeps) => Promise<ResumeGateResult>;
   /** Records the run's structured events (ADR-0094: the instruction check) in the ledger. */
   onEvent?: (kind: string, data?: Record<string, unknown>) => void;
+  withWindowBatch?: RunHandlers["withWindowBatch"];
   check: GoalCheck;
   /** The engine-rendered operator answers for this fire's brief ("" = none). */
   answers: string;
@@ -914,9 +916,9 @@ function loopRunExtras(
     const codexNetworkDomains = alwaysReadOnly || !companyFolder || resolve(loop.folder) === resolve(companyFolder)
       ? undefined : cfg.projects?.[basename(loop.folder)]?.codexNetworkDomains;
     // Plan P2 2.1: only a `preamble` loop's brief carries the waiting line, so only it may get the sleep-poll hint.
-    const runDeps = profileDeps(cfg, loop.secretary ? "secretary" : "loop", { ...(loop.preamble ? {} : { sleepPollHintAfter: 0 }), ...(codexDockerSocket ? { codexDockerSocket } : {}), ...(codexNetworkDomains ? { codexNetworkDomains } : {}) });
+    const runDeps = profileDeps(cfg, loop.secretary ? "secretary" : "loop", { ...(loop.preamble ? {} : { sleepPollHintAfter: 0 }), ...(codexDockerSocket !== undefined ? { codexDockerSocket } : {}), ...(codexNetworkDomains ? { codexNetworkDomains } : {}) });
     // ADR-0117: with `sandbox.autonomous` on, a Claude loop worker's shell runs in the OS sandbox (its folder + scratch).
-    // The fire was already refused when the sandbox is missing (loop-fire.ts); Codex keeps its own sandbox.
+    // loop-fire.ts refuses a missing Claude sandbox. Codex launches have separate admission checks (ADR-0172).
     if (cfg.sandbox?.autonomous === "on" && runDeps.provider !== "codex" && inAutonomousScope({ path: loop.secretary ? "secretary" : "loop", customer: false, codex: false })) {
       runDeps.sandbox = autonomousSandbox({ cwd: loop.folder, writable: [loop.folder], cfg: cfg.sandbox });
     }
@@ -954,15 +956,18 @@ function loopRunExtras(
     ...(arch && archiveOn && gcAllowed(arch.cfg(), "loop") ? { transcriptGc: true } : {}),
     ...(cfg?.briefs?.carrier === "system" ? { systemRules: { append: loopRulesAppend(loop, silentToken, loopRuleOpts(loop, cfg)), excludeDynamicSections: cfg.briefs.excludeDynamicSections } } : {}),
     resolveRunDeps,
-    ...(ledger ? { onEvent: (kind: string, data?: Record<string, unknown>) => {
-      if (kind === "worker_context_launch" && data) recordSessionContextLaunch(ledger, data);
-      if (kind === "worker_context_window" && typeof data?.sdkSessionId === "string" && typeof data.model === "string" && typeof data.tokens === "number") {
-        recordSessionWindow(ledger, data.sdkSessionId, data.model, data.tokens);
-      }
-      if (kind === "instruction_files_changed" || kind === "worker_context_window" || kind === "worker_context_launch") {
-        ledger.recordEvent(kind, { folder: loop.folder, ...(data ? { data } : {}) });
-      }
-    } } : {}),
+    ...(ledger ? {
+      withWindowBatch: (record: () => void) => ledger.transaction(record),
+      onEvent: (kind: string, data?: Record<string, unknown>) => {
+        if (kind === "worker_context_launch" && data) return recordWorkerLaunch(ledger, data, { folder: loop.folder });
+        if (kind === "worker_context_window" && typeof data?.sdkSessionId === "string" && typeof data.model === "string" && typeof data.tokens === "number") {
+          recordSessionWindow(ledger, data.sdkSessionId, data.model, data.tokens);
+        }
+        if (kind === "instruction_files_changed" || kind === "worker_context_window" || kind === "worker_context_launch") {
+          ledger.recordEvent(kind, { folder: loop.folder, ...(data ? { data } : {}) });
+        }
+      },
+    } : {}),
     freshSession: loop.freshSession,
     gateResume: cfg
       ? async (id: string, target?: RunDeps) => {
@@ -1148,6 +1153,35 @@ export interface ScheduledLoopDeps {
    *  archive is on, and every compact boundary records `context_compacted` either way. Absent: neither. */
   archive?: ArchiveDeps;
   now?: () => number;
+}
+
+// A signed webhook is background work. Keep manual runs independent, and refuse
+// before acknowledging the delivery when it cannot be admitted for this project.
+const runningHooks = new WeakMap<Ledger, Set<string>>();
+export function launchTriggeredLoop(name: string, deps: ScheduledLoopDeps & {
+  store: Ledger; shouldStop: () => boolean; isFolderBusy?: (folder: string) => boolean;
+}): true | { refused: string } {
+  const { store } = deps;
+  const loop = matchLoop(name, store);
+  if (!loop) return { refused: "unknown loop" };
+  if (store.isEnabled(name) === false) return { refused: "loop suspended" };
+  if (nativeLeases(store).some((l) => overlapsCheckout(l.folder, loop.folder))) return { refused: "checkout held for native work" };
+  if (deps.shouldStop()) return { refused: "background work held" };
+  const active = runningHooks.get(store) ?? new Set<string>();
+  if (active.has(name) || (!effectiveObserve(loop, store) && deps.isFolderBusy?.(loop.folder))) return { refused: "loop or folder busy" };
+  const cap = dailyTokenCap(loop, deps.cfg?.loops ?? DEFAULT_LOOPS_CFG);
+  const spend = store.loopDaySpend(name, dayStart((deps.now ?? Date.now)()));
+  if (overCap(loop, cap, spend) || (cap !== undefined && (loop.bounds.maxTokens ?? 0) > cap - spend.tokens)) {
+    return { refused: "daily loop budget insufficient" };
+  }
+  const bounded = cap !== undefined && loop.bounds.maxTokens === undefined
+    ? { ...loop, bounds: { ...loop.bounds, maxTokens: cap - spend.tokens } } : loop;
+  runningHooks.set(store, active);
+  active.add(name);
+  faults.contain("loop.trigger", () => startScheduledLoop(bounded, {
+    ...deps, shouldStop: () => store.isEnabled(name) === false || deps.shouldStop(),
+  }).finally(() => active.delete(name)), { loop: name, folder: loop.folder });
+  return true;
 }
 
 /** The project tag for a scheduled loop's worker lines — the folder's basename (e.g. /home/acme →

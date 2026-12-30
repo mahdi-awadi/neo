@@ -20,6 +20,7 @@ import { createSessionStore } from "../src/engine/web-session";
 import { openTrustStore } from "../src/engine/trust";
 import { DEFAULT_SIZES_CFG, ORDER_SIZES } from "../src/engine/order-size";
 import { SIZE_UP_KINDS } from "../src/frontends/web/todo-size";
+import { stopLabel } from "../src/frontends/web/stop-label";
 
 const WEB = join(import.meta.dir, "../src/frontends/web");
 const APP = readFileSync(join(WEB, "app.ts"), "utf8");
@@ -140,12 +141,12 @@ test("Arabic pages are right-to-left; English pages left-to-right", () => {
 
 test("refs, paths, ids and times render as isolated LTR runs (<bdi dir=\"ltr\">)", () => {
   expect(APP).toMatch(/function ltr\(s: unknown\): string \{\n\s+return `<bdi dir="ltr" class="ref">\$\{esc\(s\)\}<\/bdi>`;/);
-  for (const use of ["ltr(r.ref)", "ltr(th.ref)", "ltr(p.folder)", "ltr(clock(m.at))", 'ltr("#" + x.id)', "ltr(resumeAt(x.limitResumesAt))"]) expect(APP).toContain(use);
+  for (const use of ["ltr(r.ref)", "ltr(th.ref)", "ltr(p.folder)", "ltr(stamp(m.at))", 'ltr("#" + x.id)', "ltr(resumeAt(x.limitResumesAt))"]) expect(APP).toContain(use);
   // Dates and times keep Latin digits, like every other number on the page.
   expect(APP).toContain("-u-nu-latn");
 });
 
-test("the language: the operator's cookie wins, else config consoleLang; /app.js is served behind the session", async () => {
+async function signedInConsole() {
   const TOKEN = "123456:TESTTOKEN";
   const login = (): string => {
     const data: Record<string, string> = { id: "555", auth_date: "1000" };
@@ -165,6 +166,11 @@ test("the language: the operator's cookie wins, else config consoleLang; /app.js
   const a = app("ar");
   const cookie = (await a.fetch(new Request(login()))).headers.get("set-cookie")!.split(";")[0]!;
   const page = (c: string) => a.fetch(new Request("http://neo.test/", { headers: { cookie: c } })).then((r) => r.text());
+  return { a, cookie, page };
+}
+
+test("the language: the operator's cookie wins, else config consoleLang; /app.js is served behind the session", async () => {
+  const { a, cookie, page } = await signedInConsole();
   expect(await page(cookie)).toContain('dir="rtl"');
   expect(await page(`${cookie}; neo_lang=en`)).toContain('dir="ltr"');
   expect(await page(`${cookie}; neo_lang=xx`)).toContain('dir="rtl"');
@@ -174,6 +180,42 @@ test("the language: the operator's cookie wins, else config consoleLang; /app.js
   expect(js.status).toBe(200);
   expect(js.headers.get("content-type")).toContain("javascript");
   expect(loadConfig(mkdtempSync(join(tmpdir(), "neo-i18n-"))).consoleLang).toBe("en");
+});
+
+test("the console downloads just its own language, even if another tab changes the cookie", async () => {
+  const { a, cookie, page } = await signedInConsole();
+  const paths = await Promise.all(["en", "ar"].map(async lang => {
+    const html = await page(`${cookie}; neo_lang=${lang}`);
+    const path = html.match(/<script type="module" src="(\/app\.js\?v=[0-9a-f]{16})"/)?.[1];
+    expect(path).toBeTruthy();
+    expect(html).toContain(`rel="modulepreload" href="${path}"`);
+    return path!;
+  }));
+  expect(paths[0]).not.toBe(paths[1]);
+  // The URL and bytes belong to one another, regardless of the current cookie.
+  const get = (path: string, lang: string) => a.fetch(new Request("http://neo.test" + path, {
+    headers: { cookie: `${cookie}; neo_lang=${lang}`, "accept-encoding": "identity" },
+  }));
+  for (const [i, path] of paths.entries()) {
+    const [active, other] = i === 0 ? [en, ar] : [ar, en];
+    const res = await get(path, i === 0 ? "ar" : "en");
+    expect(res.headers.get("cache-control")).toBe("private, max-age=31536000, immutable");
+    const js = await res.text();
+    expect(path).toBe("/app.js?v=" + createHash("sha256").update(js).digest("hex").slice(0, 16));
+    expect(js.includes(active.login.sub)).toBe(true);
+    expect(js.includes(other.login.sub)).toBe(false);
+    // Check the served module's syntax without evaluating it.
+    expect(() => new Bun.Transpiler({ loader: "js" }).transformSync(js)).not.toThrow();
+    expect((await a.fetch(new Request("http://neo.test" + path))).status).toBe(401);
+  }
+  // An old page's script URL can outlive a restart. The browser cookie may
+  // already reflect a second tab's language.
+  for (const path of ["/app.js", "/app.js?v=stale"]) {
+    const res = await get(path, "en");
+    expect(res.headers.get("cache-control")).toBe("private, no-cache");
+    const js = await res.text();
+    expect(js.includes(ar.login.sub) && js.includes(en.login.sub)).toBe(true);
+  }
 });
 
 test("a missing key (an enum value the catalogue lacks) comes back HTML-escaped, never as raw markup", () => {
@@ -290,7 +332,7 @@ test("T28: the loop form has LTR gate, at-time and number inputs; rows isolate t
   for (const id of ["lc-gate", "lc-at", "lc-df", "lc-dt", "lc-mt"]) expect(APP).toMatch(new RegExp(`id="${id}"[^>]*dir="ltr"`));
   expect(APP).toMatch(/id="lc-at" type="datetime-local"/);
   expect(APP).toContain("loops.triggerAt");
-  expect(APP).toContain("ltr(clock(l.lastFire.at))");
+  expect(APP).toContain("ltr(stamp(l.lastFire.at))");
   expect(APP).toContain("ltr(l.lastFire.tokens)");
   expect(APP).toContain('"/api/loop/observe"');
   expect(APP).toContain("loopsObserveDefault");
@@ -431,4 +473,25 @@ test("ADR-0102: the card families exist in EN and AR; the removed keys are gone;
   // The who line isolates the age and the answer; the command block of an approval stays LTR.
   expect(CARD).toContain('<bdi dir="ltr" class="ref">');
   expect(SHELL).toContain(".sheet .escr pre{direction:ltr");
+});
+
+test("every feed row ends with a stamp: feedMsg appends stampOf(at), the stream passes the event's own time", () => {
+  expect(APP).toContain("d.replaceChildren(consoleFragment(html + stampOf(at)));");
+  expect(APP).toContain('"me", filterProject, undefined, e.at, id)');
+  expect(APP).toContain('tx("time.at", { when })');
+});
+
+test("the stop control names what it stops, with #N as an LTR isolate in Arabic (ADR-0167)", () => {
+  const label = (lang: "en" | "ar", stop: { kind: "task" | "session"; todoId?: number }, state: string) => {
+    const i18n = createConsoleI18n(lang);
+    const [key, vars] = stopLabel({ target: "s:o", ...stop }, state);
+    return String(i18n.t(key, vars ?? {}));
+  };
+  expect(label("en", { kind: "task", todoId: 2260 }, "working")).toBe("Stop task #2260");
+  expect(label("en", { kind: "session" }, "working")).toBe("Stop this run");
+  expect(label("en", { kind: "session" }, "idle")).toBe("Close idle project");
+  expect(label("ar", { kind: "task", todoId: 2260 }, "working")).toContain("\u2066#2260\u2069");
+  expect(label("ar", { kind: "session" }, "idle")).not.toBe(label("en", { kind: "session" }, "idle"));
+  expect(en.projects.killConfirm).toContain("{{label}}");
+  expect(ar.projects.killConfirm).toContain("{{label}}");
 });

@@ -220,6 +220,39 @@ describe("the loop's cron and the daemon wiring", () => {
     expect(w.forCandidate("bad")).toEqual({ error: expect.stringContaining("not a harness section") });
   });
 
+  test("solo mode refuses both direct baselines before probing or running, even for a previously admitted batch", async () => {
+    const base = { solo: { enabled: false }, workers: {}, workerEnv: {}, replay: { candidates: { lean: { models: { worker: "x" } } } } };
+    const probes: string[] = [];
+    const w = goldenRunnerWiring({
+      cfg: () => base as never,
+      replay: () => readReplayCfg({ hermes: { enabled: true, weekTokens: 10, models: { sonnet: "claude-sonnet-4-6", opus: "claude-opus-4-6" } } }),
+      ledger: openLedger(":memory:"),
+      verify: { cfg: () => ({ heldOut: { root: "/tmp/ho" } }) as never, modeFor: () => "observe" },
+      memoryDir: () => undefined, dispatchDepsFor: () => ({}) as never, harnessSha: () => SHA, home: "/h",
+      claudeCodeSeams: {
+        version: () => (probes.push("version"), "2.1.328"),
+        sandboxMissing: () => (probes.push("sandbox"), base.solo.enabled ? "no external processes" : undefined),
+      },
+      hermesSeams: {
+        apiKey: () => (probes.push("key"), "fixture"),
+        image: () => (probes.push("image"), { id: `sha256:${"e".repeat(64)}`, version: "0.23.2" }),
+        run: async () => (probes.push("run"), { state: "failed", detail: "unexpected launch" }),
+      },
+    });
+    const baselines = [w.claudeCode, w.hermes];
+    for (const b of baselines) expect(b.harness()).toHaveProperty("sha");
+    expect(probes).toEqual(["sandbox", "version", "key", "image"]);
+    probes.length = 0;
+    base.solo.enabled = true;
+    for (const b of baselines) {
+      expect(b.harness()).toEqual({ error: expect.stringContaining("solo") });
+      const outcome = await b.run(gEntry(1), { path: "/unused", branch: "test", fence: [] }, { runId: 1, batch: "test" });
+      expect(outcome).toEqual({ state: "failed", detail: expect.stringMatching(/^not started: .*solo/) });
+    }
+    expect(probes).toEqual([]);
+    expect(w.forCandidate("lean")).toHaveProperty("dispatchDeps");
+  });
+
   test("the wiring builds the claude-code baseline: CLI version, Neo's model per size, the overlay root fenced, spend booked", async () => {
     const ledger = openLedger(":memory:");
     const base = { workers: {}, workerEnv: {}, models: { default: "claude-sonnet-4-6" }, replay: {} };

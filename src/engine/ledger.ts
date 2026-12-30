@@ -11,7 +11,7 @@ import type { BatchCaller, ChildOutcome, BatchResult } from "./dispatch-batch-ty
 import { prMetrics as prMetricsOf, type PrMetrics } from "./pr-metrics";
 import { isLaneKind, type LaneKind } from "./lanes";
 import { isOrderSize, type OrderSize, type SizeBy, type SizeUp } from "./order-size";
-import { Database } from "bun:sqlite";
+import type { Database } from "bun:sqlite";
 import { openSqlite } from "./sqlite";
 import { LATEST_LEDGER_VERSION, migrate } from "./ledger-migrations";
 import { safeFtsQuery } from "./fts-query";
@@ -30,7 +30,7 @@ import type { FireHow, FireMode, GateMark, LoopRunOutcome, LoopRunRow } from "./
 import { decisionText, type SettleFacts } from "./decision-settle";
 import { faults } from "./fault";
 import { reviewedPath } from "./plan-review";
-import { CUSTOMER_CHAT } from "./chats";
+import { CUSTOMER_CHAT, REPLAY_CHAT } from "./chats";
 import type { TrailerValues } from "./trailers";
 import type { ChangesetKind, ChangesetPlan, ChangesetState, GateRecord, LegRole, LegState, LiveFact } from "./changeset-types";
 import type { DeployKind, DeployManifest, DeployState, DeployStep, Environment, HealthSample, MigrationCompat } from "./deploy-types";
@@ -585,6 +585,16 @@ export interface SpendSumRow {
   freshCacheRead: number;
   freshInputSide: number;
 }
+/** Totals only. Reading these never loads transcripts, run keys or individual spend entries. */
+export interface SpendOrigin {
+  provider: string;
+  source: string;
+  agentKind: AgentKind | null;
+  tokens: number;
+  lastAt: number;
+  helperCalls: number;
+  partial: number;
+}
 /** The first calls of fresh queries for one (carrier, source). */
 export interface FreshCarrierRow {
   carrier: string;
@@ -705,7 +715,44 @@ function orderIdentity(row:StoredOrderIdentity):Order {
   return {id:row.id,source:row.source as OrderSource,folder:row.folder,task:row.task,chatId:row.chat_id,createdAt:row.created_at};
 }
 
+/** Only facts needed across the projects list. Never fetch the briefs,
+ * thread bodies or completed task rows just to display a count. */
+export interface ProjectListFacts {
+  todos: Array<{ folder: string; listed: number; retry: number }>;
+  queue: Array<{ folder: string; id: number; status: "queued" | "running" }>;
+  threads: string[];
+}
+
+/** Internal activity facts. Never select task instructions, output or hold text. */
+export interface WorkspaceTaskFact {
+  project: string;
+  folder: string;
+  id: number;
+  status: Extract<TodoStatus, "running" | "queued" | "retry" | "waiting" | "awaiting-acceptance">;
+  origin: NewTodo["createdBy"];
+  kind: string;
+  createdAt: number;
+  startedAt: number | null;
+  retryAt: number | null;
+  paused: number;
+  reason: unknown;
+}
+
+export interface WorkspaceFacts {
+  latest?: { id: string; createdAt: number; headSha?: string; verificationId?: number };
+  recent: Array<{ status: "done" | "failed" | "interrupted" | "cancelled"; startedAt: number; endedAt: number; kind?: WorkKind; todoId?: number }>;
+  decisions: DecisionRow[];
+  legs: LegRow[];
+}
+
+const TODO_ORDER = `CASE status WHEN 'running' THEN 0 WHEN 'queued' THEN 1 ELSE 2 END,
+  CASE WHEN status = 'queued' THEN position END ASC, COALESCE(ended_at, created_at) DESC, id DESC`;
+
 export interface Ledger {
+  projectListFacts(): ProjectListFacts;
+  workspaceTasks(): WorkspaceTaskFact[];
+  /** One result per requested project in input order. No task text or customer revision. */
+  workspaceFacts(projects: readonly { name: string; folder: string }[], decisionLimit: number, legLimit: number): WorkspaceFacts[];
   /** `cause` links the order to the message that started it; `parentOrderId` is the company order
    *  that dispatched it (spec §3.3). Both optional: an order without them stores NULL. */
   recordOrder(order: Order, opts?: { cause?: Cause; parentOrderId?: string }): void;
@@ -823,6 +870,8 @@ export interface Ledger {
   threadListRow(id: number): ThreadListRow | undefined;
   /** Every attention row (open or resolved) one producer has for one project. */
   attentionRows(project: string, source: AttentionSource): AttentionRow[];
+  /** One identity, including resolved items that may reopen. */
+  attentionByKey(project: string, source: AttentionSource, kind: string, key: string): AttentionRow | undefined;
   attentionById(id: number): AttentionRow | undefined;
   /** A new open item; returns its id. */
   insertAttention(d: AttentionDraft, at: number): number;
@@ -935,7 +984,7 @@ export interface Ledger {
    *  row id, so a later measurement can fill in its detail. */
   recordContextEvent(folder: string, verdict: string, occupancy: number, at?: number, extra?: ContextEventExtra): number;
   /** Newest first. A number is the legacy `limit`. */
-  listContextEvents(opts?: number | { folder?: string; limit?: number }): ContextEventRow[];
+  listContextEvents(opts?: number | { folder?: string; verdicts?: readonly string[]; limit?: number }): ContextEventRow[];
   /** Merge `detail` into a context event's detail (e.g. a resumed session's orientation). */
   updateContextEventDetail(id: number, detail: Record<string, unknown>): void;
   /** The folder's newest `handoff` that no `resumed` (or later `clear`) row has followed yet — the
@@ -953,6 +1002,11 @@ export interface Ledger {
   modelWindows(): Record<string, number>;
   /** Wipe the resume-target session id for every order in this folder (fresh start after a handoff/clear). */
   clearSessionsFor(folder: string): void;
+  /** A missing legacy transcript is recoverable only for completed operator orders in one resume lane. */
+  endedResumes(folder: string, chatId: number): boolean;
+  retireEndedResumes(folder: string, chatId: number): void;
+  /** True when a customer order is in that resume lane: `endedResumes` then stays false for good. */
+  customerResumeHolds(folder: string, chatId: number): boolean;
   /** Persist the map from a sent channel message → the project it belongs to, so a reply to that
    *  message routes back to the right project even after a /reload (source of truth for MessageRoutes). */
   rememberRoute(chatId: number, messageId: number, target: RouteTarget, cause?: Cause): void;
@@ -969,7 +1023,7 @@ export interface Ledger {
     input?: { orderId?: string; sessionId?: string; folder?: string; data?: Record<string, unknown>; at?: number; cause?: Cause },
   ): void;
   /** Recent events, newest-first. Filter by kind and/or orderId; capped by `limit` (default 50). */
-  listEvents(opts?: { kind?: string; orderId?: string; limit?: number; since?: number }): EngineEvent[];
+  listEvents(opts?: { kind?: string; orderId?: string; dataId?: number; limit?: number; since?: number }): EngineEvent[];
   /** How many events of `kind` happened at or after `since` (one parameterized COUNT). Optional filters:
    *  `folder`, `project` (the event's `data.project`), and `unrefused` (skip events whose data has `refused`). */
   countEvents(opts: { kind: string; since: number; folder?: string; project?: string; unrefused?: boolean }): number;
@@ -1052,6 +1106,8 @@ export interface Ledger {
     f: { since: number; until: number; folder?: string } | { limitWindow: SpendLimitWindow; resetsAt: number },
     opts?: { excludeSources?: readonly string[] },
   ): SpendSumRow[];
+  /** Group the rolling observation window independently of provider reset samples. */
+  spendOrigins(since: number, until: number): SpendOrigin[];
   /** The `n` biggest run keys in a time range or limit window, by total tokens; `forkTotal` is the part booked by fork rows. */
   spendTop(
     f: { limitWindow: SpendLimitWindow; resetsAt: number } | { since: number; until: number },
@@ -1110,13 +1166,15 @@ export interface Ledger {
   todoOrderSpans(todoId: number): TodoOrderSpan[];
   /** Interventions on these orders: `decision` rows, `approval_timeout` events and approved plans linked to them. */
   interventionsFor(orderIds: string[]): number;
+  /** Check the pending index without loading any report text. */
+  hasPendingDispatcherReports(): boolean;
   /** Pending (undelivered) dispatcher reports, oldest first. */
   pendingDispatcherReports(): DispatcherReport[];
   /** Mark reports delivered (`at`), or back to pending (`null`) when a delivery failed. */
   setDispatcherReportsDelivered(ids: number[], at: number | null): void;
   /** Dispatches that recorded `dispatch_start` at or after `since` but never `dispatch_end` — the
    *  daemon died or was reloaded during them. Oldest first. */
-  unfinishedDispatches(since: number): Array<{ orderId: string; folder?: string; project?: string; at: number; cause?: Cause }>;
+  unfinishedDispatches(since: number): Array<{ orderId: string; folder?: string; project?: string; at: number; cause?: Cause; noDispatcher?: true }>;
   /** Todo queue (ADR-0008): add one todo at the END of its project's queue. */
   addTodo(rec: NewTodo, at?: number): TodoRow;
   /** After positive consumer storage cleanup, atomically continue the pinned plan and release last. */
@@ -1169,6 +1227,8 @@ export interface Ledger {
   todoByOrder(orderId: string): TodoRow | undefined;
   /** Todos filtered by folder and/or status. Queued ones come in queue order; others newest first.
    *  `limit` caps the result. */
+  /** All projects. Do not load task bodies, sort the backlog or cap incident counts. */
+  queueCounts(): { queued: number; oldest: number | null };
   listTodos(opts: { folder?: string; statuses?: TodoStatus[]; failure?: string; limit?: number; lane?: "main" | "side" }): TodoRow[];
   /** The start (≤ `maxChars`) and creation time of every todo brief created at or after `since` that the
    *  operator gave, not the engine: no plan step (`plan_id`), no todo opened from an attention item, none
@@ -1202,10 +1262,14 @@ export interface Ledger {
    *  result naming #byId and keeping the old one. #byId was dispatched after they stopped, so it was
    *  their redo; a sibling queued alongside them is not touched (ADR-0027 §6). Returns the closed ids. */
   closeSupersededTodos(threadId: number, folder: string, byId: number, at: number): number[];
-  /** Move a queued todo to a 1-based position among its project's queued todos (clamped). */
-  moveTodo(id: number, position: number): void;
-  /** Folders that have at least one queued todo, oldest queue head first. */
-  queuedTodoFolders(): string[];
+  /** Move one queued todo or an ordered group within a single lane to a clamped 1-based position. */
+  moveTodo(id: number | readonly number[], position: number): void;
+  /** Folders with queued work in the requested lane. Preserve the global oldest-project order. */
+  queuedTodoFolders(lane?: "main" | "side"): string[];
+  /** All running todos on the host and the requested project's three occupancy counts. */
+  runningTodoCounts(folder: string): { host: number; main: number; side: number; customer: number };
+  /** Main lane length, or the current one-based FIFO rank of a specific queued todo. */
+  queuedMainCount(folder: string, throughId?: number): number;
   /** Pause (`reason`) or resume (`null`) a project's queue. */
   setTodoPaused(folder: string, reason: string | null, at?: number): void;
   todoPaused(folder: string): { reason: string; at: number } | undefined;
@@ -2187,22 +2251,34 @@ export function openLedger(
     readonly?: boolean;
   } = {},
 ): Ledger {
-  const db = opts.readonly ? new Database(path, { readonly: true }) : openSqlite(path, { busyTimeoutMs: opts.busyTimeoutMs });
+  const current = opts.readonly || opts.noMigrate
+    ? { version: LATEST_LEDGER_VERSION, label: "ledger", readonly: opts.readonly } : undefined;
+  const db = openSqlite(path, { busyTimeoutMs: opts.busyTimeoutMs, current });
+  // Every writing transaction takes the write lock at BEGIN: a deferred one that reads first fails at
+  // once with "database is locked" when another connection commits, and busy_timeout does not apply.
+  // A read-only handle cannot take that lock, so it stays deferred.
+  const writeTx = <A extends unknown[], T>(fn: (...args: A) => T): ((...args: A) => T) => {
+    const t = db.transaction(fn);
+    return opts.readonly ? t : t.immediate;
+  };
   const routeKeep = opts.routeKeep ?? ROUTE_KEEP;
-  /** Bound the route table: drop the oldest rows past a generous keep-window (source of truth stays intact). */
-  const pruneRoutes = (): void =>
-    void db.query(`DELETE FROM message_routes WHERE rowid NOT IN (SELECT rowid FROM message_routes ORDER BY at DESC, rowid DESC LIMIT ?)`).run(routeKeep);
+  // Select only the excess (normally zero or one), not all 20,000 retained ids.
+  // Keep the write and eviction on one commit, even for cross-chat bindings.
+  const writeRoute = writeTx((write: () => void) => {
+    write();
+    if (routeKeep >= 0) db.query(
+      `DELETE FROM message_routes WHERE rowid IN (
+         SELECT rowid FROM message_routes ORDER BY at, rowid
+         LIMIT MAX(0, (SELECT count(*) FROM message_routes) - ?)
+       )`,
+    ).run(routeKeep);
+  });
   const eventsKeep = opts.eventsKeep ?? EVENTS_KEEP;
   const decisionsKeep = opts.decisionsKeep ?? DECISIONS_KEEP;
   const toolActionsKeep = opts.toolActionsKeep ?? TOOL_ACTIONS_KEEP;
-  if (opts.readonly || opts.noMigrate) {
-    const have = (db.query("PRAGMA user_version").get() as { user_version: number }).user_version;
-    if (have !== LATEST_LEDGER_VERSION) {
-      db.close();
-      throw new Error(`the ledger at ${path} is at version ${have}, the code expects ${LATEST_LEDGER_VERSION}: only the engine migrates it, so start the engine first`);
-    }
-  } else {
-    migrate(db, { path });
+  if (!current) {
+    try { migrate(db, { path }); }
+    catch (error) { db.close(); throw error; }
   }
   let eventInserts = 0;
   let verificationInserts = 0;
@@ -2308,19 +2384,33 @@ export function openLedger(
     return Number(r.lastInsertRowid);
   };
 
-  /** Keep the newest TODOS_KEEP done/cancelled todos; failed ones are never pruned (ADR-0027). */
+  /** Called in the same write transaction as the terminal status change.
+   * Keep the newest TODOS_KEEP done/cancelled todos (ADR-0027). */
   const pruneTodos = (): void => {
-    db.query(
-      `DELETE FROM project_todos WHERE status IN ('done','cancelled') AND id NOT IN
-         (SELECT id FROM project_todos WHERE status IN ('done','cancelled') ORDER BY id DESC LIMIT ?)
+    // The status index can count without reading task bodies. Stop counting
+    // once the cutoff is closer to the newest end, even with many protected
+    // rows. SQLite only has to sort as far as the nearer end of the range.
+    const { n } = db.query(
+      `SELECT COUNT(*) AS n FROM (SELECT 1 FROM project_todos WHERE status IN ('done','cancelled') LIMIT ?)`,
+    ).get(2 * TODOS_KEEP + 1) as { n: number };
+    if (n <= TODOS_KEEP) return;
+    const fromOldest = n <= 2 * TODOS_KEEP;
+    const offset = fromOldest ? n - TODOS_KEEP - 1 : TODOS_KEEP;
+    const removed = db.query(
+      `DELETE FROM project_todos WHERE status IN ('done','cancelled') AND id <=
+         (SELECT id FROM project_todos WHERE status IN ('done','cancelled') ORDER BY id ${fromOldest ? "ASC" : "DESC"} LIMIT 1 OFFSET ?)
          AND id NOT IN (SELECT root_todo_id FROM todo_workspaces UNION SELECT current_todo_id FROM todo_workspaces UNION SELECT next_todo_id FROM todo_workspaces WHERE next_todo_id IS NOT NULL
            UNION SELECT root_todo_id FROM dispatch_batch_members UNION SELECT current_todo_id FROM dispatch_batch_members UNION SELECT synthesis_todo_id FROM dispatch_batches
            UNION SELECT id FROM project_todos WHERE continuation_of IS NOT NULL UNION SELECT continuation_of FROM project_todos WHERE continuation_of IS NOT NULL
            UNION SELECT source_todo_id FROM workspace_consumers UNION SELECT requested_todo_id FROM workspace_consumers
            UNION SELECT effect_todo_id FROM workspace_consumers WHERE effect_todo_id IS NOT NULL
            UNION SELECT finalization_todo_id FROM orders WHERE finalization_todo_id IS NOT NULL
-           UNION SELECT finalization_workspace_root FROM orders WHERE finalization_workspace_root IS NOT NULL)`,
-    ).run(TODOS_KEEP);
+           UNION SELECT finalization_workspace_root FROM orders WHERE finalization_workspace_root IS NOT NULL)
+       RETURNING id`,
+    ).all(offset) as Array<{ id: number }>;
+    for (const { id } of removed) {
+      db.query("DELETE FROM meta WHERE key IN (?, ?, ?, ?)").run(`queue-timing:v1:${id}`, `todo-helper:v1:${id}`, `todo-size:v1:${id}`, `todo-approved:v1:${id}`);
+    }
   };
   const todoById = (id: number): TodoRow | undefined => {
     const r = db.query(`SELECT * FROM project_todos WHERE id = ?`).get(id) as TodoDbRow | null;
@@ -2471,7 +2561,7 @@ export function openLedger(
   };
    const ledger: Ledger = {
     completeWorkspaceConsumerReverify(input) {
-      return db.transaction(() => {
+      return writeTx(() => {
         const { token, pinnedRevision, expectedTodo, expectedOrder, mode, by, verificationId, verdict, at } = input;
         const c = consumerToken(token);
         if (!c || c.kind !== "reverify" || c.state !== "finalizing" || c.container || !c.revision || c.revision !== pinnedRevision)
@@ -2511,7 +2601,7 @@ export function openLedger(
       })();
     },
     continueWorkspaceConsumerPlan(token, next, at) {
-        return db.transaction(() => {
+        return writeTx(() => {
             const c = consumerToken(token);
             if (!c || c.kind !== 'plan-source')
                 throw Error('plan consumer unavailable');
@@ -2549,7 +2639,7 @@ export function openLedger(
     },
     reserveWorkspaceConsumer(input) {
         try {
-            return db.transaction(() => {
+            return writeTx(() => {
                 if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(input.id) || input.id.length !== 36 || !Number.isSafeInteger(input.at) || input.at < 0 ||
                     !isAbsolute(input.storageRoot) || resolve(input.storageRoot) !== input.storageRoot || input.storageRoot === '/' || input.storageRoot.includes('\0') ||
                     ![input.rootTodoId, input.sourceTodoId, input.sourceGeneration, input.requestedTodoId].every(n => Number.isSafeInteger(n) && n > 0))
@@ -2609,7 +2699,7 @@ export function openLedger(
         }
     },
     activateWorkspaceConsumer(token, revision, at) {
-        return db.transaction(() => {
+        return writeTx(() => {
             const c = consumerToken(token);
             if (!c || !consumerSource(c) || (c.expectedSourceState === 'released' && consumerSource(c)?.importedSha !== revision) || !/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(revision) || ![40, 64].includes(revision.length) || (c.state !== 'reserved' && c.state !== 'active') || (c.revision !== undefined && c.revision !== revision))
                 return false;
@@ -2618,7 +2708,7 @@ export function openLedger(
         })();
     },
     beginWorkspaceConsumerFinalization(token, at) {
-        return db.transaction(() => {
+        return writeTx(() => {
             const c = consumerToken(token);
             if (!c || !['reserved', 'active', 'quarantined', 'finalizing'].includes(c.state) || (c.state === 'quarantined' && c.container))
                 return false;
@@ -2627,7 +2717,7 @@ export function openLedger(
         })();
     },
     quarantineWorkspaceConsumer(token, at) {
-        return db.transaction(() => {
+        return writeTx(() => {
             const c = consumerToken(token);
             if (!c || c.state === 'released')
                 return false;
@@ -2636,7 +2726,7 @@ export function openLedger(
         })();
     },
     releaseWorkspaceConsumer(token, result, at) {
-        return db.transaction(() => {
+        return writeTx(() => {
             const c = consumerToken(token);
             if (!c || !['complete', 'unavailable', 'cancelled'].includes(result))
                 return false;
@@ -2659,7 +2749,7 @@ export function openLedger(
         })();
     },
     reserveWorkspaceConsumerContainer(token, opId, name, at) {
-        return db.transaction(() => {
+        return writeTx(() => {
             const c = consumerToken(token);
             if (!c || !consumerSource(c) || !['reserved', 'active'].includes(c.state) || c.container || !validIdentity(opId) || !validIdentity(name))
                 return false;
@@ -2668,7 +2758,7 @@ export function openLedger(
         })();
     },
     transitionWorkspaceConsumerContainer(token, opId, expected, next, containerId) {
-        return db.transaction(() => {
+        return writeTx(() => {
             const c = consumerToken(token), r = c?.container;
             if (!c || c.state === 'released' || !r || r.opId !== opId || r.state !== expected || !containerEdges[expected]?.includes(next))
                 return false;
@@ -2684,7 +2774,7 @@ export function openLedger(
         })();
     },
     adoptWorkspaceConsumerContainerForCleanup(token, opId, expected, name, containerId) {
-      return db.transaction(() => {
+      return writeTx(() => {
         const c = consumerToken(token), resource = c?.container;
         if (!c || c.state === "released" || !resource || resource.opId !== opId || resource.name !== name ||
             resource.state !== expected || (expected !== "reserved" && expected !== "unknown") ||
@@ -2697,7 +2787,7 @@ export function openLedger(
       })();
     },
     clearWorkspaceConsumerContainer(token, opId) {
-        return db.transaction(() => {
+        return writeTx(() => {
             const c = consumerToken(token);
             if (!c || c.state === 'released' || c.container?.opId !== opId || c.container.state !== 'removed')
                 return false;
@@ -2715,7 +2805,7 @@ export function openLedger(
     },
     reserveMainWorkspace(input) {
       try {
-        return db.transaction(() => {
+        return writeTx(() => {
           if(openConsumer(input.rootTodoId)) throw Error("workspace held by consumer");
           const old = db.query(`SELECT * FROM todo_workspaces WHERE root_todo_id = ?`).get(input.rootTodoId) as WorkspaceDbRow | null;
           if (old && (["reserved", "running", "finalizing", "quarantined"].includes(old.state) ||
@@ -2771,7 +2861,7 @@ export function openLedger(
     },
     setMainWorkspace(attempt, expected, patch) {
       try {
-        return db.transaction(() => {
+        return writeTx(() => {
           const bound = "workspace" in attempt ? attempt : undefined;
           const identity = bound?.workspace ?? attempt as WorkspaceAttempt;
           const row = workspaceByRoot(identity.rootTodoId);
@@ -2801,7 +2891,7 @@ export function openLedger(
       }
     },
     reserveWorkspaceContainer(attempt, opId, name, at) {
-      return db.transaction(() => {
+      return writeTx(() => {
         const w = resourceWorkspace(attempt);
         if (!w || openConsumer(w.rootTodoId) || w.container || w.pendingImportSha || !validIdentity(opId) || !validIdentity(name) || !["reserved", "running", "finalizing"].includes(w.state))
           return false;
@@ -2813,7 +2903,7 @@ export function openLedger(
       })();
     },
     transitionWorkspaceContainer(attempt, opId, expected, next, containerId) {
-      return db.transaction(() => {
+      return writeTx(() => {
         const w = resourceWorkspace(attempt);
         const c = w?.container;
         const edges = containerEdges;
@@ -2833,7 +2923,7 @@ export function openLedger(
       })();
     },
     clearWorkspaceContainer(attempt, opId) {
-      return db.transaction(() => {
+      return writeTx(() => {
         const w = resourceWorkspace(attempt);
         if (!w || w.container?.opId !== opId || w.container.state !== "removed")
           return false;
@@ -2842,7 +2932,7 @@ export function openLedger(
       })();
     },
     beginWorkspaceImport(attempt, expected, next, at) {
-      return db.transaction(() => {
+      return writeTx(() => {
         const w = boundWorkspace(attempt);
         if (!w || openConsumer(w.rootTodoId) ||
           !["running", "finalizing", "quarantined"].includes(w.state) ||
@@ -2856,7 +2946,7 @@ export function openLedger(
       })();
     },
     completeWorkspaceImport(attempt, sha, at) {
-      return db.transaction(() => {
+      return writeTx(() => {
         const w = boundWorkspace(attempt);
         if (!w || openConsumer(w.rootTodoId) || w.container || !["running", "finalizing", "quarantined"].includes(w.state))
           return false;
@@ -2877,7 +2967,7 @@ export function openLedger(
       return rows.map(mapWorkspace).filter(w => (!filter.projectFolder || w.projectFolder === filter.projectFolder) && (!filter.states || filter.states.includes(w.state)));
     },
     admitDispatchBatch(input, at) {
-      return db.transaction(() => {
+      return writeTx(() => {
         const requestHash = admissionDigest(input);
         const found = db.query(`SELECT id,request_hash,synthesis_todo_id FROM dispatch_batches WHERE parent_order_id=? AND request_key=?`).get(input.caller.parentOrderId, input.requestKey) as {
           id: number;
@@ -2910,10 +3000,10 @@ export function openLedger(
       })();
     },
     continueTodo(oldId, next, at, attempt) {
-      return db.transaction(()=>continueTodo(oldId,next,at,attempt))();
+      return writeTx(()=>continueTodo(oldId,next,at,attempt))();
     },
     requireTodoFinalization(attempt, _at) {
-        return db.transaction(() => {
+        return writeTx(() => {
             const workspace = ledger.mainWorkspaceForTodo(attempt.todoId);
             if (workspace && openConsumer(workspace.rootTodoId))
                 return false;
@@ -2926,7 +3016,7 @@ export function openLedger(
         })();
     },
     finalizeTodoAttempt(attempt, result, at) {
-      return db.transaction(() => {
+      return writeTx(() => {
         const o = db.query(`SELECT finalization_todo_id,finalization_required,finalization_result,finalization_workspace_root,finalization_workspace_generation FROM orders WHERE id=?`).get(attempt.orderId) as {
           finalization_todo_id: number | null;
           finalization_required: number;
@@ -3034,7 +3124,7 @@ export function openLedger(
       });
     },
     settleWorkspacePreparation(attempt, expected, disposition, at) {
-      return db.transaction(() => {
+      return writeTx(() => {
         // Preparation has no order/verification lifetime. Never use this path
         // to retire a bound attempt or to transfer a continuation's identity.
         const w = workspaceByRoot(attempt.rootTodoId);
@@ -3058,7 +3148,7 @@ export function openLedger(
       })();
     },
     settleWorkspaceAttempt(attempt, disposition, at) {
-      return db.transaction(() => {
+      return writeTx(() => {
         const w = workspaceByRoot(attempt.workspace.rootTodoId);
         if (!w || openConsumer(w.rootTodoId) ||
           w.currentTodoId !== attempt.todoId ||
@@ -3083,7 +3173,7 @@ export function openLedger(
       })();
     },
     releaseDispatchBatch(id, outcomes, brief, at) {
-      return db.transaction(() => {
+      return writeTx(() => {
         const batch = batchById(id);
         if (!batch ||
           batch.state !== "waiting" ||
@@ -3141,7 +3231,7 @@ export function openLedger(
     },
     dispatchBatchById: batchById,
     cancelDispatchBatch(id, parentOrderId, at, queuedChildren = true) {
-      return db.transaction(() => {
+      return writeTx(() => {
         const b = batchById(id);
         if (!b || b.caller.parentOrderId !== parentOrderId) return { ok: false as const, reason: "batch unavailable for this caller" };
         const synthesis = todoById(b.synthesisTodoId);
@@ -3254,6 +3344,83 @@ export function openLedger(
         (r) => r.folder,
       );
     },
+    projectListFacts() {
+      return {
+        todos: db.query(`SELECT folder, MAX(status IN ('running','queued','waiting')) AS listed,
+          MAX(status = 'retry') AS retry FROM project_todos GROUP BY folder`).all() as ProjectListFacts["todos"],
+        queue: db.query(`SELECT folder, id, status FROM project_todos WHERE status IN ('queued','running')
+          ORDER BY ${TODO_ORDER}`).all() as ProjectListFacts["queue"],
+        threads: (db.query("SELECT DISTINCT project FROM threads WHERE project IS NOT NULL").all() as Array<{ project: string }>).map(r => r.project),
+      };
+    },
+    workspaceTasks() {
+      return db.query(`SELECT t.project, t.folder, t.id, t.status, t.work_kind AS kind,
+        t.created_by AS origin, t.created_at AS createdAt, t.started_at AS startedAt, t.retry_at AS retryAt,
+        p.folder IS NOT NULL AS paused,
+        CASE WHEN json_valid(m.value) THEN json_extract(m.value, '$.reason') END AS reason
+        FROM project_todos t LEFT JOIN todo_paused p ON p.folder = t.folder
+        LEFT JOIN meta m ON t.status = 'queued' AND m.key = 'todo-wait:' || t.id
+        WHERE t.status IN ('running','waiting','awaiting-acceptance','queued','retry')
+        ORDER BY CASE t.status WHEN 'running' THEN 0 WHEN 'waiting' THEN 1 WHEN 'awaiting-acceptance' THEN 2
+          WHEN 'queued' THEN 3 ELSE 4 END,
+          CASE WHEN t.status = 'queued' THEN t.position END, t.created_at, t.id`).all() as WorkspaceTaskFact[];
+    },
+    workspaceFacts(projects, decisionLimit, legLimit) {
+      if (!projects.length) return [];
+      // Bind only the safe query inputs. Each indexed subquery is bounded for
+      // one project, even when its neighbours have a large backlog.
+      const input = JSON.stringify(projects.map(({ name, folder }) => ({ name, folder })));
+      const out: WorkspaceFacts[] = projects.map(() => ({ recent: [], decisions: [], legs: [] }));
+      return db.transaction(() => {
+        // Select the latest order before testing its source. A customer order
+        // or a tie at the newest timestamp must hide all earlier revisions.
+        const latest = db.query(`SELECT p.key AS slot, o.id, o.created_at, x.head_sha, x.verification_id
+          FROM json_each(?) p CROSS JOIN orders o
+          LEFT JOIN outcomes x ON x.order_id = o.id
+          WHERE o.rowid = (SELECT rowid FROM orders WHERE folder = json_extract(p.value, '$.folder')
+                           ORDER BY created_at DESC LIMIT 1)
+            AND o.source = 'neo' AND NOT EXISTS
+            (SELECT 1 FROM orders t WHERE t.folder = o.folder AND t.created_at = o.created_at AND t.rowid != o.rowid)`)
+          .all(input) as Array<{ slot: number; id: string; created_at: number; head_sha: string | null; verification_id: number | null }>;
+        for (const r of latest) out[r.slot]!.latest = { id: r.id, createdAt: r.created_at, headSha: r.head_sha ?? undefined, verificationId: r.verification_id ?? undefined };
+
+        // History is separate from the current revision. Bound the indexed
+        // lookback even if a folder has thousands of private or open orders.
+        const recent = db.query(`SELECT p.key AS slot, o.created_at AS startedAt, x.at AS endedAt,
+            CASE WHEN x.status = 'error' OR (x.status = 'done' AND x.verdict = 'failed') THEN 'failed'
+              WHEN x.status = 'stopped' THEN 'cancelled' ELSE x.status END AS status, o.work_kind AS kind, t.id AS todoId
+          FROM json_each(?) p CROSS JOIN orders o JOIN outcomes x ON x.order_id = o.id
+          LEFT JOIN project_todos t ON t.id = o.todo_id AND t.project = json_extract(p.value, '$.name')
+            AND t.folder = o.folder AND t.order_id = o.id AND t.created_by IN ('operator','company')
+          WHERE o.rowid IN (SELECT rowid FROM orders WHERE folder = json_extract(p.value, '$.folder')
+                            ORDER BY created_at DESC LIMIT 8)
+            AND o.source = 'neo' AND (o.todo_id IS NULL OR t.id IS NOT NULL) AND x.at >= o.created_at
+            AND x.status IN ('done','error','failed','stopped','cancelled','interrupted')
+          ORDER BY p.key, x.at DESC, o.rowid DESC`).all(input) as Array<{
+            slot: number; startedAt: number; endedAt: number; status: WorkspaceFacts["recent"][number]["status"];
+            kind: string | null; todoId: number | null;
+          }>;
+        for (const {slot, startedAt, endedAt, status, kind, todoId} of recent) {
+          const history = out[slot]!.recent;
+          if (history.length < 3) history.push({ status, startedAt, endedAt,
+            ...(isWorkKind(kind) ? {kind} : {}), ...(todoId ? {todoId} : {}) });
+        }
+
+        const decisions = db.query(`SELECT p.key AS slot, d.* FROM json_each(?) p CROSS JOIN decisions d
+          WHERE d.rowid IN (SELECT rowid FROM decisions WHERE status = 'open' AND tainted = 0 AND
+            (project = json_extract(p.value, '$.name') OR folder = json_extract(p.value, '$.folder'))
+            ORDER BY created_at, rowid LIMIT ?)
+          ORDER BY p.key, d.created_at, d.rowid`).all(input, clampPage(decisionLimit)) as Array<DecisionDbRow & { slot: number }>;
+        for (const d of decisions) out[d.slot]!.decisions.push(mapDecisionRow(d));
+
+        const legs = db.query(`SELECT p.key AS slot, l.* FROM json_each(?) p CROSS JOIN changeset_legs l
+          WHERE l.id IN (SELECT id FROM changeset_legs WHERE project = json_extract(p.value, '$.name')
+                         ORDER BY id DESC LIMIT ?)
+          ORDER BY p.key, l.id DESC`).all(input, clampPage(legLimit)) as Array<Record<string, unknown> & { slot: number }>;
+        for (const l of legs) out[l.slot]!.legs.push(mapLeg(l));
+        return out;
+      })();
+    },
     listRecent(limit = 20) {
       const rows = db
         .query(
@@ -3302,12 +3469,13 @@ export function openLedger(
       if (onRow.changes > 0) return;
       // Posted to another chat: bind through the route table, keyed by that chat. An empty session
       // marks a binding, not a route; an existing route keeps its project and gains the ids.
-      db.query(
-        `INSERT INTO message_routes (chat_id, message_id, session_id, folder, project, at, msg_id, thread_id)
-         SELECT ?, ?, '', '', '', ?, id, thread_id FROM messages WHERE id = ?
-         ON CONFLICT(chat_id, message_id) DO UPDATE SET msg_id = excluded.msg_id, thread_id = excluded.thread_id`,
-      ).run(chatId, channelMsgId, Date.now(), msgId);
-      pruneRoutes();
+      writeRoute(() => {
+        db.query(
+          `INSERT INTO message_routes (chat_id, message_id, session_id, folder, project, at, msg_id, thread_id)
+           SELECT ?, ?, '', '', '', ?, id, thread_id FROM messages WHERE id = ?
+           ON CONFLICT(chat_id, message_id) DO UPDATE SET msg_id = excluded.msg_id, thread_id = excluded.thread_id`,
+        ).run(chatId, channelMsgId, Date.now(), msgId);
+      });
     },
     setMessageThread(msgId, threadId) {
       db.query(`UPDATE messages SET thread_id = ? WHERE id = ?`).run(threadId, msgId);
@@ -3345,15 +3513,16 @@ export function openLedger(
         )
         .get(id) as { open_decisions: number; active_todos: number; closed: number | null };
       // The newest end among this thread's orders (their outcome) and todos. An order outcome is
-      // 'done' or 'error'; a todo ends 'done', 'failed' or 'cancelled' — a cancel is not a failure.
+      // 'done', 'error' or 'stopped'; a todo ends 'done', 'failed' or 'cancelled'. A cancel and the
+      // operator's own stop (ADR-0167) are not failures, and they do end what failed before them.
       // 'interrupted' (a restart cut it off, ADR-0054) is bookkeeping, not a result: it is skipped.
       const end = db
         .query(
           `SELECT ok FROM (
-             SELECT o.at AS at, o.status = 'done' AS ok FROM outcomes o JOIN orders ord ON ord.id = o.order_id
+             SELECT o.at AS at, o.status IN ('done','stopped') AS ok FROM outcomes o JOIN orders ord ON ord.id = o.order_id
              WHERE ord.thread_id = ?1 AND o.status != 'interrupted'
              UNION ALL
-             SELECT ended_at AS at, status != 'failed' AS ok FROM project_todos
+             SELECT ended_at AS at, (status != 'failed' OR failure IS 'stopped_by_operator') AS ok FROM project_todos
              WHERE thread_id = ?1 AND status IN ('done', 'failed', 'cancelled') AND ended_at IS NOT NULL
            ) ORDER BY at DESC LIMIT 1`,
         )
@@ -3382,7 +3551,7 @@ export function openLedger(
     },
     closeThread(threadId, reason, at) {
       const closedIds: string[] = [];
-      const result = db.transaction(() => {
+      const result = writeTx(() => {
         const t = db.query(`SELECT closed_by_operator FROM threads WHERE id = ?`).get(threadId) as { closed_by_operator: number | null } | null;
         if (!t) return { closed: false, missing: true, decisions: 0, todosCancelled: [], stillActive: [] };
         const stillActive = (db.query(`SELECT id FROM project_todos WHERE thread_id = ? AND status IN ('queued', 'running', 'retry') ORDER BY id`).all(threadId) as Array<{ id: number }>).map((r) => r.id);
@@ -3574,6 +3743,11 @@ export function openLedger(
     attentionRows(project, source) {
       return (db.query(`SELECT * FROM attention_items WHERE project = ? AND source = ?`).all(project, source) as AttentionDbRow[]).map(mapAttentionRow);
     },
+    attentionByKey(project, source, kind, key) {
+      const r = db.query(`SELECT * FROM attention_items WHERE project = ? AND source = ? AND kind = ? AND key = ?`)
+        .get(project, source, kind, key) as AttentionDbRow | null;
+      return r ? mapAttentionRow(r) : undefined;
+    },
     attentionById(id) {
       const r = db.query(`SELECT * FROM attention_items WHERE id = ?`).get(id) as AttentionDbRow | null;
       return r ? mapAttentionRow(r) : undefined;
@@ -3640,7 +3814,7 @@ export function openLedger(
       return db.query(`SELECT ref, state, at FROM pins ORDER BY at DESC, ref`).all() as PinRow[];
     },
     recordBoot(b) {
-      db.transaction(() => {
+      writeTx(() => {
         db.query(`INSERT OR REPLACE INTO engine_boots (at, head_sha, branch, sdk_version, config_hash) VALUES (?, ?, ?, ?, ?)`).run(
           b.at, b.headSha, b.branch, b.sdkVersion ?? null, b.configHash ?? null,
         );
@@ -3709,7 +3883,7 @@ export function openLedger(
       ).map(mapAttentionRow);
     },
     markNotesDelivered(ids, at) {
-      return db.transaction(() => {
+      return writeTx(() => {
         const done: number[] = [];
         const q = db.query(`UPDATE attention_items SET delivered_at = ? WHERE id = ? AND delivered_at IS NULL`);
         for (const id of ids) if (q.run(at, id).changes > 0) done.push(id);
@@ -3732,6 +3906,9 @@ export function openLedger(
       ).map(mapAttentionRow);
     },
     pruneAttention(source, before) {
+      // Even a DELETE that affects zero rows has to acquire SQLite's writer
+      // lock. A heartbeat can usually finish this check as a reader.
+      if (!db.query(`SELECT 1 FROM attention_items WHERE source = ? AND resolved_at < ? AND dismissed = 0 LIMIT 1`).get(source, before)) return;
       db.query(`DELETE FROM attention_items WHERE source = ? AND resolved_at < ? AND dismissed = 0`).run(source, before);
     },
     listOpenAttention(f) {
@@ -3811,6 +3988,13 @@ export function openLedger(
     },
     pruneHistoryFeed(keep) {
       if (!Number.isInteger(keep) || keep < 0) return 0;
+      // The ID range is an inexpensive upper bound. Account for gaps before
+      // seeking a writer lock. Select the actual cutoff inside the DELETE so
+      // a concurrent prune or append cannot invalidate a saved row boundary.
+      const { oldest, newest } = ledger.historyFeedBounds();
+      if (oldest === undefined || newest - oldest < keep) return 0;
+      const { n } = db.query(`SELECT count(*) AS n FROM history_feed`).get() as { n: number };
+      if (n <= keep) return 0;
       return db.query(`DELETE FROM history_feed WHERE id <= (SELECT id FROM history_feed ORDER BY id DESC LIMIT 1 OFFSET ?)`).run(keep).changes;
     },
     historyRows(table, keys) {
@@ -3985,9 +4169,12 @@ export function openLedger(
       );
       // Amortised retention: prune only every EVENTS_PRUNE_INTERVAL inserts, so the common path
       // stays a single insert (never a DELETE-per-insert).
-      if (++eventInserts % EVENTS_PRUNE_INTERVAL === 0) {
+      if (++eventInserts % EVENTS_PRUNE_INTERVAL === 0 && eventsKeep >= 0) {
         db.query(
-          `DELETE FROM events WHERE rowid NOT IN (SELECT rowid FROM events ORDER BY at DESC, rowid DESC LIMIT ?)`,
+          `DELETE FROM events WHERE rowid IN (
+             SELECT rowid FROM events ORDER BY at, rowid
+             LIMIT MAX(0, (SELECT count(*) FROM events) - ?)
+           )`,
         ).run(eventsKeep);
       }
     },
@@ -4010,6 +4197,10 @@ export function openLedger(
       if (opts.orderId) {
         where.push("order_id = ?");
         params.push(opts.orderId);
+      }
+      if (opts.dataId !== undefined) {
+        where.push("CASE WHEN json_valid(data) THEN json_extract(data, '$.id') END = ?");
+        params.push(opts.dataId);
       }
       if (opts.since !== undefined) {
         where.push("at >= ?");
@@ -4059,12 +4250,23 @@ export function openLedger(
       return Number(r.lastInsertRowid);
     },
     listContextEvents(opts = {}) {
-      const { folder, limit = 50 } = typeof opts === "number" ? { limit: opts } : opts;
-      const rows = (
-        folder === undefined
-          ? db.query(`SELECT rowid AS id, * FROM context_events ORDER BY at DESC, rowid DESC LIMIT ?`).all(limit)
-          : db.query(`SELECT rowid AS id, * FROM context_events WHERE folder = ? ORDER BY at DESC, rowid DESC LIMIT ?`).all(folder, limit)
-      ) as ContextEventDbRow[];
+      const { folder, verdicts, limit = 50 } = typeof opts === "number" ? { limit: opts } : opts;
+      const filters: string[] = [];
+      const args: string[] = [];
+      if (folder !== undefined) { filters.push("folder = ?"); args.push(folder); }
+      if (verdicts) {
+        if (!verdicts.length) return [];
+        filters.push("verdict IN (SELECT value FROM json_each(?))");
+        args.push(JSON.stringify(verdicts));
+      }
+      const where = filters.length ? "WHERE " + filters.join(" AND ") : "";
+      // The global feed has no time index. Sort narrow keys first and load
+      // only the selected detail records. IN does not retain the inner order.
+      const page = `FROM context_events ${where} ORDER BY at DESC, rowid DESC LIMIT ?`;
+      const query = folder === undefined
+        ? `SELECT rowid AS id, * FROM context_events WHERE rowid IN (SELECT rowid ${page}) ORDER BY at DESC, rowid DESC`
+        : `SELECT rowid AS id, * ${page}`; // A folder already has an ordered index.
+      const rows = db.query(query).all(...args, limit) as ContextEventDbRow[];
       return rows.map(contextEventRow);
     },
     updateContextEventDetail(id, detail) {
@@ -4145,21 +4347,44 @@ export function openLedger(
         ...(r.cause_msg_id !== null && r.thread_id !== null ? { cause: { msgId: r.cause_msg_id, threadId: r.thread_id } } : {}),
       }));
     },
+    endedResumes(folder, chatId) {
+      // Every order must be operator work that ended, well or badly (ADR-0167). Never mix in customer work.
+      const row = db.query(`SELECT count(*) AS total,
+        min(CASE WHEN o.sdk_provider = 'subscription' AND o.source = 'neo' AND r.order_id IS NOT NULL
+          THEN 1 ELSE 0 END) AS safe
+        FROM orders o LEFT JOIN outcomes r ON r.order_id = o.id
+        WHERE o.folder = ?1 AND o.chat_id = ?2 AND o.sdk_session_id IS NOT NULL AND o.sdk_session_id != ''
+          AND (o.sdk_provider IS NULL OR o.sdk_provider = 'subscription')`).get(folder, chatId) as { total: number; safe: number | null };
+      return row.total > 0 && row.safe === 1;
+    },
+    retireEndedResumes(folder, chatId) {
+      if (!this.endedResumes(folder, chatId)) throw new Error("Resume evidence changed");
+      // All of them together: retiring one would bring back the next older ID.
+      db.query(`UPDATE orders SET sdk_session_id = NULL, sdk_provider = NULL
+        WHERE folder = ? AND chat_id = ? AND sdk_provider = 'subscription'`).run(folder, chatId);
+    },
+    customerResumeHolds(folder, chatId) {
+      // Same lane as endedResumes: a subscription resume id in this folder and chat.
+      return db.query(`SELECT 1 FROM orders o WHERE o.folder = ?1 AND o.chat_id = ?2 AND o.source = 'customer'
+        AND o.sdk_session_id IS NOT NULL AND o.sdk_session_id != ''
+        AND (o.sdk_provider IS NULL OR o.sdk_provider = 'subscription') LIMIT 1`).get(folder, chatId) !== null;
+    },
     clearSessionsFor(folder) {
       // Sessions are stored as sdk_session_id on the orders row; wipe the resume target for
       // every order in this folder, so lastSessionFor(folder, *) returns undefined afterward.
       db.query(`UPDATE orders SET sdk_session_id = NULL, sdk_provider = NULL WHERE folder = ?`).run(folder);
     },
     rememberRoute(chatId, messageId, target, cause) {
-      db.query(
-        `INSERT INTO message_routes (chat_id, message_id, session_id, folder, project, at, msg_id, thread_id)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-         ON CONFLICT(chat_id, message_id) DO UPDATE SET
-           session_id = excluded.session_id, folder = excluded.folder,
-           project = excluded.project, at = excluded.at,
-           msg_id = COALESCE(excluded.msg_id, msg_id), thread_id = COALESCE(excluded.thread_id, thread_id)`,
-      ).run(chatId, messageId, target.sessionId, target.folder, target.project, Date.now(), cause?.msgId ?? null, cause?.threadId ?? null);
-      pruneRoutes();
+      writeRoute(() => {
+        db.query(
+          `INSERT INTO message_routes (chat_id, message_id, session_id, folder, project, at, msg_id, thread_id)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+           ON CONFLICT(chat_id, message_id) DO UPDATE SET
+             session_id = excluded.session_id, folder = excluded.folder,
+             project = excluded.project, at = excluded.at,
+             msg_id = COALESCE(excluded.msg_id, msg_id), thread_id = COALESCE(excluded.thread_id, thread_id)`,
+        ).run(chatId, messageId, target.sessionId, target.folder, target.project, Date.now(), cause?.msgId ?? null, cause?.threadId ?? null);
+      });
     },
     routeFor(chatId, messageId) {
       const row = db
@@ -4279,7 +4504,7 @@ export function openLedger(
       const ins = db.query(
         `INSERT OR REPLACE INTO card_posts (chat_id, message_id, row, subject, actions, kind, posted_at, settled_at) VALUES (?, ?, ?, ?, ?, ?, ?, NULL)`,
       );
-      db.transaction(() => {
+      writeTx(() => {
         p.rows.forEach((r, i) => ins.run(p.chatId, p.messageId, i, r.subject, JSON.stringify(r.actions), p.kind, p.at));
       })();
     },
@@ -4302,7 +4527,7 @@ export function openLedger(
       return row ? mapDecisionRow(row) : undefined;
     },
     supersedeDecision(id, reason, at = Date.now(), opts = {}) {
-      const { changed, todosCancelled } = db.transaction(() => {
+      const { changed, todosCancelled } = writeTx(() => {
         const r = db.query(`UPDATE decisions SET status = 'superseded', answer = ?, answered_at = ?, answered_via = 'engine', answered_by = NULL WHERE id = ? AND status = 'open'`).run(reason, at, id);
         if (r.changes === 0) return { changed: false, todosCancelled: [] };
         if (opts.moveParkedTo) {
@@ -4336,7 +4561,7 @@ export function openLedger(
     ping() {
       db.query("SELECT 1").get();
     },
-    transaction: (fn) => db.transaction(fn)(),
+    transaction: (fn) => writeTx(fn)(),
     bookSpend(r) {
       const t = r.spent;
       const total = t.input + t.output + t.cacheRead + t.cacheCreation;
@@ -4397,6 +4622,15 @@ export function openLedger(
         total: (r.total as number | null) ?? 0, cacheRead: (r.cache_read as number | null) ?? 0, inputSide: (r.input_side as number | null) ?? 0,
         freshStarts: (r.fresh_starts as number | null) ?? 0, freshCacheRead: (r.fresh_read as number | null) ?? 0, freshInputSide: (r.fresh_side as number | null) ?? 0,
       }));
+    },
+    spendOrigins(since, until) {
+      // Rebase and empty SDK bookkeeping events are not measurements of usage.
+      return db.query(
+        `SELECT provider, source, agent_kind AS agentKind, SUM(total) AS tokens, MAX(at) AS lastAt,
+                SUM(subagent_calls) AS helperCalls, MAX(rule IN ('partial', 'unknown_base')) AS partial
+           FROM spend WHERE at BETWEEN ? AND ? AND rule NOT IN ('rebased', 'zeroed')
+           GROUP BY provider, source, agent_kind`,
+      ).all(since, until) as SpendOrigin[];
     },
     spendTop(f, n) {
       const [where, args] = spendWhere(f);
@@ -4678,15 +4912,20 @@ export function openLedger(
       );
     },
     queueDispatcherReport(project, text, at = Date.now(), cause) {
-      const r = db
-        .query(`INSERT INTO dispatcher_inbox (project, text, at, cause_msg_id, thread_id) VALUES (?, ?, ?, ?, ?) RETURNING id`)
-        .get(project, text, at, cause?.msgId ?? null, cause?.threadId ?? null) as { id: number };
-      // Delivered rows are history only — keep the newest DISPATCHER_INBOX_KEEP of them.
-      db.query(
-        `DELETE FROM dispatcher_inbox WHERE delivered_at IS NOT NULL AND id NOT IN
-           (SELECT id FROM dispatcher_inbox WHERE delivered_at IS NOT NULL ORDER BY id DESC LIMIT ?)`,
-      ).run(DISPATCHER_INBOX_KEEP);
-      return r.id;
+      return writeTx(() => {
+        const r = db
+          .query(`INSERT INTO dispatcher_inbox (project, text, at, cause_msg_id, thread_id) VALUES (?, ?, ?, ?, ?) RETURNING id`)
+          .get(project, text, at, cause?.msgId ?? null, cause?.threadId ?? null) as { id: number };
+        // The cutoff is NULL until there are more than KEEP delivered reports.
+        db.query(
+          `DELETE FROM dispatcher_inbox WHERE delivered_at IS NOT NULL AND id <=
+             (SELECT id FROM dispatcher_inbox WHERE delivered_at IS NOT NULL ORDER BY id DESC LIMIT 1 OFFSET ?)`,
+        ).run(DISPATCHER_INBOX_KEEP);
+        return r.id;
+      })();
+    },
+    hasPendingDispatcherReports() {
+      return !!db.query(`SELECT 1 FROM dispatcher_inbox WHERE delivered_at IS NULL LIMIT 1`).get();
     },
     pendingDispatcherReports() {
       const rows = db
@@ -4705,23 +4944,25 @@ export function openLedger(
       const rows = db
         .query(
           `SELECT s.order_id AS order_id, s.folder AS folder, s.data AS data, s.at AS at,
-                  o.cause_msg_id AS cause_msg_id, o.thread_id AS thread_id
+                  o.cause_msg_id AS cause_msg_id, o.thread_id AS thread_id, o.chat_id AS chat_id
            FROM events s LEFT JOIN orders o ON o.id = s.order_id
            WHERE s.kind = 'dispatch_start' AND s.at >= ? AND s.order_id IS NOT NULL
              AND NOT EXISTS (SELECT 1 FROM events e WHERE e.kind = 'dispatch_end' AND e.order_id = s.order_id)
            ORDER BY s.at, s.rowid`,
         )
-        .all(since) as Array<{ order_id: string; folder: string | null; data: string | null; at: number; cause_msg_id: number | null; thread_id: number | null }>;
+        .all(since) as Array<{ order_id: string; folder: string | null; data: string | null; at: number; cause_msg_id: number | null; thread_id: number | null; chat_id: number | null }>;
       return rows.map((r) => {
         let project: string | undefined;
+        let noDispatcher = r.chat_id === CUSTOMER_CHAT || r.chat_id === REPLAY_CHAT;
         try {
-          const d = r.data ? (JSON.parse(r.data) as { project?: unknown }) : undefined;
+          const d = r.data ? (JSON.parse(r.data) as { project?: unknown; replay?: unknown; customer?: unknown }) : undefined;
           if (typeof d?.project === "string") project = d.project;
+          if (d?.replay !== undefined || d?.customer === true) noDispatcher = true;
         } catch {
           // tolerate a corrupt blob — the folder still identifies the run
         }
         const cause = causeOf(r.cause_msg_id, r.thread_id);
-        return { orderId: r.order_id, folder: r.folder ?? undefined, project, at: r.at, ...(cause ? { cause } : {}) };
+        return { orderId: r.order_id, folder: r.folder ?? undefined, project, at: r.at, ...(cause ? { cause } : {}), ...(noDispatcher ? { noDispatcher: true as const } : {}) };
       });
     },
     setOrderStart(orderId, f) {
@@ -4793,7 +5034,7 @@ export function openLedger(
           .query(`SELECT id, evidence FROM verifications WHERE ended_at < ? AND evidence LIKE '%"excerpt"%'`)
           .all(cutoff) as Array<{ id: number; evidence: string }>;
         const upd = db.query(`UPDATE verifications SET evidence = ? WHERE id = ?`);
-        db.transaction(() => {
+        writeTx(() => {
           for (const row of old) {
             const ev = parseJson<Array<Record<string, unknown>>>(row.evidence);
             if (!ev) continue;
@@ -4843,7 +5084,7 @@ export function openLedger(
         `INSERT INTO review_findings (verification_id, order_id, todo_id, project, folder, profile, pass, kept, severity, file, line, text, norm, head_sha, created_at)
          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       );
-      db.transaction(() => {
+      writeTx(() => {
         for (const r of rows) {
           ins.run(verificationId, v.order_id, v.todo_id, v.project, v.folder, r.profile, r.pass ?? 0, r.kept === false ? 0 : 1,
             r.severity, r.file ?? null, r.line ?? null, r.text, r.norm, r.headSha, at);
@@ -4865,7 +5106,7 @@ export function openLedger(
     resolveFindings(updates) {
       const upd = db.query(`UPDATE review_findings SET status = ?, resolved_by = ?, resolved_at = ? WHERE id = ? AND status = 'open'`);
       let n = 0;
-      db.transaction(() => { for (const u of updates) n += upd.run(u.status, u.by, u.at, u.id).changes; })();
+      writeTx(() => { for (const u of updates) n += upd.run(u.status, u.by, u.at, u.id).changes; })();
       return n;
     },
     findingStats({ since, until, folder }) {
@@ -4896,7 +5137,18 @@ export function openLedger(
         )
         .all(maxChars, since) as Array<{ project: string; folder: string; brief: string; at: number }>;
     },
+    queueCounts() {
+      return db.query<{queued:number; oldest:number | null}, []>(
+        "SELECT count(*) AS queued, min(created_at) AS oldest FROM project_todos WHERE status IN ('queued','retry')",
+      ).get()!;
+    },
     listTodos(opts) {
+      if (opts.folder && opts.statuses?.length === 1 && opts.statuses[0] === "queued" && opts.lane && opts.limit === 1 && opts.failure === undefined) {
+        // Match idx_project_todos_folder directly. The mixed-state sort below otherwise
+        // materializes the entire backlog just to return the first row.
+        const head = db.query(`SELECT * FROM project_todos WHERE folder=? AND status='queued' AND lane=? ORDER BY position, id LIMIT 1`).get(opts.folder, opts.lane);
+        return head ? [mapTodoRow(head as TodoDbRow)] : [];
+      }
       const where: string[] = [];
       const params: Array<string | number> = [];
       if (opts.folder) {
@@ -4919,19 +5171,22 @@ export function openLedger(
       const rows = db
         .query(
           `SELECT * FROM project_todos ${where.length ? `WHERE ${where.join(" AND ")}` : ""}
-           ORDER BY CASE status WHEN 'running' THEN 0 WHEN 'queued' THEN 1 ELSE 2 END,
-                    CASE WHEN status = 'queued' THEN position END ASC,
-                    COALESCE(ended_at, created_at) DESC, id DESC
+           ORDER BY ${TODO_ORDER}
            LIMIT ?`,
         )
         .all(...params) as TodoDbRow[];
       return rows.map(mapTodoRow);
     },
     updateTodo(id, patch) {
-        return db.transaction(() => {
-            const ws = ledger.mainWorkspaceForTodo(id), current = todoById(id);
-            if (ws && openConsumer(ws.rootTodoId) && ((patch.orderId !== undefined && patch.orderId !== current?.orderId) || patch.status === 'running' || patch.status === 'retry' || patch.status === 'queued'))
-                throw Error('workspace held by consumer');
+        return writeTx(() => {
+            // Only a new order binding or launch can conflict with a consumer. The partial
+            // index rules out the common empty case before walking the continuation chain.
+            const launch = patch.status === 'running' || patch.status === 'retry' || patch.status === 'queued';
+            if ((launch || patch.orderId !== undefined) && db.query("SELECT 1 FROM workspace_consumers WHERE state!='released' LIMIT 1").get()) {
+                const ws = ledger.mainWorkspaceForTodo(id);
+                if (ws && openConsumer(ws.rootTodoId) && (launch || patch.orderId !== todoById(id)?.orderId))
+                    throw Error('workspace held by consumer');
+            }
             const cols: Record<string, string> = {
                 status: "status", orderId: "order_id", result: "result", startedAt: "started_at", endedAt: "ended_at",
                 attempts: "attempts", retryAt: "retry_at", failure: "failure", brief: "brief", waitingOn: "waiting_on",
@@ -4969,8 +5224,8 @@ export function openLedger(
       return rows.map(mapTodoRow);
     },
     closeSupersededTodos(threadId, folder, byId, at) {
-      const rows = db
-        .query(
+      return writeTx(() => {
+        const rows = db.query(
           `UPDATE project_todos
              SET status = 'done', ended_at = ?1, retry_at = NULL,
                  result = 'finished by #' || ?2 || ' later in this thread' || CASE WHEN result IS NULL OR result = '' THEN '' ELSE ' — earlier: ' || result END
@@ -4988,30 +5243,57 @@ export function openLedger(
              AND (status IN ('failed', 'retry') OR (status = 'queued' AND attempts > 0))
              AND ended_at IS NOT NULL AND ended_at < (SELECT created_at FROM project_todos WHERE id = ?2)
            RETURNING id`,
-        )
-        .all(at, byId, threadId, folder) as Array<{ id: number }>;
-      if (rows.length) pruneTodos();
-      return rows.map((r) => r.id).sort((a, b) => a - b);
+        ).all(at, byId, threadId, folder) as Array<{ id: number }>;
+        if (rows.length) pruneTodos();
+        return rows.map((r) => r.id).sort((a, b) => a - b);
+      })();
     },
     moveTodo(id, position) {
-      const t = todoById(id);
-      if (!t || t.status !== "queued") return;
-      const ids = (
-        // Positions are per lane (ADR-0057): a side todo never shifts the main queue's numbers.
-        db.query(`SELECT id FROM project_todos WHERE folder = ? AND status = 'queued' AND lane = ? ORDER BY position, id`).all(t.folder, t.lane) as Array<{ id: number }>
-      )
-        .map((r) => r.id)
-        .filter((x) => x !== id);
-      ids.splice(Math.max(0, Math.min(ids.length, position - 1)), 0, id);
+      const moving = typeof id === "number" ? [id] : id;
+      if (!moving.length) return;
+      const t = todoById(moving[0]!);
+      if (!t || t.status !== "queued") {
+        if (typeof id === "number") return;
+        throw new Error("Cannot move an inactive queue group");
+      }
+      const selected = new Set(moving);
+      const rows = db.query(`SELECT id, position FROM project_todos WHERE folder = ? AND status = 'queued' AND lane = ? ORDER BY position, id`)
+        .all(t.folder, t.lane) as Array<{ id: number; position: number }>;
+      const previous = new Map(rows.map(row => [row.id, row.position]));
+      if (selected.size !== moving.length || !moving.every(x => previous.has(x))) {
+        throw new Error("Queue group must contain distinct queued todos in one lane");
+      }
+      const rest = rows.filter(row => !selected.has(row.id)).map(row => row.id);
+      const at = Math.max(0, Math.min(rest.length, position - 1));
+      const ids = rest.slice(0, at).concat(moving, rest.slice(at));
       const q = db.query(`UPDATE project_todos SET position = ? WHERE id = ?`);
-      db.transaction(() => ids.forEach((x, i) => q.run(i + 1, x)))();
+      writeTx(() => ids.forEach((x, i) => {
+        if (previous.get(x) !== i + 1) q.run(i + 1, x);
+      }))();
     },
-    queuedTodoFolders() {
+    queuedMainCount(folder, throughId) {
+      const row = throughId === undefined
+        ? db.query(`SELECT COUNT(*) AS n FROM project_todos WHERE folder=? AND status='queued' AND lane='main'`).get(folder)
+        : db.query(`SELECT COUNT(*) AS n FROM project_todos WHERE folder=? AND status='queued' AND lane='main'
+              AND (position,id) <= (SELECT position,id FROM project_todos WHERE id=? AND folder=? AND status='queued' AND lane='main')`).get(folder, throughId, folder);
+      return (row as { n: number }).n;
+    },
+    queuedTodoFolders(lane) {
+      // Filter groups after finding the oldest ID across both lanes. A project
+      // with older work in the other lane must keep its place in line.
       return (
         db
-          .query(`SELECT folder, MIN(id) AS first FROM project_todos WHERE status = 'queued' GROUP BY folder ORDER BY first`)
-          .all() as Array<{ folder: string }>
+          .query(`SELECT folder, MIN(id) AS first FROM project_todos WHERE status = 'queued'
+                  GROUP BY folder HAVING ?1 IS NULL OR MAX(lane = ?1) ORDER BY first`)
+          .all(lane ?? null) as Array<{ folder: string }>
       ).map((r) => r.folder);
+    },
+    runningTodoCounts(folder) {
+      return db.query(`SELECT count(*) AS host,
+        count(*) FILTER (WHERE folder=?1 AND lane='main') AS main,
+        count(*) FILTER (WHERE folder=?1 AND lane='side' AND created_by<>'customer') AS side,
+        count(*) FILTER (WHERE folder=?1 AND lane='side' AND created_by='customer') AS customer
+        FROM project_todos WHERE status='running'`).get(folder) as { host: number; main: number; side: number; customer: number };
     },
     setTodoPaused(folder, reason, at = Date.now()) {
       if (reason === null) db.query(`DELETE FROM todo_paused WHERE folder = ?`).run(folder);
@@ -5030,7 +5312,7 @@ export function openLedger(
 
     // ---- Find the bug (WCCA W2, ledger v20) ----
     recordCause(c, at) {
-      return db.transaction(() => {
+      return writeTx(() => {
         const prev = (c.todoId !== undefined
           ? db.query(`SELECT COALESCE(MAX(revision), 0) AS m FROM causes WHERE todo_id = ?`).get(c.todoId)
           : db.query(`SELECT COALESCE(MAX(revision), 0) AS m FROM causes WHERE order_id = ?`).get(c.orderId)) as { m: number };
@@ -5070,7 +5352,7 @@ export function openLedger(
       return r !== null;
     },
     upsertIncidentFromSource(i, at) {
-      return db.transaction(() => {
+      return writeTx(() => {
         const found = db.query(`SELECT id FROM incidents WHERE project = ? AND fingerprint = ?`).get(i.project, i.fingerprint) as { id: number } | null;
         if (found) {
           db.query(
@@ -5137,7 +5419,7 @@ export function openLedger(
         `INSERT OR IGNORE INTO run_commits (folder, sha, order_id, todo_id, thread_id, msg_id, committed_at, trailers, trailers_ok, at)
          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING 1 AS added`,
       );
-      return db.transaction(() => {
+      return writeTx(() => {
         let added = 0;
         for (const r of rows) {
           // `changes` would count the feed trigger's row too; RETURNING gives a row only when this insert happened.
@@ -5320,7 +5602,7 @@ export function openLedger(
       return out;
     },
     insertProposal(d, at) {
-      return db.transaction(() => {
+      return writeTx(() => {
         const open = db
           .query(`SELECT * FROM deploys WHERE project = ? AND env = ? AND state IN ${DEPLOY_OPEN_SQL}`)
           .all(d.project, d.env) as Array<Record<string, unknown>>;
@@ -5390,7 +5672,7 @@ export function openLedger(
       return (db.query(`SELECT * FROM catalog_versions WHERE project = ? ORDER BY seen_at DESC, rowid DESC`).all(project) as Array<Record<string, unknown>>).map(mapCatalogVersion);
     },
     revisitCatalogVersion(project, hash, at) {
-      return db.transaction(() => {
+      return writeTx(() => {
         const row = db.query(`SELECT rowid AS rid, accepted_at FROM catalog_versions WHERE project = ? AND hash = ?`).get(project, hash) as { rid: number; accepted_at: number | null } | null;
         if (!row) return false as const;
         const latest = db.query(`SELECT rowid AS rid FROM catalog_versions WHERE project = ? AND accepted_at IS NOT NULL ORDER BY accepted_at DESC, rowid DESC LIMIT 1`).get(project) as { rid: number } | null;
@@ -5429,7 +5711,7 @@ export function openLedger(
       return answerCatalog(db, "rejected", project, hash, by, at);
     },
     insertChangeset(c, legs, at) {
-      return db.transaction(() => {
+      return writeTx(() => {
         const same = db.query(`SELECT id FROM changesets WHERE plan_hash = ? AND state IN ${CHANGESET_OPEN_SQL} ORDER BY id LIMIT 1`).get(c.planHash) as { id: number } | null;
         if (same) return { existing: same.id };
         const apis = JSON.stringify(c.apis);
@@ -5521,7 +5803,7 @@ export function openLedger(
       return r ? mapTodoRow(r) : undefined;
     },
     moveLegLink(fromTodoId, toTodoId) {
-      db.transaction(() => {
+      writeTx(() => {
         const r = db.query(`SELECT changeset_leg_id AS id FROM project_todos WHERE id = ?`).get(fromTodoId) as { id: number | null } | null;
         if (r?.id === null || r?.id === undefined) return;
         db.query(`UPDATE project_todos SET changeset_leg_id = NULL WHERE id = ?`).run(fromTodoId);
@@ -5602,13 +5884,13 @@ export function openLedger(
       const ins = db.query(
         `INSERT OR IGNORE INTO policy_rules (rule_key, origin, matcher, effect, project, note, created_by, created_at) VALUES (?, 'builtin', ?, ?, ?, ?, 'engine', ?)`,
       );
-      db.transaction(() => { for (const r of rows) ins.run(r.ruleKey, JSON.stringify(r.matcher), r.effect, r.project ?? null, r.note ?? null, at); })();
+      writeTx(() => { for (const r of rows) ins.run(r.ruleKey, JSON.stringify(r.matcher), r.effect, r.project ?? null, r.note ?? null, at); })();
     },
     setRuleEffect(key, effect, by, at) {
       return db.query(`UPDATE policy_rules SET effect = ?, updated_by = ?, updated_at = ? WHERE rule_key = ?`).run(effect, by, at, key).changes === 1;
     },
     addOperatorRule(r, at) {
-      return db.transaction(() => {
+      return writeTx(() => {
         const tmp = `op-pending-${crypto.randomUUID()}`;
         const row = db
           .query(`INSERT INTO policy_rules (rule_key, origin, matcher, effect, project, note, created_by, created_at) VALUES (?, 'operator', ?, ?, ?, ?, ?, ?) RETURNING id`)
@@ -5729,7 +6011,7 @@ export function openLedger(
       const ins = db.query(
         `INSERT OR IGNORE INTO pr_events (link_id, key, kind, head_sha, author, association, state, reason, seen_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       );
-      return db.transaction(() => {
+      return writeTx(() => {
         const fresh: string[] = [];
         for (const d of drafts) {
           const r = ins.run(linkId, d.key, d.kind, d.headSha ?? null, d.author ?? null, d.association ?? null, d.state, d.reason ?? null, at);
@@ -5743,7 +6025,7 @@ export function openLedger(
       return (db.query(`SELECT * FROM pr_events WHERE link_id = ?${q} ORDER BY rowid`).all(linkId, ...(states ?? [])) as PrEventDbRow[]).map(mapPrEvent);
     },
     queueRound(linkId, at, maxRounds) {
-      return db.transaction(() => {
+      return writeTx(() => {
         const link = db.query(`SELECT state, rounds, rounds_base FROM pr_links WHERE id = ?`).get(linkId) as { state: string; rounds: number; rounds_base: number } | null;
         if (!link || link.state !== "open") return undefined;
         const n = (db.query(`SELECT count(*) AS n FROM pr_events WHERE link_id = ? AND state = 'new'`).get(linkId) as { n: number }).n;
@@ -5759,7 +6041,7 @@ export function openLedger(
       })();
     },
     releasePrRound(linkId, round, at) {
-      db.transaction(() => {
+      writeTx(() => {
         db.query(`UPDATE pr_events SET state = 'new', round = NULL WHERE link_id = ? AND state = 'queued' AND round = ?`).run(linkId, round);
         db.query(`UPDATE pr_links SET rounds = ?, delivered_round = MIN(delivered_round, ?), updated_at = ? WHERE id = ? AND rounds = ?`).run(round - 1, round - 1, at, linkId, round);
         db.query(`UPDATE project_todos SET pr_cont = 1 WHERE pr_link_id = ? AND pr_round = ? AND pr_cont IS NULL`).run(linkId, round);

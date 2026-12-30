@@ -23,6 +23,8 @@ export interface Embedder {
   embed(texts: string[]): Promise<EmbedResult>;
   /** A search query's vector (`queryTimeoutMs`), from the query cache when it holds it. */
   embedQuery(text: string): Promise<QueryVector>;
+  /** A cache-only lookup cannot issue an embedding request. */
+  cachedQuery?(text: string): Float32Array | undefined;
 }
 
 /** How many characters of the revision the model tag keeps. */
@@ -39,7 +41,7 @@ export function withTag(e: Embedder, tag: string): Embedder {
   return { tag, dims: e.dims, probe: () => e.probe(), embed: (texts) => e.embed(texts), embedQuery: (text) => e.embedQuery(text) };
 }
 
-type Call = { ok: true; res: Response } | EmbedFailure;
+type Call = { ok: true; res: Response; deadline: AbortSignal } | EmbedFailure;
 
 export function openEmbedder(
   cfg: EmbedderCfg,
@@ -66,18 +68,20 @@ export function openEmbedder(
   const fail = (reason: MeaningOffReason, retryAfterMs?: number): EmbedFailure => ({ ok: false, reason, ...(retryAfterMs !== undefined ? { retryAfterMs } : {}) });
 
   async function call(path: string, timeoutMs: number, body?: unknown): Promise<Call> {
+    let deadline: AbortSignal | undefined;
     try {
+      deadline = AbortSignal.timeout(timeoutMs);
       const res = await doFetch(`${base}${path}`, {
         method: body === undefined ? "GET" : "POST",
         headers: { authorization: `Bearer ${key}`, ...(body === undefined ? {} : { "content-type": "application/json" }) },
         ...(body === undefined ? {} : { body: JSON.stringify(body) }),
-        signal: AbortSignal.timeout(timeoutMs),
+        signal: deadline,
         redirect: "error",
       });
-      return { ok: true, res };
+      return { ok: true, res, deadline };
     } catch (e) {
       // The error text is never kept: a transport error may quote the request.
-      if (isTimeout(e)) return { ...fail("embedder_slow"), timedOut: true };
+      if (isTimeout(e, deadline)) return { ...fail("embedder_slow"), timedOut: true };
       verified = false;
       return fail("embedder_down");
     }
@@ -92,8 +96,9 @@ export function openEmbedder(
     let info: { model_id?: unknown; model_sha?: unknown };
     try {
       info = (await r.res.json()) as typeof info;
-    } catch {
-      return (verified = false), { state: "down", reason: "embedder_down" };
+    } catch (e) {
+      verified = false;
+      return { state: "down", reason: isTimeout(e, r.deadline) ? "embedder_slow" : "embedder_down" };
     }
     verified = info.model_id === cfg.model && info.model_sha === cfg.revision;
     return verified ? { state: "up" } : { state: "off", reason: "embedder_wrong_model" };
@@ -126,7 +131,8 @@ export function openEmbedder(
     let body: unknown;
     try {
       body = await res.json();
-    } catch {
+    } catch (e) {
+      if (isTimeout(e, r.deadline)) return { ...fail("embedder_slow"), timedOut: true };
       return fail("embedder_down");
     }
     if (!Array.isArray(body) || body.length !== texts.length) return fail("embedder_down");
@@ -151,18 +157,24 @@ export function openEmbedder(
     return post(texts, timeoutMs);
   }
 
+  function cachedQuery(text: string) {
+    const hit = cache.get(text);
+    if (hit) {
+      cache.delete(text);
+      cache.set(text, hit);
+    }
+    return hit;
+  }
+
   return {
     tag: modelTag(cfg.model, cfg.dims, cfg.revision),
     dims: cfg.dims,
     probe,
     embed: (texts) => run(texts, cfg.timeoutMs),
+    cachedQuery,
     async embedQuery(text) {
-      const hit = cache.get(text);
-      if (hit) {
-        cache.delete(text);
-        cache.set(text, hit);
-        return { ok: true, vector: hit };
-      }
+      const hit = cachedQuery(text);
+      if (hit) return { ok: true, vector: hit };
       const r = await run([text], cfg.queryTimeoutMs);
       if (!r.ok) return r;
       const vector = r.vectors[0]!;

@@ -1,6 +1,13 @@
 # ADR-0078: Codex read-only side lanes
 
-Status update (2026-11-08): ADR-0106 supersedes provider selection for public own-work read-only runs. They use governed Claude so internet access does not weaken the preventive lane boundary. This ADR remains applicable to Codex runs with explicitly disabled/restricted networking. Filesystem read-only alone does not prevent remote writes.
+**Status:** superseded by [ADR-0172](0172-codex-workers-without-sandbox.md) for Codex read-only side-lane execution.
+
+[ADR-0106](0106-own-work-workers-have-public-internet-with-independent-filesystem-policy.md)
+already moved public own-work read-only runs to governed Claude. ADR-0172 also removes
+restricted/offline Codex launches: incompatible restrictions cause refusal, rather
+than a full-access upgrade. The sandbox decision and verification below are historical;
+queue, budget and side-slot limits remain applicable. Filesystem read-only alone does
+not prevent remote writes.
 
 ## Context
 

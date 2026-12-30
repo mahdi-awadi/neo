@@ -4,14 +4,17 @@
 // a measurement problem must never destroy a session.
 import { startLimitTimer, timerMs } from "./limits";
 import { encodeCwd } from "./encode-cwd";
+import { assistantCacheRead } from "./resume-cache";
+import { decodeUsageLines, inspectTranscript, mayContainUsage, readTranscript, sessionTranscriptPath, transcriptTail, type TranscriptState } from "./transcript-reader";
 import { CLAUDE_TIER_MODELS } from "./model-resolver";
 import type { IntegrationGap } from "./producers/restart";
-import { existsSync, readFileSync, writeFileSync, statSync, openSync, readSync, closeSync, mkdirSync, renameSync, rmSync } from "node:fs";
+import { lstatSync, existsSync, readFileSync, statSync, mkdirSync, renameSync, rmSync } from "node:fs";
+import { nodeNoteFs } from "./memory-dir";
 import { dirname, join, resolve } from "node:path";
 import { homedir } from "node:os";
 import type { Order, SessionInfo, Provider } from "../types";
 import type { Registry } from "./registry";
-import type { Ledger, ContextEventRow } from "./ledger";
+import type { Ledger, ContextEventRow, Cause } from "./ledger";
 import type { WorkClass } from "./budget";
 import { measureContext, type ContextFacts } from "./context-meter";
 import { instructionEventSink } from "./instruction-files";
@@ -51,6 +54,9 @@ export function recordSessionWindow(ledger: Pick<Ledger, "getMeta" | "setMeta">,
   if (!sessionId || !model || !Number.isFinite(tokens) || tokens <= 0) return;
   const key = `sdk-context-window:${sessionId}`;
   const prior = ledger.getMeta(key)?.value;
+  // Every result still journals its activity. The session's current value only
+  // needs a write on the first observation or a real change.
+  if (prior && typeof prior === "object" && (prior as Record<string, unknown>)[model] === tokens) return;
   ledger.setMeta(key, { ...(prior && typeof prior === "object" ? prior : {}), [model]: tokens }, Date.now());
 }
 
@@ -73,7 +79,7 @@ export function workerSelection(deps: RunDeps): WorkerSelection {
 
 export function decideWorkerTransition(input: {
   previous?: WorkerSelection; target: WorkerSelection; measuredContextTokens?: number;
-  active: boolean; safe: boolean; canResumeOldForHandoff: boolean;
+  active: boolean; safe: boolean | (() => boolean); canResumeOldForHandoff: boolean;
 }): WorkerTransition {
   const { previous, target } = input;
   if (target.provider !== "subscription" || (previous && previous.provider !== "subscription")) return { kind: "keep" };
@@ -85,7 +91,7 @@ export function decideWorkerTransition(input: {
   const changed = previous !== undefined && canonical(previous.model) !== canonical(target.model);
   if (!downgrade && !changed) return { kind: "keep" };
   if (input.active) return { kind: "wait", reason: "active" };
-  if (!input.safe) return { kind: "wait", reason: "unsafe" };
+  if (!(typeof input.safe === "function" ? input.safe() : input.safe)) return { kind: "wait", reason: "unsafe" };
   if (!input.canResumeOldForHandoff) return { kind: "wait", reason: "legacy-context" };
   return { kind: "handoff", reason: downgrade ? "context-downgrade" : "model-change" };
 }
@@ -97,6 +103,18 @@ export function recordSessionContextLaunch(ledger: Pick<Ledger, "setMeta">, data
     orderSize: big ? "big" : "ordinary", contextTokens: big ? 1000000 : 200000,
     provider: data.provider ?? "subscription", model: data.model, effort: data.effort,
   }, Date.now());
+}
+
+/** A reader that sees a new worker selection must see the launch that supplied it. */
+export function recordWorkerLaunch(
+  ledger: Pick<Ledger, "setMeta" | "transaction" | "recordEvent">,
+  data: Record<string, unknown>,
+  source: { folder: string; orderId?: string; cause?: Cause },
+): void {
+  ledger.transaction(() => {
+    recordSessionContextLaunch(ledger, data);
+    ledger.recordEvent("worker_context_launch", { ...source, data });
+  });
 }
 
 export function sessionWorkerSelection(ledger: Pick<Ledger, "getMeta">, sessionId: string): WorkerSelection | undefined {
@@ -182,6 +200,7 @@ export type ContextBand = "healthy" | "above" | "heavy" | "emergency";
 export type ContextReason =
   | "absolute-checkpoint"
   | "context-downgrade"
+  | "expired-session"
   | "model-change"
   | "emergency"
   | "above-sweet-spot"
@@ -295,9 +314,22 @@ export function setNeoNotesDir(dir: string): void {
 export function neoNotePath(folder: string): string {
   return join(neoNotesDir, `${encodeCwd(folder)}.md`);
 }
+/** A missing file can be created. A redirected or special file must never
+ *  be passed on to the worker or replaced as if it were absent. */
+function inspectNote(path: string) {
+  const st = lstatSync(path, { throwIfNoEntry: false });
+  if (st && !st.isFile()) throw new Error("Expected a regular handoff note");
+  return st;
+}
+function readNoteFile(path: string): string {
+  const text = nodeNoteFs.read(path);
+  if (text === undefined) throw new Error("Cannot read handoff note");
+  return text;
+}
 function writeNoteFile(path: string, content: string): void {
   mkdirSync(dirname(path), { recursive: true });
-  writeFileSync(path, content);
+  inspectNote(path);
+  nodeNoteFs.writeAtomic(path, content);
 }
 function writeNeoNote(folder: string, content: string): void {
   writeNoteFile(neoNotePath(folder), content);
@@ -355,11 +387,11 @@ export function contextLabel(occupancy: number, cfg?: BandCfg): string {
 }
 
 /** Verdicts that replaced a session (a `deferred` or `resumed` row is not a reset). */
-const RESET_VERDICTS = new Set(["handoff", "clear", "fresh"]);
+const RESET_VERDICTS = ["handoff", "clear", "fresh"] as const;
 
 /** The folder's newest context reset, if any. */
 export function lastContextReset(ledger: Pick<Ledger, "listContextEvents">, folder: string): ContextEventRow | undefined {
-  return ledger.listContextEvents({ folder, limit: 20 }).find((e) => RESET_VERDICTS.has(e.verdict));
+  return ledger.listContextEvents({ folder, verdicts: RESET_VERDICTS, limit: 1 })[0];
 }
 
 /** `↻ handoff 2h ago (above-sweet-spot)` */
@@ -398,9 +430,8 @@ export function decideContext(
   return { verdict: "keep", band };
 }
 
-/** Running totals of one transcript, up to `offset` (the byte after its last complete line). */
+/** Running context totals. No transcript text is retained. */
 interface TranscriptTally {
-  offset: number;
   turns: number;
   firstTs: number;
   lastInputSide: number;
@@ -410,13 +441,19 @@ interface TranscriptTally {
   lastId?: string;
 }
 
-// Transcripts are append-only and grow to tens of MB, and every live session is measured on each
-// console poll and gate check. So each path keeps its tally and a call parses only the appended
-// bytes. A file smaller than the tally's offset was rewritten: it is read again from the start.
-const tallies = new Map<string, TranscriptTally>();
+// Keep only the tally and cursor. The shared reader detects replacements
+// and keeps an unterminated record separate until its newline arrives.
+const tallies = new Map<string, TranscriptState<TranscriptTally>>();
+
+function copyTally(prior?: TranscriptTally): TranscriptTally {
+  if (!prior) return { turns: 0, firstTs: 0, lastInputSide: 0 };
+  return { ...prior, ...(prior.seen ? { seen: new Set(prior.seen) } : {}) };
+}
 
 function foldLines(t: TranscriptTally, text: string): void {
   for (const line of text.split("\n")) {
+    // Any record can supply the first timestamp, including the operator's prompt.
+    if (t.firstTs && !mayContainUsage(line)) continue;
     const trimmed = line.trim();
     if (!trimmed) continue;
     let obj: { type?: string; timestamp?: string; message?: { usage?: Record<string, number>; model?: string } };
@@ -425,6 +462,7 @@ function foldLines(t: TranscriptTally, text: string): void {
     } catch {
       continue;
     }
+    if (!obj) continue;
     const ts = obj.timestamp ? Date.parse(obj.timestamp) : NaN;
     if (!t.firstTs && Number.isFinite(ts)) t.firstTs = ts;
     const u = obj.type === "assistant" ? obj.message?.usage : undefined;
@@ -456,37 +494,20 @@ export function sessionContext(
   opts: { projectsDir?: string; now?: () => number; windowTokensByModel?: Record<string, number> } = {},
 ): ContextSignals {
   const none: ContextSignals = { occupancy: 0, turns: 0, ageMs: 0, idleMs: 0 };
-  if (!folder || !sdkSessionId) return none;
-  const projectsDir = opts.projectsDir ?? join(homedir(), ".claude", "projects");
+  const path = sessionTranscriptPath(folder, sdkSessionId, opts.projectsDir);
+  if (!path) return none;
   const now = opts.now ?? (() => Date.now());
-  const path = join(projectsDir, encodeCwd(folder), `${sdkSessionId}.jsonl`);
   try {
-    if (!existsSync(path)) {
+    const state = readTranscript(path, tallies.get(path), {
+      copy: copyTally, add: foldLines,
+      decode: (block, tally) => tally.firstTs ? decodeUsageLines(block) : block.toString("utf8"),
+    });
+    if (!state) {
       tallies.delete(path);
       return none;
     }
-    const st = statSync(path);
-    let t = tallies.get(path);
-    if (!t || st.size < t.offset) t = { offset: 0, turns: 0, firstTs: 0, lastInputSide: 0 };
-    let tail = "";
-    if (st.size > t.offset) {
-      const buf = Buffer.alloc(st.size - t.offset);
-      const fd = openSync(path, "r");
-      try {
-        readSync(fd, buf, 0, buf.length, t.offset);
-      } finally {
-        closeSync(fd);
-      }
-      // Commit only complete lines (split on the byte, so a multi-byte character is never cut).
-      const cut = buf.lastIndexOf(0x0a) + 1;
-      foldLines(t, buf.subarray(0, cut).toString("utf8"));
-      t.offset += cut;
-      tail = buf.subarray(cut).toString("utf8");
-    }
-    tallies.set(path, t);
-    // A last line with no newline yet still counts now, but is not committed: it is re-read when completed.
-    const view = tail ? { ...t, ...(t.seen ? { seen: new Set(t.seen) } : {}) } : t;
-    if (tail) foldLines(view, tail);
+    tallies.set(path, state);
+    const view = state.current;
     const windowTokens = windowTokensFor(view.lastModel, opts.windowTokensByModel);
     return {
       occupancy: view.lastInputSide / windowTokens,
@@ -495,37 +516,28 @@ export function sessionContext(
       ...(view.turns > 0 ? { windowTokens, ...(view.lastModel ? { model: view.lastModel } : {}) } : {}),
       turns: view.turns,
       ageMs: view.firstTs ? Math.max(0, now() - view.firstTs) : 0,
-      idleMs: Math.max(0, now() - st.mtimeMs),
+      idleMs: Math.max(0, now() - state.mtimeMs),
     };
   } catch {
+    tallies.delete(path);
     return none; // fail OPEN
   }
 }
 
-/** Total line count of a session's transcript file right now (same path sessionContext reads).
- *  Captured at the context-policy gate, BEFORE a resume, so the caller can later scan only the
- *  lines appended AFTER that point (see firstAssistantCacheReadAfter) — scanning the whole
- *  transcript would pick up a LATER turn, which reflects a cache the resume's own first turn just
- *  rewarmed, not the idle gap being measured. `undefined` when unreadable; fail-open, never throws. */
+// Legacy offline comparisons use line offsets. Remove one trailing newline
+// in both reads, otherwise the appended turn's index would be one too high.
+function transcriptLines(folder: string, sid: string, projectsDir?: string): string[] | undefined {
+  const path = sessionTranscriptPath(folder, sid, projectsDir);
+  return path ? inspectTranscript(path, fd => readFileSync(fd, "utf8").replace(/\n$/, "").split("\n")) : undefined;
+}
+
+/** Count lines before an offline resume comparison. Interactive callers use captureResumeCache. */
 export function transcriptLineCount(
   folder: string,
   sdkSessionId: string,
   opts: { projectsDir?: string } = {},
 ): number | undefined {
-  if (!folder || !sdkSessionId) return undefined;
-  const projectsDir = opts.projectsDir ?? join(homedir(), ".claude", "projects");
-  const path = join(projectsDir, encodeCwd(folder), `${sdkSessionId}.jsonl`);
-  try {
-    if (!existsSync(path)) return undefined;
-    // Every real transcript line (including the last) is newline-terminated, so a naive
-    // `.split("\n")` counts a phantom trailing "" element (a 1-record file would count as 2).
-    // Strip exactly one trailing newline first so this count lines up with the SAME strip
-    // firstAssistantCacheReadAfter applies before indexing — otherwise `afterLine` would land one
-    // index too far once the resume's own newline-terminated lines are appended.
-    return readFileSync(path, "utf8").replace(/\n$/, "").split("\n").length;
-  } catch {
-    return undefined; // fail OPEN
-  }
+  return transcriptLines(folder, sdkSessionId, opts.projectsDir)?.length;
 }
 
 /** The FIRST assistant turn strictly after line index `afterLine` that carries usage — i.e. the
@@ -542,31 +554,13 @@ export function firstAssistantCacheReadAfter(
   afterLine: number,
   opts: { projectsDir?: string } = {},
 ): number | undefined {
-  if (!folder || !sdkSessionId) return undefined;
-  const projectsDir = opts.projectsDir ?? join(homedir(), ".claude", "projects");
-  const path = join(projectsDir, encodeCwd(folder), `${sdkSessionId}.jsonl`);
-  try {
-    if (!existsSync(path)) return undefined;
-    // Same trailing-newline strip as transcriptLineCount, so an `afterLine` captured from that
-    // count indexes into the SAME (phantom-element-free) split here.
-    const lines = readFileSync(path, "utf8").replace(/\n$/, "").split("\n");
-    for (let i = Math.max(0, afterLine); i < lines.length; i++) {
-      const trimmed = lines[i].trim();
-      if (!trimmed) continue;
-      let obj: { type?: string; message?: { usage?: Record<string, number> } };
-      try {
-        obj = JSON.parse(trimmed);
-      } catch {
-        continue;
-      }
-      const u = obj.type === "assistant" ? obj.message?.usage : undefined;
-      if (!u) continue;
-      return u.cache_read_input_tokens ?? 0;
-    }
-    return undefined; // no post-resume assistant turn found (yet) — skip, don't misrecord
-  } catch {
-    return undefined; // fail OPEN
+  const lines = transcriptLines(folder, sdkSessionId, opts.projectsDir);
+  if (!lines) return undefined;
+  for (let i = Math.max(0, afterLine); i < lines.length; i++) {
+    const tokens = assistantCacheRead(lines[i]);
+    if (tokens !== undefined) return tokens;
   }
+  return undefined;
 }
 
 /** The sections every handoff note carries (CONTEXT.md "Handoff note"). */
@@ -582,6 +576,16 @@ const SECTION_GUIDE: Record<(typeof HANDOFF_SECTIONS)[number], string> = {
 };
 
 const NOTE_SHAPE = HANDOFF_SECTIONS.map((h) => `## ${h} — ${SECTION_GUIDE[h]}`).join("\n");
+
+// A waiting order already has the old worker's context. Neo can persist its
+// answer and add fresh Git facts without another round of file tools.
+const RESUME_NOTE_PROMPT = [
+  "Return the full handoff note in your final reply for the session taking over. Neo will save it and add the current Git facts.",
+  "Use your existing context. Do not edit files for the note or run commands. Leave the project's HANDOFF.md alone.",
+  "Write a short, factual note even if nothing changed. Include known commits, name uncommitted work and number the next steps.",
+  "Use these exact Markdown headings and put the answer below each. Mark anything you cannot confirm as unknown.",
+  ...HANDOFF_SECTIONS.map(h => `## ${h}`),
+].join("\n");
 
 /** The handoff turn's brief: write Neo's note — at its own path, outside the repo (ADR-0029). The
  *  project's own HANDOFF.md, if it has one, is the project's and is left alone. */
@@ -627,6 +631,18 @@ export function continuationBrief(task?: string): string {
 export function missingSections(note: string): string[] {
   const heads = new Set(note.split("\n").filter((l) => l.startsWith("## ")).map((l) => l.slice(3).trim().toLowerCase()));
   return HANDOFF_SECTIONS.filter((h) => !heads.has(h.toLowerCase()));
+}
+
+// The resume prompt itself contains all six headings. A successful turn
+// that copies the template must not discard the only resumable session.
+function answeredResumeNote(reply: string): boolean {
+  const answers = new Set<string>();
+  let section = "";
+  for (const line of handoffNoteBody(reply).split("\n")) {
+    if (line.startsWith("## ")) section = line.slice(3).trim().toLowerCase();
+    else if (section && line.trim()) answers.add(section);
+  }
+  return HANDOFF_SECTIONS.every(h => answers.has(h.toLowerCase()));
 }
 
 export interface HandoffFacts {
@@ -682,13 +698,13 @@ export async function finalizeScopedHandoffNote(store: ScopedHandoffNoteStore, s
   return true;
 }
 
-/** The note's identity right now (mtime + size), or undefined when there is none. Taken BEFORE a
+/** The note's identity right now (file, mtime and size), or undefined when there is none. Taken BEFORE a
  *  handoff turn and compared after it: comparing the mtime with the wall clock is wrong, because file
  *  times come from a coarse kernel clock that can lag `Date.now()` by milliseconds. */
 export function noteStamp(folder: string): string | undefined {
   try {
-    const st = statSync(neoNotePath(folder));
-    return `${st.mtimeMs}:${st.size}`;
+    const st = inspectNote(neoNotePath(folder));
+    return st && `${st.dev}:${st.ino}:${st.mtimeMs}:${st.size}`;
   } catch {
     return undefined;
   }
@@ -706,7 +722,7 @@ export function finalizeHandoffNote(
   try {
     const now = noteStamp(folder);
     const written = now !== undefined && now !== opts.before;
-    const body = written ? readFileSync(path, "utf8") : opts.fallback();
+    const body = written ? readNoteFile(path) : opts.fallback();
     const note = handoffNoteBody(body);
     writeNeoNote(folder, finalizedHandoffText(note, facts));
     return { written, missing: missingSections(note), note };
@@ -729,7 +745,7 @@ export function handoffPreamble(
     const pending = ledger.pendingHandoff(folder);
     if (!pending) return undefined;
     const path = neoNotePath(folder);
-    let note = existsSync(path) ? readFileSync(path, "utf8").trim() : "(the handoff note is missing — check the git log)";
+    let note = inspectNote(path) ? readNoteFile(path).trim() : "(the handoff note is missing — check the git log)";
     if (note.length > cfg.handoffNoteMaxChars) note = `${note.slice(0, cfg.handoffNoteMaxChars)}\n\n(note truncated — read ${path} for the rest)`;
     const own = existsSync(join(folder, "HANDOFF.md"));
     const eventId = ledger.recordContextEvent(folder, "resumed", 0, now, { reason: pending.reason, boundary: "resume", detail: { handoffId: pending.id } });
@@ -868,6 +884,7 @@ export function handoffDeferred(
 
 const REASON_TEXT: Record<ContextReason, (cfg: ContextPolicyCfg) => string> = {
   "absolute-checkpoint": (c) => `measured context reached the ${c.checkpointTokens} token checkpoint`,
+  "expired-session": () => "the finished session's transcript is missing or cannot be measured",
   "context-downgrade": () => "the next worker has a smaller context limit",
   "model-change": () => "the next order requires a different model",
   emergency: (c) => `EMERGENCY — past ${pct(c.emergencyPct)}`,
@@ -990,7 +1007,7 @@ export function idleStateNote(session: SessionInfo, now: number, cause = "this s
 
 export interface WriteNoteOpts {
   now?: () => number;
-  /** Injectable writer (tests); defaults to writeFileSync. */
+  /** Injectable writer (tests). The default replaces a regular note atomically. */
   write?: (path: string, content: string) => void;
 }
 
@@ -1112,22 +1129,22 @@ const ENGINE_NOTE_MSG_CHARS = 1500;
 
 /** The last assistant texts of a session transcript, oldest first. Empty when unreadable. */
 function lastAssistantTexts(folder: string, sessionId: string, n: number, projectsDir: string): string[] {
-  try {
-    const lines = readFileSync(join(projectsDir, encodeCwd(folder), `${sessionId}.jsonl`), "utf8").trim().split("\n");
-    const out: string[] = [];
-    for (let i = lines.length - 1; i >= 0 && out.length < n; i--) {
-      try {
-        const j = JSON.parse(lines[i]!) as { type?: string; message?: { content?: unknown } };
-        if (j.type !== "assistant" || !Array.isArray(j.message?.content)) continue;
-        const text = (j.message!.content as Array<{ type?: string; text?: string }>).filter((c) => c.type === "text" && c.text).map((c) => c.text!).join("\n").trim();
-        if (text) out.unshift(text.length > ENGINE_NOTE_MSG_CHARS ? `${text.slice(0, ENGINE_NOTE_MSG_CHARS)} …` : text);
-      } catch {}
-    }
-    return out;
-  } catch {
-    return [];
-  }
+  const path = sessionTranscriptPath(folder, sessionId, projectsDir);
+  if (!path) return [];
+  return transcriptTail(path, n, line => {
+    if (!line.includes('"assistant"') && !line.includes("\\u")) return undefined;
+    try {
+      const j = JSON.parse(line) as { type?: string; message?: { content?: unknown } };
+      if (j?.type !== "assistant" || !Array.isArray(j.message?.content)) return undefined;
+      const text = j.message.content.filter(c => c?.type === "text" && typeof c.text === "string" && c.text)
+        .map(c => c.text).join("\n").trim();
+      if (text) return text.length > ENGINE_NOTE_MSG_CHARS ? `${text.slice(0, ENGINE_NOTE_MSG_CHARS)} …` : text;
+    } catch { /* skip a malformed record and look for the preceding message */ }
+    return undefined;
+  });
 }
+
+export type EngineNoteCause = "write-failed" | "transcript-missing" | "transcript-unreadable";
 
 /** D9 (operator, 2026-11-19): the handoff note Neo writes itself after the old session failed to write one
  *  `failures` times, so a handoff never holds a queue for ever. A complete saved note is kept (marked); otherwise
@@ -1136,13 +1153,17 @@ function lastAssistantTexts(folder: string, sessionId: string, n: number, projec
 export function engineHandoffNote(
   folder: string,
   sessionId: string | undefined,
-  o: { task?: string; failures: number; saved: string | undefined; projectsDir?: string },
+  o: { task?: string; failures: number; saved: string | undefined; projectsDir?: string; cause: EngineNoteCause },
 ): string {
-  const mark = `${ENGINE_NOTE_MARK}: the session failed to write one ${o.failures} times._`;
+  const lost = o.cause === "write-failed" ? undefined : o.cause === "transcript-missing" ? "is missing" : "cannot be measured";
+  const mark = lost
+    ? `${ENGINE_NOTE_MARK} because the finished session's transcript ${lost}._`
+    : `${ENGINE_NOTE_MARK}: the session failed to write one ${o.failures} times._`;
   if (o.saved && missingSections(handoffNoteBody(o.saved)).length === 0) {
     return `${mark} It keeps the last complete note the worker saved; check it against the engine facts below.\n\n${handoffNoteBody(o.saved)}`;
   }
-  const said = sessionId ? lastAssistantTexts(folder, sessionId, ENGINE_NOTE_TAIL, o.projectsDir ?? join(homedir(), ".claude", "projects")) : [];
+  // A transcript that is missing or refused is never read into the note.
+  const said = !lost && sessionId ? lastAssistantTexts(folder, sessionId, ENGINE_NOTE_TAIL, o.projectsDir ?? join(homedir(), ".claude", "projects")) : [];
   return [
     mark,
     "",
@@ -1153,7 +1174,7 @@ export function engineHandoffNote(
     said.length ? "Not confirmed by the worker. Its last messages:\n\n" + said.map((t) => t.split("\n").map((l) => `> ${l}`).join("\n")).join("\n\n") : "Not known: the transcript could not be read.",
     "",
     "## Next steps",
-    "1. Read the last messages above, `git log -5` and `git status`.\n2. Continue the open todo from there; do not repeat finished steps.",
+    `1. ${said.length ? "Read the last messages above, " : "Check "}\`git log -5\` and \`git status\`.\n2. Continue the open todo from there; do not repeat finished steps.`,
     "",
     "## Branch / commit",
     "See the engine facts below.",
@@ -1162,16 +1183,62 @@ export function engineHandoffNote(
     "Not known; check the project notes and open questions.",
     "",
     "## Gotchas",
+    lost ? "All recorded orders in this session have ended; some may have failed or been stopped, and Neo does not know what they finished. Verify the current tree before continuing." :
     `The old session could not write its own note (${o.failures} tries), so this note is less certain than usual.`,
   ].join("\n");
 }
 
+/** Recover a finished session that no worker can hand off: its transcript is missing, or cannot be
+ *  measured (ADR-0141, ADR-0167). Require an accessible transcript store, ended operator orders and an
+ *  idle session. The old session is never resumed and its launch size is never guessed. */
+export function recoverExpiredSession(
+  folder: string, chatId: number, sessionId: string, existing: SessionInfo | undefined,
+  cfg: ContextPolicyCfg, deps: Pick<HandoffDeps, "ledger" | "registry" | "notify">,
+): boolean {
+  const { ledger, registry } = deps;
+  if (!/^[a-zA-Z0-9_-]+$/.test(sessionId) || folder.length > 200 ||
+      ledger.getMeta(`worker-context-launch:${sessionId}`) || ledger.pendingHandoff(folder)) return false;
+  if (existing && (existing.status === "running" || existing.blockedOn || existing.customerDriven ||
+      existing.sdkSessionId !== sessionId || existing.order.chatId !== chatId)) return false;
+  if (registry.list().some(s => s.order.folder === folder && s.status === "running")) return false;
+  const siblings = registry.list().filter(s => s.order.folder === folder && s.order.chatId === chatId);
+  if (siblings.some(s => s.blockedOn || s.customerDriven)) return false;
+  if (ledger.lastSessionFor(folder, chatId, "subscription") !== sessionId || !ledger.endedResumes(folder, chatId)) return false;
+  const projects = join(process.env.CLAUDE_CONFIG_DIR?.trim() || join(homedir(), ".claude"), "projects");
+  if (!statSync(projects).isDirectory()) return false;
+  const cause = lostTranscript(folder, sessionId, projects);
+  if (!cause) return false;
+  if (gitUnreadable(folder)) return false;
+  const session: SessionInfo = existing ?? {
+    id: "", name: "", sdkSessionId: sessionId, status: "idle", startedAt: 0, lastActivityAt: 0,
+    order: { id: "", source: "neo", folder, task: "", chatId, createdAt: 0 },
+  };
+  const done = engineWrittenHandoff(session, cfg, {
+    ...deps, boundary: "resume", decision: { verdict: "handoff", band: "healthy", reason: "expired-session" },
+  }, 0, cause);
+  // Every ledger ID is retired; no idle session in this chat may still hold an older one.
+  if (done) for (const s of siblings) if (s.sdkProvider !== "codex" && s.sdkSessionId) registry.setSdkSessionId(s.id, "");
+  return done;
+}
+
+/** Why the transcript cannot serve a handoff; undefined when it can, or when the store gives no clear answer. */
+function lostTranscript(folder: string, sessionId: string, projectsDir: string): EngineNoteCause | undefined {
+  try {
+    lstatSync(join(projectsDir, encodeCwd(folder), `${sessionId}.jsonl`));
+  } catch (e) {
+    return (e as NodeJS.ErrnoException).code === "ENOENT" ? "transcript-missing" : undefined;
+  }
+  // Zero usage records covers an empty, malformed or refused (not a regular file) transcript.
+  return sessionContext(folder, sessionId, { projectsDir }).turns === 0 ? "transcript-unreadable" : undefined;
+}
+
 /** Hand off with the engine's own note (D9). True when the handoff completed, as `completeHandoff` reports it. */
-export function engineWrittenHandoff(session: SessionInfo, cfg: ContextPolicyCfg, deps: HandoffDeps, failures: number): boolean {
+export function engineWrittenHandoff(
+  session: SessionInfo, cfg: ContextPolicyCfg, deps: HandoffDeps, failures: number, cause: EngineNoteCause = "write-failed",
+): boolean {
   const folder = session.order.folder;
-  let saved: string | undefined;
-  try { saved = readFileSync(neoNotePath(folder), "utf8"); } catch {}
-  const reply = engineHandoffNote(folder, session.sdkSessionId, { task: session.order.task, failures, saved });
+  const saved = nodeNoteFs.read(neoNotePath(folder));
+  const reply = engineHandoffNote(folder, session.sdkSessionId, { task: session.order.task, failures, saved, cause });
   return completeHandoff(session, cfg, { ...deps, requireContinuity: true }, { before: noteStamp(folder), occupancy: 0, reply, writtenBy: "engine" });
 }
 
@@ -1183,7 +1250,7 @@ function setNoteAside(folder: string): { prev?: string; settle: (ok: boolean) =>
   const path = neoNotePath(folder);
   const prev = `${path}.prev`;
   try {
-    if (!existsSync(path)) return { settle: () => {} };
+    if (!inspectNote(path)) return { settle: () => {} };
     renameSync(path, prev);
   } catch {
     return { settle: () => {} };
@@ -1200,6 +1267,7 @@ function setNoteAside(folder: string): { prev?: string; settle: (ok: boolean) =>
 }
 
 async function handoffTurnThenComplete(session: SessionInfo, cfg: ContextPolicyCfg, deps: HandoffDeps): Promise<boolean> {
+  try { inspectNote(neoNotePath(session.order.folder)); } catch { return false; }
   const aside = deps.requireContinuity ? setNoteAside(session.order.folder) : { settle: () => {} };
   let ok = false;
   try {
@@ -1217,22 +1285,37 @@ async function handoffTurn(session: SessionInfo, cfg: ContextPolicyCfg, deps: Ha
   const prevLine = prevNote
     ? `\n\nYour previous note is at ${prevNote}; read it if it helps. Write the file again in full even if nothing changed: Neo accepts only a note written in this turn.`
     : "";
+  const directReply = deps.requireContinuity && deps.boundary === "resume";
+  const prompt = directReply
+    ? RESUME_NOTE_PROMPT
+    : handoffPrompt(session.order.folder) + prevLine;
   const order: Order = {
     id: crypto.randomUUID(),
     source: "neo",
     folder: session.order.folder,
     // A guarded turn is denied every instruction/memory write (ADR-0094): it must not be asked to save memory.
-    task: (deps.runDeps?.instructionFiles ? handoffPrompt(session.order.folder) : FACTS_LINE + "\n\n" + handoffPrompt(session.order.folder)) + prevLine,
+    task: deps.runDeps?.instructionFiles ? prompt : FACTS_LINE + "\n\n" + prompt,
     chatId: session.order.chatId,
     createdAt: now(),
   };
   const start = deps.start ?? (deps.run ? wrapRunAsStart(deps.run) : startOrder);
   const sink = instructionEventSink(deps.ledger, { orderId: order.id, folder: order.folder });
   let reply: string | undefined; // the turn's final text: the note, when the worker could not write the file
+  // startOrder keeps its input open for follow-ups. A handoff has just one brief.
+  // Wait for settlement (including background work), then close input and still
+  // await done for the final reply and instruction checks. A result alone is too early.
+  let run: ReturnType<typeof startOrder> | undefined;
+  let settled = false;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const onSettled = () => {
+    if (settled) return;
+    settled = true;
+    run?.close();
+  };
   try {
-    const run = start(
+    run = start(
       order,
-      { onMessage: () => {}, onEscalation: async () => "deny", ...(sink ? { onEvent: sink } : {}) },
+      { onMessage: () => {}, onEscalation: async () => "deny", onSettled, ...(sink ? { onEvent: sink } : {}) },
       {
         resume: session.sdkSessionId || undefined,
         // The handoff's own spend, under the session's class (spec §4.5). A caller that labelled the run keeps its label.
@@ -1242,24 +1325,29 @@ async function handoffTurn(session: SessionInfo, cfg: ContextPolicyCfg, deps: Ha
         restrictedWorkerNetwork: deps.runDeps?.restrictedWorkerNetwork === true || session.customerDriven === true || session.lane?.customer === true || session.order.source === "customer",
       },
     );
-    let timer: ReturnType<typeof setTimeout> | undefined;
+    if (settled) run.close(); // settlement may be synchronous during start()
     const timeout = new Promise<"timeout">((res) => {
       timer = startLimitTimer(cfg.handoffTimeoutMs, () => res("timeout")); // 0 = no limit, no timer
     });
-    const settled = await Promise.race([run.done, timeout]);
-    if (settled === "timeout") {
+    const result = await Promise.race([run.done, timeout]);
+    if (result === "timeout") {
+      settled = true;
       await run.interrupt();
-    } else {
-      clearTimeout(timer);
-      reply = settled.summary;
+    } else if (result.ok && !result.apiError && result.instructionObservation !== "unavailable") {
+      // Failed SDK results also have a summary. Error text is never a note,
+      // even if it quotes the entire template from the request.
+      if (!directReply || answeredResumeNote(result.summary)) reply = result.summary;
     }
   } catch {
     // completing the handoff below is the point; a failed handoff turn must not prevent it
+  } finally {
+    settled = true;
+    clearTimeout(timer);
   }
   if (deps.requireContinuity) {
     const written = noteStamp(session.order.folder) !== undefined && noteStamp(session.order.folder) !== before;
     let complete = false;
-    try { complete = written && missingSections(readFileSync(neoNotePath(session.order.folder), "utf8")).length === 0; } catch {}
+    try { complete = written && missingSections(readNoteFile(neoNotePath(session.order.folder))).length === 0; } catch {}
     if (!complete && !(reply && missingSections(reply).length === 0)) return false;
   }
   return completeHandoff(session, cfg, deps, { before, occupancy: sig.occupancy, reply });
@@ -1284,7 +1372,10 @@ export function completeHandoff(
   if (reason === "absolute-checkpoint" && absoluteHeld(folder, deps, opts.occupancy, sessionId)) return false;
   if (strict) {
     let valid = false;
-    try { valid = noteStamp(folder) !== undefined && noteStamp(folder) !== opts.before && missingSections(readFileSync(neoNotePath(folder), "utf8")).length === 0; } catch {}
+    try {
+      const stamp = noteStamp(folder);
+      valid = stamp !== undefined && stamp !== opts.before && missingSections(readNoteFile(neoNotePath(folder))).length === 0;
+    } catch {}
     if (!valid && !(opts.reply && missingSections(opts.reply).length === 0)) return false;
   }
   let detail: Record<string, unknown> = {};
@@ -1296,13 +1387,13 @@ export function completeHandoff(
       { ...git, ...withNotLive(folder), occupancy: opts.occupancy, at: now(), boundary, reason },
       {
         before: opts.before,
-        // No file written (Codex's sandbox, a denied out-of-folder write): a reply that IS a note wins.
+        // If a write is denied, a reply containing the note itself wins.
         fallback: () => (opts.reply && missingSections(opts.reply).length < HANDOFF_SECTIONS.length ? opts.reply.trim() : idleStateNote(session, now(), "the handoff turn wrote no note")),
       },
     );
     // A required transition may clear its only resume ID only after a complete note is
     // persisted at the canonical path. A valid in-memory reply alone is insufficient.
-    if (strict && (note.note === undefined || note.missing.length > 0 || missingSections(readFileSync(neoNotePath(folder), "utf8")).length > 0)) return false;
+    if (strict && (note.note === undefined || note.missing.length > 0 || missingSections(readNoteFile(neoNotePath(folder))).length > 0)) return false;
     noteText = note.note ?? "";
     const { note: _text, ...rest } = note;
     detail = { ...rest, branch: git.branch, head: git.head, uncommitted: git.uncommitted?.length, ...(opts.writtenBy ? { writtenBy: opts.writtenBy } : {}) };
@@ -1310,12 +1401,22 @@ export function completeHandoff(
     if (strict) return false;
     // Ordinary historical handoffs keep their best-effort reset contract.
   }
-  try {
+  const record = () => deps.ledger.recordContextEvent(folder, "handoff", opts.occupancy, now(), { reason, boundary, sessionId, detail });
+  if (reason === "expired-session") {
+    if (!sessionId || !strict || opts.writtenBy !== "engine") return false;
+    deps.ledger.transaction(() => {
+      deps.ledger.retireEndedResumes(folder, session.order.chatId);
+      record();
+    });
     deps.registry.setSdkSessionId(session.id, "");
-    deps.ledger.clearSessionsFor(folder);
-    deps.ledger.recordContextEvent(folder, "handoff", opts.occupancy, now(), { reason, boundary, sessionId, detail });
-  } catch {
-    // observer-grade bookkeeping — never throw into a worker path
+  } else {
+    try {
+      deps.registry.setSdkSessionId(session.id, "");
+      deps.ledger.clearSessionsFor(folder);
+      record();
+    } catch {
+      // Ordinary historical handoffs keep their best-effort bookkeeping.
+    }
   }
   // Decided AFTER the reset above, so a continuation it queues starts a fresh session from the note.
   let tail: string | undefined;
@@ -1339,6 +1440,7 @@ function wrapRunAsStart(run: typeof runOrder): typeof startOrder {
     const done: Promise<RunResult> = run(order, handlers, runDeps);
     return {
       followUp: () => {},
+      close: () => {}, // a single-shot run has no input queue
       interrupt: async () => {
         // best-effort — the legacy single-shot seam has no real interrupt handle
       },

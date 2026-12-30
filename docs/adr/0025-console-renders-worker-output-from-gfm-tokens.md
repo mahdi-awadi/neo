@@ -41,3 +41,18 @@ visible code blocks (highlight.js core + a few languages) and adds copy buttons.
   beyond the existing 600-char result preview), and output languages are read from shape (diff, JSON),
   never by highlight.js auto-detection. Rejected: a native `<details>` element, because it hides
   the whole block, and the first lines are what the operator scans for.
+
+## Load the syntax module on demand · 21 December 2026
+
+The browser can show, fold and copy the server's escaped text without
+downloading highlight.js. Keep those controls in the initial script.
+Request the syntax grammars only when a block near the viewport has
+a supported language and fits the existing size bound. The module URL
+comes from the local build and its content version. Block text and
+language labels cannot choose a URL. Serve it behind the same login and
+private cache policy as the [main script](0023-the-console-loads-its-bundle-by-content-version.md).
+
+If loading or highlighting fails, leave the original text visible. Apply
+colours through the existing fragment sanitizer only when the code is
+still connected and the language and text have not changed. The browser
+tests cover a delayed module, a failed download and an edited block.

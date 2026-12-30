@@ -5,8 +5,6 @@
 // mode 0600; its schema runs through the ledger's `migrate()` with its `.bak-v<N>` copy.
 import type { Database } from "bun:sqlite";
 import { createHash } from "node:crypto";
-import { chmodSync, existsSync, mkdirSync, writeFileSync } from "node:fs";
-import { dirname } from "node:path";
 import { migrate } from "../ledger-migrations";
 import { openSqlite } from "../sqlite";
 import { arabicStems } from "./arabic-stem";
@@ -229,6 +227,8 @@ export interface HistoryStore {
   searchWords(q: { body?: string; stems?: string }, filter: HistoryFilter, limit: number): WordHit[];
   /** Distinct chunk texts with no vector for `tag`. */
   textsWithoutVector(tag: string, limit: number): Array<{ textHash: string; text: string }>;
+  /** Yield between transactions when a fresh work index must be built. */
+  prepareWork(tag: string, rows: number, yieldNow?: () => Promise<void>): Promise<void>;
   /** How many distinct chunk texts have no vector for `tag` (the embed backlog). */
   countWithoutVector(tag: string): number;
   /** How many points of `tag` wait for their upload (the upload backlog). */
@@ -380,39 +380,142 @@ const mapPath = (r: PathDbRow): SourcePathRow => ({
   ...(r.checked_head !== null ? { checkedHead: r.checked_head } : {}), ...(r.checked_at !== null ? { checkedAt: r.checked_at } : {}),
 });
 
+/** A connection-local index of incomplete or excluded chunks. Most passes add just a few chunks.
+ *  Track their ids in SQLite so an aborted transaction rolls back both the data and the index.
+ *  Other connections do not run our TEMP triggers. A changed data_version forces a fresh scan.
+ *  The tables contain only model tags, ids and flags. No source text or vectors are copied. */
+export function createHistoryWorkIndex(db: Database, keywordOnlyKinds: readonly string[] = []) {
+  db.run(`CREATE TEMP TABLE work_tags(tag TEXT PRIMARY KEY, version INTEGER NOT NULL,
+          total INTEGER NOT NULL, next_id INTEGER) WITHOUT ROWID`);
+  db.run("CREATE TEMP TABLE work_dirty(tag TEXT, chunk_id INTEGER, PRIMARY KEY(tag, chunk_id)) WITHOUT ROWID");
+  db.run(`CREATE TEMP TABLE work_due(tag TEXT, chunk_id INTEGER, excluded INTEGER, need_vector INTEGER,
+          need_point INTEGER, need_upload INTEGER, PRIMARY KEY(tag, chunk_id)) WITHOUT ROWID`);
+
+  // Only watch models that have been read. Shared texts can affect several chunks at once.
+  const watch = (name: string, event: string, ids: string) => db.run(
+    `CREATE TEMP TRIGGER ${name} AFTER ${event} BEGIN
+       INSERT INTO work_dirty(tag, chunk_id) ${ids} ON CONFLICT DO NOTHING;
+     END`);
+  watch("work_chunk_add", "INSERT ON main.chunks", "SELECT tag, NEW.id FROM work_tags WHERE true");
+  watch("work_chunk_edit", "UPDATE OF text_hash ON main.chunks", "SELECT tag, NEW.id FROM work_tags WHERE true");
+  watch("work_chunk_drop", "DELETE ON main.chunks", "SELECT tag, OLD.id FROM work_tags WHERE true");
+  db.run("CREATE TEMP TRIGGER work_grow AFTER INSERT ON main.chunks BEGIN UPDATE work_tags SET total = total + 1; END");
+  db.run("CREATE TEMP TRIGGER work_shrink AFTER DELETE ON main.chunks BEGIN UPDATE work_tags SET total = total - 1; END");
+  watch("work_point_add", "INSERT ON main.points", "SELECT tag, NEW.chunk_id FROM work_tags WHERE tag = NEW.tag");
+  watch("work_point_edit", "UPDATE OF uploaded_at ON main.points", "SELECT tag, NEW.chunk_id FROM work_tags WHERE tag = NEW.tag");
+  watch("work_point_drop", "DELETE ON main.points", "SELECT tag, OLD.chunk_id FROM work_tags WHERE tag = OLD.tag");
+  watch("work_vector_add", "INSERT ON main.vectors", "SELECT tag, c.id FROM work_tags CROSS JOIN chunks c WHERE tag = NEW.tag AND c.text_hash = NEW.text_hash");
+  watch("work_vector_drop", "DELETE ON main.vectors", "SELECT tag, c.id FROM work_tags CROSS JOIN chunks c WHERE tag = OLD.tag AND c.text_hash = OLD.text_hash");
+  if (keywordOnlyKinds.length) {
+    const changed = "SELECT tag, c.id FROM work_tags CROSS JOIN chunks c WHERE c.ref = ";
+    watch("work_source_add", "INSERT ON main.sources", changed + "NEW.ref");
+    watch("work_source_edit", "UPDATE OF kind ON main.sources WHEN OLD.kind <> NEW.kind", changed + "NEW.ref");
+    watch("work_source_drop", "DELETE ON main.sources", changed + "OLD.ref");
+  }
+
+  const version = db.query("PRAGMA main.data_version");
+  const current = db.query("SELECT next_id FROM work_tags WHERE tag = ? AND version = ?");
+  const tracked = db.query(`INSERT OR REPLACE INTO work_tags
+    VALUES (?, ?, (SELECT count(*) FROM chunks), (SELECT min(id) FROM chunks))`);
+  const cursor = db.query("UPDATE work_tags SET next_id = ? WHERE tag = ?");
+  const boundary = db.query("SELECT id FROM chunks WHERE id >= ? ORDER BY id LIMIT 1 OFFSET ?");
+  const dirty = "SELECT chunk_id FROM work_dirty WHERE tag = ?";
+  const remove = db.query(`DELETE FROM work_due WHERE tag = ? AND chunk_id IN (${dirty})`);
+  const clean = db.query("DELETE FROM work_dirty WHERE tag = ?");
+  const excluded = keywordOnlyKinds.length
+    ? "EXISTS (SELECT 1 FROM sources s WHERE s.ref = c.ref AND s.kind IN (SELECT value FROM json_each(?)))" : "0";
+  const kinds = keywordOnlyKinds.length ? [JSON.stringify(keywordOnlyKinds)] : [];
+  const scan = (subset: string) => db.query(`
+    INSERT INTO work_due
+    SELECT ?, id, excluded, need_vector, need_point, need_upload FROM (
+      SELECT c.id, ${excluded} AS excluded, v.text_hash IS NULL AS need_vector,
+             p.chunk_id IS NULL AS need_point, p.uploaded_at IS NULL AS need_upload
+        FROM chunks c
+        LEFT JOIN vectors v INDEXED BY vectors_tag_hash ON v.tag = ? AND v.text_hash = c.text_hash
+        LEFT JOIN points p ON p.tag = ? AND p.chunk_id = c.id
+        ${subset}
+    ) WHERE excluded OR need_vector OR need_upload`);
+  const initial = scan("WHERE c.id >= ?");
+  const slice = scan("WHERE c.id >= ? AND c.id < ?");
+  const delta = scan(`WHERE c.id IN (${dirty})`);
+
+  /** Refresh and consume in the same transaction. The return value also exposes the amount
+   *  of work for deterministic tests without relying on wall-clock timings. */
+  function refresh(tag: string, limit?: number): number | "rebuilt" | "more" {
+    const v = (version.get() as { data_version: number }).data_version;
+    let row = current.get(tag, v) as { next_id: number | null } | null;
+    const rebuild = !row || row.next_id !== null;
+    if (!row) {
+      db.query("DELETE FROM work_due WHERE tag = ?").run(tag);
+      clean.run(tag);
+      tracked.run(tag, v);
+      row = current.get(tag, v) as { next_id: number | null };
+    }
+    if (row.next_id !== null) {
+      const end = limit ? (boundary.get(row.next_id, limit) as { id: number } | null)?.id : undefined;
+      if (end !== undefined) {
+        slice.run(tag, ...kinds, tag, tag, row.next_id, end);
+        cursor.run(end, tag);
+        return "more";
+      }
+      initial.run(tag, ...kinds, tag, tag, row.next_id);
+      cursor.run(null, tag);
+    }
+    // Include edits to earlier slices that arrived while the event loop was running.
+    remove.run(tag, tag);
+    delta.run(tag, ...kinds, tag, tag, tag);
+    const changed = clean.run(tag).changes;
+    return rebuild ? "rebuilt" : changed;
+  }
+
+  const prepareSlice = db.transaction((tag: string, limit: number) => refresh(tag, limit));
+  return {
+    refresh,
+    async prepare(tag: string, rows: number, yieldNow: () => Promise<void> = () => new Promise(resolve => setImmediate(resolve))) {
+      const start = (version.get() as { data_version: number }).data_version;
+      while (prepareSlice(tag, Math.max(1, Math.floor(rows))) === "more") {
+        await yieldNow();
+        // A competing writer cannot keep this loop alive. A synchronous read will check
+        // the new version and finish any remaining work before exposing a result.
+        if ((version.get() as { data_version: number }).data_version !== start) return;
+      }
+    },
+    close() {
+      for (const stmt of [version, current, tracked, cursor, boundary, remove, clean, initial, slice, delta]) stmt.finalize();
+    },
+    forget(tag: string) {
+      db.query("DELETE FROM work_tags WHERE tag = ?").run(tag);
+      db.query("DELETE FROM work_due WHERE tag = ?").run(tag);
+      clean.run(tag);
+    },
+  };
+}
+
 /** Open (or create) `history.db` at `path`, migrated to the newest version and set to mode 0600. A file that
  *  is not a database, or cannot be read, throws a `HistoryStoreError`. */
-export function openHistoryStore(path: string, opts: Partial<StoreCfg> & { busyTimeoutMs?: number } = {}): HistoryStore {
+export function openHistoryStore(path: string, opts: Partial<StoreCfg> & { busyTimeoutMs?: number; noMigrate?: boolean } = {}): HistoryStore {
   const lockStaleMs = opts.lockStaleMs ?? STORE_DEFAULTS.lockStaleMs;
   const priorityJson = JSON.stringify(opts.embedPriority ?? STORE_DEFAULTS.embedPriority);
   const keywordOnly = opts.keywordOnlyKinds ?? STORE_DEFAULTS.keywordOnlyKinds;
-  const keywordOnlyJson = JSON.stringify(keywordOnly);
-  /** SQL true for a chunk (alias `c`) that may be embedded: its source is not of a keyword-only kind. With no such
-   *  kind it is empty, so the common case adds nothing to a query. The binding is `keywordOnlyJson`. */
-  const embeddable = (c: string): { sql: string; params: string[] } =>
-    keywordOnly.length === 0
-      ? { sql: "1", params: [] }
-      : { sql: `NOT EXISTS (SELECT 1 FROM sources ks WHERE ks.ref = ${c}.ref AND ks.kind IN (SELECT value FROM json_each(?)))`, params: [keywordOnlyJson] };
-  const onDisk = path !== ":memory:" && path !== "";
   let db: Database;
   try {
-    if (onDisk) {
-      mkdirSync(dirname(path), { recursive: true });
-      // Made 0600 before SQLite opens it, so the -wal and -shm files it creates take the same mode.
-      if (!existsSync(path)) writeFileSync(path, "", { mode: 0o600 });
-      chmodSync(path, 0o600);
-    }
-    db = openSqlite(path, { busyTimeoutMs: opts.busyTimeoutMs });
+    const current = opts.noMigrate
+      ? { version: Math.max(...HISTORY_MIGRATIONS.map(m => m.version)), label: "history" } : undefined;
+    db = openSqlite(path, { busyTimeoutMs: opts.busyTimeoutMs, current, privateFile: true });
   } catch (err) {
     throw storeError(path, err);
   }
   try {
-    migrate(db, { path, migrations: HISTORY_MIGRATIONS, label: "history" });
+    if (!opts.noMigrate) migrate(db, { path, migrations: HISTORY_MIGRATIONS, label: "history" });
   } catch (err) {
     db.close();
     throw storeError(path, err);
   }
 
+  const work = createHistoryWorkIndex(db, keywordOnly);
+  // Bun's run().changes includes writes by the temporary triggers. SQLite changes()
+  // counts only the rows of the statement whose result the caller requested.
+  const affected = () => (db.query("SELECT changes() AS n").get() as { n: number }).n;
   const q = {
     source: db.query(`SELECT * FROM sources WHERE ref = ?`),
     upsertSource: db.query(
@@ -475,6 +578,7 @@ export function openHistoryStore(path: string, opts: Partial<StoreCfg> & { busyT
   return {
     path,
     transaction: (fn) => db.transaction(fn)(),
+    prepareWork: work.prepare,
 
     getSource(ref) {
       const r = q.source.get(ref) as SourceDbRow | null;
@@ -538,9 +642,9 @@ export function openHistoryStore(path: string, opts: Partial<StoreCfg> & { busyT
         let vectors = 0;
         const hashes = [...new Set(rows.map((c) => c.textHash))];
         if (hashes.length) {
-          vectors = db
-            .query(`DELETE FROM vectors WHERE text_hash IN (${inList(hashes.length)}) AND NOT EXISTS (SELECT 1 FROM chunks c WHERE c.text_hash = vectors.text_hash)`)
-            .run(...hashes).changes;
+          db.query(`DELETE FROM vectors WHERE text_hash IN (${inList(hashes.length)}) AND NOT EXISTS (SELECT 1 FROM chunks c WHERE c.text_hash = vectors.text_hash)`)
+            .run(...hashes);
+          vectors = affected();
         }
         db.query(`DELETE FROM source_paths WHERE ref = ?`).run(ref);
         db.query(`DELETE FROM sources WHERE ref = ?`).run(ref);
@@ -646,26 +750,26 @@ export function openHistoryStore(path: string, opts: Partial<StoreCfg> & { busyT
     },
 
     textsWithoutVector(tag, limit) {
-      const e = embeddable("c");
       // Best rank first: the lowest index of the source's kind in the priority list (an unlisted kind ranks last),
       // then chunk id. A text shared by several chunks takes the best rank among its embeddable chunks.
-      return db
-        .query(
-          `SELECT c.text_hash AS textHash, MIN(c.text) AS text FROM chunks c LEFT JOIN sources s ON s.ref = c.ref
-           WHERE ${e.sql} AND NOT EXISTS (SELECT 1 FROM vectors v WHERE v.text_hash = c.text_hash AND v.tag = ?)
+      return db.transaction(() => {
+        work.refresh(tag);
+        return db.query(
+          `SELECT c.text_hash AS textHash, MIN(c.text) AS text
+           FROM work_due w JOIN chunks c ON c.id = w.chunk_id LEFT JOIN sources s ON s.ref = c.ref
+           WHERE w.tag = ? AND NOT w.excluded AND w.need_vector
            GROUP BY c.text_hash
            ORDER BY MIN(COALESCE((SELECT p.key FROM json_each(?) p WHERE p.value = s.kind), 1000000)), MIN(c.id) LIMIT ?`,
-        )
-        .all(...e.params, tag, priorityJson, limit) as Array<{ textHash: string; text: string }>;
+        ).all(tag, priorityJson, limit) as Array<{ textHash: string; text: string }>;
+      })();
     },
 
     countWithoutVector(tag) {
-      const e = embeddable("c");
-      return (
-        db
-          .query(`SELECT count(DISTINCT c.text_hash) AS n FROM chunks c WHERE ${e.sql} AND NOT EXISTS (SELECT 1 FROM vectors v WHERE v.text_hash = c.text_hash AND v.tag = ?)`)
-          .get(...e.params, tag) as { n: number }
-      ).n;
+      return db.transaction(() => {
+        work.refresh(tag);
+        return (db.query(`SELECT count(DISTINCT c.text_hash) AS n FROM work_due w JOIN chunks c ON c.id = w.chunk_id
+                          WHERE w.tag = ? AND NOT w.excluded AND w.need_vector`).get(tag) as { n: number }).n;
+      })();
     },
 
     countToUpload(tag) {
@@ -686,13 +790,13 @@ export function openHistoryStore(path: string, opts: Partial<StoreCfg> & { busyT
 
     addMissingPoints(tag, limit) {
       return db.transaction(() => {
-        const e = embeddable("c");
+        work.refresh(tag);
         const ids = db
           .query(
-            `SELECT c.id, c.ref, c.seq FROM chunks c JOIN vectors v ON v.text_hash = c.text_hash AND v.tag = ?
-             WHERE ${e.sql} AND NOT EXISTS (SELECT 1 FROM points p WHERE p.chunk_id = c.id AND p.tag = ?) ORDER BY c.id LIMIT ?`,
+            `SELECT c.id, c.ref, c.seq FROM work_due w JOIN chunks c ON c.id = w.chunk_id
+             WHERE w.tag = ? AND NOT w.excluded AND NOT w.need_vector AND w.need_point ORDER BY w.chunk_id LIMIT ?`,
           )
-          .all(tag, ...e.params, tag, limit) as Array<{ id: number; ref: string; seq: number }>;
+          .all(tag, limit) as Array<{ id: number; ref: string; seq: number }>;
         const ins = db.query(`INSERT INTO points (chunk_id, tag, point_id, uploaded_at) VALUES (?, ?, ?, NULL)`);
         for (const c of ids) {
           const pointId = pointIdOf(tag, c.ref, c.seq);
@@ -764,7 +868,8 @@ export function openHistoryStore(path: string, opts: Partial<StoreCfg> & { busyT
     },
 
     clearUploadMarks(tag) {
-      return db.query(`UPDATE points SET uploaded_at = NULL WHERE tag = ? AND uploaded_at IS NOT NULL`).run(tag).changes;
+      db.query(`UPDATE points SET uploaded_at = NULL WHERE tag = ? AND uploaded_at IS NOT NULL`).run(tag);
+      return affected();
     },
 
     pointIdsOfTag(tag) {
@@ -777,21 +882,25 @@ export function openHistoryStore(path: string, opts: Partial<StoreCfg> & { busyT
 
     dropTag(tag) {
       return db.transaction(() => {
+        work.forget(tag);
         const points = (db.query(`SELECT point_id FROM points WHERE tag = ? ORDER BY chunk_id`).all(tag) as Array<{ point_id: string }>).map((r) => r.point_id);
         db.query(`DELETE FROM points WHERE tag = ?`).run(tag);
-        const vectors = db.query(`DELETE FROM vectors WHERE tag = ?`).run(tag).changes;
-        return { points, vectors };
+        db.query(`DELETE FROM vectors WHERE tag = ?`).run(tag);
+        return { points, vectors: affected() };
       })();
     },
 
     coverage(tag) {
-      // Only chunks that may be embedded count (a keyword-only kind never gets a vector, so it must not hold the ratio down).
-      const e = embeddable("c");
-      const chunks = (db.query(`SELECT count(*) AS n FROM chunks c WHERE ${e.sql}`).get(...e.params) as { n: number }).n;
-      const uploaded = (
-        db.query(`SELECT count(*) AS n FROM points p JOIN chunks c ON c.id = p.chunk_id WHERE p.tag = ? AND p.uploaded_at IS NOT NULL AND ${e.sql}`).get(tag, ...e.params) as { n: number }
-      ).n;
-      return { chunks, uploaded, ratio: chunks === 0 ? 1 : uploaded / chunks };
+      return db.transaction(() => {
+        work.refresh(tag);
+        const total = (db.query("SELECT total FROM work_tags WHERE tag = ?").get(tag) as { total: number }).total;
+        const counts = db.query(`SELECT count(*) FILTER (WHERE excluded) AS excluded,
+          count(*) FILTER (WHERE NOT excluded AND need_upload) AS missing FROM work_due WHERE tag = ?`)
+          .get(tag) as { excluded: number; missing: number };
+        const chunks = total - counts.excluded;
+        const uploaded = chunks - counts.missing;
+        return { chunks, uploaded, ratio: chunks === 0 ? 1 : uploaded / chunks };
+      })();
     },
 
     queueDeletes(pointIds, at) {
@@ -1018,6 +1127,10 @@ export function openHistoryStore(path: string, opts: Partial<StoreCfg> & { busyT
     },
 
     close() {
+      // Prepared statements beyond Bun's connection cache can survive close_v2.
+      // Release all retained statements, including the read used to check availability.
+      work.close();
+      for (const stmt of Object.values(q)) stmt.finalize();
       db.close();
     },
   };

@@ -36,7 +36,8 @@ export interface SizeUp {
 
 /** One guard rule (spec §5.2). A path matches on `paths` (globs on the folder-relative path), `names`
  *  (regex on the basename) or `words` (regex, a whole word of `pathWords(path)`); a command matches on
- *  `commands` (regex on its head). All regexes are case-insensitive. */
+ *  `commands` (regex on its head). All regexes are case-insensitive. A path in `sizes.guard.noWords` is
+ *  matched by `paths` and `names` only. */
 export interface SizeRule {
   name: string;
   to: OrderSize;
@@ -71,7 +72,8 @@ export interface SizesCfg {
   override: { quick: string[]; big: string[] };
   quick: SizeLimits & { resultMaxLines: number; noNewFiles: string[] };
   standard: SizeLimits;
-  guard: { rules: SizeRule[]; serviceMarkers: string[]; ignore: string[] };
+  /** `noWords`: paths a rule meets by `paths` and `names` only, never by `words`; the limits still count them. */
+  guard: { rules: SizeRule[]; serviceMarkers: string[]; ignore: string[]; noWords: string[] };
   /** An attention kind's size, over its brief's own (spec §9). */
   attention: Record<string, OrderSize>;
   /** A project's own rules and global exemptions. */
@@ -122,7 +124,7 @@ const DEFAULT_RULES: SizeRule[] = [
     words: ["secrets?", "vault", "crypto(?:graphy|graphic)?", "encrypt\\w*", "decrypt\\w*", "ciphers?", "hmac", "kms", "keyring"] },
   { name: "deploy", to: "big", always: true, except: DOCUMENTS,
     paths: [".github/**", ".gitlab/**", ".circleci/**", ".husky/**", "**/k8s/**", "**/kubernetes/**", "**/helm/**",
-            "**/charts/**", "**/ansible/**", "**/terraform/**", "**/infra/**", "**/infrastructure/**", "**/deploy/**",
+            "**/charts/**", "**/ansible/**", "**/terraform/**", "**/infra/**", "infrastructure/**", "**/deploy/**",
             "**/deployment/**", "**/*.tf", "**/*.tfvars"],
     names: ["^(?:Dockerfile|Containerfile)(?:\\..+)?$", "^(?:docker-)?compose(?:\\.[\\w-]+)*\\.ya?ml$",
             "^\\.gitlab-ci\\.ya?ml$", "^\\.drone\\.ya?ml$", "^Jenkinsfile$", "^Procfile$",
@@ -154,6 +156,13 @@ const DEFAULT_IGNORE = [
   "**/*_pb.js", "**/*_pb2.py", "**/*.gen.ts", "**/*.gen.go",
 ];
 
+/** Tests, views, styles and translations: a sensitive word in such a file's name is not sensitive code. */
+const DEFAULT_NO_WORDS = [
+  "**/*.{test,spec}.*", "**/*_test.*", "**/test_*.py", "**/{test,tests,__tests__,e2e,testdata}/**",
+  "**/*.{tsx,jsx,vue,svelte,css,scss,sass,less}",
+  "**/{i18n,locales}/**/*.json",
+];
+
 export const DEFAULT_SIZES_CFG: SizesCfg = {
   enabled: true,
   default: "big",
@@ -161,7 +170,7 @@ export const DEFAULT_SIZES_CFG: SizesCfg = {
   override: { quick: ["/quick", "quick fix", "إصلاح سريع"], big: ["/full"] },
   quick: { maxFiles: 5, maxLines: 200, maxServices: 1, resultMaxLines: 3, noNewFiles: ["**/adr/**"] },
   standard: { maxFiles: 20, maxLines: 1000, maxServices: 3 },
-  guard: { rules: DEFAULT_RULES, serviceMarkers: ["Dockerfile", "Containerfile"], ignore: DEFAULT_IGNORE },
+  guard: { rules: DEFAULT_RULES, serviceMarkers: ["Dockerfile", "Containerfile"], ignore: DEFAULT_IGNORE, noWords: DEFAULT_NO_WORDS },
   attention: {},
   projects: {},
 };
@@ -248,6 +257,7 @@ export function readSizesCfg(raw: unknown): SizesCfg {
       rules: readRules(guard.rules) ?? d.guard.rules,
       serviceMarkers: strings(guard.serviceMarkers) && guard.serviceMarkers.length > 0 ? guard.serviceMarkers : d.guard.serviceMarkers,
       ignore: strings(guard.ignore) ? guard.ignore : d.guard.ignore,
+      noWords: strings(guard.noWords) ? guard.noWords : d.guard.noWords,
     },
     attention,
     projects,
@@ -361,6 +371,8 @@ export interface SizeRules {
   rules: CompiledRule[];
   /** `sizes.guard.ignore` and the project's `except`: no rule and no limit counts these paths. */
   ignore: Bun.Glob[];
+  /** `sizes.guard.noWords`: `judgeTouch` matches these paths by `paths` and `names` only. */
+  noWords: Bun.Glob[];
   /** The plan paths and `sizes.quick.noNewFiles`: a quick order creates no file there. */
   noNewFiles: Bun.Glob[];
   limits: { quick: SizeLimits; standard: SizeLimits };
@@ -390,6 +402,7 @@ export function compileSizeRules(cfg: SizesCfg, project: string, planPaths: stri
       except: globs(r.except),
     })),
     ignore: globs([...cfg.guard.ignore, ...(own?.except ?? [])]),
+    noWords: globs(cfg.guard.noWords),
     noNewFiles: globs([...planPaths, ...cfg.quick.noNewFiles]),
     limits: { quick: cfg.quick, standard: cfg.standard },
     serviceMarkers: cfg.guard.serviceMarkers,
@@ -427,7 +440,8 @@ export function serviceOf(path: string, rules: SizeRules, hasFile: (relPath: str
 const basename = (p: string) => p.slice(p.lastIndexOf("/") + 1);
 const rank = (s: OrderSize) => ORDER_SIZES.indexOf(s);
 
-/** Does rule `r` hit path `p`? `words` only when asked: an ignored path is matched by `paths` and `names` alone. */
+/** Does rule `r` hit path `p`? `words` only when asked: `judgeTouch` leaves them out for an ignored or a
+ *  `noWords` path, which `paths` and `names` alone then match. */
 function pathHits(r: CompiledRule, p: Touch["paths"][number], words = true): boolean {
   if (r.created && !p.created) return false;
   if (r.except.some((g) => g.match(p.path))) return false;
@@ -448,7 +462,7 @@ function passed(limits: SizeLimits, files: number, lines: number, services: stri
 
 /** Judge one call against the order's size (spec §5.3): (1) the planner is denied in quick and standard;
  *  (2) a quick order creates no plan, spec or ADR file; (3) the rule hits → the largest `to` (an ignored path
- *  meets only the `always` rules, by path and name); (4) the
+ *  meets only the `always` rules, by path and name; a `noWords` path meets every rule by path and name); (4) the
  *  limits → the smallest size whose limits hold the totals of `sofar` and `touch`; (5) the larger of the
  *  two, `up` when it is above `size`, with the facts of what decided (a rule hit wins a tie). Big has no
  *  move up. Pure: the caller keeps `sofar`. */
@@ -468,7 +482,8 @@ export function judgeTouch(size: OrderSize, sofar: ChangeSoFar, touch: Touch, ru
   // The secrets and deploy rules (`always`) come before the ignore list; the limits never count an ignored path.
   for (const p of touch.paths) {
     const ignored = isIgnored(p);
-    for (const r of rules.rules) if ((!ignored || r.always) && pathHits(r, p, !ignored)) consider(r, { path: p.path });
+    const words = !ignored && !rules.noWords.some((g) => g.match(p.path));
+    for (const r of rules.rules) if ((!ignored || r.always) && pathHits(r, p, words)) consider(r, { path: p.path });
   }
   for (const c of touch.commands) for (const r of rules.rules) if (r.commands?.test(c)) consider(r, { command: c });
 
@@ -610,6 +625,7 @@ export const SIZE_GUIDE =
   "just fixes it: no planner, spec, ADR or plan; one commit; a 2–3 line result. `standard`: a few files or " +
   "services (a list filter with its API) — a short plan in its task list, test-first, no approval gate. `big`: " +
   "new modules or services, migrations, auth, payment/money, prod or deploy, multi-service work — the full " +
-  "flow; a big plan waits for the operator's Approve & build. Unsure: pick the larger. No size = `big`. The " +
+  "flow; a big plan waits for the operator's Approve & build. A text, layout or style change on a money or " +
+  "login screen is not `big`. Unsure: pick the larger. No size = `big`. The " +
   "operator's `/quick`, `/full` or \"quick fix\" overrides you. The engine moves an order UP a size when it " +
   "touches a sensitive area or grows, never down, and says so.";

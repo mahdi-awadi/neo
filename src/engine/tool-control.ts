@@ -3,11 +3,13 @@
 // (session-runner's SessionControl.tools), then sweeps the call's leftover host processes by its
 // marker and its `docker exec` children inside their containers, steers the worker, and records it.
 import { basename } from "node:path";
+import type { SessionControl } from "../types";
 import type { Ledger } from "./ledger";
 import type { Registry } from "./registry";
 import { killPids, markedPids, realKill, realProcFs, treeOf, type KillOps, type ProcFs } from "./proc-tree";
 import { dockerApiOverSocket, execPidsFor, execTarget, type DockerApi } from "./docker-exec";
 import { randomInt } from "node:crypto";
+import { findSecret } from "./secret-patterns";
 
 /** The `toolControl` config block (docs/CONFIG.md). */
 export interface ToolControlCfg {
@@ -21,25 +23,32 @@ export interface ToolControlCfg {
   cardSweepMs: number;
   /** Tries to remove one card (a 429 or a network error) before it is left in the chat. */
   cardRemoveAttempts: number;
+  /** A wait loop whose task log has ended is stopped after this grace; 0 = off. */
+  waitLoopEndedGraceMs: number;
+  /** A wait loop that polls longer than this is stopped; 0 = off. */
+  waitLoopMaxMs: number;
 }
 
-export const DEFAULT_TOOL_CONTROL_CFG: ToolControlCfg = { killGraceMs: 5000, noticeAfterMs: 120_000, dockerSocket: "/var/run/docker.sock", cardSweepMs: 5000, cardRemoveAttempts: 5 };
+export const DEFAULT_TOOL_CONTROL_CFG: ToolControlCfg = { killGraceMs: 5000, noticeAfterMs: 120_000, dockerSocket: "/var/run/docker.sock", cardSweepMs: 5000, cardRemoveAttempts: 5, waitLoopEndedGraceMs: 60_000, waitLoopMaxMs: 7_200_000 };
 
 /** Parse the config value; a missing or bad field keeps its default. */
 export function readToolControlCfg(raw: unknown): ToolControlCfg {
   const r = (raw && typeof raw === "object" ? raw : {}) as Record<string, unknown>;
   const ms = (v: unknown, d: number) => (typeof v === "number" && Number.isInteger(v) && v > 0 ? v : d);
+  const msOrOff = (v: unknown, d: number) => (typeof v === "number" && Number.isInteger(v) && v >= 0 ? v : d);
   return {
     killGraceMs: ms(r.killGraceMs, DEFAULT_TOOL_CONTROL_CFG.killGraceMs),
     noticeAfterMs: ms(r.noticeAfterMs, DEFAULT_TOOL_CONTROL_CFG.noticeAfterMs),
     dockerSocket: typeof r.dockerSocket === "string" && r.dockerSocket.startsWith("/") ? r.dockerSocket : DEFAULT_TOOL_CONTROL_CFG.dockerSocket,
     cardSweepMs: ms(r.cardSweepMs, DEFAULT_TOOL_CONTROL_CFG.cardSweepMs),
     cardRemoveAttempts: ms(r.cardRemoveAttempts, DEFAULT_TOOL_CONTROL_CFG.cardRemoveAttempts),
+    waitLoopEndedGraceMs: msOrOff(r.waitLoopEndedGraceMs, DEFAULT_TOOL_CONTROL_CFG.waitLoopEndedGraceMs),
+    waitLoopMaxMs: msOrOff(r.waitLoopMaxMs, DEFAULT_TOOL_CONTROL_CFG.waitLoopMaxMs),
   };
 }
 
 export type ToolAction = "stop" | "background";
-export type Actor = { kind: "operator"; surface: "web" | "telegram" | "command" } | { kind: "company" };
+export type Actor = { kind: "operator"; surface: "web" | "telegram" | "command" } | { kind: "company" } | { kind: "engine"; reason: string; hung?: true };
 export type ToolOutcome = "stopped" | "backgrounded" | "not_running" | "refused";
 
 export interface ToolControlResult {
@@ -47,6 +56,8 @@ export interface ToolControlResult {
   outcome: ToolOutcome;
   /** One line for the person or agent who asked. */
   text: string;
+  /** A stop killed the processes, but the SDK did not confirm that the call ended. */
+  unconfirmed?: true;
   toolUseId?: string;
   command?: string;
   log?: string;
@@ -65,31 +76,114 @@ export interface ToolControlDeps {
   signal?: KillOps["signal"];
   alive?: KillOps["alive"];
   sleep?: (ms: number) => Promise<void>;
+  /** How long to wait for the SDK to answer a stop. A real timer, never `sleep`. */
+  stopWaitMs?: number;
 }
 
-const actorLabel = (a: Actor) => (a.kind === "company" ? "company" : `operator:${a.surface}`);
-const actorText = (a: Actor) => (a.kind === "company" ? "the chief of staff" : `the operator (${a.surface === "web" ? "console" : a.surface})`);
+const STOP_WAIT_MS = 15_000;
+type StopAnswer = Awaited<ReturnType<NonNullable<SessionControl["tools"]>["stop"]>>;
+
+/** The SDK's answer to a stop. No answer in time, or a throw, is a failed answer: the caller goes on. */
+async function answerOf(stop: () => Promise<StopAnswer>, waitMs: number): Promise<StopAnswer> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([
+      stop(),
+      new Promise<StopAnswer>((resolve) => {
+        timer = setTimeout(() => resolve({ ok: false, reason: `the SDK gave no answer in ${Math.round(waitMs / 1000)} s` }), waitMs);
+      }),
+    ]);
+  } catch (e) {
+    return { ok: false, reason: e instanceof Error ? e.message : String(e) };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+const actorLabel = (a: Actor) => (a.kind === "company" ? "company" : a.kind === "engine" ? "engine" : `operator:${a.surface}`);
+const actorText = (a: Actor) => (a.kind === "company" ? "the chief of staff" : a.kind === "engine" ? (a.hung ? "Neo (a silent command)" : "Neo's wait-loop guard") : `the operator (${a.surface === "web" ? "console" : a.surface})`);
+
+type CallRef = { toolUseId: string; tool: string; summary: string; since: number };
+/** A background call that has a tool-use id, in the shape of a running call. */
+const backgroundRef = (bg: { toolUseId?: string; taskId: string; since?: number; waitLoop?: { since: number } }): CallRef | undefined =>
+  bg.toolUseId
+    ? { toolUseId: bg.toolUseId, tool: "Bash", summary: `${bg.waitLoop ? "wait loop" : "background task"} ${bg.taskId} (background)`, since: bg.since ?? bg.waitLoop?.since ?? Date.now() }
+    : undefined;
 
 /** The worker's steer after a stop: what happened, and not to try it again. */
 export function stoppedSteer(command: string): string {
   return `The operator stopped your command \`${command}\`. Do not run it again unless told to; go on with the rest of the task, or say what you need.`;
 }
 
-export async function controlTool(deps: ToolControlDeps, req: { sessionId: string; toolUseId?: string; action: ToolAction; by: Actor }): Promise<ToolControlResult> {
+const DOCKER_CLIENTS = new Set(["docker", "docker-compose", "podman", "podman-compose"]);
+
+export interface CallPids {
+  /** The call's marked processes still attached to its tree: what a stop kills. */
+  host: number[];
+  /** The processes its `docker exec` clients started inside their containers. */
+  container: number[];
+  /** True when work may run where these lists do not show it: a lookup failed, or a docker client that is not an exec. */
+  unknown: boolean;
+  /** Marked but already detached (ppid 1): it may serve others, so it is never killed. */
+  detached: number[];
+  /** Why a container lookup found nothing. */
+  notes: string[];
+  /** Every host process of the call: the marked ones and their descendants. For evidence, never for a kill. */
+  seen: number[];
+}
+
+/** The processes of ONE tool call, read while its docker clients still live. */
+export async function callPids(deps: Pick<ToolControlDeps, "cfg" | "proc" | "docker">, call: { toolUseId: string }): Promise<CallPids> {
+  const proc = deps.proc ?? realProcFs;
+  const marked = markedPids(proc, call.toolUseId);
+  const host = marked.filter((p) => proc.ppid(p) !== 1);
+  const detached = marked.filter((p) => !host.includes(p));
+  const docker = deps.docker ?? dockerApiOverSocket(deps.cfg.dockerSocket);
+  const container = new Set<number>();
+  const notes: string[] = [];
+  for (const pid of host) {
+    const argv = proc.cmdline(pid);
+    if (!argv || !execTarget(argv)) continue;
+    const r = await execPidsFor({ argv, cwd: proc.cwd(pid), startedAt: proc.start?.(pid) }, docker, proc.start);
+    if (r.note) notes.push(r.note);
+    for (const p of r.pids) for (const q of treeOf(proc, p)) container.add(q);
+  }
+  const isClient = (pid: number | undefined) => pid !== undefined && DOCKER_CLIENTS.has(basename(proc.cmdline(pid)?.[0] ?? ""));
+  const roots = marked.filter((p) => !marked.includes(proc.ppid(p) ?? 0));
+  const seen = [...new Set(roots.flatMap((p) => treeOf(proc, p)))];
+  // A client's own helper (the compose plugin) is judged with its parent.
+  const hidden = seen.some(
+    (p) => isClient(p) && !isClient(proc.ppid(p)) && (detached.includes(p) || !execTarget(proc.cmdline(p)!)),
+  );
+  return { host, container: [...container], unknown: hidden || notes.length > 0, detached, notes, seen };
+}
+
+export async function controlTool(deps: ToolControlDeps, req: { sessionId: string; toolUseId?: string; action: ToolAction; by: Actor; note?: string; quiet?: true }): Promise<ToolControlResult> {
   const session = deps.registry.get(req.sessionId);
   const control = session ? deps.registry.getControl(session.id) : undefined;
   const tools = control?.tools;
   const name = session?.name ?? "that session";
   if (!session || !tools) return { ok: false, outcome: "not_running", text: `${name} has no running tool call Neo can control.` };
   const running = tools.running();
-  const call = req.toolUseId ? running.find((c) => c.toolUseId === req.toolUseId) : [...running].sort((a, b) => b.since - a.since)[0];
+  const bgCalls = (tools.liveBackground?.() ?? []).map(backgroundRef).filter((c): c is CallRef => !!c);
+  let call: CallRef | undefined = req.toolUseId ? running.find((c) => c.toolUseId === req.toolUseId) : [...running].sort((a, b) => b.since - a.since)[0];
+  let isBackground = false;
+  if (!call && req.toolUseId) call = bgCalls.find((c) => c.toolUseId === req.toolUseId);
+  else if (!call && !req.toolUseId && bgCalls.length === 1) call = bgCalls[0];
+  if (call && !running.some((c) => c.toolUseId === call!.toolUseId)) isBackground = true;
   if (!call) return { ok: false, outcome: "not_running", text: `Nothing is running in ${name} right now${req.toolUseId ? " with that id" : ""}.` };
   const folder = session.lane?.projectFolder ?? session.order.folder;
   const project = basename(folder);
   const sleep = deps.sleep ?? ((ms: number) => new Promise<void>((r) => setTimeout(r, ms)));
+  // A stop made for a queue holder (ADR-0167) keeps the command text out of the ledger and checks it for secrets.
+  const quiet = req.quiet === true || (req.by.kind === "engine" && req.by.hung === true);
   const record = (outcome: ToolOutcome, extra: Record<string, unknown> = {}) =>
-    deps.ledger.recordEvent("tool_control", { folder, sessionId: session.id, data: { by: actorLabel(req.by), action: req.action, project, session: name, toolUseId: call.toolUseId, summary: call.summary, outcome, ...extra } });
+    deps.ledger.recordEvent("tool_control", { folder, sessionId: session.id, data: { by: actorLabel(req.by), action: req.action, project, session: name, toolUseId: call.toolUseId, ...(quiet ? {} : { summary: call.summary }), outcome, ...extra } });
 
+  if (req.action === "background" && isBackground) {
+    record("not_running", { reason: "already_background" });
+    return { ok: false, outcome: "not_running", toolUseId: call.toolUseId, command: call.summary, text: `\`${call.summary}\` in ${name} is already in the background.` };
+  }
   if (req.action === "background") {
     const r = await tools.background(call.toolUseId);
     if (!r.ok) {
@@ -107,9 +201,14 @@ export async function controlTool(deps: ToolControlDeps, req: { sessionId: strin
     return { ok: true, outcome: "backgrounded", toolUseId: call.toolUseId, command: call.summary, ...(log ? { log } : {}), text: `Moved \`${call.summary}\` in ${name} to the background${log ? `; its log is ${log}` : ""}. It keeps running; the worker goes on.` };
   }
 
+  const stopCall = () => answerOf(() => tools.stop(call.toolUseId), deps.stopWaitMs ?? STOP_WAIT_MS);
   // Stop. Codex: the SDK can only end the whole turn.
   if (tools.provider === "codex") {
-    const r = await tools.stop(call.toolUseId);
+    const r = await stopCall();
+    if (!r.ok && r.reason !== undefined && r.reason !== "not_running") {
+      record("refused", { codexTurn: true, reason: r.reason });
+      return { ok: false, outcome: "refused", toolUseId: call.toolUseId, text: `Could not confirm the stop of the current Codex turn in ${name} (${r.reason}); it may still be running — check /list.` };
+    }
     record(r.ok ? "stopped" : "not_running", { codexTurn: true });
     if (r.ok) deps.reply?.(`⏹ stopped by ${actorText(req.by)}: the current Codex turn`, project, folder);
     return r.ok
@@ -120,24 +219,14 @@ export async function controlTool(deps: ToolControlDeps, req: { sessionId: strin
   const proc = deps.proc ?? realProcFs;
   const kill: KillOps = { signal: deps.signal ?? realKill.signal, alive: deps.alive ?? realKill.alive, graceMs: deps.cfg.killGraceMs, sleep };
   // Read everything BEFORE the SDK stop reparents the call's processes. Targets are the marked processes
-  // still attached to the call's tree; a marked process already detached (ppid 1: a tmux server, a build
-  // daemon it started) may serve others and is only reported.
-  const marked = markedPids(proc, call.toolUseId);
-  const targets = marked.filter((p) => proc.ppid(p) !== 1);
-  const detached = marked.length - targets.length;
+  // still attached to the call's tree; a detached one (ppid 1: a tmux server, a build daemon it started)
+  // may serve others and is only reported.
+  const found = await callPids(deps, call);
+  const { host: targets, notes } = found;
+  const detached = found.detached.length;
+  const dockerTargets = new Set(found.container);
   kill.stillOurs = (p) => markedPids({ ...proc, list: () => [p] }, call.toolUseId).length > 0 || dockerTargets.has(p);
-  // The in-container processes of the call's docker exec clients, looked up while the clients live.
-  const docker = deps.docker ?? dockerApiOverSocket(deps.cfg.dockerSocket);
-  const dockerTargets = new Set<number>();
-  const notes: string[] = [];
-  for (const pid of targets) {
-    const argv = proc.cmdline(pid);
-    if (!argv || !execTarget(argv)) continue;
-    const r = await execPidsFor({ argv, cwd: proc.cwd(pid), startedAt: proc.start?.(pid) }, docker, proc.start);
-    if (r.note) notes.push(r.note);
-    for (const p of r.pids) for (const q of treeOf(proc, p)) dockerTargets.add(q);
-  }
-  const sdk = await tools.stop(call.toolUseId);
+  const sdk = await stopCall();
   // stopTask kills the task's shell, not its grandchildren (docs/sdk-notes.md): sweep the call's own.
   const host = await killPids(targets, kill);
   const dockerKilled = dockerTargets.size ? (await killPids([...dockerTargets], kill)).killed : [];
@@ -150,16 +239,28 @@ export async function controlTool(deps: ToolControlDeps, req: { sessionId: strin
     record("refused", { reason: sdk.reason });
     return { ok: false, outcome: "refused", toolUseId: call.toolUseId, command: call.summary, text: `Could not confirm the stop of \`${call.summary}\` in ${name} (${sdk.reason ?? "unknown"}); it may still be running in the background — check /list.` };
   }
-  control!.followUp(stoppedSteer(call.summary), "steer");
-  record("stopped", { taskId: sdk.taskId, hostKilled: host.killed, survived: host.survived, dockerKilled, dockerNotes: notes });
-  deps.reply?.(`⏹ stopped by ${actorText(req.by)}: ${call.summary}`, project, folder);
+  const safe = quiet && findSecret(call.summary) ? "(command hidden: it holds a secret)" : call.summary;
+  const steer = req.by.kind === "engine" && req.by.hung
+    ? `Neo stopped your command (${req.by.reason}). Do not run it again as it is: find out why it gave no output, run long work in a way that reports progress, or say what you need.`
+    : req.by.kind === "engine"
+    ? `Neo stopped your wait loop (${req.by.reason}). ${req.note ?? ""} Do not start another polling loop: end your turn and the SDK wakes you when a background task ends, or read the file once.`.replace(/\s+/g, " ").trim()
+    : stoppedSteer(call.summary);
+  control!.followUp(steer, "steer");
+  // Processes were killed, but the SDK did not say the call ended: say exactly that.
+  const unconfirmed = !sdk.ok && sdk.reason !== "not_running" ? `the SDK did not confirm the stop (${sdk.reason ?? "unknown"})` : "";
+  record("stopped", { taskId: sdk.taskId, hostKilled: host.killed, survived: host.survived, dockerKilled, dockerNotes: notes, ...(unconfirmed ? { sdkUnconfirmed: true } : {}) });
+  deps.reply?.(`⏹ stopped by ${actorText(req.by)}: ${safe}${unconfirmed ? ` — its processes were killed; ${unconfirmed}` : ""}`, project, folder);
   const tail = [
     dockerKilled.length ? `${dockerKilled.length} process${dockerKilled.length === 1 ? "" : "es"} inside containers stopped too` : "",
     detached ? `${detached} detached process${detached === 1 ? "" : "es"} it started left running (it may serve others)` : "",
     host.survived.length ? `${host.survived.length} process${host.survived.length === 1 ? "" : "es"} would not stop` : "",
     ...notes,
   ].filter(Boolean);
-  return { ok: true, outcome: "stopped", toolUseId: call.toolUseId, command: call.summary, ...(tail.length ? { extras: tail } : {}), text: `Stopped \`${call.summary}\` in ${name}; the session goes on.${tail.length ? ` (${tail.join("; ")})` : ""}` };
+  const said = unconfirmed
+    ? `Killed the processes of \`${call.summary}\` in ${name}, but ${unconfirmed}; the session may still wait on it.`
+    : `Stopped \`${call.summary}\` in ${name}; the session goes on.`;
+  const extras = unconfirmed ? [unconfirmed, ...tail] : tail;
+  return { ok: true, outcome: "stopped", toolUseId: call.toolUseId, command: call.summary, ...(extras.length ? { extras } : {}), ...(unconfirmed ? { unconfirmed: true as const } : {}), text: `${said}${tail.length ? ` (${tail.join("; ")})` : ""}` };
 }
 
 /** "14m" / "2h" — how long a call has run. */
@@ -184,7 +285,10 @@ export async function controlByProject(
     deps.registry.findByName(req.project) ??
     deps.registry.list().find((x) => !x.lane && (x.status === "running" || x.status === "idle") && basename(x.order.folder) === req.project);
   if (!s) return { ok: false, outcome: "not_running", text: `No open session named ${req.project}.` };
-  const calls = [...(deps.registry.getControl(s.id)?.tools?.running() ?? [])].sort((a, b) => a.since - b.since);
+  const tools = deps.registry.getControl(s.id)?.tools;
+  const runningCalls: CallRef[] = [...(tools?.running() ?? [])];
+  const bgCalls = (tools?.liveBackground?.() ?? []).map(backgroundRef).filter((c): c is CallRef => !!c && !runningCalls.some((r) => r.toolUseId === c.toolUseId));
+  const calls = [...runningCalls, ...bgCalls].sort((a, b) => a.since - b.since);
   let toolUseId = req.toolUseId;
   if (!toolUseId && req.pick !== undefined) {
     toolUseId = calls[req.pick - 1]?.toolUseId;

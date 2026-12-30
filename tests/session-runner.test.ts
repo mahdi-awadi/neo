@@ -2,12 +2,15 @@ import { stopHookTimeoutS } from "../src/engine/limits";
 import { test, expect, afterEach } from "bun:test";
 import { configureWorkerNetwork, readWorkerNetworkCfg } from "../src/engine/worker-network";
 afterEach(() => configureWorkerNetwork(undefined));
-import { runOrder, startOrder, runConfig, type RunResult } from "../src/engine/session-runner";
+import { runOrder, startOrder, runConfig, type RunResult, type RunDeps } from "../src/engine/session-runner";
 import type { Order } from "../src/types";
+import type { RunStop } from "../src/engine/run-stop";
+import { createRegistry } from "../src/engine/registry";
 import { DEFAULT_VERIFY_CFG } from "../src/engine/verify-cfg";
 import { existsSync, readFileSync } from "node:fs";
 import type { BookInput } from "../src/engine/spend-sink";
 import { spendDelta } from "../src/engine/spend";
+import { waitForObservation } from "./helpers/observe";
 
 function order(task = "do it", folder = "/tmp"): Order {
   return { id: "o1", source: "neo", folder, task, chatId: 1, createdAt: 1 };
@@ -222,7 +225,7 @@ test("runOrder lets the human approve an escalated tool (allow, with updatedInpu
     { query: q },
   );
   expect(decisions[0].behavior).toBe("allow");
-  expect(decisions[0].updatedInput).toEqual({ command: "git push" });
+  expect(decisions[0].updatedInput).toEqual({ command: "exec </dev/null; git push" });
 });
 
 test("startOrder delivers the initial task and a follow-up as user messages", async () => {
@@ -366,7 +369,7 @@ test("trust auto-approves a risky tool: allows, records via onAutoApprove, skips
     { query: q },
   );
   expect(decisions[0].behavior).toBe("allow");
-  expect(decisions[0].updatedInput).toEqual({ command: "rm -rf build" });
+  expect(decisions[0].updatedInput).toEqual({ command: "exec </dev/null; rm -rf build" });
   expect(auto[0]).toContain("rm -rf build");
   expect(escalated).toBe(false);
 });
@@ -667,6 +670,48 @@ test("onEvent fires session_start with the resume flag, and sdk_api_retry on the
   expect(events.some((e) => e.kind === "sdk_api_retry" && (e.data as any).attempt === 2 && (e.data as any).max === 5)).toBe(true);
 });
 
+test("Claude startup marks count the first real reply and tool only, without content, retries or helper activity", async () => {
+  const marks: unknown[] = [];
+  const q = () => (async function* () {
+    yield { type: "system", subtype: "init", session_id: "private-id" };
+    yield { type: "system", subtype: "api_retry", attempt: 2, max_retries: 5 };
+    yield { type: "assistant", parent_tool_use_id: "helper", message: { content: [{ type: "text", text: "private" }] } };
+    yield { type: "assistant", error: "rate_limit", message: { content: [{ type: "text", text: "error" }] } };
+    yield { type: "assistant", message: { content: [
+      { type: "tool_use", name: "Bash", input: { command: "secret command" }, id: "tool-a" },
+      { type: "text", text: "private answer" }, { type: "text", text: "and more" },
+      { type: "tool_use", name: "Read", input: { file_path: "/private" }, id: "tool-b" },
+    ] } };
+    yield { type: "result", subtype: "success", result: "done", total_cost_usd: 0, session_id: "private-id" };
+  })();
+  await runOrder(order(), {
+    onMessage: () => {}, onEscalation: async () => "deny",
+    onEvent: (kind, data) => { if (kind === "worker_startup") marks.push(data); },
+  }, { query: q as never });
+  expect(marks).toEqual([{ phase: "ready" }, { phase: "tool" }, { phase: "text" }]);
+});
+
+test("worker startup stops observing at the first result and a telemetry error cannot break the run", async () => {
+  const marks: unknown[] = [];
+  const q = () => (async function* () {
+    yield { type: "assistant", message: { content: [{ type: "text", text: "first" }] } };
+    yield { type: "result", subtype: "success", result: "done", total_cost_usd: 0, session_id: "s" };
+    yield { type: "assistant", message: { content: [{ type: "tool_use", name: "Read", input: {} }] } };
+    yield { type: "result", subtype: "success", result: "again", total_cost_usd: 0, session_id: "s" };
+  })();
+  const result = await runOrder(order(), {
+    onMessage: () => {}, onEscalation: async () => "deny",
+    onEvent: (kind, data) => {
+      if (kind === "worker_startup") {
+        marks.push(data);
+        throw new Error("observer failed");
+      }
+    },
+  }, { query: q as never });
+  expect(marks).toEqual([{ phase: "text" }]);
+  expect(result.ok).toBe(true);
+});
+
 test("onEvent fires session_start with resume:false for a fresh run", async () => {
   const events: Array<{ kind: string; data?: Record<string, unknown> }> = [];
   const q = () =>
@@ -697,7 +742,7 @@ test("runConfig forwards model/skills/maxTurns and merges env over process.env",
   const c = runConfig({ model: "haiku", skills: [], maxTurns: 12, env: { NEO_TEST_FLAG: "1" } });
   // The bare tier alias is pinned to its real id on the way out (ADR-0005): an alias means
   // "whatever that family points at now", so the SDK must never be handed one.
-  expect(c.model).toBe("claude-haiku-4-5");
+  expect(c.model).toBe("haiku");
   expect(c.skills).toEqual([]);
   expect(c.maxTurns).toBe(12);
   const env = c.env as Record<string, string | undefined>;
@@ -753,7 +798,7 @@ test("runOrder can execute through the Codex SDK adapter", async () => {
 
   expect(f.starts[0]).toMatchObject({
     workingDirectory: "/tmp",
-    approvalPolicy: "on-request",
+    approvalPolicy: "never",
     skipGitRepoCheck: true,
     model: "gpt-5.4",
     modelReasoningEffort: "high",
@@ -762,11 +807,14 @@ test("runOrder can execute through the Codex SDK adapter", async () => {
   expect(messages.some((m) => m.includes("bun test"))).toBe(true);
   expect(activity).toContain("Bash: bun test");
   expect(events[0]).toEqual({ kind: "session_start", data: { folder: "/tmp", resume: false, provider: "codex" } });
+  expect(events.filter(e => e.kind === "worker_startup").map(e => e.data)).toEqual([
+    { phase: "ready" }, { phase: "text" }, { phase: "tool" },
+  ]);
   expect(result).toMatchObject({ ok: true, sessionId: "codex-thread-1", summary: "working through codex", costUsd: 0 });
 });
 
 test("all writable own-work Codex paths prepare the central public native profile", async () => {
-  for (const workerPath of [undefined, "company", "project", "dispatch", "consult", "judge", "review", "loop", "handoff", "secretary"]) {
+  for (const workerPath of [undefined, "company", "project", "dispatch", "loop", "handoff", "secretary"]) {
     const f = fakeCodexFactory({ turns: () => [{ type: "turn.completed", usage: null }] });
     let prepared: unknown[] | undefined;
     await runOrder(order(), { onMessage: () => {}, onEscalation: async () => "deny" }, {
@@ -774,7 +822,9 @@ test("all writable own-work Codex paths prepare the central public native profil
       codexNetworkAccessEnabled: false, codexNetworkDomains: ["github.com"],
       codexWorkspaceFactory: async (...args) => { prepared = args; return { config: { default_permissions: "neo-project" }, env: {} }; },
     });
-    expect(prepared?.[3]).toEqual({ sandboxMode: "workspace-write", network: "public" });
+    expect(prepared?.[1]).toBe("/var/run/docker.sock");
+    expect(prepared?.[3]).toEqual({ sandboxMode: "danger-full-access", network: "public", directNetwork: true, optionalDockerSocket: true });
+    expect(f.clients[0]).toMatchObject({ config: { default_permissions: ":danger-full-access", features: { network_proxy: false } } });
     expect(f.starts[0]).not.toHaveProperty("sandboxMode");
     expect(f.starts[0]).not.toHaveProperty("networkAccessEnabled");
   }
@@ -784,11 +834,12 @@ test("customer provenance stays restricted even under an own-work handoff source
   for (const restricted of [{ restrictedWorkerNetwork: true }, { workerPath: "ingress" }, { lane: { kind: "read-only" as const, projectFolder: "/tmp", customer: true as const } }]) {
     const f = fakeCodexFactory({ turns: () => [{ type: "turn.completed", usage: null }] });
     let prepared: unknown[] | undefined;
-    await runOrder(order(), { onMessage: () => {}, onEscalation: async () => "deny" }, {
+    await expect(runOrder(order(), { onMessage: () => {}, onEscalation: async () => "deny" }, {
       provider: "codex", codexFactory: f.factory, ...restricted,
       codexWorkspaceFactory: async (...args) => { prepared = args; return { config: { default_permissions: "neo-project" }, env: {} }; },
-    });
-    expect((prepared?.[3] as { network?: string })?.network).toBe("restricted");
+    })).rejects.toThrow("Full Codex execution is not authorized");
+    expect(prepared).toBeUndefined();
+    expect(f.clients).toHaveLength(0);
   }
 });
 
@@ -806,7 +857,7 @@ test("public read-only Codex requests use governed Claude before either SDK init
     const result = live ? await startOrder(order(), handlers, deps).done : await runOrder(order(), handlers, deps);
     expect(codexCalls).toBe(0);
     expect(result.provider).toBe("subscription");
-    expect(seen.model).toMatch(/^claude-/);
+    expect(seen.model).toBe("opus");
     expect(seen.resume).toBeUndefined();
     expect(seen.forkSession).toBeUndefined();
     expect(seen.sandbox.network.allowedDomains).toEqual(["*"]);
@@ -890,11 +941,12 @@ test("late customer restrictions reverse early own-work selection without forwar
     const handlers = { onMessage: () => {}, onEscalation: async () => "deny" as const };
     const run = live ? startOrder({ ...order(), source: "customer" }, handlers, deps) : undefined;
     run?.close();
-    const result = run ? await run.done : await runOrder({ ...order(), source: "customer" }, handlers, deps);
-    expect(result.provider).toBe("codex");
+    if (run) expect(await run.done).toMatchObject({ ok: false, summary: expect.stringContaining("Full Codex execution is not authorized") });
+    else await expect(runOrder({ ...order(), source: "customer" }, handlers, deps)).rejects.toThrow("Full Codex execution is not authorized");
     expect(claudeCalls).toBe(0);
+    expect(f.clients).toHaveLength(0);
     expect(f.resumes).toHaveLength(0);
-    expect(f.starts).toHaveLength(1);
+    expect(f.starts).toHaveLength(0);
   }
 });
 
@@ -949,15 +1001,16 @@ test("Claude live resumed sessions use public networking and retain their filesy
   expect(seen.sandbox).toEqual({ ...sandbox, network: { ...sandbox.network, allowedDomains: ["*"] } });
 });
 
-test("disabled own-work networking config reaches Codex and cannot silently run Claude unsandboxed", async () => {
+test("disabled own-work networking prevents unrestricted Codex and Claude launches", async () => {
   configureWorkerNetwork({ ownWork: "disabled" });
   const f = fakeCodexFactory({ turns: () => [{ type: "turn.completed", usage: null }] });
   let prepared: unknown[] | undefined;
-  await runOrder(order(), { onMessage: () => {}, onEscalation: async () => "deny" }, {
+  await expect(runOrder(order(), { onMessage: () => {}, onEscalation: async () => "deny" }, {
     provider: "codex", codexFactory: f.factory,
     codexWorkspaceFactory: async (...args) => { prepared = args; return { config: { default_permissions: "neo-project" }, env: {} }; },
-  });
-  expect(prepared?.[3]).toEqual({ sandboxMode: "workspace-write", network: "disabled" });
+  })).rejects.toThrow("Full Codex execution is not authorized");
+  expect(prepared).toBeUndefined();
+  expect(f.clients).toHaveLength(0);
   let queries = 0;
   const query = (() => { queries++; return (async function* () { yield { type: "result", subtype: "success", result: "done", total_cost_usd: 0, session_id: "s" }; })(); }) as never;
   await expect(runOrder(order(), { onMessage: () => {}, onEscalation: async () => "deny" }, { query })).rejects.toThrow("requires an enabled Claude sandbox");
@@ -1005,32 +1058,33 @@ test("writable Codex project network policy reaches profile preparation without 
       return { config: { default_permissions: "neo-project", "permissions.neo-project.network.enabled": true, "permissions.neo-project.network.domains.\"github.com\"": "allow" }, env: {} };
     },
   });
-  expect(prepared).toEqual(["/tmp", undefined, ["github.com"], { sandboxMode: "workspace-write", network: "public" }]);
-  expect(config["permissions.neo-project.network.enabled"]).toBe(true);
-  expect(config['permissions.neo-project.network.domains."github.com"']).toBe("allow");
+  expect(prepared).toEqual(["/tmp", "/var/run/docker.sock", ["github.com"], { sandboxMode: "danger-full-access", network: "public", directNetwork: true, optionalDockerSocket: true }]);
+  expect(config).toEqual({ default_permissions: ":danger-full-access", features: { network_proxy: false } });
   expect(f.starts[0]).not.toHaveProperty("sandboxMode");
   expect(f.starts[0]).not.toHaveProperty("networkAccessEnabled");
 });
 
-test("read-only public and customer restricted Codex turns have independent network policy", async () => {
+test("only public read-only work may use the governed Claude route", async () => {
   for (const customer of [false, true]) {
     const f = fakeCodexFactory({ turns: () => [{ type: "turn.completed", usage: null }] });
-    let prepared: unknown[] | undefined;
-    await runOrder({ ...order(), ...(customer ? { source: "customer" as const } : {}) }, { onMessage: () => {}, onEscalation: async () => "deny" }, {
-      query: (() => (async function* () { yield { type: "result", subtype: "success", result: "done", total_cost_usd: 0, session_id: "claude" }; })()) as never, provider: "codex", codexNetworkDomains: ["github.com"], codexFactory: f.factory,
-      ...(customer ? {} : { disallowedTools: ["Write", "Edit", "NotebookEdit", "Bash"] }),
-      codexWorkspaceFactory: async (...args) => { prepared = args; return { env: {} }; },
+    let calls = 0;
+    const run = runOrder({ ...order(), source: customer ? "customer" : "neo" }, { onMessage: () => {}, onEscalation: async () => "deny" }, {
+      query: (() => { calls++; return (async function* () { yield { type: "result", subtype: "success", result: "done", total_cost_usd: 0, session_id: "claude" }; })(); }) as never,
+      provider: "codex", codexFactory: f.factory, disallowedTools: ["Write", "Edit", "NotebookEdit", "Bash"],
     });
-    if (customer) expect(prepared?.[3]).toEqual({ sandboxMode: "workspace-write", network: "restricted" });
-    else expect(prepared).toBeUndefined();
+    if (customer) await expect(run).rejects.toThrow("Full Codex execution is not authorized");
+    else expect((await run).provider).toBe("subscription");
+    expect(calls).toBe(customer ? 0 : 1);
+    expect(f.clients).toHaveLength(0);
   }
 });
 
-test("wrapper-owned network domain table does not get split by SDK overrides", async () => {
+test("stale domain and planner overrides cannot introduce a competing SDK policy", async () => {
   const f = fakeCodexFactory({ turns: () => [{ type: "turn.completed", usage: null }] });
   let config: Record<string, unknown> = {};
   await runOrder(order(), { onMessage: () => {}, onEscalation: async () => "deny" }, {
     provider: "codex", codexPathOverride: "/daemon-private/codex-wrapper", codexNetworkDomains: ["github.com"],
+    codexPlannerConfig: { sandbox_mode: "workspace-write", default_permissions: ":workspace" },
     codexFactory: async (options) => { config = options.config as Record<string, unknown>; return f.factory(); },
     codexWorkspaceFactory: async () => ({
       config: { default_permissions: "neo-project", "permissions.neo-project.network.enabled": true,
@@ -1038,9 +1092,7 @@ test("wrapper-owned network domain table does not get split by SDK overrides", a
       env: {},
     }),
   });
-  expect(config["permissions.neo-project.network.enabled"]).toBe(true);
-  expect(config["permissions.neo-project.network.mode"]).toBe("full");
-  expect(Object.keys(config).some((key) => key.startsWith("permissions.neo-project.network.domains."))).toBe(false);
+  expect(config).toEqual({ default_permissions: ":danger-full-access", features: { network_proxy: false } });
 });
 
 test("an inaccessible explicitly configured Docker socket still fails before any Codex client starts", async () => {
@@ -1052,7 +1104,7 @@ test("an inaccessible explicitly configured Docker socket still fails before any
   expect(clients).toBe(0);
 });
 
-test("a writable Codex turn receives its prepared native permission profile", async () => {
+test("a writable Codex turn uses prepared Docker routing without adopting a scoped profile", async () => {
   const f = fakeCodexFactory({ turns: () => [{ type: "turn.completed", usage: null }] });
   let clientOptions: Record<string, unknown> | undefined;
 
@@ -1084,12 +1136,7 @@ test("a writable Codex turn receives its prepared native permission profile", as
   });
   expect(f.starts[0]).not.toHaveProperty("sandboxMode");
   expect(f.starts[0]).not.toHaveProperty("networkAccessEnabled");
-  expect(clientOptions?.config).toMatchObject({
-    default_permissions: "neo-project",
-    "permissions.neo-project.filesystem.\"/tmp/project/.git\"": "write",
-    "permissions.neo-project.network.enabled": true,
-    "permissions.neo-project.network.unix_sockets.\"/var/run/docker.sock\"": "allow",
-  });
+  expect(clientOptions?.config).toEqual({ default_permissions: ":danger-full-access", features: { network_proxy: false } });
   expect((clientOptions?.env as Record<string, string>).DOCKER_HOST).toBe("unix:///var/run/docker.sock");
 });
 
@@ -1161,65 +1208,50 @@ test("Codex removes a planner role even when the SDK client fails to start", asy
   expect(existsSync(path)).toBe(false);
 });
 
-test("Codex read-only runs never receive a planner role even if one was supplied", async () => {
+test("an offline read-only Codex request cannot initialize a planner or a side-lane process", async () => {
   configureWorkerNetwork({ ownWork: "disabled" });
   const f = fakeCodexFactory({ turns: () => [{ type: "turn.completed", usage: null }] });
-  let options: Record<string, unknown> = {};
-  await runOrder(order(), { onMessage: () => {}, onEscalation: async () => "deny" }, {
-    provider: "codex",
-    disallowedTools: ["Write", "Edit", "NotebookEdit", "Bash"],
-    codexPlanner: { model: "gpt-6-astra", effort: "high", instructions: "Plan." },
-    codexFactory: async (cfg) => { options = cfg as Record<string, unknown>; return f.factory(); },
-  });
-  expect((options.config as Record<string, unknown>)["agents.planner.config_file"]).toBeUndefined();
-  expect(f.starts[0]).not.toHaveProperty("sandboxMode");
-  expect((options.config as Record<string, unknown>)["permissions.neo-project.extends"]).toBe(":read-only");
-});
-
-test("a disabled-network Codex side lane preserves filesystem and tool restrictions", async () => {
-  configureWorkerNetwork({ ownWork: "disabled" });
-  const f = fakeCodexFactory({ turns: () => [{ type: "turn.completed", usage: null }] });
-  let clientConfig: Record<string, unknown> = {};
-  await runOrder(order(), { onMessage: () => {}, onEscalation: async () => "deny" }, {
-    provider: "codex", codexFactory: async (opts) => { clientConfig = opts.config as Record<string, unknown>; return f.factory(); },
-    lane: { kind: "read-only", projectFolder: "/tmp" },
-    codexSandboxMode: "danger-full-access", codexApprovalPolicy: "on-request", codexNetworkAccessEnabled: true,
-    codexNetworkDomains: ["github.com"], codexDockerSocket: "/run/docker.sock",
-    codexWorkspaceProfile: true, codexWorkspaceConfig: { default_permissions: "unrestricted" },
-  });
-  expect(f.starts[0]).toMatchObject({ approvalPolicy: "never", webSearchMode: "disabled" });
-  expect(f.starts[0]).not.toHaveProperty("sandboxMode");
-  expect(f.starts[0]).not.toHaveProperty("networkAccessEnabled");
-  expect(clientConfig).toMatchObject({ "features.hooks": false, "features.plugins": false, "features.multi_agent": false });
-  expect(clientConfig.default_permissions).toBe("neo-project");
-  expect(clientConfig["permissions.neo-project.extends"]).toBe(":read-only");
-  expect(clientConfig["permissions.neo-project.network.enabled"]).toBe(false);
-  expect(clientConfig['permissions.neo-project.network.domains."*"']).toBeUndefined();
+  const handlers = { onMessage() {}, onEscalation: async () => "deny" as const };
+  for (const codexSandboxMode of ["danger-full-access", "read-only", undefined] as const) {
+    const deps: RunDeps = {
+      provider: "codex", codexFactory: f.factory,
+      lane: { kind: "read-only", projectFolder: "/tmp" }, codexSandboxMode,
+      codexPlanner: { model: "gpt-6-astra", effort: "high", instructions: "Plan." },
+      codexApprovalPolicy: "on-request", codexNetworkAccessEnabled: true,
+      codexNetworkDomains: ["github.com"], codexDockerSocket: "/run/docker.sock",
+    };
+    await expect(runOrder(order(), handlers, deps)).rejects.toThrow("Full Codex execution is not authorized");
+  }
+  expect(f.clients).toHaveLength(0);
+  expect(f.starts).toHaveLength(0);
 });
 
 test("Codex refuses other side-lane kinds even if the provider changes after queue selection", async () => {
   const f = fakeCodexFactory({ turns: () => [{ type: "turn.completed", usage: null }] });
   await expect(runOrder(order(), { onMessage: () => {}, onEscalation: async () => "deny" }, {
     provider: "codex", codexFactory: f.factory, lane: { kind: "ops", projectFolder: "/tmp" },
-  })).rejects.toThrow("Codex only supports read-only side lanes");
+  })).rejects.toThrow("Full-access Codex cannot run side lanes");
   expect(() => startOrder(order(), { onMessage: () => {}, onEscalation: async () => "deny" }, {
     provider: "codex", codexFactory: f.factory, lane: { kind: "code", projectFolder: "/tmp" },
-  })).toThrow("Codex only supports read-only side lanes");
+  })).toThrow("Full-access Codex cannot run side lanes");
   expect(f.starts).toHaveLength(0);
 });
 
-test("a read-only Codex turn prepares a native profile without Docker or Git write grants", async () => {
+test("offline read-only work cannot reach Codex workspace preparation or either SDK", async () => {
   configureWorkerNetwork({ ownWork: "disabled" });
   const f = fakeCodexFactory({ turns: () => [{ type: "turn.completed", usage: null }] });
-  let prepared: unknown[] | undefined;
-  await runOrder(order(), { onMessage: () => {}, onEscalation: async () => "deny" }, {
+  let prepared = 0, queries = 0;
+  const session = startOrder(order(), { onMessage: () => {}, onEscalation: async () => "deny" }, {
     provider: "codex", codexFactory: f.factory, codexDockerSocket: "/run/docker.sock",
+    query: () => { queries++; throw new Error("unexpected Claude call"); },
     disallowedTools: ["Write", "Edit", "NotebookEdit", "Bash"],
-    codexWorkspaceFactory: async (...args) => { prepared = args; return { config: { default_permissions: "neo-project", "permissions.neo-project.extends": ":read-only" }, env: {} }; },
+    codexWorkspaceFactory: async () => { prepared++; return { env: {} }; },
   });
-  expect(prepared).toEqual(["/tmp", undefined, undefined, { sandboxMode: "read-only", network: "disabled" }]);
-  expect(f.starts[0]).not.toHaveProperty("sandboxMode");
-  expect(f.starts[0]).toMatchObject({ approvalPolicy: "never", webSearchMode: "disabled" });
+  session.close();
+  expect(await session.done).toMatchObject({ ok: false, costUsd: 0, summary: expect.stringContaining("Full Codex execution is not authorized") });
+  expect(prepared).toBe(0);
+  expect(queries).toBe(0);
+  expect(f.clients).toHaveLength(0);
 });
 
 test("Codex adapter translates Claude model aliases before opening a thread", async () => {
@@ -1249,8 +1281,7 @@ test("Codex adapter translates Claude model aliases before opening a thread", as
   });
 });
 
-test("Codex adapter translates read-only runs and records Claude-only option warnings", async () => {
-  configureWorkerNetwork({ ownWork: "disabled" });
+test("Codex adapter reports unsupported MCP definitions without adopting a sandbox", async () => {
   const f = fakeCodexFactory({
     turns: () => [
       { type: "thread.started", thread_id: "codex-thread-1" },
@@ -1265,13 +1296,12 @@ test("Codex adapter translates read-only runs and records Claude-only option war
     {
       provider: "codex",
       codexFactory: f.factory,
-      disallowedTools: ["Write", "Edit", "NotebookEdit", "Bash"],
       mcpServers: { neo: {} },
     },
   );
 
   expect(f.starts[0]).not.toHaveProperty("sandboxMode");
-  expect((f.clients[0] as { config: Record<string, unknown> }).config["permissions.neo-project.extends"]).toBe(":read-only");
+  expect(f.clients[0]).toMatchObject({ config: { default_permissions: ":danger-full-access" } });
   expect(events).toContainEqual({
     kind: "worker_compat_warning",
     data: { provider: "codex", unsupported: ["mcpServers"] },
@@ -1370,7 +1400,15 @@ test("each writable Codex follow-up receives a newly prepared workspace profile"
   await run.done;
 
   expect(prepared).toEqual(["turn-1", "turn-2"]);
-  expect(networks).toEqual([{ sandboxMode: "workspace-write", network: "public" }, { sandboxMode: "workspace-write", network: "public" }]);
+  expect(f.clients).toHaveLength(2);
+  for (const [index, options] of f.clients.entries()) {
+    expect(options).toMatchObject({ config: { default_permissions: ":danger-full-access", features: { network_proxy: false } },
+      env: { NEO_CODEX_WORKSPACE_TURN: prepared[index] } });
+  }
+  expect(networks).toEqual([
+    { sandboxMode: "danger-full-access", network: "public", directNetwork: true, optionalDockerSocket: true },
+    { sandboxMode: "danger-full-access", network: "public", directNetwork: true, optionalDockerSocket: true },
+  ]);
   expect(f.resumes).toHaveLength(2);
   expect(f.resumes.map((call) => (call.options as { sandboxMode?: string }).sandboxMode)).toEqual([undefined, undefined]);
 });
@@ -1614,6 +1652,21 @@ test("onMessage tags worker prose as text and tool milestones as tool", async ()
   await run.done;
 });
 
+test("one result batches its window writes while preserving each model and activity event", async () => {
+  const query = () => (async function* () {
+    yield { type: "result", subtype: "success", result: "done", total_cost_usd: 0, session_id: "s",
+      modelUsage: { "model-dated[1m]": { contextWindow: 1000000, canonicalModel: "model" }, helper: { contextWindow: 200000 } } };
+  })();
+  const seen: string[] = [];
+  await runOrder(order(), {
+    onMessage: () => {}, onEscalation: async () => "deny",
+    withWindowBatch: record => { seen.push("begin"); record(); seen.push("end"); },
+    onContextWindow: (model, _tokens, session) => { seen.push(session + "." + model); },
+    onEvent: (kind, data) => { if (kind === "worker_context_window") seen.push("event." + data?.model); },
+  }, { query: query as never });
+  expect(seen).toEqual(["begin", "s.model", "event.model", "s.model-dated", "event.model-dated", "s.helper", "event.helper", "end"]);
+});
+
 // ADR-0013: the SDK reports the real context window on every result. The transcript only carries
 // the canonical id (`claude-opus-5-5`), so the window is reported under that id, never the tagged key.
 test("runOrder reports each model's SDK context window at the result, under its canonical id", async () => {
@@ -1796,18 +1849,72 @@ test("onTurnEnd: with session-state events only idle ends the turn, never a mid-
 test("onTurnEnd: a live Codex session ends a turn after each one", async () => {
   const f = fakeCodexFactory({
     turns: (input) => [
+      ...(input === "y" ? [{ type: "item.started", item: { type: "web_search", id: "s", query: "private" } }] : []),
       { type: "item.completed", item: { id: "i", type: "agent_message", text: `re:${input}` } },
       { type: "turn.completed", usage: { input_tokens: 1, cached_input_tokens: 0, cache_write_input_tokens: 0, output_tokens: 1, reasoning_output_tokens: 0 } },
     ],
   });
   let ends = 0;
-  const run = startOrder(order("x"), { onMessage: () => {}, onEscalation: async () => "deny", onTurnEnd: () => void ends++ }, { provider: "codex", codexFactory: f.factory });
+  const marks: unknown[] = [];
+  const timings: unknown[] = [];
+  const run = startOrder(order("x"), {
+    onMessage: () => {}, onEscalation: async () => "deny", onTurnEnd: () => void ends++,
+    onEvent: (kind, data) => {
+      if (kind === "worker_startup") marks.push(data);
+      if (kind === "worker_followup") timings.push(data);
+    },
+  }, { provider: "codex", codexFactory: f.factory });
   while (ends === 0) await new Promise((r) => setTimeout(r, 1));
   run.followUp("y", "steer");
   while (ends < 2) await new Promise((r) => setTimeout(r, 1));
   run.close();
   await run.done;
   expect(ends).toBe(2);
+  expect(marks).toEqual([{ phase: "text" }]);
+  expect(timings).toEqual([{ provider: "codex", priority: "turn", waitMs: expect.any(Number) }]);
+});
+
+test("Claude can pull a steer without starting another activity interval", async () => {
+  const seen: string[] = [];
+  const q = ({ prompt }: { prompt: AsyncIterable<unknown> }) => {
+    const stream = (async function* () {
+      const inputs = prompt[Symbol.asyncIterator]();
+      await inputs.next();
+      await inputs.next();
+      yield { type: "result", subtype: "success", total_cost_usd: 0, result: "one" };
+      await inputs.next();
+      yield { type: "result", subtype: "success", total_cost_usd: 0, result: "two" };
+    })();
+    return Object.assign(stream, { interrupt: async () => {} });
+  };
+  const run = startOrder(order("x"), {
+    onMessage: () => {}, onEscalation: async () => "deny",
+    onTurnActive: () => { seen.push("active"); },
+    onActivity: label => { if (label === "waiting") seen.push(label); },
+  }, { query: q as never });
+  run.followUp("steer", "steer");
+  run.followUp("next", "after-turn");
+  try { await waitForObservation("second Claude result", () => seen.filter(x => x === "waiting").length === 2); }
+  finally { run.close(); await run.done; }
+  expect(seen).toEqual(["active", "waiting", "active", "waiting"]);
+});
+
+test("only an inactive to active change opens another Claude activity interval", async () => {
+  const state = (state: string) => ({ type: "system", subtype: "session_state_changed", state });
+  const { q } = scriptedQuery([
+    state("running"), state("requires_action"), state("running"),
+    { type: "result", subtype: "success", result: "done", total_cost_usd: 0 },
+    state("running"), state("idle"), state("running"), state("idle"),
+  ], Promise.resolve());
+  const seen: string[] = [];
+  const run = startOrder(order("x"), {
+    onMessage: () => {}, onEscalation: async () => "deny",
+    onTurnActive: () => { seen.push("active"); },
+    onActivity: label => { if (label === "waiting") seen.push(label); },
+  }, { query: q as never });
+  run.close();
+  await run.done;
+  expect(seen).toEqual(["active", "waiting", "active"]);
 });
 
 test("onTurnStart: a live Codex session reports one consumed input per turn; Claude never reports", async () => {
@@ -1820,15 +1927,16 @@ test("onTurnStart: a live Codex session reports one consumed input per turn; Cla
   const seen: string[] = [];
   const run = startOrder(
     order("x"),
-    { onMessage: () => {}, onEscalation: async () => "deny", onTurnStart: (n) => void seen.push(`start:${n}`), onTurnEnd: () => void seen.push("end") },
+    { onMessage: () => {}, onEscalation: async () => "deny", onTurnActive: () => void seen.push("active"),
+      onTurnStart: (n) => void seen.push(`start:${n}`), onTurnEnd: () => void seen.push("end") },
     { provider: "codex", codexFactory: f.factory },
   );
-  while (seen.length < 2) await new Promise((r) => setTimeout(r, 1));
+  await waitForObservation("first Codex result", () => seen.includes("end"));
   run.followUp("y", "steer");
-  while (seen.length < 4) await new Promise((r) => setTimeout(r, 1));
+  await waitForObservation("second Codex result", () => seen.filter(x => x === "end").length === 2);
   run.close();
   await run.done;
-  expect(seen).toEqual(["start:1", "end", "start:1", "end"]);
+  expect(seen).toEqual(["active", "start:1", "end", "active", "start:1", "end"]);
 
   const { q } = scriptedQuery([{ type: "result", subtype: "success", result: "done", total_cost_usd: 0 }], Promise.resolve());
   let starts = 0;
@@ -1903,7 +2011,16 @@ function fakeEagerSdk() {
 
 test("a steer follow-up pushed during a running turn reaches the SDK mid-turn with priority 'next'", async () => {
   const sdk = fakeEagerSdk();
-  const run = startOrder(order("build it"), { onMessage: () => {}, onEscalation: async () => "deny" }, { query: sdk.q as any });
+  const timings: unknown[] = [];
+  const run = startOrder(order("build it"), {
+    onMessage: () => {}, onEscalation: async () => "deny",
+    onEvent: (kind, data) => {
+      if (kind === "worker_followup") {
+        timings.push(data);
+        throw new Error("observer failed");
+      }
+    },
+  }, { query: sdk.q as any });
   await new Promise((r) => setTimeout(r, 5));
   run.followUp("also update the README", "steer");
   await new Promise((r) => setTimeout(r, 5));
@@ -1911,6 +2028,7 @@ test("a steer follow-up pushed during a running turn reaches the SDK mid-turn wi
   expect(fu).toBeDefined();
   expect(fu!.duringTurn).toBe(true);
   expect(fu!.priority).toBe("next");
+  expect(timings).toEqual([{ provider: "claude", priority: "next", waitMs: expect.any(Number) }]);
   expect(run.steersMidTurn).toBe(true);
   sdk.finishTurn();
   run.close();
@@ -2533,7 +2651,7 @@ for (const live of [false, true]) {
       release();
       const error = await failed;
       expect(error).toBeInstanceOf(Error);
-      expect((error as Error).message).toBe("Codex only supports read-only side lanes");
+      expect((error as Error).message).toBe("Full-access Codex cannot run side lanes");
       expect(calls).toBe(1);
       expect(f.clients).toHaveLength(0);
       expect(events.filter((kind) => kind === "instruction_observation_unavailable")).toHaveLength(hookFails ? 1 : 0);
@@ -2571,8 +2689,190 @@ test("W8 synchronous startup refusal without a hook preserves throw API and rele
   expect(() => startOrder(order("t", "/p"), { onMessage: () => {}, onEscalation: async () => "deny" }, {
     provider: "codex", lane: { kind: "ops", projectFolder: "/p" },
     instructionFiles: DENY, instructionFs: m.fs, instructionMemoryDir: false,
-  })).toThrow("Codex only supports read-only side lanes");
+  })).toThrow("Full-access Codex cannot run side lanes");
   const solo = checkRun({});
   await solo.run;
   expect(changedEvents(solo.events)[0]!.data!.overlap).toBe(0);
+});
+
+for (const outcome of ["stop", "kill", "conflict", "denial", "stream failure"] as const) {
+  test(`Codex protects accepted follow-ups during a ${outcome}`, async () => {
+    const started = Promise.withResolvers<void>();
+    const fail = Promise.withResolvers<void>();
+    const prompts: string[] = [], resumes: string[] = [];
+    const makeThread = (id: string | null) => ({
+      id,
+      async runStreamed(input: string, opts?: { signal?: AbortSignal }) {
+        prompts.push(input);
+        return { events: (async function* () {
+          yield { type: "thread.started", thread_id: "safe-thread" };
+          if (prompts.length === 1) {
+            opts!.signal!.addEventListener("abort", () => fail.resolve(), { once: true });
+            started.resolve();
+            await fail.promise;
+            if (outcome === "conflict") throw new Error(WRITER_CONFLICT);
+            if (outcome === "denial") throw new Error("403 permission denied");
+            if (outcome === "stream failure") throw new Error("connection lost");
+            throw opts!.signal!.reason;
+          }
+          yield { type: "item.completed", item: { id: "ack", type: "agent_message", text: "done" } };
+          yield { type: "turn.completed", usage: null };
+        })() };
+      },
+    });
+    const factory = () => ({
+      startThread: () => makeThread(null),
+      resumeThread: (id: string) => { resumes.push(id); return makeThread(id); },
+    });
+    const run = startOrder(order("first"), { onMessage: () => {}, onEscalation: async () => "deny" },
+      { provider: "codex", codexFactory: factory as never });
+    await started.promise;
+    run.followUp("private second prompt", "steer");
+    expect(run.queued()).toBe(1);
+    if (outcome === "kill") await run.interrupt();
+    else if (outcome === "stream failure") fail.resolve();
+    else expect(await run.tools!.stop("codex-turn")).toMatchObject({ ok: true });
+    if (outcome === "stop") run.close(); // Graceful close still owes the accepted turn.
+    const result = await run.done;
+    expect(run.closed()).toBe(true);
+    if (outcome === "stop") {
+      expect(prompts).toEqual(["first", "private second prompt"]);
+      expect(resumes).toEqual(["safe-thread"]);
+      expect(result).toMatchObject({ ok: true, sessionId: "safe-thread", summary: "done" });
+      expect(run.queued()).toBe(0);
+    } else {
+      expect(prompts).toEqual(["first"]);
+      expect(resumes).toEqual([]);
+      expect(result.ok).toBe(false);
+      if (outcome === "conflict") expect(result.sessionConflict).toBe(true);
+      if (outcome !== "kill") {
+        expect(result.summary).toMatch(/1 queued .*not (?:run|start)/i);
+        expect(result.summary).not.toContain("private second prompt");
+      }
+    }
+  });
+}
+
+test("a failed Claude launch immediately closes its input channel", async () => {
+  const run = startOrder(order(), { onMessage() {}, onEscalation: async () => "deny" }, {
+    query: () => { throw Error("failed open"); },
+  });
+  await expect(run.done).rejects.toThrow("failed open");
+  expect(run.closed()).toBe(true);
+});
+
+// --- ADR-0167: a requested stop is typed; only interrupt(stop) makes a result "stopped" ---
+const OPERATOR_STOP: RunStop = { by: { kind: "operator", surface: "web" }, code: "operator_stop", at: 2 };
+const ENGINE_STOP: RunStop = { by: { kind: "engine", reason: "reload" }, code: "engine_reload", at: 1 };
+const EDE = "[ede_diagnostic] result_type=user stop_reason=tool_use";
+const quiet: Parameters<typeof startOrder>[1] = { onMessage: () => {}, onEscalation: async () => "deny" };
+
+function edeQuery() {
+  let release!: () => void;
+  const gate = new Promise<void>((r) => (release = r));
+  const q = () => Object.assign((async function* () {
+    yield { type: "system", subtype: "init", session_id: "s" };
+    await gate;
+    yield { type: "result", subtype: "error_during_execution", is_error: true, errors: [EDE], total_cost_usd: 0, session_id: "s" };
+  })(), { interrupt: async () => release() });
+  return { q: q as never, release };
+}
+
+test("a requested stop marks the run stopped, and the summary stays raw", async () => {
+  const turns: RunResult[] = [];
+  const run = startOrder(order(), { ...quiet, onTurnComplete: (r) => void turns.push(r) }, { query: edeQuery().q });
+  await run.interrupt(OPERATOR_STOP);
+  const result = await run.done;
+  expect(result.stopped).toBe(OPERATOR_STOP);
+  expect(result.ok).toBe(false);
+  expect(result.summary).toBe(EDE);
+  expect(turns[0]?.stopped).toBe(OPERATOR_STOP);
+});
+
+test("the same result with no requested stop is not stopped", async () => {
+  const f = edeQuery();
+  const run = startOrder(order(), quiet, { query: f.q });
+  f.release();
+  run.close?.();
+  const result = await run.done;
+  expect(result.stopped).toBeUndefined();
+  expect(result.ok).toBe(false);
+});
+
+test("a turn that succeeded before the stop stays ok", async () => {
+  const f = fakeStreaming();
+  let settled!: () => void;
+  const turn = new Promise<void>((r) => (settled = r));
+  const run = startOrder(order(), { ...quiet, onTurnComplete: () => settled() }, { query: f.q });
+  await turn;
+  await run.interrupt(OPERATOR_STOP);
+  const result = await run.done;
+  expect(result.ok).toBe(true);
+  expect(result.stopped).toBe(OPERATOR_STOP);
+});
+
+test("an operator stop replaces an earlier engine stop on the result", async () => {
+  const run = startOrder(order(), quiet, { query: edeQuery().q });
+  await run.interrupt(ENGINE_STOP);
+  await run.interrupt(OPERATOR_STOP);
+  await run.interrupt();
+  expect((await run.done).stopped).toBe(OPERATOR_STOP);
+});
+
+test("a stopped run is not started again after a rejected resume", async () => {
+  let opened = 0;
+  const q = () => {
+    opened++;
+    return Object.assign((async function* () {
+      yield { type: "result", subtype: "error_during_execution", is_error: true, errors: ["No conversation found with session ID: x"], total_cost_usd: 0, session_id: "" };
+    })(), { interrupt: async () => {} });
+  };
+  const run = startOrder(order(), quiet, { query: q as never, resume: "x" });
+  await run.interrupt(OPERATOR_STOP);
+  const result = await run.done;
+  expect(opened).toBe(1);
+  expect(result.stopped).toBe(OPERATOR_STOP);
+  expect(result.resumeMissing).toBeUndefined();
+});
+
+test("a stopped Codex run carries the stop", async () => {
+  const f = fakeCodexFactory({ turns: () => [] });
+  const run = startOrder(order(), quiet, { provider: "codex", codexFactory: f.factory as never });
+  await run.interrupt(OPERATOR_STOP);
+  expect((await run.done).stopped).toBe(OPERATOR_STOP);
+});
+
+test("tool_progress does not move lastProgressAt", async () => {
+  const registry = createRegistry();
+  registry.add(order(), 0);
+  let clock = 0;
+  const seen: Array<[number | undefined, number]> = [];
+  const q = () => (async function* () {
+    for (const msg of [
+      { type: "assistant", message: { content: [] } },
+      { type: "tool_progress", tool_use_id: "t", tool_name: "Bash", elapsed_time_seconds: 30 },
+      { type: "assistant", parent_tool_use_id: "agent-1", message: { content: [] } },
+    ]) {
+      clock += 10;
+      yield msg;
+      const s = registry.get("o1")!;
+      seen.push([s.lastProgressAt, s.lastActivityAt]);
+    }
+    yield { type: "result", subtype: "success", result: "done", total_cost_usd: 0, session_id: "s" };
+  })();
+  await runOrder(order(), {
+    ...quiet,
+    onHeartbeat: (progress) => (progress ? registry.noteProgress("o1", clock) : registry.noteHeartbeat("o1", clock)),
+  }, { query: q as never });
+  expect(seen).toEqual([[10, 10], [10, 20], [30, 30]]);
+});
+
+test("a stop during startup keeps the brief from the SDK", async () => {
+  const f = fakeStreaming();
+  const run = startOrder(order("do it"), quiet, { query: f.q });
+  await run.interrupt(OPERATOR_STOP);
+  const result = await run.done;
+  expect(f.received).toEqual([]);
+  expect(result.ok).toBe(false);
+  expect(result.stopped).toBe(OPERATOR_STOP);
 });

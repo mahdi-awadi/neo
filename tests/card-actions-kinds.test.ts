@@ -12,7 +12,7 @@ import { openLedger } from "../src/engine/ledger";
 import { createRegistry } from "../src/engine/registry";
 import { openInbox } from "../src/engine/inbox";
 import { WEB_CHAT } from "../src/engine/chats";
-import { planDepsFrom, PLAN_LABELS } from "../src/engine/plans";
+import { planDepsFrom, reviewHash, PLAN_LABELS } from "../src/engine/plans";
 import { attentionDepsFrom } from "../src/engine/attention-actions";
 import { DEFAULT_TOOL_CONTROL_CFG } from "../src/engine/tool-control";
 import { reconcile } from "../src/engine/attention";
@@ -57,7 +57,7 @@ function fixture(o: { held?: boolean; todo?: TodoQueue; gateway?: boolean; ownWo
     say: (t) => void said.push(t),
     operatorChat: () => 42,
   });
-  const planCfg = () => ({ ...planDepsFrom({ ledger, registry, ...(o.todo ? { todo: o.todo } : {}) }, undefined), git: () => undefined });
+  const planCfg = () => ({ ...planDepsFrom({ ledger, registry, ...(o.held ? { readPlan: () => "# A" } : {}), ...(o.todo ? { todo: o.todo } : {}) }, undefined), git: () => undefined });
   const toolCalls: string[] = [];
   const cards: CardActions = createCardActions({
     ledger, registry, desk, answers: { worker: "subscription" }, now: () => 10_000,
@@ -75,7 +75,7 @@ function fixture(o: { held?: boolean; todo?: TodoQueue; gateway?: boolean; ownWo
   }
   /** A sent plan with its open review decision. */
   const plan = (over: Record<string, unknown> = {}) => {
-    const p = ledger.upsertPlan({ project: "gold", folder, path: "plans/a.md", title: "A", sha256: "s", status: "sent", stepsTotal: 0, stepsDone: 0, version: 1, gate: "approval", cardChatId: -100, cardMessageId: 9, ...(o.held ? { heldAt: 1 } : {}), ...over } as never);
+    const p = ledger.upsertPlan({ project: "gold", folder, path: "plans/a.md", title: "A", sha256: reviewHash("# A"), status: "sent", stepsTotal: 0, stepsDone: 0, version: 1, gate: "approval", cardChatId: -100, cardMessageId: 9, ...(o.held ? { heldAt: 1 } : {}), ...over } as never);
     const decisionId = ledger.openDecision({ kind: "decision", project: "gold", folder, chatId: 42, question: "Plan waiting for your approval: plans/a.md — A", options: ["Approve & build", "Changes", "Drop"] });
     return ledger.upsertPlan({ ...p, decisionId });
   };
@@ -152,10 +152,11 @@ describe("plans", () => {
   test("the offers Run anyway and Run after it pass through", async () => {
     const dir = mkdtempSync(join(tmpdir(), "neo-cards4-plan-"));
     mkdirSync(join(dir, "plans"));
-    writeFileSync(join(dir, "plans/a.md"), "# A\n- [x] one\n- [x] two\n");
+    const text = "# A\n- [x] one\n- [x] two\n";
+    writeFileSync(join(dir, "plans/a.md"), text);
     const todo = { launcher: () => ({ deps: {}, replyChat: 1 }), submit: async () => "queued" } as unknown as TodoQueue;
     const f = fixture({ todo });
-    const p = f.plan({ folder: dir });
+    const p = f.plan({ folder: dir, sha256: reviewHash(text) });
     const r = await f.cards.apply({ kind: "plan", id: p.id, version: 1, action: "execute" }, web);
     expect(r).toMatchObject({ ok: false, outcome: "refused", offer: "anyway" });
   });
@@ -331,6 +332,24 @@ describe("inbox items", () => {
     expect(f.desk.pending()).toHaveLength(0);
     f.inbox.setStatus(it.id, "replied");
     expect(await f.cards.apply({ kind: "inbox", id: it.id, action: "send" }, web)).toMatchObject({ outcome: "already" });
+  });
+
+  test("a redraft blocks a stale Send both before and after the approval prompt", async () => {
+    const f = fixture({ gateway: true });
+    const it = newItem(f);
+    f.inbox.setDraft(it.id, "first");
+    const send = { kind:"inbox", id:it.id, action:"send", stamp:"1" } as const;
+    f.inbox.setStatus(it.id, "with-agent");
+    expect(await f.cards.apply(send, telegram)).toMatchObject({outcome:"refused"});
+    expect(f.desk.pending()).toHaveLength(0);
+    f.inbox.setStatus(it.id, "drafted");
+    expect(await f.cards.apply(send, web)).toMatchObject({code:"sendAsked"});
+    await tick();
+    f.inbox.setStatus(it.id, "with-agent");
+    f.desk.answer(f.desk.pending()[0]!.id, "allow", {via:"telegram",operatorId:7});
+    await tick();
+    expect(f.fetched).toEqual([]);
+    expect(f.inbox.get(it.id)?.status).toBe("with-agent");
   });
 
   test("drafting runs the tainted brief with zero tools and announces the item when it ends", async () => {

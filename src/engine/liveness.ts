@@ -7,7 +7,7 @@
 //
 // Two clocks, and only one of them decides anything:
 //   • lastActivityAt — ANY streamed SDK event (partial delta, tool call, tool result, system,
-//     result). The authoritative liveness signal. Alive-or-wedged reads this and nothing else.
+//     result). A silent turn may still own a live command. That evidence never changes the clock.
 //   • lastOutputAt   — the last operator-VISIBLE line. Reported, never judged: a worker writing one
 //     huge file for ten minutes is silent to the operator and perfectly alive.
 // See docs/adr/0003-one-activity-clock-one-derived-session-state.md and CONTEXT.md.
@@ -52,6 +52,16 @@ export interface LivenessSignals {
    *  not started/attached its worker yet (indexing, context gate, a lost handle after a reload).
    *  Undefined means "don't know, assume yes" so older callers/fakes keep their behaviour. */
   hasWorker?: boolean;
+  /** The SDK still tracks these background tasks between turns. */
+  backgroundTasks?: number;
+  /** A verified command is still present. This cannot establish that it is making progress. */
+  liveCommand?: boolean;
+  /** The SDK lists a Bash call. This is not proof of a running process. */
+  pendingBash?: boolean;
+  /** A marked shell child is in a read on its inherited stdin socket. */
+  stdinBlocked?: boolean;
+  /** Start of a live shell that contains a simple file check loop. */
+  fileWaitSince?: number;
   /** Set while the operator owes an answer (mirrors `SessionInfo.blockedOn`; passed for callers
    *  that know it before the registry does). */
   blockedOn?: BlockedOn;
@@ -111,8 +121,9 @@ export function sessionState(
   if (blocked(s, sig)) return "awaiting-operator";
   if (sig.hasWorker === false) return "starting";
   if (!sig.inTurn) return "idle";
-  if (now - s.lastActivityAt >= th.wedgedAfterMs) return "wedged";
-  if (now - outputAt(s) >= th.quietAfterMs) return "quiet";
+  if (now - s.lastActivityAt >= th.wedgedAfterMs) return sig.liveCommand ? "quiet" : "wedged";
+  // Neither idle time before this turn nor waiting for permission counts as generation.
+  if (now - Math.max(outputAt(s), s.turnStartedAt ?? s.startedAt, s.approvalEndedAt ?? 0) >= th.quietAfterMs) return "quiet";
   return "working";
 }
 
@@ -128,10 +139,15 @@ export interface LivenessEvidence {
   /** What it was last seen doing, and how long it has carried that label. */
   activity?: string;
   activityForMs?: number;
+  backgroundTasks?: number;
   blockedOn?: BlockedOn;
   blockedForMs?: number;
   /** Best-effort: the last activity looks like a command that sits on an interactive prompt. */
   stdinWait: boolean;
+  liveCommand?: boolean;
+  pendingBash?: boolean;
+  stdinBlocked?: boolean;
+  fileWaitSince?: number;
 }
 
 export function livenessEvidence(
@@ -148,10 +164,15 @@ export function livenessEvidence(
     lastActivityMs: Math.max(0, now - s.lastActivityAt),
     lastOutputMs: Math.max(0, now - outputAt(s)),
     activity: s.activity?.label,
-    activityForMs: s.activity ? Math.max(0, now - s.activity.since) : undefined,
+    activityForMs: s.activity ? Math.max(0, now - Math.max(s.activity.since, s.approvalEndedAt ?? 0)) : undefined,
     blockedOn: b,
     blockedForMs: b ? Math.max(0, now - b.since) : undefined,
-    stdinWait: looksLikeStdinWait(s.activity?.label),
+    ...(sig.backgroundTasks ? { backgroundTasks: sig.backgroundTasks } : {}),
+    ...(sig.liveCommand ? { liveCommand: true } : {}),
+    ...(sig.pendingBash ? { pendingBash: true } : {}),
+    ...(sig.stdinBlocked ? { stdinBlocked: true } : {}),
+    ...(sig.fileWaitSince !== undefined ? { fileWaitSince: sig.fileWaitSince } : {}),
+    stdinWait: sig.stdinBlocked === true || looksLikeStdinWait(s.activity?.label),
   };
 }
 
@@ -177,13 +198,22 @@ export function describeLiveness(
   if (ev.state === "awaiting-operator" && ev.blockedOn) {
     parts.push(`${ev.blockedOn.kind}: ${ev.blockedOn.label}`);
     parts.push(`blocked ${humanAge(ev.blockedForMs ?? 0)}`);
+  } else if (ev.fileWaitSince !== undefined && !ev.stdinBlocked) {
+    parts.push(`command with a file check running for ${humanAge(Math.max(0, now - ev.fileWaitSince))}`);
   } else if (ev.state === "idle") {
-    parts.push("nothing in flight");
+    parts.push(ev.backgroundTasks
+      ? `between turns, SDK tracking ${ev.backgroundTasks} background task${ev.backgroundTasks === 1 ? "" : "s"}`
+      : "nothing in flight");
   } else if (ev.state === "starting") {
     parts.push(ev.activity ? `${ev.activity} (no worker attached yet)` : "no worker attached yet");
   } else if (ev.state === "wedged") {
     parts.push(`no activity for ${humanAge(ev.lastActivityMs)}`);
     if (ev.activity) parts.push(`last: ${ev.activity}`);
+    if (ev.stdinWait) parts.push("possible interactive prompt (stdin wait)");
+  } else if (ev.stdinBlocked && ev.state === "quiet") {
+    parts.push("command waiting for input on the worker's stdin");
+  } else if (ev.liveCommand && ev.state === "quiet") {
+    parts.push("command still present, progress unknown");
     if (ev.stdinWait) parts.push("possible interactive prompt (stdin wait)");
   } else if (ev.activity) {
     parts.push(ev.activity);

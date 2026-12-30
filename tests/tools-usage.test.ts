@@ -2,9 +2,13 @@
 // the number of `done` orders in the last 30 days that used it (its `usage` globs); relay p50 comes from
 // `tool_api` events. Plain counts, no AI.
 import { expect, test } from "bun:test";
+import { existsSync, mkdtempSync, rmSync } from "node:fs";
+import { join } from "node:path";
+import { tmpdir } from "node:os";
 import { openLedger, type Ledger } from "../src/engine/ledger";
 import { activityLabel } from "../src/engine/session-runner";
 import { DEFAULT_TOOLS_CFG, ledgerUsageSource, matchesGlob, openCatalogue, parseCard, type ToolCard } from "../src/engine/tools-catalogue";
+import { createToolUsageReader } from "../src/engine/tool-usage-reader";
 
 const NOW = 1_800_000_000_000;
 const DAY = 86_400_000;
@@ -29,6 +33,98 @@ const cards = [
   card("disk-kit", { commands: ["*tools/disk/*"] }),
   card("no-usage", undefined),
 ];
+
+test("ranking refreshes coalesce, keep a fresh count during a read and cannot replace a newer inline result", async () => {
+  const led = openLedger(":memory:");
+  let t = NOW;
+  const polls: number[] = [];
+  let finish!: () => void;
+  const usage = ledgerUsageSource({
+    ledger: led, cards, cfg: { ...DEFAULT_TOOLS_CFG, usageCacheMs: 1000 }, now: () => t,
+    prefetch: at => new Promise(resolve => {
+      polls.push(at);
+      finish = () => resolve({ at, ok: new Map([["playwright", polls.length + 2]]), p50: new Map([["playwright", 8]]) });
+    }),
+  });
+  const one = usage.warm();
+  const two = usage.warm();
+  expect(polls).toEqual([NOW]);
+  finish();
+  await Promise.all([one, two]);
+  const count = () => usage.okUses(["playwright"]).get("playwright");
+  expect(count()).toBe(3);
+  expect(usage.p50("playwright")).toBe(8);
+  t += 650;
+  await usage.warm(200);
+  expect(polls).toHaveLength(1);
+  t += 180;
+  const late = usage.warm(200);
+  expect(polls).toEqual([NOW, NOW + 830]);
+  expect(count()).toBe(3);
+  order(led, "done", [["mcp__playwright__browser_click", "click"]]);
+  t += 170; // Expired. The foreground must now see the actual journal.
+  expect(count()).toBe(1);
+  finish();
+  await late;
+  expect(count()).toBe(1);
+  expect(usage.p50("playwright")).toBeUndefined();
+});
+
+test("failed refreshes leave the journal available and can be retried", async () => {
+  const led = openLedger(":memory:");
+  order(led, "done", [["mcp__playwright__browser_click", "click"]]);
+  let polls = 0;
+  let t = NOW;
+  const usage = ledgerUsageSource({
+    ledger: led, cards, cfg: DEFAULT_TOOLS_CFG, now: () => t,
+    prefetch: async at => {
+      if (++polls === 1) throw Error("offline");
+      return { at, ok: new Map([["playwright", 3]]), p50: new Map() };
+    },
+  });
+  await expect(usage.warm()).rejects.toThrow("offline");
+  expect(usage.okUses(["playwright"]).get("playwright")).toBe(1);
+  t += DEFAULT_TOOLS_CFG.usageCacheMs;
+  await usage.warm();
+  expect(usage.okUses(["playwright"]).get("playwright")).toBe(3);
+});
+
+test("the daemon refreshes a read-only ranking with identical counts and p50, including after a write", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "neo-tools-"));
+  const path = join(dir, "test.db");
+  const led = openLedger(path);
+  const cfg = DEFAULT_TOOLS_CFG;
+  let t = NOW;
+  let inlineReads = 0;
+  const fallback = {
+    toolUsage: () => { inlineReads++; return []; },
+    relayLatencies: () => { inlineReads++; return []; },
+  };
+  const usage = createToolUsageReader({ path, ledger: fallback, cards, cfg, now: () => t });
+  const missing = createToolUsageReader({ path: join(dir, "missing"), ledger: fallback, cards, cfg });
+  try {
+    order(led, "done", [["Bash", "tools/disk/scan"], ["Skill", "Skill: neo-tool-playwright"]]);
+    order(led, "failed", [["Bash", "tools/disk/scan"]]);
+    led.recordEvent("tool_api", { at: t, data: { card: "disk-kit", status: 200, ms: 14 } });
+    for (let n = 1; n <= 2; n++) {
+      await usage.warm();
+      const expected = ledgerUsageSource({ ledger: led, cards, cfg, now: () => t });
+      const ids = cards.map(c => c.id);
+      expect(usage.okUses(ids)).toEqual(expected.okUses(ids));
+      expect(usage.okUses(ids).get("disk-kit")).toBe(n);
+      expect(usage.p50("disk-kit")).toBe(14);
+      expect(inlineReads).toBe(0);
+      t += cfg.usageCacheMs;
+      order(led, "done", [["Bash", "tools/disk/scan"]]);
+    }
+    await expect(missing.warm()).rejects.toThrow();
+    expect(existsSync(join(dir, "missing"))).toBe(false);
+  } finally {
+    usage.close();
+    missing.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+}, 20_000);
 
 test("matchesGlob: * matches any run of characters, slashes and spaces included; the rest is literal", () => {
   expect(matchesGlob("*tools/disk/*", "Bash: bun /home/neo/tools/disk/cleanup.ts list")).toBe(true);

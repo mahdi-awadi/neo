@@ -1,5 +1,5 @@
 import { test, expect } from "bun:test";
-import { mkdtempSync } from "node:fs";
+import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { openSqlite, DEFAULT_SQLITE_BUSY_TIMEOUT_MS } from "../src/engine/sqlite";
@@ -7,6 +7,33 @@ import { openLedger } from "../src/engine/ledger";
 import { Database } from "bun:sqlite";
 
 const file = () => join(mkdtempSync(join(tmpdir(), "neo-sqlite-")), "t.db");
+
+test("a failed writable open leaves the WAL and shared memory available to recovery", () => {
+  for (const options of [{}, { current: { version: 1, label: "fixture" } }]) {
+    const path = file();
+    const damaged = "not a database ".repeat(512);
+    writeFileSync(path, damaged);
+    writeFileSync(path + "-wal", "keep WAL");
+    writeFileSync(path + "-shm", "keep shared memory");
+    expect(() => openSqlite(path, options)).toThrow(/not a database/);
+    expect(readFileSync(path, "utf8")).toBe(damaged);
+    expect(readFileSync(path + "-wal", "utf8")).toBe("keep WAL");
+    expect(readFileSync(path + "-shm", "utf8")).toBe("keep shared memory");
+  }
+});
+
+test("the header probe cannot choose a stale on-disk version when the WAL is current", () => {
+  const path = file() + " ?#وأ";
+  const owner = openSqlite(path);
+  try {
+    owner.run("PRAGMA wal_autocheckpoint = 0");
+    owner.run("PRAGMA user_version = 12");
+    const maintenance = openSqlite(path, { current: { version: 12, label: "fixture" } });
+    expect(maintenance.query("PRAGMA user_version").get()).toEqual({ user_version: 12 });
+    maintenance.close();
+    expect(() => openSqlite(path, { current: { version: 0, label: "fixture" } })).toThrow(/at version 12/);
+  } finally { owner.close(); }
+});
 
 test("every store opens in WAL mode with a busy timeout", () => {
   const db = openSqlite(file(), { busyTimeoutMs: 1234 });

@@ -1,11 +1,12 @@
 // Configuration: .env (secrets) + config.json (structured settings). Env wins.
 // Mirrors operant's precedence (env > config.json > defaults) but trimmed.
 import { readLeadsCfg, type LeadsCfg } from "./engine/leads-cfg";
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, lstatSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { homedir } from "node:os";
 import type { Provider } from "./types";
 import { DEFAULT_WORKER_TOOL_OUTPUT, parseWorkerToolOutputCfg, type WorkerToolOutputCfg } from "./engine/worker-tool-output";
+import { readSoloConfig, type SoloConfig } from "./engine/solo";
 import { DEFAULT_CLAUDE_AUTH, readClaudeAuthCfg } from "./engine/claude-auth";
 import { type ContextPolicyCfg, CACHE_OBS_WINDOW } from "./engine/context-policy";
 import { type AnswersCfg, readAnswersCfg } from "./engine/answer-pins";
@@ -63,6 +64,7 @@ import { readUsageCfg, type UsageCfg } from "./engine/usage-cfg";
 import { DEFAULT_ENGINE_TIMEOUTS, DEFAULT_UPDATE_TIMEOUTS, nonNegMs, readEngineTimeoutsCfg, readUpdateTimeoutsCfg, type EngineTimeoutsCfg, type UpdateTimeoutsCfg } from "./engine/limits";
 import { DEFAULT_RUN_COMMAND_CFG, readRunCommandCfg, type RunCommandCfg } from "./engine/run-command";
 import { DEFAULT_WORKER_NETWORK_CFG, readWorkerNetworkCfg, type WorkerNetworkCfg } from "./engine/worker-network";
+import { DEFAULT_CODEX_OWN_WORK_CFG, readCodexOwnWorkCfg, type CodexOwnWorkCfg } from "./engine/codex-own-work";
 import { readSandboxCfg, type SandboxCfg } from "./engine/autonomous-sandbox";
 import { readUnknownToolJudgeCfg, type UnknownToolJudgeCfg } from "./engine/unknown-tool-judge";
 import { readGithubCfg, type GithubCfg } from "./engine/producers/github";
@@ -173,10 +175,12 @@ export const DEFAULT_INGRESS: IngressCfg = {
 
 export interface NeoConfig {
   /** Claude defaults to the subscription; API credits are an explicit operator choice. No secrets here. */
+  solo?: SoloConfig;
   claudeAuth?: import("./engine/claude-auth").ClaudeAuthCfg;
   telegramToken: string;
   telegramAllowFrom: number[];
   geminiApiKey: string;
+  geminiEmailModel?: string;
   /** The bot's @username (no leading @) — required by the web console's Telegram Login Widget.
    *  From BOT_USERNAME env; when empty the daemon resolves it via getMe at startup. */
   botUsername: string;
@@ -287,6 +291,9 @@ export interface NeoConfig {
    *  short by a reload or restart): `continue` with the next todo and report the failure, or `pause`
    *  the queue until it is resumed (ADR-0008). Default `continue`; any other value fails closed to it. */
   todoOnFailure: TodoFailurePolicy;
+  /** Optional queue instrumentation and boot recovery switches. Read at daemon startup. */
+  todoTiming?: boolean;
+  todoAutoReclaim?: boolean;
   /** The backoff (ms per retry) before a todo that ended for a passing reason re-runs (ADR-0027). The
    *  number of automatic retries is DERIVED from its length. `[]` turns automatic retries off. Any value
    *  that is not an array of positive numbers fails closed to the default. */
@@ -294,6 +301,8 @@ export interface NeoConfig {
   /** A queued todo that has waited this long (ms) without starting raises ONE attention item that says why
    *  (bug 2026-11-12). `0` turns the alert off; a value that is not a number >= 0 fails closed to the default. */
   todoWaitAlertMs: number;
+  /** A silent command that uses no CPU in front of a queued todo is stopped after this long (ADR-0167); 0 = alert only. */
+  queueHungHolderMs?: number;
   /** Where Neo keeps its handoff notes (ADR-0029) — OUTSIDE every project repo, so Neo never writes a
    *  project's own HANDOFF.md. A relative path resolves against the daemon's working folder (/home/neo).
    *  Default data/handoffs. */
@@ -460,6 +469,8 @@ export interface NeoConfig {
   runCommand?: RunCommandCfg;
   /** Public networking for own-work workers; customer and restricted workers remain isolated. */
   workerNetwork?: WorkerNetworkCfg;
+  /** Ordinary operator Codex development permissions; restricted lineage remains excluded. */
+  codexOwnWork?: CodexOwnWorkCfg;
   /** Autonomous runs in the OS sandbox (plan v2 S.1, ADR-0117). Optional; `loadConfig` always fills it (off). */
   sandbox?: SandboxCfg;
   /** The unknown-tool second opinion on loops (plan v2 S.3). Optional; `loadConfig` always fills it (off). */
@@ -679,6 +690,7 @@ const DEFAULTS = {
   claudeAuth: { ...DEFAULT_CLAUDE_AUTH },
   runCommand: DEFAULT_RUN_COMMAND_CFG,
   workerNetwork: DEFAULT_WORKER_NETWORK_CFG,
+  codexOwnWork: DEFAULT_CODEX_OWN_WORK_CFG,
   engineTimeouts: DEFAULT_ENGINE_TIMEOUTS,
   providers: { ownWork: "subscription" as Provider, customerWork: "gemini" as Provider },
   subscriptionInteractiveReservePct: 0.2,
@@ -700,8 +712,11 @@ const DEFAULTS = {
   dispatchProgressMs: 10 * 60 * 1000,
   dispatchRecoverWindowMs: 24 * 60 * 60 * 1000,
   todoOnFailure: "continue" as TodoFailurePolicy,
+  todoTiming: true,
+  todoAutoReclaim: true,
   todoRetryBackoffMs: TODO_RETRY_BACKOFF_MS_DEFAULT,
   todoWaitAlertMs: 10 * 60 * 1000,
+  queueHungHolderMs: 60 * 60 * 1000,
   handoffNotesDir: "data/handoffs",
   // API-throttle recovery policy (see api-retry.ts). These reproduce the pre-config constants
   // exactly, so behavior is byte-identical until an operator overrides them.
@@ -876,30 +891,38 @@ export function loadConfig(dir: string = process.cwd()): NeoConfig {
   // `memory` is retired (ADR-0100): it is not in NeoConfig, but a config.json may still carry it (named in a boot alert).
   let fileCfg: Partial<NeoConfig> & { memory?: unknown } = {};
   const cfgPath = join(dir, "config.json");
-  if (existsSync(cfgPath)) {
-    try {
-      fileCfg = JSON.parse(readFileSync(cfgPath, "utf8")) as Partial<NeoConfig> & { memory?: unknown };
-    } catch {
-      fileCfg = {};
+  // Missing is the default installation. An unreadable or damaged policy must
+  // never boot with the defaults and restore a paid SDK selection.
+  try {
+    if (lstatSync(cfgPath, { throwIfNoEntry: false })) {
+      fileCfg = JSON.parse(readFileSync(cfgPath, "utf8"));
+      if (!fileCfg || typeof fileCfg !== "object" || Array.isArray(fileCfg)) throw new Error();
     }
+  } catch {
+    throw new Error("Cannot load config.json.");
   }
 
   const workRoot = process.env.WORK_ROOT ?? fileCfg.workRoot ?? DEFAULTS.workRoot;
   const transcripts = readTranscriptsCfg(fileCfg.transcripts, dir);
   if (transcripts.refused) console.warn(`config: ${transcripts.refused}`);
   const parallel = readParallelCfg(fileCfg.parallel, (m) => console.warn(m));
+  const solo = readSoloConfig(fileCfg.solo);
+  const tools = readToolsCfg(fileCfg.tools);
+  if (solo.enabled) tools.relayEnabled = false;
   return {
     telegramToken: process.env.TELEGRAM_TOKEN ?? "",
+    solo,
     claudeAuth: readClaudeAuthCfg(fileCfg.claudeAuth),
     telegramAllowFrom: fileCfg.telegramAllowFrom ?? [],
-    geminiApiKey: process.env.GEMINI_API_KEY ?? "",
+    geminiEmailModel: process.env.NEO_GEMINI_EMAIL_MODEL || undefined,
+    geminiApiKey: solo.enabled ? "" : process.env.GEMINI_API_KEY ?? "",
     botUsername: process.env.BOT_USERNAME ?? fileCfg.botUsername ?? "",
     decisionsChatId: process.env.DECISIONS_CHAT_ID ? Number(process.env.DECISIONS_CHAT_ID) : fileCfg.decisionsChatId,
     webHost: process.env.WEB_HOST ?? fileCfg.webHost ?? DEFAULTS.webHost,
     webPort: process.env.WEB_PORT ? Number(process.env.WEB_PORT) : (fileCfg.webPort ?? DEFAULTS.webPort),
     webBindRetryMs: fileCfg.webBindRetryMs ?? DEFAULTS.webBindRetryMs,
     publicUrl: process.env.PUBLIC_URL ?? fileCfg.publicUrl ?? "",
-    providers: fileCfg.providers ?? DEFAULTS.providers,
+    providers: { ...(fileCfg.providers ?? DEFAULTS.providers) },
     subscriptionInteractiveReservePct:
       fileCfg.subscriptionInteractiveReservePct ?? DEFAULTS.subscriptionInteractiveReservePct,
     workRoot,
@@ -911,7 +934,7 @@ export function loadConfig(dir: string = process.cwd()): NeoConfig {
     inboxIngestSecret: process.env.INBOX_INGEST_SECRET ?? "",
     gatewaySendUrl: process.env.GATEWAY_SEND_URL ?? fileCfg.gatewaySendUrl ?? "",
     idleCloseMs: fileCfg.idleCloseMs ?? DEFAULTS.idleCloseMs,
-    stitchApiKey: process.env.STITCH_API_KEY ?? "",
+    stitchApiKey: solo.enabled ? "" : process.env.STITCH_API_KEY ?? "",
     codebaseMemoryBin: process.env.CODEBASE_MEMORY_BIN ?? fileCfg.codebaseMemoryBin ?? "",
     codebaseMemoryIndexTimeoutMs: nonNegMs(fileCfg.codebaseMemoryIndexTimeoutMs, DEFAULTS.codebaseMemoryIndexTimeoutMs),
     meetingLink: process.env.MEETING_LINK ?? fileCfg.meetingLink ?? "",
@@ -923,6 +946,7 @@ export function loadConfig(dir: string = process.cwd()): NeoConfig {
       kitDir: (typeof fileCfg.diskGuard?.kitDir === "string" && fileCfg.diskGuard.kitDir ? fileCfg.diskGuard.kitDir : "~/.local/share/neo/disk").replace(/^~(?=\/|$)/, homedir()),
     },
     dispatchStallMs: nonNegMs(fileCfg.dispatchStallMs, DEFAULTS.dispatchStallMs),
+    queueHungHolderMs: nonNegMs(fileCfg.queueHungHolderMs, DEFAULTS.queueHungHolderMs),
     workerShell: {
       defaultTimeoutMs: nonNegInt(fileCfg.workerShell?.defaultTimeoutMs, DEFAULTS.workerShell.defaultTimeoutMs),
       maxTimeoutMs: nonNegInt(fileCfg.workerShell?.maxTimeoutMs, DEFAULTS.workerShell.maxTimeoutMs),
@@ -947,6 +971,8 @@ export function loadConfig(dir: string = process.cwd()): NeoConfig {
     todoOnFailure: TODO_FAILURE_POLICIES.includes(fileCfg.todoOnFailure as TodoFailurePolicy)
       ? (fileCfg.todoOnFailure as TodoFailurePolicy)
       : DEFAULTS.todoOnFailure,
+    todoTiming: typeof fileCfg.todoTiming === "boolean" ? fileCfg.todoTiming : DEFAULTS.todoTiming,
+    todoAutoReclaim: typeof fileCfg.todoAutoReclaim === "boolean" ? fileCfg.todoAutoReclaim : DEFAULTS.todoAutoReclaim,
     handoffNotesDir: typeof fileCfg.handoffNotesDir === "string" && fileCfg.handoffNotesDir.trim() ? fileCfg.handoffNotesDir : DEFAULTS.handoffNotesDir,
     todoRetryBackoffMs:
       Array.isArray(fileCfg.todoRetryBackoffMs) && fileCfg.todoRetryBackoffMs.every((x) => typeof x === "number" && Number.isFinite(x) && x > 0)
@@ -988,7 +1014,7 @@ export function loadConfig(dir: string = process.cwd()): NeoConfig {
     customerSessions: readCustomerSessionsCfg(fileCfg.customerSessions),
     sizes: readSizesCfg(fileCfg.sizes),
     toolControl: readToolControlCfg(fileCfg.toolControl),
-    tools: readToolsCfg(fileCfg.tools),
+    tools,
     projectMessage: readProjectMessageCfg(fileCfg.projectMessage),
     planner: readPlannerCfg(fileCfg.planner),
     implementer: readImplementerCfg(fileCfg.implementer),
@@ -1010,6 +1036,7 @@ export function loadConfig(dir: string = process.cwd()): NeoConfig {
     restart: readRestartCfg(fileCfg.restart),
     runCommand: readRunCommandCfg(fileCfg.runCommand),
     workerNetwork: readWorkerNetworkCfg(fileCfg.workerNetwork, (message) => console.warn(message)),
+    codexOwnWork: readCodexOwnWorkCfg(fileCfg.codexOwnWork, (message) => console.warn(message)),
     sandbox: readSandboxCfg(fileCfg.sandbox, (message) => console.warn(message)),
     unknownToolJudge: readUnknownToolJudgeCfg(fileCfg.unknownToolJudge, (message) => console.warn(message)),
     engineTimeouts: readEngineTimeoutsCfg(fileCfg.engineTimeouts),

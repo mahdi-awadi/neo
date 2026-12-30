@@ -76,7 +76,7 @@ test("review fixes: a bad #project= hash is ignored; Latin values are bidi-isola
   expect(hash).toContain("decodeURIComponent");
   expect(APP).toContain('tx("pj.unknown", { name: iso(name) })');
   expect(APP).toContain("steps: ltr(p.steps)");
-  expect(fn("renderProjectPane")).toContain('$("pjatth").innerHTML');
+  expect(fn("renderProjectPane")).toContain('$("pjatth").replaceChildren(consoleFragment(');
   expect(String((ar as any).pj.sect.github)).toBe("GitHub");
   expect(JSON.stringify(ar)).not.toContain("\u200c"); // no zero-width non-joiner
 });

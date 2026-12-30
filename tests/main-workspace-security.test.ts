@@ -126,7 +126,7 @@ test("old or malformed reports cannot clear commits and retain edit warning sema
   expect(edit.ok).toBe(true);expect(edit.warning).toBeDefined();expect(edit.signals.available).toBe(false);expect(edit.signals.incomplete).toBe(true);
   expect((await x.gate.authorizeStagedTree({expectedTree,paths:["a.ts"],hookPlanDigest:"hook",policyHash:"accepted"})).ok).toBe(false);
  }
-});
+}, 30_000);
 test("literal colon and Git pathspec filenames retain their exact staged tree identity",async()=>{
  const sourceFiles={":literal.ts":"colon",":(glob)*.ts":"pathspec","[x].ts":"brackets"};
  const expectedTree=await treeOfSafe(sourceFiles);const x=setup({sourceFiles});

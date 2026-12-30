@@ -8,7 +8,7 @@ import type { createMainWorkspaceGit } from './main-workspace-git';
 import type { VerifyFiles } from './verify-files';
 import { parseJunitCounts } from './reproduce';
 import type { SnapshotFs, Listing } from './instruction-files';
-import { measureRunChange, READ_MAX_BYTES, type GuardFiles } from './size-guard';
+import { measureChangeSnapshot, READ_MAX_BYTES, type GuardFiles } from './size-guard';
 import type { RunBaseline } from './commit-finish';
 import type { SizeRules } from './order-size';
 import type { WorkspaceToolsCfg } from './parallel-cfg';
@@ -148,16 +148,9 @@ export function createMainWorkspaceFiles<Owner extends { rootTodoId: number } = 
       return run(l,async()=>{
         const snapshot=current();
         const snapshotGuardFiles:GuardFiles={exists:p=>{guard();return snapshot.files.has(p);},read:(p,max)=>{guard();const file=snapshot.files.get(p);return guardText(file,max);}};
-        const measure=measureRunChange({folder:root,startSha:options.startSha,baseline:options.baseline,rules:options.rules,files:snapshotGuardFiles,
-          git:(folder,args)=>{
-            if(folder!==root)return undefined;
-            if(JSON.stringify(args)===JSON.stringify(['rev-parse','--show-prefix']))return '';
-            if(JSON.stringify(args)===JSON.stringify(['check-ignore','-q','.']))return undefined;
-            if(JSON.stringify(args)===JSON.stringify(['diff','--numstat','--summary','-z','--relative',options.startSha]))return diff;
-            if(JSON.stringify(args)===JSON.stringify(['ls-files','--others','--exclude-standard','-z']))return untracked.length?untracked.join('\0')+'\0':'';
-            return undefined;
-          }});
-        if(!measure)throw Error('Complete private measure unavailable');
+        const measure=measureChangeSnapshot({
+          folder:root,baseline:options.baseline,rules:options.rules,files:snapshotGuardFiles,prefix:'',diff,untracked,
+        });
         return {measure,snapshotGuardFiles};
       });
     };

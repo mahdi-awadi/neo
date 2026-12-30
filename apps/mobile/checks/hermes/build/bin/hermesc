@@ -1,0 +1,17 @@
+#!/bin/sh
+# Expo passes a random absolute source name. Hermes records it in the bytecode.
+# Preserve the original output and compiler options, and compile from the input directory.
+set -eu
+case "$(uname -s)" in
+  Linux) platform=linux64-bin ;;
+  Darwin) platform=osx-bin ;;
+  *) exit 1 ;;
+esac
+compiler="$PWD/node_modules/hermes-compiler/hermesc/$platform/hermesc"
+test "$1" = -emit-binary && test "$2" = -out || exit 1
+output=$3
+input=$4
+shift 4
+case "$input" in /*/index.js) ;; *) exit 1 ;; esac
+cd "$(dirname "$input")"
+exec "$compiler" -emit-binary -out "$output" index.js "$@"

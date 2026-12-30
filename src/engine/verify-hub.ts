@@ -34,6 +34,7 @@ import { createVerifySlots, realVerifyGit, verify, type CellInput, type VerifyDe
 import { DEFAULT_VERIFY_CFG, acceptanceFor, bugFor as cfgBugFor, testerFor, verifyModeFor, type VerifyCfg, type VerifyMode } from "./verify-cfg";
 import { freezePolicy, freezeResolvedPolicy, realPolicyGit, resolvePolicy, type Frozen, type PolicyStore, type ResolvedPolicy } from "./verify-policy";
 import { makeProducers, type EvidenceStore, type HeldOutSuite } from "./verify-producers";
+import { createReviewReuse } from "./review-reuse";
 import type { StartAppOpts, StartedApp } from "./app-under-test";
 import { compileSizeRules, DEFAULT_SIZES_CFG } from "./order-size";
 import { doneContractFacts, governorAllows } from "./acceptance";
@@ -404,7 +405,7 @@ export function storeReviewFindings(
     const rows = v.reviewFindings ?? [];
     if (rows.length > 0) d.ledger.recordReviewFindings(id, rows, d.now());
     // Only a review that ran resolves anything (a review that did not run says nothing about the old findings).
-    const reviewed = v.evidence.some((e) => e.kind === "review");
+    const reviewed = v.evidence.some((e) => e.kind === "review" && e.reusedFrom === undefined);
     if (!reviewed || !v.headSha) return;
     const h2 = v.headSha;
     const open = d.ledger.openFindings({ ...(meta.todoId !== undefined ? { todoId: meta.todoId } : {}), orderId: v.orderId }).filter((f) => f.headSha !== h2);
@@ -442,6 +443,7 @@ export function createVerifyHub(d: {
 }): VerifyHub {
   const live = (): VerifyCfg => d.cfg().verify ?? DEFAULT_VERIFY_CFG;
   const slot = createVerifySlots(live().maxConcurrent);
+  const beginReview = createReviewReuse(d.ledger);
   const store = createEvidenceStore(() => absPath(live().evidenceDir, d.neoFolder));
   const heldRoot = (): string => absPath(live().heldOut.root, d.neoFolder);
   let records = 0;
@@ -542,14 +544,17 @@ export function createVerifyHub(d: {
           }
         : undefined;
       const sizes = d.cfg().sizes ?? DEFAULT_SIZES_CFG;
+      const freshEvidence = d.cfg().solo?.enabled === true;
+      const reuse = beginReview(i, git, d.cfg);
       const deps: VerifyDeps = {
-        cfg, run: bundle?.run ?? d.run, git, ...(bundle ? {files:bundle.files} : {}),
+        cfg, freshEvidence, run: bundle?.run ?? d.run, git, ...(bundle ? {files:bundle.files} : {}),
         policyAtHead: bundle?.policyAtHead ?? ((folder, sha) => resolvePolicy(folder, sha, realPolicyGit, cfg)),
         heldOutAvailable: (project) => (bundle ? bundle.heldOut(project) : readSuite(heldRoot(), project)) !== undefined,
         producers: makeProducers({
           git, evidenceStore: store, ...(bundle ? {files:bundle.files} : {}),
           heldOut: bundle?.heldOut ?? ((project) => readSuite(heldRoot(), project)),
           review,
+          ...(freshEvidence && !bundle && cfg.review.reuseInSolo ? { reuseReview: reuse.lookup } : {}),
           securityScan: bundle?.securityScan ?? ((worktree, files) => scanSignals(d.run, cfg, d.neoFolder, worktree, files, d.now())),
           ...(tester && d.startApp ? { tester, startApp: d.startApp } : {}),
           testerGate: (project) => testerGate({ ownWork: d.cfg().providers?.ownWork, tester: testerFor(cfg, project), sealed: bundle !== undefined }),
@@ -579,7 +584,11 @@ export function createVerifyHub(d: {
           } }),
         }),
         slot, now: d.now,
-        record: (v, meta) => record(v, meta, cfg),
+        record(v, meta) {
+          const id = record(v, meta, cfg);
+          reuse.recorded(v, id);
+          return id;
+        },
       };
       return verify(i, deps);
     },

@@ -3,16 +3,19 @@
 // cookie; messages drive the same source:"neo" SDK pipeline via the web-channel adapter, and
 // worker output streams back over SSE. createWebApp() is a pure Request->Response handler
 // (unit-tested); startWeb() is the Bun.serve bind (e2e).
+import { promisify } from "node:util";
+import { brotliCompress, constants, gzip } from "node:zlib";
 import { bearerOk } from "../engine/bearer";
 import { handleTrigger, type TriggerDeps } from "../engine/triggers";
-import { matchLoop } from "../engine/loops";
 import { resolveProject } from "../engine/project-folder";
-import type { RunningBuild } from "../engine/producers/restart";
+import type { BuildCheck, RunningBuild } from "../engine/producers/restart";
 import type { EfficiencyWiring } from "../engine/efficiency-boot";
 import type { PrWiring } from "../engine/attention-actions";
 import { inboxStamp, parseCardAction, type Outcome } from "../engine/card-actions";
 import { resultText, translator } from "../engine/card-text";
 import EN from "./web/locales/en/console.json";
+import { SHARE_PATH } from "./web/sw-rules";
+import { saveInteractiveReserve } from "../engine/interactive-reserve";
 import type { DeployRow, Ledger } from "../engine/ledger";
 import type { CardAction as DeployCardAction, DeployRunner } from "../engine/deploy-runner";
 import { cardView } from "../engine/deploy-card";
@@ -23,8 +26,11 @@ import { ENVIRONMENTS, type Environment } from "../engine/deploy-types";
 import type { AdminStore } from "../engine/admin";
 import type { SessionStore } from "../engine/web-session";
 import type { UsageMeter } from "../engine/usage";
+import type { createDashboardJournal } from "../engine/dashboard-journal";
+import type { createWorkspaceJournal } from "../engine/workspace-journal";
+import { listRepos } from "../engine/dashboard";
 import { verifyTelegramLogin } from "../engine/telegram-auth";
-import { createWebChannel, type EngineDeps, type WebChannel } from "../engine/web-channel";
+import { createWebChannel, type EngineDeps, type WebChannel, type WebEvent } from "../engine/web-channel";
 import { applyMemoryForget, type CommandDeps } from "../engine/commands";
 import type { MemoryViewDeps } from "../engine/memory-dir";
 import { isNoteName, listMemoryNotes, nodeNoteFs } from "../engine/memory-dir";
@@ -45,11 +51,20 @@ import { checkQuery, PROJECT_MAX, rawFromParams } from "../engine/history/operat
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { basename, join } from "node:path";
-import { createConsoleI18n, isLang, LANGS, type Lang } from "./web/i18n";
+import { createConsoleI18n, isLang, LANGS, RESOURCES, type Lang } from "./web/i18n";
 import { BRAND, ICONS, iconType } from "./web/brand";
 import type { ThreadFilter, ThreadOrigin, ThreadState } from "../engine/ledger";
 import { THREAD_ORIGINS as ORIGIN_LIST } from "../engine/thread-origins";
 import { WEB_CHAT } from "../engine/chats";
+import { createCompanion } from "../engine/companion";
+import { plannerRequest, type Planner } from "../engine/planner";
+import { workspaceOperations } from "../engine/workspace-operations";
+import { workspaceView } from "../engine/workspace";
+import { goalTriggers, loadWorkspaceSettings } from "../engine/workspace-goals";
+import { readServiceSummary, type ServiceSummary } from "../engine/service-evidence";
+import { registryCfgOf } from "../engine/deploy-cfg";
+import { isDeployKeyPath } from "../engine/deploy-boot";
+import { acceptedCatalogsOf, createProjectRegistry } from "../engine/project-registry";
 
 const COOKIE = "neo_session";
 /** Over https the cookie is `__Host-` prefixed: the browser then refuses one set by a sibling or parent domain. */
@@ -63,12 +78,23 @@ const CARD_STATUS: Record<Outcome, 200 | 400 | 404 | 409 | 503> = { applied: 200
 const EN_TEXT = translator(EN);
 
 export interface WebAppDeps {
+  /** Separate opt-ins. Neither feature grants a general console session. */
+  workspaceEnabled?: boolean;
+  planner?: Planner;
+  workspaceConnections?: boolean;
+  trialSummary?: string;
+  companionEnabled?: boolean;
+  companionReadOnly?: boolean;
+  serviceDirectory?: string;
+  workspaceConfig?: string;
   /** The daemon's one escalation desk (ADR-0102); absent → the channel keeps its own, for the console only. */
   desk?: import("../engine/escalation").EscalationDesk;
   /** The daemon's one action path (ADR-0102); absent → the channel keeps its own. */
   cards?: import("../engine/card-actions").CardActions;
   engine: EngineDeps; // cfg, ledger, registry, meter, start? — shared with Telegram
   usage?: UsageMeter; // measured subscription usage (for /usage)
+  readSpend?: ReturnType<typeof createDashboardJournal>["read"];
+  readWorkspace?: ReturnType<typeof createWorkspaceJournal>["read"];
   botToken: string;
   botUsername: string; // for the Login Widget (resolved via getMe at startup)
   sessions: SessionStore;
@@ -92,6 +118,7 @@ export interface WebAppDeps {
   gated?: CommandDeps["gated"];
   /** Finished work that does not run (ADR-0054): /list and the console header. */
   deployGap?: CommandDeps["deployGap"];
+  buildCheck?: () => BuildCheck | undefined;
   /** The running build, fixed at boot: the build label under the logo (ADR-0056). */
   build?: RunningBuild;
   /** Operator-channel broadcast bus — mirror this surface to/from Telegram (see operator-bus.ts). */
@@ -118,6 +145,15 @@ export interface WebApp {
   fetch(req: Request): Promise<Response>;
 }
 
+/** Only display rows can be filled in later. Decisions, files and all state changes stay on the stream. */
+function canDefer(e: WebEvent): boolean {
+  return e.type === "message" || e.type === "echo" || e.type === "notice";
+}
+
+function feedFrame(e: WebEvent, id: number): string {
+  return `id: ${id}\ndata: ${JSON.stringify(e)}\n\n`;
+}
+
 export function createWebApp(deps: WebAppDeps): WebApp {
   const now = deps.now ?? (() => Math.floor(Date.now() / 1000));
   // The inbox half of the card path (ADR-0102): the daemon's cards already hold it; a bare app builds its own over the same store.
@@ -136,7 +172,31 @@ export function createWebApp(deps: WebAppDeps): WebApp {
         operatorChat: () => deps.engine.cfg.decisionsChatId ?? deps.admin.adminId(),
       })
     : undefined;
-  const channel: WebChannel = createWebChannel({ ...(cardInbox ? { cardInbox } : {}), ...(deps.desk ? { desk: deps.desk } : {}), ...(deps.cards ? { cards: deps.cards } : {}), engine: deps.engine, chatId: WEB_CHAT, usage: deps.usage, requestReload: deps.requestReload, requestReloadWhenIdle: deps.requestReloadWhenIdle, bus: deps.bus, updates: deps.updates, gated: deps.gated, deployGap: deps.deployGap, ...(deps.build ? { build: deps.build } : {}), neoFolder: deps.neoFolder, ...(deps.pr ? { pr: deps.pr } : {}), ...(deps.memory ? { memory: deps.memory } : {}), ...(deps.efficiency ? { efficiency: deps.efficiency } : {}), ...(deps.deployFront ? { deployFront: deps.deployFront } : {}) });
+  const channel: WebChannel = createWebChannel({ ...(cardInbox ? { cardInbox } : {}), ...(deps.desk ? { desk: deps.desk } : {}), ...(deps.cards ? { cards: deps.cards } : {}), engine: deps.engine, chatId: WEB_CHAT, usage: deps.usage, requestReload: deps.requestReload, requestReloadWhenIdle: deps.requestReloadWhenIdle, bus: deps.bus, updates: deps.updates, gated: deps.gated, deployGap: deps.deployGap, ...(deps.buildCheck ? { buildCheck: deps.buildCheck } : {}), ...(deps.build ? { build: deps.build } : {}), neoFolder: deps.neoFolder, ...(deps.pr ? { pr: deps.pr } : {}), ...(deps.memory ? { memory: deps.memory } : {}), ...(deps.efficiency ? { efficiency: deps.efficiency } : {}), ...(deps.deployFront ? { deployFront: deps.deployFront } : {}) });
+
+  const workspace = deps.workspaceEnabled ?? process.env.NEO_WORKSPACE === "1";
+  const devices = deps.companionEnabled ?? process.env.NEO_COMPANION === "1";
+  const settings = loadWorkspaceSettings(deps.workspaceConfig ?? process.env.NEO_WORKSPACE_CONFIG);
+  const registry = workspace || devices ? createProjectRegistry(registryCfgOf(deps.engine.cfg), {
+    workRoot: deps.engine.cfg.workRoot, isSecretPath: isDeployKeyPath, catalogs: () => acceptedCatalogsOf(deps.engine.ledger),
+  }) : undefined;
+  const view = (environment: Environment = "dev", includeServices = false, list = channel.projects("workspace")) => workspaceView({
+    ledger: deps.engine.ledger, registry: registry!, list, companion: devices, now: now() * 1000,
+    sessions: deps.engine.registry,
+    composeFolders: includeServices ? new Set(listRepos(deps.engine.cfg.workRoot)) : undefined,
+    ...settings,
+    ...(includeServices ? { services: (project: string, visible: (fact: ServiceSummary) => boolean) => readServiceSummary(deps.neoFolder ?? process.cwd(), project, now() * 1000, deps.serviceDirectory, visible) } : {}),
+  }, environment);
+  const companion = devices ? createCompanion({
+    ledger: deps.engine.ledger, cards: channel.cards, admin: deps.admin, sessions: deps.sessions,
+    now: () => now() * 1000, projects: () => {
+      // Bind a grant to the checkout that produced this exact snapshot. Keep paths off the wire.
+      const list = channel.projects("workspace");
+      const folders = new Map(list.rows.map(r => [r.name, r.folder]));
+      return view("dev", false, list).projects.map(p => ({ ...p, folder: folders.get(p.name) ?? "" }));
+    },
+    readOnly: () => deps.companionReadOnly ?? process.env.NEO_COMPANION_READ_ONLY === "1",
+  }) : undefined;
 
   // Customer todos start only with the customer launcher (ADR-0093). Telegram sets it when it runs; an engine
   // without Telegram gets the console's own, with lines going to the console. Never replaces another's.
@@ -146,26 +206,37 @@ export function createWebApp(deps: WebAppDeps): WebApp {
   );
 
   // Outside triggers (ADR-0118): config read live; a todo goes to the trigger's own project as background work, under a
-  // fresh `dispatcher` thread; a loop starts as the console's run button starts it.
+  // fresh `dispatcher` thread. A loop must pass background admission.
   const triggerDeps: TriggerDeps = {
     cfg: () => deps.engine.cfg.triggers,
     env: (name) => process.env[name],
     store: deps.engine.ledger,
-    fileTodo: async (project, brief, title) => {
+    fileTodo: async (project, brief, title, ciTask) => {
       const todo = deps.engine.todo, launcher = todo?.launcher();
       if (!todo || !launcher) return { ok: false, text: "not queued: the todo queue is not ready" };
       const folder = launcher.deps.workRoot ? resolveProject(project, launcher.deps.workRoot) : undefined;
       if (!folder) return { ok: false, text: `not queued: no project ${project}` };
       const cause = deps.engine.trace?.root({ origin: "dispatcher", title, project });
-      return { ok: true, text: await todo.submit({ project, brief, workClass: "background", ...(cause ? { cause } : {}) }, launcher.deps, launcher.replyChat) };
+      let accepted: number | undefined;
+      try {
+        await todo.submit({ project, brief, workClass: "background", ...(ciTask ? { ciTask, workKind: ciTask.workKind } : {}), ...(cause ? { cause } : {}),
+          onMainAccepted: (id) => { accepted = id; } }, launcher.deps, launcher.replyChat);
+      } catch (error) {
+        // The operator notification can fail after queueing. Redelivery must not
+        // duplicate a persisted task just because its acknowledgement was lost.
+        faults.report("web.trigger.submit", error, { project });
+      }
+      return accepted === undefined ? { ok: false, text: "queue did not accept the todo" }
+        : { ok: true, text: `accepted todo #${accepted}`, todoId: accepted };
     },
-    startLoop: (name) => {
-      if (!matchLoop(name, deps.engine.ledger)) return false;
-      channel.runLoop(name);
-      return true;
-    },
+    startLoop: (name) => channel.triggerLoop(name),
     record: (kind, data) => deps.engine.ledger.recordEvent(kind, { data }),
   };
+  const triggersFor = goalTriggers(triggerDeps, deps.engine.ledger, settings.goals, (project) => {
+    const launcher = deps.engine.todo?.launcher();
+    if (!launcher?.deps.workRoot || launcher.deps.verify?.modeFor(project) !== "enforce") return;
+    return resolveProject(project, launcher.deps.workRoot);
+  });
 
   /** The session token: every cookie of the name is tried, so a planted one (a bad `%` value, a well-formed fake sorted
    *  first) cannot lock the operator out. The first that verifies wins; none = undefined. */
@@ -272,6 +343,11 @@ export function createWebApp(deps: WebAppDeps): WebApp {
     const url = new URL(req.url);
     const path = url.pathname;
 
+    // A missing service worker must never turn an OS share into an authenticated upload.
+    if (req.method === "POST" && path === SHARE_PATH) {
+      return new Response(null, { status: 303, headers: { location: "/?share=unsupported", ...NO_STORE.headers } });
+    }
+
     // --- Telegram Login Widget redirect (data-auth-url) ---
     if (req.method === "GET" && path === "/auth/telegram") {
       const data: Record<string, string> = {};
@@ -294,8 +370,8 @@ export function createWebApp(deps: WebAppDeps): WebApp {
       const lang = pageLang(req, deps.engine.cfg.consoleLang ?? "en");
       // The console loads its bundle by content version (ADR-0023); a failed build still serves the page.
       const html = uid === undefined
-        ? loginPage(deps.botUsername, lang)
-        : consolePage({ feedWindow: deps.engine.cfg.webFeedWindow, lang, csrf: deps.sessions.csrf(sessionToken(req)!), appJs: await consoleAppJsVersion().then((v) => `/app.js?v=${v}`, () => "/app.js") });
+        ? loginPage(deps.botUsername, lang, url.searchParams.get("share"))
+        : await signedInPage({ workspace, feedWindow: deps.engine.cfg.webFeedWindow, lang, csrf: deps.sessions.csrf(sessionToken(req)!) });
       // never cache: the login page embeds the bot username, and a stale copy (e.g. an old
       // bot handle behind Cloudflare/browser cache) silently breaks Telegram login.
       return new Response(html, {
@@ -375,7 +451,12 @@ export function createWebApp(deps: WebAppDeps): WebApp {
 
     // --- machine-to-machine: POST /hooks/<name> (plan v2 T.1, ADR-0118). Each trigger authenticates itself (GitHub
     //     HMAC or a hashed bearer token); off, unknown or wrong method = one 404. The payload is data only. ---
-    if (path.startsWith("/hooks/")) return handleTrigger(req, path.slice("/hooks/".length), triggerDeps);
+    if (path.startsWith("/hooks/")) {
+      const name = path.slice("/hooks/".length);
+      return handleTrigger(req, name, triggersFor(name));
+    }
+
+    if (path.startsWith("/companion/")) return companion?.device(req) ?? new Response(null, { status: 404 });
 
     // --- everything below requires a valid session of the admin, and a state change must prove it came from the
     //     console itself (ADR-0102, spec §7). The checks have no switch. ---
@@ -395,17 +476,63 @@ export function createWebApp(deps: WebAppDeps): WebApp {
       }
     }
 
+    if (workspace && path === "/api/workspace/planner") {
+      if (!deps.planner) return new Response(null, {status:404});
+      return plannerRequest(req, deps.planner, () => deps.admin.isAdmin(uid0) && deps.sessions.verify(token, now()) === uid0);
+    }
+    if (workspace && path === "/api/workspace/operations") {
+      return workspaceOperations(req, {
+        enabled: deps.workspaceConnections ?? process.env.NEO_WORKSPACE_CONNECTIONS === "1",
+        directory: deps.serviceDirectory, trial: deps.trialSummary ?? process.env.NEO_TRIAL_SUMMARY,
+        ledger: deps.engine.ledger, now: () => Date.now(), solo: deps.engine.cfg.solo,
+        hasProject: name => view().projects.filter(p => p.name === name).length === 1,
+        authorized: () => deps.admin.isAdmin(uid0) && deps.sessions.verify(token, now()) === uid0,
+      });
+    }
+    if (path.startsWith("/api/companion/")) return companion?.admin(req, uid0, token) ?? new Response(null, { status: 404 });
+    if (workspace && req.method === "GET") {
+      if (path === "/api/workspace") {
+        const site = req.headers.get("sec-fetch-site");
+        if (site && site !== "same-origin" && site !== "none") return refuse(req, path, 403, "cross_site");
+        const env = url.searchParams.get("environment") ?? "dev";
+        if (!ENVIRONMENTS.includes(env as Environment)) return new Response(null, { status: 400, ...NO_STORE });
+        const environment = env as Environment;
+        if (!deps.readWorkspace) {
+          const snapshot = view(environment, true);
+          if (deps.planner) snapshot.plannerEnabled = true;
+          return Response.json(snapshot, NO_STORE);
+        }
+        // A slow read may outlive this session. Keep the final gate on
+        // the command thread. Never retry a failed reader inline.
+        const snapshot = await deps.readWorkspace(environment).catch(() => undefined);
+        if (deps.sessions.verify(token, now()) !== uid0) return new Response(null, {status:401, ...NO_STORE});
+        if (!deps.admin.isAdmin(uid0)) return refuse(req, path, 403, "not_admin");
+        if (!snapshot || snapshot.environment !== environment) return new Response(null, {status:503, ...NO_STORE});
+        return Response.json(deps.planner ? {...snapshot,plannerEnabled:true} : snapshot, NO_STORE);
+      }
+      if (path === "/workspace" || path === "/workspace/app.js" || path === "/workspace/style.css") {
+        const lang = pageLang(req, deps.engine.cfg.consoleLang ?? "en");
+        return workspacePage(req, path, lang, deps.sessions.csrf(token));
+      }
+    }
+    if (req.method === "GET" && path === "/console.css" && CONSOLE_STYLE) {
+      return staticAsset(req, CONSOLE_STYLE.css, assetPolicy(url, CONSOLE_STYLE.version), "text/css");
+    }
+    if (req.method === "GET" && path === CODE_PATH) {
+      const js = await bundle("code-highlighter.ts");
+      return staticAsset(req, js, assetPolicy(url, await codeVersion()));
+    }
     if (req.method === "GET" && path === "/app.js") {
       // Only the current versioned URL may be kept, and only by the browser (`private`: never a CDN,
       // the bundle is behind the session). A CDN rewrote plain `no-cache` to hours (ADR-0023).
-      const js = await consoleAppJs();
-      const current = url.searchParams.get("v") === (await consoleAppJsVersion());
-      return new Response(js, { headers: { "content-type": "text/javascript; charset=utf-8", "cache-control": current ? "private, max-age=31536000, immutable" : "private, no-cache" } });
+      const { current, fallback } = await consoleScripts();
+      const script = current.find(s => s.version === url.searchParams.get("v"));
+      return staticAsset(req, script?.js ?? fallback, assetPolicy(url, script?.version));
     }
 
     // Inbox list for the dashboard (operator-only).
     if (req.method === "GET" && path === "/api/inbox") {
-      return Response.json({ items: (deps.inbox?.list(deps.engine.cfg.inboxListDefault) ?? []).map((i) => ({ ...i, stamp: inboxStamp(i) })) }, { headers: { "cache-control": "no-store" } });
+      return Response.json({ items: (deps.inbox?.list(deps.engine.cfg.inboxListDefault) ?? []).map((i) => ({ ...i, stamp: inboxStamp(i), ...(i.channel === "email" && deps.engine.cfg.geminiEmailModel ? { geminiEmail: true } : {}) })) }, { headers: { "cache-control": "no-store" } });
     }
 
     // Console history (ADR-0017): paged JSON from the ledger, never a replay of the live feed.
@@ -522,7 +649,10 @@ export function createWebApp(deps: WebAppDeps): WebApp {
         // Refused before anything is sent, so the composer keeps its text and chips (ADR-0026).
         const checked = channel.check(text, { attachments });
         if ("error" in checked) return Response.json({ ok: false, error: checked.error }, { status: 409 });
+        // A synchronous reply may reach the stream before the browser gets this receipt.
+        const feedId = channel.reserveFeedId();
         faults.contain("web.send", () => channel.send(text, { ...(threadId === undefined ? {} : { threadId }), ...(attachments.length ? { attachments } : {}) }));
+        return Response.json({ ok: true }, { headers: { "x-neo-feed-id": String(feedId) } });
       }
       return Response.json({ ok: true });
     }
@@ -577,7 +707,10 @@ export function createWebApp(deps: WebAppDeps): WebApp {
       deps.engine.ledger.recordEvent("md_file", {
         data: { path: asked.slice(0, 1024), ...(r.real ? { real: r.real } : {}), status: fail ? fail.status : 200, ...(fail ? { reason: fail.reason } : {}), ...(view ? { view: true } : {}), uid: sessionUser(req), session },
       });
-      if (fail || !r.ok) return new Response(fail?.reason ?? "not found", { status: fail?.status ?? 404, headers: { "cache-control": "no-store", "x-content-type-options": "nosniff" } });
+      if (fail || !r.ok) return new Response(fail?.reason ?? "not found", { status: fail?.status ?? 404, headers: {
+        "cache-control": "no-store", "x-content-type-options": "nosniff",
+        ...(r.ok && viewRefusal?.status === 413 ? { "x-neo-md-download": "available" } : {}),
+      } });
       if (view) {
         const html = mdToHtml(new TextDecoder().decode(r.bytes), { target: "web" });
         return Response.json({ name: r.name, html }, { headers: { "cache-control": "no-store", "x-content-type-options": "nosniff", "cross-origin-resource-policy": "same-origin" } });
@@ -600,9 +733,9 @@ export function createWebApp(deps: WebAppDeps): WebApp {
     }
 
     if (req.method === "POST" && path === "/kill") {
-      const body = (await req.json().catch(() => ({}))) as { id?: unknown };
-      if (typeof body.id === "string") channel.killProject(body.id);
-      return Response.json({ ok: true });
+      const body = (await req.json().catch(() => ({}))) as { id?: unknown; target?: unknown };
+      if (typeof body.id !== "string") return Response.json({ ok: true });
+      return Response.json(channel.killProject(body.id, typeof body.target === "string" ? body.target : undefined));
     }
 
     // --- dashboard API: structured state + form-driven actions (no command typing) ---
@@ -610,7 +743,24 @@ export function createWebApp(deps: WebAppDeps): WebApp {
       // MUST be uncacheable: Cloudflare was caching this GET (max-age=14400) and serving the
       // dashboard a stale, empty snapshot — projects never appeared even while live. The client
       // also appends a cache-buster query. (Telegram /list was unaffected — it bypasses the web.)
-      return Response.json(channel.state(), { headers: { "cache-control": "no-store, must-revalidate" } });
+      const reservePercent = Math.round(deps.engine.cfg.subscriptionInteractiveReservePct * 100);
+      const at = Date.now();
+      const state = channel.state({ now: at, separateSpend: !!deps.readSpend });
+      if (deps.readSpend) {
+        try {
+          const spend = await deps.readSpend(at, state.usage?.rateLimits ?? []);
+          if (spend) state.spend = spend;
+        } catch { /* Spend is optional. Never retry a failed journal on the command thread. */ }
+      }
+      return Response.json({ ...state, reservePercent }, { headers: { "cache-control": "no-store, must-revalidate" } });
+    }
+
+    if (req.method === "POST" && path === "/api/usage/reserve") {
+      const body = await req.json().catch(() => null) as { percent?: unknown } | null;
+      if (!deps.admin.isAdmin(uid0) || deps.sessions.verify(token, now()) !== uid0) return refuse(req, path, 403, "not_admin");
+      const result = saveInteractiveReserve(deps.engine.cfg, deps.engine.ledger, body?.percent);
+      const status = result === "saved" ? 200 : result === "invalid" ? 400 : 503;
+      return Response.json({ ok: result === "saved" }, { status, ...NO_STORE });
     }
 
     if (req.method === "POST" && path === "/api/sdk") {
@@ -686,14 +836,35 @@ export function createWebApp(deps: WebAppDeps): WebApp {
       return Response.json(channel.setLoopObserve(body.name, body.on), { headers: { "cache-control": "no-store" } });
     }
 
+    if (req.method === "GET" && path === "/api/feed") {
+      const before = Number(url.searchParams.get("before"));
+      if (!Number.isSafeInteger(before) || before <= 0) return new Response("bad feed id", { status: 400, ...NO_STORE });
+      const rows = channel.feedSnapshot().filter(r => r.id < before && canDefer(r.e));
+      // A finite response. Let the browser render earlier rows as they arrive.
+      const body = rows.map(r => feedFrame(r.e, r.id)).join("");
+      return new Response(body + "event: end\ndata: {}\n\n", {
+        headers: { "content-type": "text/event-stream", "cache-control": "no-store" },
+      });
+    }
     if (req.method === "GET" && path === "/stream") {
       const stream = new ReadableStream({
         start(controller) {
           const enc = new TextEncoder();
           // Each event carries its feed id; a reconnecting EventSource sends it back as Last-Event-ID
           // and gets only the later events — never the whole history again (ADR-0014).
-          const after = Number(req.headers.get("last-event-id")) || 0;
-          const unsub = channel.subscribe((e, id) => controller.enqueue(enc.encode(`id: ${id}\ndata: ${JSON.stringify(e)}\n\n`)), { after });
+          let after = Number(req.headers.get("last-event-id")) || 0;
+          const recent = Number(url.searchParams.get("recent"));
+          if (!after && Number.isSafeInteger(recent) && recent > 0) {
+            const snapshot = channel.feedSnapshot();
+            const before = snapshot[snapshot.length - recent]?.id;
+            if (before && snapshot.some(r => r.id < before && canDefer(r.e))) {
+              const rows = snapshot.filter(r => r.id >= before || !canDefer(r.e));
+              // One atomic SSE event gives a reconnect the correct cursor. No await before subscribe.
+              after = rows.at(-1)!.id;
+              controller.enqueue(enc.encode(`id: ${after}\nevent: recent\ndata: ${JSON.stringify({ before, rows })}\n\n`));
+            }
+          }
+          const unsub = channel.subscribe((e, id) => controller.enqueue(enc.encode(feedFrame(e, id))), { after });
           // Keepalive comment every 15s so Bun's idleTimeout never closes this long-lived
           // SSE connection (the default 10s drop was killing live dashboard updates).
           const ping = setInterval(() => {
@@ -828,9 +999,12 @@ export function startWeb(
 ): { stop(): void } {
   // The app is built once (it registers with the operator bus); only the bind is retried.
   const appHandler = createWebApp(deps);
-  // Build the console bundle at start, so the first page load does not wait for it.
-  faults.contain("web.bundle", () => consoleAppJs());
+  // The signed-in page needs both the inline composer and the content version of app.js.
+  // Start those builds before binding. Failed builds stay retryable on the first request.
+  faults.contain("web.bundle", () => bundle("compose-entry.ts"));
+  faults.contain("web.bundle", () => consoleAppJsVersion());
   faults.contain("web.bundle", () => consoleSwJs());
+  if (deps.workspaceEnabled ?? process.env.NEO_WORKSPACE === "1") faults.contain("web.bundle", () => bundle(WORKSPACE_ENTRY));
   // idleTimeout 0 = no per-request idle drop; the SSE /stream is long-lived (kept warm by its
   // own 15s keepalive). Without this Bun closed connections after 10s, stalling live updates.
   return keepBinding(() => Bun.serve({ port, hostname, idleTimeout: 0, fetch: (req) => appHandler.fetch(req) }), bindOpts);
@@ -879,7 +1053,118 @@ export function keepBinding<T>(
 // The console page shell and the login page (ADR-0017): HTML templates in ./web, the browser bundle
 // built once from ./web/app.ts, every string from ./web/locales through i18next.
 const WEB_DIR = join(import.meta.dir, "web");
-const CONSOLE_HTML = readFileSync(join(WEB_DIR, "index.html"), "utf8");
+const WORKSPACE_DIR = join(import.meta.dir, "../../apps/web");
+// Load optional assets only when enabled. Cache source files, never a
+// rendered page or anything derived from a session.
+let workspaceTemplate: string | undefined;
+let workspaceStyle: string | undefined;
+type WorkspaceLabels = { WORKSPACE:string; CONSOLE:string; LOADING:string };
+const workspaceLabels = new Map<Lang, WorkspaceLabels>();
+function workspaceText(lang: Lang): WorkspaceLabels {
+  let labels = workspaceLabels.get(lang);
+  if (!labels) {
+    const text = JSON.parse(readFileSync(join(WORKSPACE_DIR, `${lang}.json`), "utf8"));
+    labels = { WORKSPACE:escHtml(text.workspace), CONSOLE:escHtml(text.console), LOADING:escHtml(text.loading) };
+    workspaceLabels.set(lang, labels);
+  }
+  return labels;
+}
+
+const WORKSPACE_ENTRY = "../../../apps/web/app.tsx";
+function assetPolicy(url: URL, version: string | undefined) {
+  const current = version !== undefined && url.searchParams.get("v") === version;
+  return { "cache-control": current ? "private, max-age=31536000, immutable" : "private, no-cache" };
+}
+
+// Compress only static sources. HTML contains a per-session CSRF token
+// and the JSON endpoints contain operator data.
+const gzipBytes = promisify(gzip);
+const brotliBytes = promisify(brotliCompress);
+type Encoded = Uint8Array<ArrayBuffer> | undefined;
+interface StaticEncodings {
+  gzip?: Promise<Encoded>;
+  br?: Promise<Encoded>;
+  ready?: Encoded;
+}
+const compressedAssets = new Map<string, StaticEncodings>();
+
+function acceptedEncodings(req: Request) {
+  const weights = { br: 0, gzip: 0 };
+  for (const raw of req.headers.get("accept-encoding")?.split(",") ?? []) {
+    const m = /^(br|gzip)(?:\s*;\s*q=(0(?:\.\d{0,3})?|1(?:\.0{0,3})?))?$/i.exec(raw.trim());
+    if (m) weights[m[1]!.toLowerCase() as keyof typeof weights] = Number(m[2] ?? 1);
+  }
+  return weights;
+}
+
+async function staticAsset(req: Request, body: string, policy: Record<string, string>, type: "text/javascript" | "text/css" = "text/javascript") {
+  const headers = new Headers({ ...policy, "content-type": `${type}; charset=utf-8`, vary: "Accept-Encoding" });
+  const accept = acceptedEncodings(req);
+  let asset = compressedAssets.get(body);
+  if (!asset) compressedAssets.set(body, asset = {});
+  if (type === "text/javascript" && accept.br > 0 && accept.br >= accept.gzip) {
+    // Prepare each script once, off the request thread. A cold browser that
+    // accepts both can take gzip while Brotli finishes in the background.
+    asset.br ??= brotliBytes(body, { params: { [constants.BROTLI_PARAM_QUALITY]: 10 } })
+      .then(bytes => asset.ready = bytes, () => undefined);
+    const data = accept.gzip ? asset.ready : await asset.br;
+    if (data) {
+      headers.set("content-encoding", "br");
+      return new Response(data, { headers });
+    }
+  }
+  if (accept.gzip) {
+    asset.gzip ??= gzipBytes(body).catch(() => undefined);
+    const data = await asset.gzip;
+    if (data) {
+      headers.set("content-encoding", "gzip");
+      return new Response(data, { headers });
+    }
+  }
+  return new Response(body, { headers });
+}
+
+/** All three assets are behind the same admin gate. No reflected paths or inline script. */
+async function workspacePage(req: Request, path: string, lang: Lang, csrf: string): Promise<Response> {
+  const headers = {
+    "cache-control": "private, no-store", "x-content-type-options": "nosniff", "referrer-policy": "no-referrer",
+    "x-frame-options": "DENY", "cross-origin-resource-policy": "same-origin",
+    "content-security-policy": "default-src 'self'; frame-ancestors 'none'; object-src 'none'; base-uri 'none'; form-action 'self'",
+  };
+  if (path === "/workspace/app.js") {
+    return staticAsset(req, await bundle(WORKSPACE_ENTRY), headers);
+  }
+  if (path === "/workspace/style.css") {
+    workspaceStyle ??= readFileSync(join(WORKSPACE_DIR, "style.css"), "utf8");
+    return staticAsset(req, workspaceStyle, headers, "text/css");
+  }
+  workspaceTemplate ??= readFileSync(join(WORKSPACE_DIR, "index.html"), "utf8");
+  const html = fill(workspaceTemplate, {
+    LANG: lang, DIR: createConsoleI18n(lang).dir(lang), CSRF: escHtml(csrf), ...workspaceText(lang),
+  });
+  return new Response(html, { headers: { ...headers, "content-type": "text/html; charset=utf-8" } });
+}
+/** Keep the source shell self-contained. Split only its static style block, once,
+ * before rendering any language, request or session values. Dynamic CSS stays inline. */
+function splitConsoleStyle(source: string) {
+  const start = source.indexOf("<style>");
+  const end = source.indexOf("</style>", start);
+  if (start < 0 || end < 0) return { html: source };
+  const css = source.slice(start + "<style>".length, end);
+  if (!css || /%[A-Z_]+%/.test(css)) return { html: source };
+  // Keep the frame, composer, splash and their responsive rules in the first
+  // document. A slow stylesheet must not prevent the early entry from running.
+  const sections = css.split("/* input:start */").slice(1);
+  if (!sections.length || sections.some(s => !s.includes("/* input:end */"))) return { html: source };
+  const initial = sections.map(s => s.slice(0, s.indexOf("/* input:end */"))).join("");
+  const version = createHash("sha256").update(css).digest("hex").slice(0, 16);
+  const href = `/console.css?v=${version}`;
+  const styles = `<link rel="preload" as="style" href="${href}">
+<style data-input>${initial}</style>
+<link rel="stylesheet" href="${href}" id="console-style" media="print">`;
+  return { html: source.slice(0, start) + styles + source.slice(end + "</style>".length), style: { css, version } };
+}
+const { html: CONSOLE_HTML, style: CONSOLE_STYLE } = splitConsoleStyle(readFileSync(join(WEB_DIR, "index.html"), "utf8"));
 const LOGIN_HTML = readFileSync(join(WEB_DIR, "login.html"), "utf8");
 const OFFLINE_HTML = readFileSync(join(WEB_DIR, "offline.html"), "utf8");
 /** The theme-color meta slots every page fills (ADR-0022). */
@@ -900,14 +1185,41 @@ function pageLang(req: Request, fallback: Lang): Lang {
   return m && isLang(m[1]) ? m[1] : fallback;
 }
 
-export function loginPage(botUsername: string, lang: Lang = "en"): string {
+export function loginPage(botUsername: string, lang: Lang = "en", share: string | null = null): string {
   const i18n = createConsoleI18n(lang);
-  return fill(LOGIN_HTML, { ...THEME_SLOTS, LANG: lang, DIR: i18n.dir(lang), TITLE: escHtml(i18n.t("meta.loginTitle")), SUB: escHtml(i18n.t("login.sub")), BOT: escHtml(botUsername) });
+  return fill(LOGIN_HTML, { ...THEME_SLOTS, LANG: lang, DIR: i18n.dir(lang), TITLE: escHtml(i18n.t("meta.loginTitle")), SUB: escHtml(i18n.t("login.sub")), SHARE_NOTE: share === "failed" || share === "unsupported" ? escHtml(i18n.t("pwa.shareFailed")) : "", BOT: escHtml(botUsername) });
 }
 
-export function consolePage(opts: { feedWindow?: number; lang?: Lang; appJs?: string; csrf?: string } = {}): string {
+interface ConsolePageOptions { workspace?: boolean; feedWindow?: number; lang?: Lang; appJs?: string; csrf?: string }
+
+/** Only the static, locally built entry can run directly after the form. It runs in its own
+ * strict scope before the other views are parsed. The app binds the same form if the entry
+ * fails to build or a browser blocks inline scripts. */
+async function signedInPage(opts: ConsolePageOptions): Promise<string> {
+  const [appJs, entry] = await Promise.all([
+    consoleAppJsVersion(opts.lang).then(v => `/app.js?v=${v}`, () => "/app.js"),
+    bundle("compose-entry.ts").catch(() => ""),
+  ]);
+  return renderConsolePage({ ...opts, appJs }, /<\/script|<!--/i.test(entry) ? "" : entry);
+}
+
+export function consolePage(opts: ConsolePageOptions = {}): string {
+  return renderConsolePage(opts, "");
+}
+
+function renderConsolePage(opts: ConsolePageOptions, entry: string): string {
   const lang = opts.lang ?? "en";
-  return fill(CONSOLE_HTML, { ...THEME_SLOTS, LANG: lang, DIR: createConsoleI18n(lang).dir(lang), FEED_WINDOW: String(opts.feedWindow ?? DEFAULT_WEB_FEED_WINDOW), APP_JS: escHtml(opts.appJs ?? "/app.js"), CSRF: escHtml(opts.csrf ?? "") });
+  const i18n = createConsoleI18n(lang);
+  const label = (key: string) => escHtml(i18n.t(key));
+  const link = opts.workspace
+    ? `<a class="workspace-link" href="/workspace">${workspaceText(lang).WORKSPACE}</a>`
+    : "";
+  return fill(CONSOLE_HTML, {
+    ...THEME_SLOTS, WORKSPACE_LINK: link, LANG: lang, DIR: i18n.dir(lang),
+    FEED_WINDOW: String(opts.feedWindow ?? DEFAULT_WEB_FEED_WINDOW), APP_JS: escHtml(opts.appJs ?? "/app.js"), CSRF: escHtml(opts.csrf ?? ""),
+    COMPOSE_ENTRY: entry, COMPOSE: label("feed.compose"), SEND: label("feed.send"), ATTACH: label("feed.attach"),
+    NOT_SENT: label("feed.attNotSent"), LOADING: label("pj.loading"),
+  });
 }
 
 /** The offline page the service worker shows when a navigation fails (localized, public). */
@@ -934,6 +1246,10 @@ function manifest(lang: Lang) {
     id: "/", name: i18n.t("pwa.name"), short_name: i18n.t("pwa.shortName"), description: i18n.t("pwa.description"),
     lang, dir: i18n.dir(lang), start_url: "/", scope: "/", display: "standalone",
     background_color: BRAND.inkDark, theme_color: BRAND.inkDark,
+    share_target: {
+      action: SHARE_PATH, method: "POST", enctype: "multipart/form-data",
+      params: { title: "title", text: "text", url: "url", files: [{ name: "files", accept: ["*/*"] }] },
+    },
     icons: ICONS.flatMap((i) => ("purpose" in i ? [{ src: `/icons/${i.file}`, sizes: `${i.size}x${i.size}`, type: "image/png", purpose: i.purpose }] : [])),
   };
 }
@@ -941,10 +1257,12 @@ function manifest(lang: Lang) {
 const bundles = new Map<string, Promise<string>>();
 /** A browser bundle, built once per daemon from ./web/<entry> by Bun.build (no other build tool). A
  *  failed build is reported by the request that asked and retried by the next one. */
-function bundle(entry: string): Promise<string> {
+function bundle(entry: string, define?: Record<string, string>): Promise<string> {
   let built = bundles.get(entry);
   if (!built) {
-    const build = Bun.build({ entrypoints: [join(WEB_DIR, entry)], target: "browser", format: "esm", minify: true }).then((r) => {
+    const build = Bun.build({ entrypoints: [join(WEB_DIR, entry)], target: "browser", format: "esm", minify: true,
+      define: entry.endsWith(".tsx") ? { "process.env.NODE_ENV": JSON.stringify("production") } : define,
+    }).then((r) => {
       if (!r.success || !r.outputs[0]) throw new AggregateError(r.logs, `${entry} bundle failed`);
       return r.outputs[0].text();
     });
@@ -957,15 +1275,42 @@ function bundle(entry: string): Promise<string> {
   return built;
 }
 
-/** The console's browser bundle (/app.js, behind the session). */
-export function consoleAppJs(): Promise<string> {
-  return bundle("app.ts");
+const CODE_PATH = "/console-code.js";
+let codeHash: string | undefined;
+async function codeVersion(): Promise<string> {
+  return codeHash ??= createHash("sha256").update(await bundle("code-highlighter.ts")).digest("hex").slice(0, 16);
 }
 
-/** The bundle's content version (ADR-0023): the page asks for `/app.js?v=<version>`, so a changed
- *  bundle is a new URL that no browser or CDN copy of the old one can answer. */
-export async function consoleAppJsVersion(): Promise<string> {
-  return createHash("sha256").update(await consoleAppJs()).digest("hex").slice(0, 16);
+/** Compile the application once. Prefix it only with static, checked-in
+ * translations, never with request data. The hash selects the language,
+ * so a second tab changing its cookie cannot change an immutable response.
+ * An old or bare URL still needs both languages after a daemon restart. */
+function localizedScripts(app: string) {
+  const script = (resources: Partial<typeof RESOURCES>) =>
+    `const NEO_CONSOLE_RESOURCES=${JSON.stringify(resources)};\n${app}`;
+  const current = LANGS.map(lang => {
+    const js = script({ [lang]: RESOURCES[lang] });
+    const version = createHash("sha256").update(js).digest("hex").slice(0, 16);
+    return { lang, js, version };
+  });
+  return { current, fallback: script(RESOURCES) };
+}
+let scripts: ReturnType<typeof localizedScripts> | undefined;
+async function consoleScripts() {
+  if (scripts) return scripts;
+  // The optional highlighter can retry when a code block first appears.
+  const path = await codeVersion().then(v => `${CODE_PATH}?v=${v}`, () => CODE_PATH);
+  const app = await bundle("app.ts", { NEO_HIGHLIGHTER_URL: JSON.stringify(path) });
+  return scripts ??= localizedScripts(app);
+}
+
+export async function consoleAppJs(lang: Lang = "en"): Promise<string> {
+  return (await consoleScripts()).current.find(s => s.lang === lang)!.js;
+}
+
+/** The content version includes this language's catalogue (ADR-0023). */
+export async function consoleAppJsVersion(lang: Lang = "en"): Promise<string> {
+  return (await consoleScripts()).current.find(s => s.lang === lang)!.version;
 }
 
 /** The service worker (/sw.js, public — ADR-0022). */

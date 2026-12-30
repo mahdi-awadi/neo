@@ -149,3 +149,21 @@ test("lag alerts carry the host note; a throwing note changes nothing", () => {
   m2.sample({ lagMs: 9_000 });
   expect(out[1]).toContain("event-loop lag 9000ms");
 });
+
+test("maintenance yields on a late sample and resumes after healthy samples independently of alert cooldown", () => {
+  const { m, out, setDb } = rig({ ...CFG, lagSustainSamples: 3, lagRecoverSamples: 2 });
+  expect(m.constrained()).toBe(false);
+  m.sample({ lagMs: CFG.lagWarnMs + 1 });
+  expect(m.constrained()).toBe(true);
+  expect(out).toEqual([]);
+  m.sample({ lagMs: 0 });
+  expect(m.constrained()).toBe(true);
+  m.sample({ lagMs: 0 });
+  expect(m.constrained()).toBe(false);
+  setDb(false);
+  m.sample({ lagMs: 0 });
+  expect(m.constrained()).toBe(true);
+  setDb(true);
+  m.sample({ lagMs: 0 });
+  expect(m.constrained()).toBe(false);
+});

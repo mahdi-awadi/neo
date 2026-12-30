@@ -1,3 +1,63 @@
+# Command timing
+
+See the [20–21 December 2026 measurements](benchmarks/2026-12-20.md) for
+live observations, controlled queue comparisons and their limits.
+
+```sh
+bun --no-env-file tools/command-timing.ts
+bun --no-env-file tools/command-timing.ts --ledger data/ledger.db --since 2026-12-19 --until 2026-12-20T12:00:00Z --project example
+```
+
+The report uses a read-only SQLite transaction. It prints counts and nearest-rank
+p50, p95, p99 and maximum milliseconds. The default window covers the previous 24
+hours. A UTC date starts at midnight. The lower bound is inclusive and the upper
+bound exclusive. An optional project name matches the queue project and the exact
+last folder component for orders and messages. Projects with the same basename
+share a report. Output omits names, identifiers, text, paths and tool arguments.
+
+* **Queue** includes todos created in the window. It measures creation to the
+  first recorded claim and first recorded start, and the time between them.
+  `firstWait` counts the first wait reason before a start, including pending
+  tasks. It can miss waits behind an earlier task. Holds and retries count toward
+  elapsed time. Repeated claims before launch can reflect polling. Extra starts
+  are counted separately.
+* **Launches** groups operator orders by queue association, SDK and first session
+  mode. An order can be created well after the todo. `orderToSession` measures
+  from that point to the runner's first session start. `dispatchToSession` starts
+  at the dispatch event. Preparation includes the index wait, context gate and
+  context pack. Before creating an order Neo may wait for an earlier session to
+  finish writing its note (`priorHandoff`) or require a new continuity note to
+  change workers or context sizes (`transitionHandoff`). Only launches that
+  take these paths contribute samples. A zero in the later context gate can
+  still follow a long handoff. These intervals are included in preparation.
+  A repeated session start closes the first
+  sample and cannot supply its missing observations.
+* **SDK observations** start at session start. Ready means Claude initialization or
+  Codex thread start. Activity is the earlier of a main assistant text block and a
+  tool request. A first tool request can still require approval. Context is the
+  earlier instrumentation for Claude session IDs and can arrive as late as a result.
+* **Forwarding** measures accepted `project_message` calls through delivery to
+  a live session, join or resume. `heldForApproval` counts accepted messages
+  explicitly tagged as waiting for tool approval. Older builds did not record
+  this tag, so zero does not rule out a wait.
+* **Approval timeouts** include unanswered tool requests that timed out
+  during the window. `approvalTimeouts.waited` measures the entire wait,
+  even if it began before the window. A missing or invalid duration
+  contributes to `missingTiming`. Open and manually answered requests are
+  outside this count. A timeout and a message to the same worker can occur
+  hours apart.
+* **Follow-ups** measure time from enqueue until
+  Claude pulls the input or Codex is about to start its next turn, including
+  setup. These include other engine inputs. Claude can pull a message before it
+  can act on it. No one-to-one correlation between these groups is implied.
+
+Compare matching windows, SDKs and modes. A zero sample count means no measurement.
+`withoutStart` counts missing observations, including held, cancelled or incomplete
+work. Retention and old builds may also leave gaps. Check those counts and the
+sample sizes alongside the percentiles. Times from separate distributions cannot
+be added. Web readiness, network time, task completion and developer time require
+their own measurements.
+
 # Baseline metrics snapshot (W0.7)
 
 `bun tools/metrics-snapshot.ts [--ledger <path>] [--since YYYY-MM-DD] [--json] [--corrected]` prints a read-only
@@ -24,6 +84,8 @@ text line) counts, over the same window, the todos whose orders ran, how many we
 `no_change_needed`), `unreported` ones, `claimMismatch`, `orders`, `totalTokens` (every attempt, retry, review and
 diagnosis), `tokensPerSolved` and `solvedOnlyTokensPerSolved`. It is the same `verifiedStats` the `/usage` command uses
 (`/usage` adds one line per project with verification on, last 7 days). `null` when nothing was solved.
+
+`verified.withoutVerdict` counts tasks for which **none** of the attempts in the cohort has a recorded verdict. It is omitted at zero. A retry with a verdict removes the task from this count. An explicit `unreported` verdict counts separately. Read this figure alongside solved totals before interpreting an apparent drop in success. A dispatch can finish while verification is disabled, and missing evidence cannot establish a failure or a verified solve.
 
 **Scorecard and review fix rate** (ADR-0115, spec §5, §6 1.6). `scorecard` (`src/engine/verify-scorecard.ts`) is
 pure over the ledger, with no model call. It counts one project's orders that have `verify_mode` set, with an outcome

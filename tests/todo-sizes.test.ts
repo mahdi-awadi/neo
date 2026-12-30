@@ -1,5 +1,6 @@
 // ADR-0072: a todo has a size — the ledger part (spec §11, AC 5).
 import { test, expect } from "bun:test";
+import { waitForObservation } from "./helpers/observe";
 import { Database } from "bun:sqlite";
 import { mkdtempSync } from "node:fs";
 import { join } from "node:path";
@@ -237,8 +238,8 @@ test("a side lane moved to big: at its end it joins the main queue at the end, a
   expect(t.result).toContain(`side/${side.id}`);
 });
 
-test("a checkpoint continuation of a quick todo is standard (rule handoff); a big one keeps its size", async () => {
-  for (const size of ["quick", "big"] as const) {
+for (const size of ["quick", "big"] as const) {
+  test(`a checkpoint continuation of a ${size} todo is ${size === "quick" ? "standard" : "big"}`, async () => {
     const root = mkdtempSync(join(tmpdir(), "neo-tsz-cp-"));
     const folder = join(root, "eticket-v3");
     mkdirSync(folder);
@@ -273,19 +274,20 @@ test("a checkpoint continuation of a quick todo is standard (rule handoff); a bi
     const queue = createTodoQueue({ ledger, registry, onFailure: () => "continue", dispatchOpts: { start: start as never, now: () => 1_000, signals: () => ({ occupancy: 0.1, turns: 1, ageMs: 0, idleMs: 0 }) } });
     queue.setLauncher(() => ({ deps, replyChat: 1 }));
     await queue.submit({ project: "eticket-v3", brief: "build all phases", workClass: "interactive", size }, deps, 1);
-    await settle();
+    await waitForObservation("the checkpoint worker", () => runs.length > 0);
     writeFileSync(neoNotePath(folder), "## Goal\nall phases\n## Next steps\n1. phase 3\n");
     runs[0]!.finish(done("note written"));
-    await settle(80);
-    const cont = ledger.listTodos({ folder }).find((t) => t.brief === continuationBrief("build all phases"))!;
+    const continuation = () => ledger.listTodos({ folder }).find((t) => t.brief === continuationBrief("build all phases"));
+    await waitForObservation("the checkpoint continuation", () => !!continuation());
+    const cont = continuation()!;
     if (size === "quick") {
       expect(cont).toMatchObject({ size: "standard", sizeBy: "company", sizeUp: expect.objectContaining({ from: "quick", to: "standard", rule: "handoff" }) });
     } else {
       expect(cont).toMatchObject({ size: "big" });
       expect(cont.sizeUp).toBeUndefined();
     }
-  }
-});
+  }, 30_000);
+}
 
 test("a side continuation (an answered side question) keeps a quick size", async () => {
   const s = queueSetup();
@@ -310,7 +312,7 @@ test("retry keeps the size; failed, waiting and side lines carry the tag", async
   await settle(60);
   expect(s.ledger.todoById(1)).toMatchObject({ status: "failed", size: "quick" });
   expect(s.queue.list()).toContain("✗ #1 [quick] failed — fix the picker (/todo retry 1)");
-  s.queue.retry(1);
+  s.queue.retry(1, { by: "operator" });
   await settle(60);
   expect(s.ledger.todoById(1)).toMatchObject({ size: "quick" });
   expect(s.runs[1]!.task).toStartWith("QUICK order");
@@ -479,10 +481,10 @@ test("review: a model transition of a run whose end re-queues the todo queues no
   const queue = createTodoQueue({ ledger, registry, onFailure: () => "continue", dispatchOpts: { start: start as never, now: () => 1_000, signals: () => ({ occupancy: 0.41, turns: 5, ageMs: 0, idleMs: 0 }), handoff: handoff as never } });
   queue.setLauncher(() => ({ deps, replyChat: 1 }));
   await queue.submit({ project: "eticket-v3", brief: "fix the picker", workClass: "interactive", size: "quick" }, deps, 1);
-  await settle();
+  expect(runs).toHaveLength(1);
   toolCall(runs[0]!.h, "t1", "Write", { file_path: join(folder, "src/auth/token.ts"), content: "x\n" });
   runs[0]!.finish(done("stopped for a plan"));
-  await settle(60);
+  await waitForObservation("size change handing off the queued row", () => handoffCalls > 0 && ledger.listTodos({})[0]?.status === "queued");
   expect(handoffCalls).toBe(1);
   expect(runs).toHaveLength(1);
   expect(ledger.listTodos({})).toHaveLength(1);
@@ -491,7 +493,7 @@ test("review: a model transition of a run whose end re-queues the todo queues no
   expect(handoffCalls).toBe(1);
   expect(runs).toHaveLength(1);
   releaseHandoff();
-  await settle(60);
+  await waitForObservation("resized worker start after handoff", () => runs.length >= 2);
   expect(handoffCalls).toBe(1);
   expect(ledger.listTodos({}).filter((t) => t.brief.startsWith("Continue this task"))).toHaveLength(0);
   expect(tails).toEqual(["re-queued as big — it runs again with the full flow: plan first"]);
@@ -536,7 +538,7 @@ test("concurrent queue pumps reserve one head while its required warm transition
   s.registry.setSdkSessionId(prior.id, "old-sonnet");
   s.ledger.setMeta("worker-context-launch:old-sonnet", { provider: "subscription", model: "sonnet", effort: "high", contextTokens: 200000, orderSize: "ordinary" }, 0);
   const first = s.submit("first", { size: "big" });
-  await settle();
+  await waitForObservation("warm transition before concurrent pumps", () => handoffCalls > 0);
   expect(handoffCalls).toBe(1);
   expect(s.runs).toHaveLength(0);
   await Promise.all([s.queue.pump(), s.queue.pump(), s.submit("second", { size: "big" })]);
@@ -545,15 +547,15 @@ test("concurrent queue pumps reserve one head while its required warm transition
   expect(s.ledger.listTodos({ statuses: ["queued"] })).toHaveLength(2);
   release();
   await first;
-  await settle();
   expect(handoffCalls).toBe(1);
   expect(s.runs).toHaveLength(1);
   expect(s.ledger.todoById(1)?.status).toBe("running");
   expect(s.ledger.todoById(2)?.status).toBe("queued");
   s.runs[0]!.finish(done());
-  await settle();
-  s.runs[1]?.finish(done());
-  await settle();
+  await waitForObservation("next worker on the reserved queue", () => s.runs.length >= 2);
+  expect(s.runs).toHaveLength(2);
+  s.runs[1]!.finish(done());
+  await waitForObservation("reserved queue drained", () => s.ledger.todoById(2)?.status === "done");
 });
 
 // Plan P2 2.2 (ADR-0122): "1M for this order" rides the size provenance to the launch.

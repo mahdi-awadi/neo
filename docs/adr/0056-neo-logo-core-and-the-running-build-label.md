@@ -46,3 +46,18 @@ ADR-0054 (the running build and the deploy gap).
 Rejected: a JavaScript animation library (the CSS is enough, and the splash must paint before any
 script); keeping the splash until a fixed time (it would block a fast load); a separate splash page (it
 would cost a navigation and flash).
+
+## Amendment (2026-12-21): the console confirms the build is the latest
+
+- **Why.** "Current", "not checked yet" and "the check failed" looked the same: the label said nothing
+  in all three, so a missing mark could not be read as "latest".
+- **Decision.** The snapshot's `build` carries a three-state `latest` (`current`, `behind`, `unknown`),
+  with `behind` (commits), `integration` (branch) and `checkedAt` (last good git check). One computation
+  on the engine side; the console only renders it. `current` shows a green dot and "latest" (a CSS dot, because the "✓" glyph is missing in the console fonts) and the hover
+  names the branch and the check time. `behind` shows "behind +N" in the warn colour (the deploy chip
+  keeps the long wording). `unknown` shows no mark and the hover says "Not checked yet". It is never
+  "current" by default. The mark is its own span (`dir="auto"`); the version stays LTR and every number
+  is an LTR isolate. Keys: `brand.latest`, `brand.behind` and the matching titles, in both locales.
+- **Rejected.** A second git read per request (the snapshot already carries one computation). Hiding the
+  label when unknown (it would hide the very case the operator needs to see). Showing "latest" from a
+  timestamp alone (a recent check says nothing about whether the build matches `dev`).

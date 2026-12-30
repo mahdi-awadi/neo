@@ -149,7 +149,7 @@ async function status(ctx: AdminCtx, flags: Flags): Promise<number> {
   const ecfg = embedderFrom(flags, ctx.cfg.embedder);
   const embedder = openEmbedder(ecfg, ctx.env);
   const vectors = openVectorIndex(ctx.cfg.vectors, ctx.env, { dims: ecfg.dims });
-  const store = openHistoryStore(path, ctx.cfg.store);
+  const store = openHistoryStore(path, { ...ctx.cfg.store, noMigrate: true });
   const history = openSeam(ctx, { store, embedder, vectors, ecfg });
   try {
     ctx.out(`history.db ${path}`);
@@ -256,7 +256,7 @@ async function forget(ctx: AdminCtx, flags: Flags, ref: string | undefined): Pro
   if (!flags.reason?.trim()) return refuse("forget needs --reason <text>");
   const path = liveDb(ctx, flags);
   const ecfg = embedderFrom(flags, ctx.cfg.embedder);
-  const store = openHistoryStore(path, ctx.cfg.store);
+  const store = openHistoryStore(path, { ...ctx.cfg.store, noMigrate: true });
   const history = openSeam(ctx, { store, embedder: openEmbedder(ecfg, ctx.env), vectors: openVectorIndex(ctx.cfg.vectors, ctx.env, { dims: ecfg.dims }), ecfg });
   try {
     const r = await history.forget(ref, flags.reason, ctx.now());
@@ -277,7 +277,7 @@ const SCAN_PAGE = 500;
 async function rescanSecrets(ctx: AdminCtx, flags: Flags): Promise<number> {
   const path = liveDb(ctx, flags);
   const ecfg = embedderFrom(flags, ctx.cfg.embedder);
-  const store = openHistoryStore(path, ctx.cfg.store);
+  const store = openHistoryStore(path, { ...ctx.cfg.store, noMigrate: true });
   const history = openSeam(ctx, { store, embedder: openEmbedder(ecfg, ctx.env), vectors: openVectorIndex(ctx.cfg.vectors, ctx.env, { dims: ecfg.dims }), ecfg });
   try {
     const found = new Map<string, string>();

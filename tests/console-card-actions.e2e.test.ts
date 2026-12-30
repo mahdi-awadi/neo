@@ -2,14 +2,16 @@
 // console (tools/console-demo) on 127.0.0.1 with Chromium from the local Playwright cache — a desk, the card
 // actions and a fake Telegram surface that records the card edits — and is skipped when that browser is missing.
 // NEO_SHOTS_DIR=<dir> also saves the screenshots.
-import { test, expect, beforeAll, afterAll, beforeEach, afterEach } from "bun:test";
+import { browserTests } from "./browser-process";
+import { switchToArabic } from "./helpers/console-language";
+import { expect, beforeAll, afterAll, beforeEach, afterEach } from "bun:test";
 import { existsSync, mkdirSync } from "node:fs";
 import { join } from "node:path";
 import { chromium, type Browser, type Page } from "playwright-core";
 import { startConsoleDemo, type ConsoleDemo } from "../tools/console-demo/demo";
 
 const exe = chromium.executablePath();
-const run = existsSync(exe);
+const { check, run } = browserTests(import.meta.path, existsSync(exe));
 const SHOTS = process.env.NEO_SHOTS_DIR;
 const PHONE = { viewport: { width: 390, height: 844 }, deviceScaleFactor: 2, isMobile: true, hasTouch: true };
 const DESKTOP = { viewport: { width: 1420, height: 700 } };
@@ -35,7 +37,6 @@ type Size = typeof PHONE | typeof DESKTOP;
 async function open(lang: "en" | "ar", size: Size, blankCsrf = false): Promise<Page> {
   const page = await browser.newPage({ ...size, locale: lang });
   await page.goto(demo.loginUrl);
-  if (lang === "ar") await page.evaluate(() => (document.cookie = "neo_lang=ar; path=/"));
   if (blankCsrf) {
     // A tab that holds no token (the console may be served from a cache, so the page is not rewritten): the page's
     // script reads an empty CSRF meta, as a tab left open across an upgrade or a new login would send.
@@ -46,7 +47,8 @@ async function open(lang: "en" | "ar", size: Size, blankCsrf = false): Promise<P
       };
     });
   }
-  if (lang === "ar" || blankCsrf) await page.reload();
+  if (lang === "ar") await switchToArabic(page);
+  else if (blankCsrf) await page.reload();
   await page.locator("#pins .pinr").first().waitFor();
   return page;
 }
@@ -66,7 +68,7 @@ async function openApproval(page: Page, id: string) {
 }
 const closed = (page: Page) => page.waitForFunction(() => !(document.getElementById("tdsheet") as HTMLDialogElement).open);
 
-test.skipIf(!run)(
+check(
   "EN: the approval sheet shows the sentence, the command as a code block, Allow and Deny; Allow releases the waiting call and the fake Telegram card says 'on the console'",
   async () => {
     const { id, verdict } = await demo.escalate(REASON);
@@ -91,7 +93,7 @@ test.skipIf(!run)(
 );
 
 for (const [name, size, shotName] of [["desktop", DESKTOP, "approval-sheet-ar"], ["390 px", PHONE, "approval-sheet-ar-390"]] as const) {
-  test.skipIf(!run)(
+  check(
     `AR (${name}): the sheet runs right to left; the command, the age and the ids are LTR; Deny denies the call`,
     async () => {
       const { id, verdict } = await demo.escalate(REASON);
@@ -129,7 +131,7 @@ for (const [name, size, shotName] of [["desktop", DESKTOP, "approval-sheet-ar"],
   );
 }
 
-test.skipIf(!run)(
+check(
   "an answer on Telegram while the sheet is open turns it into the who line with no page load; its buttons are gone; a direct card action then returns already",
   async () => {
     const { id, verdict } = await demo.escalate(REASON);
@@ -157,16 +159,20 @@ test.skipIf(!run)(
   60_000,
 );
 
-test.skipIf(!run)(
+check(
   "first answer wins from two surfaces: a console click and a Telegram tap together settle the call once",
   async () => {
     const { id, verdict } = await demo.escalate(REASON);
     const page = await open("en", DESKTOP);
     const sheet = await openApproval(page, id);
-    // A synchronous click in the page, so the Telegram tap lands while the request is in flight (a real click would retry on the redrawn sheet).
+    // Wait for the browser to actually send the POST. Starting a locator lookup
+    // concurrently with the tap lets Telegram remove the button before the click.
+    const pending = page.waitForRequest(req => req.method() === "POST" && new URL(req.url()).pathname === "/api/card-action");
     const click = sheet.locator(".acts button", { hasText: "Deny" }).evaluate((b) => (b as HTMLButtonElement).click());
+    const request = await pending;
     const tap = demo.answerOnTelegram({ kind: "escalation", id, verdict: "allow" });
-    const [, tg] = await Promise.all([click, tap]);
+    const [, tg, web] = await Promise.all([click, tap, request.response()]);
+    expect(web?.status()).toBe(tg.outcome === "applied" ? 409 : 200);
     const row = demo.ledger.decisionById(id)!;
     expect(row.status).toBe("answered");
     // The row holds one winner and the call got exactly that verdict.
@@ -177,7 +183,7 @@ test.skipIf(!run)(
   60_000,
 );
 
-test.skipIf(!run)(
+check(
   "a stale tab with no CSRF token says the session changed and offers to open the page again",
   async () => {
     const { id, verdict } = await demo.escalate(REASON);
@@ -197,7 +203,7 @@ test.skipIf(!run)(
   60_000,
 );
 
-test.skipIf(!run)(
+check(
   "at 390 px the Allow/Deny bar sticks to the bottom of a long approval sheet and nothing overlaps it",
   async () => {
     const long = `${REASON} ${"--field x=y ".repeat(120)}`;
@@ -217,7 +223,7 @@ test.skipIf(!run)(
   60_000,
 );
 
-test.skipIf(!run)(
+check(
   "the plan sheet's Changes with a text answers the plan's review decision",
   async () => {
     const page = await open("en", DESKTOP);

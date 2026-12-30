@@ -9,6 +9,7 @@ import { openTrustStore } from "../src/engine/trust";
 import { openInbox } from "../src/engine/inbox";
 import { DEFAULT_TOOL_CONTROL_CFG } from "../src/engine/tool-control";
 import { REPLAY_CHAT } from "../src/engine/chats";
+import { recordSessionWindow } from "../src/engine/context-policy";
 import type { Order, Provider } from "../src/types";
 
 function order(over: Partial<Order> = {}): Order {
@@ -282,7 +283,7 @@ test("/usage degrades gracefully when no meter is wired", () => {
   expect(handleCommand("/usage", 1, deps())!.text.toLowerCase()).toContain("unavailable");
 });
 
-test("/usage shows per-window limit status and % left when the SDK provides it", () => {
+test("/usage shows reported status and utilization without inferring available quota", () => {
   const usage = fakeUsage({
     rateLimits: [
       { status: "allowed", rateLimitType: "five_hour", resetsAt: 1781923200 },
@@ -294,7 +295,8 @@ test("/usage shows per-window limit status and % left when the SDK provides it",
   expect(out.toLowerCase()).toContain("within limit"); // five_hour, no utilization sent
   expect(out).toContain("7-day");
   expect(out).toContain("88% used"); // seven_day utilization 0.88
-  expect(out).toContain("12% left");
+  expect(out).not.toContain("% left");
+  expect(out).toContain("Age unknown");
 });
 
 test("/list returns selectable projects with the active one flagged", () => {
@@ -317,7 +319,7 @@ test("killProject interrupts + removes the session and returns the refreshed lis
   registry.add(order({ folder: "/p/beta", chatId: 1 }), 2);
   let interrupted = false;
   registry.attachControl(a.id, { followUp: () => {}, interrupt: async () => void (interrupted = true) });
-  const res = killProject(a.id, 1, deps({ registry }));
+  const res = killProject(a.id, 1, deps({ registry }), { surface: "telegram" });
   expect(interrupted).toBe(true);
   expect(registry.get(a.id)).toBeUndefined();
   expect(res.select?.map((s) => s.label)).toEqual(["beta"]);
@@ -344,7 +346,7 @@ test("killProject refuses to kill the default company project", () => {
   registry.setDefault(o.id);
   const d = deps({ registry });
 
-  const result = killProject("company", 1, d);
+  const result = killProject("company", 1, d, { surface: "telegram" });
 
   expect(result.text).toContain("always-on");
   expect(registry.get("company")).toBeDefined(); // not removed
@@ -364,6 +366,41 @@ test("/trust on trusts the company when it is the fallback target, then /trust o
   expect(handleCommand("/trust off", 5, d)!.text).toContain("🔒");
   expect(trust.isTrusted("/home/neo/agent")).toBe(false);
 });
+
+for (const mode of ["on", "off", ""] as const) {
+  test(`/trust ${mode || "status"} separates governor trust from active Codex permissions without touching its session`, () => {
+    const registry = createRegistry();
+    const session = registry.add(order({ folder: "/workspace/adminli", chatId: 5 }), 1);
+    registry.setSdkSessionId(session.id, "same-codex-thread", "codex");
+    registry.setFocus(5, session.id, "pinned");
+    const calls: string[] = [];
+    registry.attachControl(session.id, {
+      followUp() { calls.push("followUp"); },
+      async interrupt() { calls.push("interrupt"); },
+      close() { calls.push("close"); },
+      switchProvider() { calls.push("switchProvider"); },
+      queued() { calls.push("queued"); return 2; },
+      active() { calls.push("active"); return true; },
+    });
+    const before = structuredClone(registry.list());
+    const d = deps({ registry });
+    if (mode === "off") d.trust.setTrust(session.order.folder, true);
+
+    const text = handleCommand(`/trust ${mode}`, 5, d)!.text;
+
+    expect(text).toContain("governor");
+    expect(text).toContain("active turn");
+    expect(text).toContain("running engine");
+    expect(text).toContain("Docker");
+    expect(text).toContain("without the Codex sandbox");
+    expect(text).not.toContain("remains unverified");
+    expect(text).not.toContain("actions will prompt again");
+    expect(d.trust.isTrusted(session.order.folder)).toBe(mode === "on");
+    expect(calls).toEqual([]);
+    expect(registry.list()).toEqual(before);
+    expect(registry.getFocus(5)).toMatchObject({ session: { id: session.id }, mode: "pinned" });
+  });
+}
 
 test("/trust on then /trust toggles and reports trust when a project is explicitly selected", () => {
   const registry = createRegistry();
@@ -472,13 +509,37 @@ test("/status threads cfg's windowTokensByModel into the signals call, same as t
   expect(seenOpts?.windowTokensByModel).toEqual({ "big-model": 1_000_000 });
 });
 
-test("/status shows ctx% via the default sessionContext (no signals injected)", () => {
+test("/status and /list distinguish missing context from a measured zero", () => {
   const registry = createRegistry();
   const s = registry.add(order({ id: "cx2", folder: "/p/gold-no-transcript", task: "t" }), 0);
   registry.setSdkSessionId(s.id, "sess-does-not-exist");
   const d = deps({ registry });
-  const out = handleCommand("/status", 1, d)!; // no `signals` override — must fall back to sessionContext
-  expect(out.text).toContain("ctx 0%");
+  for (const command of ["/status", "/list"]) expect(handleCommand(command, 1, d)!.text).not.toContain("ctx 0%");
+  recordSessionWindow(d.ledger, "sess-does-not-exist", "measured-model", 200_000);
+  d.ledger.sessionFacts = () => ({ contextTokens: 0, model: "measured-model", apiCalls: 1, firstAt: 1, lastAt: 2 });
+  for (const command of ["/status", "/list"]) expect(handleCommand(command, 1, d)!.text).toContain("ctx 0%");
+});
+
+test("/list reads the worker and journal once, using that session's own window", () => {
+  const registry = createRegistry();
+  const ledger = openLedger(":memory:");
+  const s = registry.add(order({ id: "one", folder: "/p/alpha" }), 0);
+  registry.setSdkSessionId(s.id, "live-session");
+  const model = "claude-opus-5-5";
+  ledger.recordModelWindow(model, 1_000_000);
+  recordSessionWindow(ledger, "live-session", model, 200_000);
+  let samples = 0;
+  registry.attachControl(s.id, { followUp: () => {}, interrupt: async () => {}, queued: () => 0, active: () => ++samples === 1 });
+  let reads = 0;
+  ledger.sessionFacts = id => {
+    expect(id).toBe("live-session");
+    reads++;
+    return { contextTokens: 100_000, model, apiCalls: 1, firstAt: 1, lastAt: 2 };
+  };
+  const out = handleCommand("/list", 1, deps({ registry, ledger, now: () => 100 }))!;
+  expect(out.text).toContain("ctx 50%");
+  expect(samples).toBe(1);
+  expect(reads).toBe(1);
 });
 
 // /list must speak the same vocabulary as `sessions` and dispatch: the DERIVED state, never the
@@ -1146,4 +1207,79 @@ test("U.1 /usage leaves out lines with no data and falls back to today's output 
   expect(empty).toBe(plain);
   const broken = handleCommand("/usage", 1, { ...deps({ usage }), spendBook: { window: () => { throw new Error("x"); }, inLimitWindow: () => { throw new Error("x"); } } as never })!.text;
   expect(broken).toBe(plain);
+});
+
+// --- Stop controls (ADR-0167): every stop is recorded before the run is cut ---
+
+function stopFixture() {
+  const registry = createRegistry();
+  const ledger = openLedger(":memory:");
+  const o = order({ id: "ord-1", folder: "/p/alpha", chatId: 1 });
+  ledger.recordOrder(o);
+  const s = registry.add(o, 1);
+  const todo = ledger.addTodo({ project: "alpha", folder: "/p/alpha", brief: "b", workClass: "interactive", createdBy: "company" });
+  ledger.updateTodo(todo.id, { status: "running", orderId: o.id });
+  const got: unknown[] = [];
+  registry.attachControl(s.id, { followUp: () => {}, interrupt: async (stop) => void got.push(stop) });
+  return { registry, ledger, s, todo, got, d: deps({ registry, ledger }), events: () => ledger.listEvents({ kind: "run_stop_requested" }) };
+}
+
+test("/kill, a Telegram tap and a console tap each record their surface and the todo", () => {
+  const paths = [
+    ["command", (f: ReturnType<typeof stopFixture>) => handleCommand(`/kill ${f.s.name}`, 1, f.d)],
+    ["telegram", (f: ReturnType<typeof stopFixture>) => killProject(f.s.id, 1, f.d, { surface: "telegram" })],
+    ["web", (f: ReturnType<typeof stopFixture>) => killProject(f.s.id, 1, f.d, { surface: "web", target: `${f.s.id}:ord-1` })],
+  ] as const;
+  for (const [surface, stop] of paths) {
+    const f = stopFixture();
+    stop(f);
+    expect(f.events().map((e) => e.data)).toEqual([{ by: "operator", surface, code: "operator_stop", todo: f.todo.id }]);
+    expect(f.got).toMatchObject([{ code: "operator_stop", by: { kind: "operator", surface }, todoId: f.todo.id }]);
+    expect(f.registry.get(f.s.id)).toBeUndefined();
+  }
+});
+
+test("a stop of a run that is still starting reaches its control", () => {
+  const registry = createRegistry();
+  const s = registry.add(order({ folder: "/p/alpha" }), 1);
+  registry.setStatus(s.id, "running");
+  killProject(s.id, 1, deps({ registry }), { surface: "telegram" });
+  const got: unknown[] = [];
+  registry.attachControl(s.id, { followUp: () => {}, interrupt: async (stop) => void got.push(stop) });
+  expect(got).toMatchObject([{ code: "operator_stop" }]);
+});
+
+test("a console stop with a changed or absent target stops nothing", () => {
+  for (const target of [undefined, "other:ord-1"]) {
+    const f = stopFixture();
+    const res = killProject(f.s.id, 1, f.d, { surface: "web", target });
+    expect(res.code).toBe("target_changed");
+    expect(f.got).toEqual([]);
+    expect(f.events()).toEqual([]);
+    expect(f.registry.get(f.s.id)).toBeDefined();
+  }
+  // A new run in the same session is a new target; a session that is gone is too.
+  const f = stopFixture();
+  f.registry.get(f.s.id)!.currentRun = { orderId: "ord-2" } as never;
+  expect(killProject(f.s.id, 1, f.d, { surface: "web", target: `${f.s.id}:ord-1` }).code).toBe("target_changed");
+  expect(killProject("gone", 1, f.d, { surface: "web", target: "gone:ord-1" }).code).toBe("target_changed");
+  expect(f.got).toEqual([]);
+});
+
+test("a console stop of the company is still refused", () => {
+  const registry = createRegistry();
+  const s = registry.add(order({ id: "company", folder: "/home/neo/agent" }), 0);
+  registry.setDefault(s.id);
+  const res = killProject(s.id, 1, deps({ registry }), { surface: "web", target: `${s.id}:company` });
+  expect(res.text).toContain("always-on");
+  expect(res.code).toBeUndefined();
+  expect(registry.get(s.id)).toBeDefined();
+});
+
+test("/recent shows a stopped order as stopped by you", () => {
+  const ledger = openLedger(":memory:");
+  ledger.recordOrder(order({ id: "s1", folder: "/p/alpha", task: "build" }));
+  ledger.recordOutcome("s1", "stopped", "stopped by you from the console at 17:34 UTC");
+  const text = handleCommand("/recent", 1, deps({ ledger }))!.text;
+  expect(text).toBe('⊘ /p/alpha — "build" (stopped by you)');
 });

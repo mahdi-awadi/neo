@@ -46,6 +46,18 @@ export interface GoldenWiringDeps {
 
 const WEEK_MS = 7 * 86_400_000;
 
+// These baselines launch outside Neo's SDK billing guard. Check before discovery (including key
+// lookup) and again per entry, since a batch can outlive its original admission.
+function guardBaseline(cfg: GoldenWiringDeps["cfg"], baseline: BaselineHarness): BaselineHarness {
+  const reason = "direct replay baselines are unavailable in solo mode";
+  return {
+    harness: () => cfg().solo?.enabled ? { error: reason } : baseline.harness(),
+    run: async (entry, clone, run) => cfg().solo?.enabled
+      ? { state: "failed", detail: `not started: ${reason}` }
+      : baseline.run(entry, clone, run),
+  };
+}
+
 /** The runner's `golden` and `forCandidate` (T10 refuses golden and candidate runs without them). */
 export function goldenRunnerWiring(d: GoldenWiringDeps): { golden: GoldenRunnerDeps; forCandidate: NonNullable<ReplayRunnerDeps["forCandidate"]>; claudeCode: BaselineHarness; hermes: BaselineHarness; claudeCodeModel: ModelFor } {
   // The model and effort a Neo dispatch of this size gets (the same `profileDeps` the dispatch uses), Claude only.
@@ -107,8 +119,8 @@ export function goldenRunnerWiring(d: GoldenWiringDeps): { golden: GoldenRunnerD
     }),
   };
   return {
-    claudeCode,
-    hermes,
+    claudeCode: guardBaseline(d.cfg, claudeCode),
+    hermes: guardBaseline(d.cfg, hermes),
     claudeCodeModel,
     golden: {
       verifyMode: (project) => d.verify.modeFor(project),

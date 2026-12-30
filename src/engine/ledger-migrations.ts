@@ -1,7 +1,9 @@
 // Numbered ledger migrations (spec §3.1). The schema lives here and nowhere else: a change is a new
 // entry in MIGRATIONS, never an edit to an old one. `user_version` records how far a db has got.
 import { Database } from "bun:sqlite";
-import { existsSync } from "node:fs";
+import { chmodSync, linkSync, lstatSync, mkdtempSync, rmSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { integrityOf, syncFile } from "./backup/files";
 import { todoTitle } from "./todo-title";
 
 export interface Migration {
@@ -1108,14 +1110,49 @@ export const MIGRATIONS: Migration[] = [
   { version: 35, name: "todo best of N attempt", up(db) {
     db.run("ALTER TABLE project_todos ADD COLUMN best_of INTEGER");
   } },
+  // Recent work, session resume and project activity share the command event loop.
+  // DESC keeps equal timestamps in the same insertion order as the former table scan.
+  { version: 36, name: "order history and project activity indexes", up(db) {
+    db.run("CREATE INDEX idx_orders_recent ON orders (created_at DESC)");
+    db.run("CREATE INDEX idx_orders_folder_recent ON orders (folder, created_at DESC)");
+  } },
 ];
 
 /** The newest schema version the code knows: a tool that must not migrate compares a db's `user_version` with it. */
 export const LATEST_LEDGER_VERSION: number = Math.max(...MIGRATIONS.map((m) => m.version));
 
+/** An interrupted VACUUM can leave a zeroed header and a hot journal. Never
+ * reuse a pathname as evidence. Publish only a checked copy, without clobbering
+ * an earlier attempt (which might be the only recovery point for that version). */
+function migrationBackup(db: Database, path: string, from: number): string {
+  const parent = dirname(path);
+  const staging = mkdtempSync(join(parent, ".migration-"));
+  const file = join(staging, "snapshot.db");
+  try {
+    db.prepare("VACUUM INTO ?").run(file);
+    chmodSync(file, 0o600);
+    if (integrityOf(file) !== "ok") throw new Error("migration backup integrity check failed");
+    const copy = new Database(file, { readonly: true });
+    try {
+      const row = copy.query("PRAGMA user_version").get() as { user_version: number };
+      if (row.user_version !== from) throw new Error("migration backup schema changed");
+    } finally { copy.close(); }
+    syncFile(file);
+    const base = `${path}.bak-v${from}`;
+    const occupied = ["", "-journal", "-wal", "-shm"].some(suffix =>
+      lstatSync(base + suffix, { throwIfNoEntry: false }) !== undefined);
+    const backup = occupied ? `${base}.${crypto.randomUUID()}` : base;
+    linkSync(file, backup);
+    syncFile(parent);
+    return backup;
+  } finally {
+    rmSync(staging, { recursive: true, force: true });
+  }
+}
+
 /** Bring `db` up to the newest version. Each migration runs in its own transaction, so earlier good
  *  ones stay applied when a later one throws. Before the first pending migration a file db that
- *  already has tables is copied to `<path>.bak-v<from>` (once). A failure throws out: the daemon
+ *  already has tables gets a fresh backup (a unique suffix preserves a prior attempt). A failure throws out: the daemon
  *  treats an unmigratable ledger as unrecoverable, and the message names the backup. Another store with its
  *  own list (the task history, ADR-0067) passes its `label` for the message. */
 export function migrate(
@@ -1125,18 +1162,25 @@ export function migrate(
   const list = opts.migrations ?? MIGRATIONS;
   const from = (db.query("PRAGMA user_version").get() as { user_version: number }).user_version;
   const pending = list.filter((m) => m.version > from).sort((a, b) => a.version - b.version);
+  if (!pending.length && from > Math.max(0, ...list.map(m => m.version))) {
+    throw new Error(`${opts.label ?? "ledger"} schema v${from} is newer than this engine supports`);
+  }
   const hasTables = (db.query("SELECT count(*) AS n FROM sqlite_master WHERE type = 'table'").get() as { n: number }).n > 0;
   let backup: string | undefined;
   if (pending.length && opts.path !== ":memory:" && opts.path !== "" && hasTables) {
-    backup = `${opts.path}.bak-v${from}`;
-    if (!existsSync(backup)) db.run(`VACUUM INTO '${backup.replaceAll("'", "''")}'`);
+    backup = migrationBackup(db, opts.path, from);
   }
+  let expected = from;
   for (const m of pending) {
     try {
+      const version = m.version;
       db.transaction(() => {
+        const current = (db.query("PRAGMA user_version").get() as { user_version: number }).user_version;
+        if (current !== expected) throw new Error("schema changed during migration, reopen the store");
         m.up(db);
-        db.run(`PRAGMA user_version = ${m.version}`);
-      })();
+        db.run(`PRAGMA user_version = ${version}`);
+      }).immediate();
+      expected = version;
     } catch (err) {
       const why = err instanceof Error ? err.message : String(err);
       throw new Error(

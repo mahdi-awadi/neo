@@ -157,3 +157,21 @@ the best few tools by itself. The engine stays free of AI.
 - **Grouping dispatch briefs by their first line, or stripping the preamble by text.** Every brief has
   the same first line, and a text cut breaks when the preamble changes. Todo briefs are the operator's
   own words.
+
+## Ranking refresh · 21 December 2026
+
+A fresh dispatch can discover that the usage cache has expired. On a
+ledger with about 100,000 actions the foreground refresh took a median
+318 ms over five passes. It scanned 52,031 distinct tool and label pairs.
+
+Start a read-only worker at boot and refresh the counts and relay medians
+on the existing heartbeat when the next tick would reach expiry. Cap the
+lead time at half the configured cache lifetime. Give the worker only the
+ledger location, read timeout and card matching rules. It computes the
+same tally as the direct reader in one SQLite snapshot and returns only
+aggregates. Concurrent refresh requests share one read.
+
+Keep the direct calculation for a lookup that arrives before the first
+refresh or after expiry. A late refresh cannot overwrite that newer result.
+Cache age runs from the beginning of a read. No new database or schedule
+is needed. The relay and provider permissions are unchanged.

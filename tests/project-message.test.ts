@@ -49,6 +49,27 @@ function setup(cfgOver: Record<string, unknown> = {}) {
 }
 const send = (deps: PipelineDeps, project: string, text: string) => sendProjectMessage(deps, { project, text, replyChat: 7 });
 
+test("a forwarded message during tool approval stays queued and names the hold without exposing the command", async () => {
+  const { deps, registry, live, replies, ledger, starts } = setup();
+  const { s, told } = live();
+  const block = { kind: "approval" as const, label: "PRIVATE COMMAND", since: 1 };
+  registry.noteBlocked(s.id, block);
+  const r = await send(deps, "waselni", "continue");
+  expect(r).toMatchObject({ ok: true, outcome: "steered" });
+  expect(told).toEqual(["continue"]);
+  expect(starts).toEqual([]);
+  expect(registry.get(s.id)?.blockedOn).toEqual(block);
+  for (const text of [r.text, replies[0]!.text]) {
+    expect(text).toContain("waiting for approval");
+    expect(text).toContain("Allow or Deny");
+    expect(text).not.toContain("PRIVATE COMMAND");
+    expect(text).not.toContain("next step");
+  }
+  const data = ledger.listEvents({ kind: "project_message" })[0]!.data;
+  expect(data).toMatchObject({ outcome: "steered", held: "approval", deliveryMs: expect.any(Number) });
+  expect(JSON.stringify(data)).not.toContain("PRIVATE COMMAND");
+});
+
 test("a working session gets the message at its next step, like the operator's own; the task is not replaced", async () => {
   const { deps, live, replies, ledger, starts } = setup();
   const { told } = live();
@@ -60,16 +81,20 @@ test("a working session gets the message at its next step, like the operator's o
   // Marked: the stream line names the chief of staff, the ledger event holds no text.
   expect(replies).toContainEqual({ chat: 7, text: "🤖 chief of staff → waselni: status?", project: "waselni", kind: "agent_message" });
   const ev = ledger.listEvents({ kind: "project_message" })[0]!;
-  expect(ev.data).toMatchObject({ project: "waselni", chars: 7, outcome: "steered" });
+  expect(ev.data).toEqual({ project: "waselni", chars: 7, outcome: "steered", midTurn: true, deliveryMs: expect.any(Number) });
+  expect(ev.data!.deliveryMs).toBeGreaterThanOrEqual(0);
   expect(JSON.stringify(ev.data)).not.toContain("status?");
 });
 
 test("an idle session is resumed with the message", async () => {
-  const { deps, registry, starts } = setup();
+  const { deps, registry, starts, ledger } = setup();
   const s = registry.add(order(), 0);
   registry.setStatus(s.id, "idle");
   const r = await send(deps, "waselni", "continue");
   expect(r).toMatchObject({ ok: true, outcome: "resumed" });
+  expect(ledger.listEvents({ kind: "project_message" })[0]!.data).toEqual({
+    project: "waselni", chars: 8, outcome: "resumed", deliveryMs: expect.any(Number),
+  });
   await new Promise((res) => setTimeout(res, 20));
   expect(starts).toHaveLength(1);
   expect(starts[0]).toContain("continue");
@@ -221,4 +246,22 @@ test("held transition refuses project_message without recording or reporting del
   expect(replies).toEqual([]);
   expect(ledger.listEvents({ kind: "project_message" })).toEqual([]);
   expect(registry.get(s.id)?.sdkSessionId).toBe("legacy-large");
+});
+
+test("a delayed operator notice does not stall the sender or duplicate delivery", async () => {
+  const { deps, live, ledger } = setup();
+  const { told } = live();
+  let finish!: () => void;
+  const slow = new Promise<void>(r => finish = r);
+  let notices = 0;
+  deps.reply = () => { notices++; return slow; };
+  let delivered = false;
+  const ready = send(deps, "waselni", "next").then(result => { delivered = result.ok; });
+  try {
+    await new Promise(resolve => setTimeout(resolve, 0));
+    expect(told).toEqual(["next"]);
+    expect(ledger.listEvents({ kind: "project_message" })).toHaveLength(1);
+    expect(notices).toBe(1);
+    expect(delivered).toBe(true);
+  } finally { finish(); await ready; }
 });

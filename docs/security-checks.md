@@ -146,11 +146,18 @@ Reports go to `.security/reports/<layer>-<time>.json` (30 kept per layer, gitign
 ## Speed (write-time)
 
 A write-time scan loads per-language merged rule files (`rules.ts build`, run by
-`update-rules.sh`), runs osemgrep in a warm `neo-sec-semgrep-<kit hash>` container, and runs gitleaks at
-the same time in `neo-sec-gitleaks-<kit hash>` (one pair per kit copy). Both containers have no network, a read-only root and only the rules
-mounted; the files to scan are streamed in and removed after. For `src/frontends/web.ts` the semgrep
+`update-rules.sh`), runs osemgrep in a warm `neo-sec-semgrep-<kit hash>-init` container, and runs gitleaks at
+the same time in `neo-sec-gitleaks-<kit hash>-init` (one pair per kit copy). Both containers have no network, a read-only root and only the rules
+mounted. The files to scan are streamed in and removed after. For `src/frontends/web.ts` the semgrep
 CPU time fell from 37.2 s to 5.9 s. No fixed limit cuts a scan (#1194). Set `NEO_SCAN_TIMEOUT_S` (whole seconds, `0` or unset = none) to bound each semgrep part, gitleaks and the Go analysis; a run inside a container then stops itself at that limit, so a hook that times out
-leaves nothing running. Other bounds, all configurable: `NEO_POST_EDIT_SCAN_TIMEOUT_S` (the write-time hook's scan, default 60 s, `0` = none; on the bound the hook warns and the edit goes on), `NEO_POST_EDIT_TIMEOUT_S` (Claude Code's timeout for that hook, written by `install.ts`, default 90 s), `NEO_SCAN_TESTCMD_TIMEOUT_S` (the project's `testCmd` in the push scan, default none) and `NEO_SCAN_LOCK_WAIT_S` (the wait for the warm-container lock, default `0` = wait). Two safety bounds keep their old values and are configurable: `NEO_SEMGREP_RULE_TIMEOUT_S` (semgrep's per-rule, per-file bound, default 20, `0` = none) and `NEO_RULES_FETCH_TIMEOUT_S` (rule-pack download, default 30). `docker rm -f` on them is always safe: the next scan starts them again.
+leaves nothing running. Other bounds, all configurable: `NEO_POST_EDIT_SCAN_TIMEOUT_S` (the write-time hook's scan, default 60 s, `0` = none; on the bound the hook warns and the edit goes on), `NEO_POST_EDIT_TIMEOUT_S` (Claude Code's timeout for that hook, written by `install.ts`, default 90 s), `NEO_SCAN_TESTCMD_TIMEOUT_S` (the project's `testCmd` in the push scan, default none) and `NEO_SCAN_LOCK_WAIT_S` (the wait for the warm-container lock, default `0` = wait). Two safety bounds keep their old values and are configurable: `NEO_SEMGREP_RULE_TIMEOUT_S` (semgrep's per-rule, per-file bound, default 20, `0` = none) and `NEO_RULES_FETCH_TIMEOUT_S` (rule-pack download, default 30).
+
+Scanner containers start with Docker's `--init` to collect exited child processes
+even after an interrupted scan. The first scan after a kit upgrade starts a new
+pair with the `-init` suffix. Its names and locks are independent of any previous
+pair still serving an older kit. Verify `HostConfig.Init` on both new containers.
+Old containers and their exited children remain until the old pair is retired.
+Wait for approved idle maintenance before retiring them.
 
 ## osv-scanner and Go call analysis (ADR-0066)
 
@@ -170,7 +177,10 @@ scan downloads them).
 - **A verdict counts only at the version osv reports.** `osv-go.sh` records the versions Go selected
   for each `go.mod` (`go list -m all`); the standard library never counts.
 - **Limits:** `osvMemoryMb` (no swap; `GOMEMLIMIT` at 85% of it), `osvTimeoutSec`, and one Go
-  analysis at a time on the host (`osvLockWaitSec`). Build tags for the analysis: `osvGoTags`.
+  analysis at a time on the host (`osvLockWaitSec`). The launcher and the scanner share that wait
+  budget. The scanner holds a second lock in the Go cache volume through exit so a disconnected
+  Docker client cannot let another analysis start early. Failure to acquire it takes the existing
+  full-severity fallback. Use `osvGoTags` to configure the build tags.
 - With no usable output the plain `OSV_IMAGE` scans read-only and the layer warns; a module whose
   analysis failed is named in a warning, and its findings keep full severity.
 - An unreachable finding is never written into `baseline.json`'s fingerprints, so it shows as a new

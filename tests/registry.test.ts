@@ -1,5 +1,5 @@
 import { test, expect } from "bun:test";
-import { createRegistry } from "../src/engine/registry";
+import { createRegistry, trackApprovals } from "../src/engine/registry";
 import type { Order } from "../src/types";
 
 function order(over: Partial<Order> = {}): Order {
@@ -184,6 +184,36 @@ test("noteBlocked records and clears what the operator owes the session", () => 
   expect(r.get(s.id)?.blockedOn).toBeUndefined();
 });
 
+test("late approval answers cannot clear a newer decision or another run's hold", () => {
+  const r = createRegistry();
+  const s = r.add(order(), 0);
+  r.setStatus(s.id, "running", 0);
+  const phases: string[] = [];
+  const ask = trackApprovals(r, s.id, phase => phases.push(phase));
+  const release = ask("first", 10);
+  const decision = { kind: "decision", label: "plan", since: 20 } as const;
+  r.noteBlocked(s.id, decision);
+  release(100);
+  release(110);
+  expect(s.blockedOn).toBe(decision);
+  expect(s.lastActivityAt).toBe(0);
+  expect(phases).toEqual(["held", "resumed"]);
+
+  r.noteBlocked(s.id, undefined);
+  const old = ask("same", 200);
+  r.setStatus(s.id, "idle");
+  r.setStatus(s.id, "running", 200);
+  const current = trackApprovals(r, s.id)("same", 200);
+  old(300);
+  expect(s.blockedOn?.kind).toBe("approval");
+  expect(s.lastActivityAt).toBe(200);
+  current(400);
+  expect(s.lastActivityAt).toBe(400);
+  expect(s.approvalEndedAt).toBe(400);
+  r.noteTurnActive(s.id, 500);
+  expect(s.approvalEndedAt).toBeUndefined();
+});
+
 test("the clock helpers ignore an unknown id instead of throwing (observer-only contract)", () => {
   const r = createRegistry();
   expect(() => r.noteHeartbeat("gone", 1)).not.toThrow();
@@ -261,4 +291,57 @@ test("restoreCause seeds only the last cause: no live cause, nothing pending", (
   expect(reg.causeOf(o.id)).toBeUndefined();
   expect(reg.pendingCauses(o.id)).toEqual([]);
   expect(reg.lastCauseOf(o.id)).toEqual({ msgId: 9, threadId: 9 });
+});
+
+test("rolling back a failed SDK start withdraws only its input and restores previous attribution", () => {
+  const reg = createRegistry();
+  const o = order();
+  reg.add(o);
+  const old = { msgId: 1, threadId: 1 };
+  const failed = { msgId: 2, threadId: 2 };
+  const later = { msgId: 3, threadId: 3 };
+  reg.restoreCause(o.id, old);
+  const undo = reg.deliver(o.id, failed);
+  reg.startTurn(o.id, 1);
+  reg.deliver(o.id, later);
+  undo(); undo();
+  expect(reg.lastCauseOf(o.id)).toEqual(old);
+  expect(reg.pendingCauses(o.id)).toEqual([later]);
+  expect(reg.causeOf(o.id)).toEqual(later);
+});
+
+test("a stale rollback cannot withdraw an input belonging to a replacement session", () => {
+  const reg = createRegistry();
+  const o = order();
+  const cause = { msgId: 9, threadId: 3 };
+  reg.add(o);
+  const undo = reg.deliver(o.id, cause);
+  reg.remove(o.id);
+  reg.add(o);
+  reg.deliver(o.id, cause);
+  reg.startTurn(o.id, 1);
+  undo();
+  expect(reg.lastCauseOf(o.id)).toBe(cause);
+  expect(reg.pendingCauses(o.id)).toEqual([cause]);
+});
+
+test("noteProgress moves both clocks; noteHeartbeat moves only activity", () => {
+  const reg = createRegistry();
+  const s = reg.add(order(), 1);
+  expect(s.lastProgressAt).toBeUndefined();
+  reg.noteProgress(s.id, 5);
+  reg.noteHeartbeat(s.id, 9);
+  expect(reg.get(s.id)).toMatchObject({ lastProgressAt: 5, lastActivityAt: 9 });
+  reg.noteProgress("gone", 10);
+});
+
+test("a held stop is dropped when the session starts a later run", () => {
+  const reg = createRegistry();
+  const s = reg.add(order(), 1);
+  reg.holdStop(s.id, { by: { kind: "operator", surface: "web" }, code: "operator_stop", at: 2 });
+  reg.setStatus(s.id, "idle");
+  reg.setStatus(s.id, "running");
+  let calls = 0;
+  reg.attachControl(s.id, { followUp: () => {}, interrupt: async () => void calls++ });
+  expect(calls).toBe(0);
 });

@@ -10,7 +10,7 @@ const cfg = DEFAULT_INSTRUCTION_FILES_CFG;
 const withCap = (check: Partial<typeof cfg.check>) => ({ ...cfg, check: { ...cfg.check, ...check } });
 
 describe("item 2: no special file blocks the check", () => {
-  test("a symlink to a FIFO is never opened (run in a child, with a deadline)", async () => {
+  test("snapshots and later memory checks cannot wait on a FIFO (run in a child, with a deadline)", async () => {
     const root = mkdtempSync(join(tmpdir(), "if-fifo-"));
     try {
       const p = join(root, "p");
@@ -24,9 +24,18 @@ describe("item 2: no special file blocks the check", () => {
       symlinkSync(existsSync("/sys/kernel/tracing/trace_pipe") ? "/sys/kernel/tracing/trace_pipe" : fifo, join(p, ".claude", "rules", "r.md"));
       writeFileSync(join(p, "AGENTS.md"), "real");
       const code = `import { snapshotInstructions, DEFAULT_INSTRUCTION_FILES_CFG } from ${JSON.stringify(join(import.meta.dir, "../src/engine/instruction-files"))};
+        import { openLedger } from ${JSON.stringify(join(import.meta.dir, "../src/engine/ledger"))};
+        import { createRegistry } from ${JSON.stringify(join(import.meta.dir, "../src/engine/registry"))};
+        import { engineDrafts, readAttentionCfg } from ${JSON.stringify(join(import.meta.dir, "../src/engine/producers/engine"))};
         const s = snapshotInstructions(${JSON.stringify(p)}, DEFAULT_INSTRUCTION_FILES_CFG, undefined, ${JSON.stringify(root)});
+        const ledger = openLedger(":memory:");
+        const cfg = { ...readAttentionCfg(undefined), companyFolder: "/company", approvalRemindMs: 120000 };
+        ledger.recordEvent("memory_write", { data: { project: "p", file: "pipe", sha256: "prior" } });
+        ledger.recordEvent("instruction_files_changed", { folder: "/p", data: { project: "p", paths: [${JSON.stringify(fifo)}] } });
+        const drafts = engineDrafts({ ledger, registry: createRegistry(), cfg }, Date.now());
+        if (!drafts.some(d => d.kind === "instruction_changed")) throw Error("missing change");
         console.log(JSON.stringify([...s.hashes.keys()]));`;
-      const child = Bun.spawn(["bun", "-e", code], { stdout: "pipe", stderr: "pipe" });
+      const child = Bun.spawn(["bun", "--no-env-file", "-e", code], { stdout: "pipe", stderr: "pipe" });
       let timer: ReturnType<typeof setTimeout> | undefined;
       const done = await Promise.race([
         child.exited.then(() => "exited"),

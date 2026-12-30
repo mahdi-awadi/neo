@@ -4,7 +4,7 @@
  *  queue as the operator's own work; a second tap shows the existing todo, never a second one. */
 import { engineTimeouts } from "./limits";
 import type { AttentionRow, Ledger } from "./ledger";
-import type { TodoQueue } from "./todo-queue";
+import type { StopMark, TodoQueue } from "./todo-queue";
 import { ENGINE_CHAT_ID, type Trace } from "./trace";
 import { isDue } from "./trigger";
 import { dismiss, listOpen, snooze } from "./attention";
@@ -62,15 +62,27 @@ export type AttentionAction =
   // W5 (ADR-0096): take a drifted host's running images as the live version; acknowledge an unknown host op.
   | "adopt" | "ack"
   // Plan v2 R.4: a stuck queued todo's card retries or cancels the todo itself.
-  | "todo_retry" | "todo_cancel";
+  | "todo_retry" | "todo_stop_holder" | "todo_cancel";
 const ACTIONS: AttentionAction[] = [
   "remove", "todo", "snooze", "dismiss", "accept", "reject", "reverify", "golive", "resolve", "deployed",
   "deps_test", "deps_test_all", "deps_security", "deps_handled", "watch", "resume", "apply", "tidy", "adopt", "ack",
-  "todo_retry", "todo_cancel",
+  "todo_retry", "todo_stop_holder", "todo_cancel",
 ];
 
 export { visibleRow };
 export const isAttentionAction = (s: string): s is AttentionAction => (ACTIONS as string[]).includes(s);
+
+/** The holder the alert's row names (written by the queue's own alert pass). */
+const stopMarkOf = (row: Pick<AttentionRow, "facts">): StopMark | undefined => {
+  const raw = row.facts?.stop;
+  if (typeof raw !== "string") return undefined;
+  try {
+    const mark = JSON.parse(raw) as StopMark;
+    return typeof mark?.key === "string" ? mark : undefined;
+  } catch {
+    return undefined;
+  }
+};
 
 /** The Telegram button labels (engine text, like the plan buttons); snooze names its configured hours. */
 export function attentionLabel(action: AttentionAction, snoozeHours: number): string {
@@ -95,6 +107,7 @@ export function attentionLabel(action: AttentionAction, snoozeHours: number): st
     case "adopt": return "adopt current";
     case "ack": return "acknowledge";
     case "todo_retry": return "retry now";
+    case "todo_stop_holder": return "stop what holds it";
     case "todo_cancel": return "cancel todo";
     default: return "dismiss";
   }
@@ -148,7 +161,7 @@ const DEPLOY_ACTIONS: Record<string, AttentionAction[]> = {
 const CATALOG_ACTIONS: Record<string, AttentionAction[]> = {
   catalog_changed: ["accept", "reject", "snooze"],
   // Plan v2 R.4: the stuck-todo card acts on the todo. No → todo: the todo already exists.
-  todo_wait: ["todo_retry", "todo_cancel", "snooze"],
+  todo_wait: ["todo_retry", "todo_stop_holder", "todo_cancel", "snooze"],
 };
 /** Which kind a deploy tap works on. */
 const DEPLOY_TAP_KINDS: Partial<Record<AttentionAction, string>> = { adopt: "host_drift", ack: "host_unknown_op" };
@@ -444,15 +457,18 @@ async function apply(deps: AttentionActionDeps, id: number, action: AttentionAct
         return { ok: false, text: `${action} failed: ${e instanceof Error ? e.message : String(e)}` };
       }
     case "todo_retry":
+    case "todo_stop_holder":
     case "todo_cancel": {
       if (row.kind !== "todo_wait") return { ok: false, text: `${action} does not apply to ${row.kind}` };
       const todoId = itemTodoId(row);
       if (todoId === undefined) return { ok: false, text: `#${row.id} names no todo` };
       if (!deps.todo) return { ok: false, text: "the todo queue is unavailable — this tap needs it" };
       try {
-        const text = action === "todo_retry" ? deps.todo.retry(todoId) : deps.todo.cancel(todoId, { by: by ?? TAP_BY, reason: "cancelled from the stuck-todo card" });
+        const done = action === "todo_stop_holder"
+          ? await deps.todo.stopHolder(todoId, stopMarkOf(row), { kind: "operator", surface: (by ?? TAP_BY).includes("console") ? "web" : "telegram" })
+          : { ok: true, text: action === "todo_retry" ? deps.todo.retry(todoId, { by: "operator" }) : deps.todo.cancel(todoId, { by: by ?? TAP_BY, reason: "cancelled from the stuck-todo card" }) };
         // The card closes when the todo starts or is cancelled (settleWait); a retry that waits again keeps it.
-        return { ok: true, text, drop: ledger.attentionById(row.id)?.resolvedAt !== undefined };
+        return { ...done, drop: ledger.attentionById(row.id)?.resolvedAt !== undefined };
       } catch (e) {
         faults.report("attention.todoTap", e, { id, action });
         return { ok: false, text: `${action} failed: ${e instanceof Error ? e.message : String(e)}` };
@@ -660,7 +676,7 @@ async function toTodo(deps: AttentionActionDeps, row: AttentionRow): Promise<Att
   const existing = row.todoId !== undefined ? ledger.todoById(row.todoId) : undefined;
   if (existing && existing.status !== "failed" && existing.status !== "cancelled") return { ok: true, text: `already todo #${existing.id} (${existing.status})` };
   // A failed linked todo is re-run as the SAME row, never copied (ADR-0027).
-  if (existing?.status === "failed" && deps.todo) return { ok: true, text: deps.todo.retry(existing.id) };
+  if (existing?.status === "failed" && deps.todo) return { ok: true, text: deps.todo.retry(existing.id, { by: "operator" }) };
   const launcher = deps.todo?.launcher();
   if (!deps.todo || !launcher || !deps.trace) return { ok: false, text: "the todo queue is unavailable — → todo needs it" };
   const inc = row.source === "incident" ? incidentOf(ledger, row) : undefined;

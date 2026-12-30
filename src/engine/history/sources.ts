@@ -13,6 +13,7 @@ import type { AttentionRow, DecisionRow, HistoryOrderRow, HistoryOutcomeRow, His
 import type { IncidentRow } from "../incidents";
 import { STORED_TEXT_PATTERNS } from "../text-scan";
 import { noteView } from "../project-notes";
+import { plainRunError } from "../run-stop";
 import { findSecret } from "../secret-patterns";
 import { summarizeBrief, todoLabel, todoTitle } from "../todo-title";
 import { SIDE_CHAT, SUB_CHAT } from "../chats";
@@ -186,7 +187,7 @@ const EXTRACT: { [T in HistoryTable]: (row: HistoryRowMap[T], ctx: SourceCtx) =>
     const title = `Result: ${t ? todoLabel(t) : summarizeBrief(briefText(o.task, ctx))}`;
     const runCommits = ctx.look.runCommits(r.orderId);
     return made(ref, "result", r.orderId, {
-      project: t?.project ?? basename(o.folder), at: r.at, title, text: r.summary.trim(),
+      project: t?.project ?? basename(o.folder), at: r.at, title, text: plainRunError(r.summary.trim()),
       meta: {
         ...(t ? { todo: t.id } : {}), order: r.orderId, ...(o.threadId !== undefined ? { thread: o.threadId } : {}),
         ...(runCommits.length ? { runCommits } : {}),

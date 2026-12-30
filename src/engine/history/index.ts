@@ -68,6 +68,7 @@ export interface TaskHistory {
   indexedMemory?(project: string): number | undefined;
   /** One indexer pass, single-flight. Never throws. */
   indexTick(now: number): Promise<IndexReport>;
+  canBurst?(): boolean;
   /** Operator surfaces only: remove one entry everywhere and keep a tombstone, so it never comes back. */
   forget(ref: HistoryRef, reason: string, now: number): Promise<ForgetResult>;
   /** What the admin command and the attention producer read. */
@@ -76,6 +77,7 @@ export interface TaskHistory {
 }
 
 export interface TaskHistoryDeps {
+  constrained?: () => boolean;
   cfg: HistoryCfg;
   ledger: Pick<Ledger, "historyFeed" | "historyFeedBounds" | "historyRows" | "historyScan" | "historyLineage" | "historyFolderOrders" | "threadById" | "searchWorkerLines" | "runCommitsForOrder" | "runCommitsOf" | "todosForIncident">;
   /** The bounded git reader and the tracked repositories (`repoTargets()`): both present = the repo feed runs (W7 §5). */
@@ -128,7 +130,7 @@ export function openTaskHistory(deps: TaskHistoryDeps): TaskHistory {
   const embedder = deps.embedder ?? openEmbedder(cfg.embedder, deps.env);
   const vectors = deps.vectors ?? openVectorIndex(cfg.vectors, deps.env, { dims: embedder.dims });
   const next = deps.next ?? openNext(cfg, deps.env, vectors);
-  const gate = createQueryGate();
+  const gate = createQueryGate({ now, quietMs: cfg.embedder.queryTimeoutMs, constrained: deps.constrained });
   const repoFeed = deps.read && deps.targets
     ? createRepoFeed({ read: deps.read, targets: deps.targets, ledger: deps.ledger, fs: deps.noteFs ?? nodeNoteFs, store, cfg, now, ...(deps.excludeBranchPrefix ? { excludeBranchPrefix: deps.excludeBranchPrefix } : {}) })
     : undefined;
@@ -259,6 +261,7 @@ export function openTaskHistory(deps: TaskHistoryDeps): TaskHistory {
       try { return store.countSources("memory", project); } catch { return undefined; }
     },
     indexTick: (t) => indexer.tick(t),
+    canBurst: gate.canBurst,
     forget,
     status() {
       const report = indexer.latest();

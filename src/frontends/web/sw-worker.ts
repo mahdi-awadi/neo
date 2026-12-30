@@ -2,7 +2,8 @@
 // entry that attaches them to `self`; tests attach them to a fake scope. The decision rule is the pure
 // shellRule() in ./sw-rules.ts. An "ignore" request never reaches respondWith, so the browser handles it
 // as if no worker existed (the SSE feed, the API, login).
-import { CACHE, CACHE_PREFIX, OFFLINE_URL, SHELL, shellRule } from "./sw-rules";
+import { CACHE, CACHE_PREFIX, OFFLINE_URL, SHELL, isShareTarget, shellRule } from "./sw-rules";
+import { stashShare } from "./share";
 
 // The worker-scope slice used here (the project's TS program carries the DOM lib, not WebWorker).
 interface ExtendableEvt {
@@ -70,7 +71,23 @@ export function attachWorker(sw: WorkerScope): void {
     }
   }
 
+  /** The share target: park the share on this device, then send the browser to the console (303, so it is a
+   *  GET). The worker never uploads and never touches the session: the page picks the share up after login. */
+  async function takeShareRequest(req: Request): Promise<Response> {
+    let outcome = "1";
+    try {
+      await stashShare(caches, await req.formData(), Date.now());
+    } catch {
+      outcome = "failed"; // not multipart, or the device cache refused it (quota): the page says so
+    }
+    return Response.redirect(new URL(`/?share=${outcome}`, sw.location.href).href, 303);
+  }
+
   sw.addEventListener("fetch", (e) => {
+    if (isShareTarget(e.request, sw.location.origin)) {
+      e.respondWith(takeShareRequest(e.request));
+      return;
+    }
     const rule = shellRule(e.request, sw.location.origin);
     if (rule === "cache") e.respondWith(fromShell(e));
     else if (rule === "network-then-offline") e.respondWith(networkThenOffline(e.request));

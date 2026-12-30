@@ -176,7 +176,7 @@ test("numbers stay left-to-right runs in Arabic: counts, ids, positions and time
   expect(APP).toContain('tx("pj.needs", { n: ltr(s.needs) })');
   expect(APP).toContain(`tx("pj.sect.needsYou", { n: ltr(others.length + needs.length) })`);
   expect(APP).toContain('tx("todoDetail.position", { pos: ltr(d.position) })');
-  expect(fn("renderTodoSheet")).toContain("ltr(clock(at))");
+  expect(fn("renderTodoSheet")).toContain("ltr(stamp(at))");
   expect(fn("todoRowHtml")).toContain('ltr("#" + x.id)');
 });
 

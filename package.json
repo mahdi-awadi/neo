@@ -36,9 +36,10 @@
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {
-    "@anthropic-ai/claude-agent-sdk": "0.3.328",
+    "@anthropic-ai/claude-agent-sdk": "0.3.356",
     "@modelcontextprotocol/sdk": "1.32.1",
-    "@openai/codex-sdk": "0.166.0",
+    "@openai/codex-sdk": "0.180.0",
+    "dompurify": "3.5.1",
     "grammy": "latest",
     "highlight.js": "11.12.0",
     "i18next": "26.4.2",
@@ -51,6 +52,7 @@
   },
   "overrides": {
     "body-parser": "^2.4.0",
+    "cross-spawn": "^7.1.2",
     "fast-uri": "^3.1.8",
     "ip-address": "^10.7.3",
     "proxy-addr": "^2.0.8",

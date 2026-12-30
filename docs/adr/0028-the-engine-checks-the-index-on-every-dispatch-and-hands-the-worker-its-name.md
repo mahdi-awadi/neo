@@ -75,3 +75,56 @@ After that the engine logs "still indexing … the dispatch goes on without it" 
 no index name. The index run itself keeps going and stays in the in-flight map until it ends, so a second
 dispatch to the same folder joins that run and does not start another. The wait is a code default; it is not
 yet in `config.json`.
+
+## Shared builds · 21 December 2026
+
+The current dispatch budget is 150 ms. One full repository index on the
+shared host used about 7.7 GiB of resident memory during an active build
+period. Starting one such process per project can leave too little room for
+the commands that prompted those indexes. A slow chat notification could
+also leave one folder permanently waiting to start.
+
+Share only overlapping initial list reads. Each folder still checks its
+own HEAD, and a warm hit need never wait in the rebuild queue. Run one
+rebuild at a time per shared indexer. A waiting rebuild checks the list
+and HEAD again when it gets its turn. Confirm the result with a fresh
+list before recording the HEAD. Bound the wait for the optional first
+index notice and release the slot on success or failure.
+
+On Linux, ask the scheduler to give the newly spawned rebuild process
+lower priority. Leave list reads, the daemon, other processes and the
+indexer's configured worker count alone. Scheduling is best effort. The
+existing tool timeout remains separate from the dispatch budget.
+
+In an isolated 360-file TypeScript fixture, the default worker count and
+limits of one and two produced 10,801 nodes and 20,160 edges each. The
+smaller settings showed no consistent reduction in peak resident memory.
+The concurrency limit covers rebuilds launched by the engine's shared
+indexer. A single large build, a worker's own MCP calls and other software
+on the host can still consume significant resources.
+
+## Finish or release a rebuild after a stop request · 21 December 2026
+
+The original client sent one termination request when the configured
+deadline elapsed, then kept reading stdout indefinitely. An unresponsive
+process could retain the shared rebuild slot for every project. Even a
+successful, single-use server could outlive its request. Forcing a stop
+at the first deadline would also interrupt useful work. On 21 December,
+a large repository finished successfully after roughly 10 minutes and
+43 seconds with the default five-minute deadline.
+
+Keep the first stop request. Allow an already submitted rebuild two
+more intervals to finish writing the index. The default total is 15
+minutes. This covers the measured completion with room for variation.
+On a complete reply, confirm the project through a fresh list read
+before saving its HEAD. At the final deadline, reject the outstanding
+read, close both pipes and end that one subprocess. Release the slot
+even if another process still holds a pipe. A failed refresh leaves
+the previous HEAD in place. The normal worker launch budget is still
+150 ms. A zero operation timeout disables both deadlines.
+
+Initialization and list reads do not write an index. Reject those
+requests at their first deadline. Use the existing command shutdown
+grace for a server that stays alive after its request ends. Use the
+subprocess handle owned by this invocation, without searching by
+process name or signalling an SDK worker.

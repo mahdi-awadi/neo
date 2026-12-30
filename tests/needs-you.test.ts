@@ -221,3 +221,12 @@ test("T22 U.4: each docs_* kind is in the table as housekeeping, and none reache
   }
   expect(needsYou({ ledger: led, keepPatterns: KEEP }, 10)).toEqual([]);
 });
+
+test("a todo the operator stopped needs no attention (ADR-0167); a failed one still does", () => {
+  const ledger = openLedger(":memory:");
+  const stopped = ledger.addTodo({ project: "p", folder: "/home/p", brief: "a", workClass: "interactive", createdBy: "company" });
+  const failed = ledger.addTodo({ project: "p", folder: "/home/p", brief: "b", workClass: "interactive", createdBy: "company" });
+  ledger.updateTodo(stopped.id, { status: "failed", failure: "stopped_by_operator", endedAt: 2 });
+  ledger.updateTodo(failed.id, { status: "failed", failure: "launch", endedAt: 2 });
+  expect(needsYou({ ledger, keepPatterns: KEEP }, 10).map((i) => i.ref)).toEqual([`todo:${failed.id}`]);
+});

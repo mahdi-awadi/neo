@@ -42,8 +42,10 @@ sec_have_docker() {
 # in (sec_stage) and removed after. One pair per kit copy (the name carries a hash of its path), so two
 # copies never recreate each other's container mid-scan; recreated when the image digest changes.
 SEC_KIT_ID="$(printf '%s' "$SEC_KIT" | sha1sum | cut -c1-8)"
-SEC_SEMGREP_CTR="neo-sec-semgrep-$SEC_KIT_ID"
-SEC_GITLEAKS_CTR="neo-sec-gitleaks-$SEC_KIT_ID"
+# An older kit at this same path may still be scanning with sleep as PID 1.
+# Keep that pair intact and use the new names for both startup and locking.
+SEC_SEMGREP_CTR="neo-sec-semgrep-$SEC_KIT_ID-init"
+SEC_GITLEAKS_CTR="neo-sec-gitleaks-$SEC_KIT_ID-init"
 
 sec_warm() { # name image → 0 when the container is up
   local name="$1" image="$2" want="$2|$SEC_KIT" fd rc=1
@@ -54,7 +56,8 @@ sec_warm() { # name image → 0 when the container is up
   if [[ "$(docker inspect -f '{{index .Config.Labels "neo.sec"}}|{{.State.Running}}' "$name" 2>/dev/null)" == "$want|true" ]]; then rc=0
   else
     docker rm -f "$name" >/dev/null 2>&1
-    docker run -d --name "$name" --label "neo.sec=$want" --network none --read-only \
+    # sleep alone as PID 1 never reaps orphaned children of docker exec.
+    docker run -d --name "$name" --init --label "neo.sec=$want" --network none --read-only \
       --tmpfs /scan:size=1g --tmpfs /tmp:size=256m -e HOME=/tmp \
       -v "$SEC_KIT/rules:/kit/rules:ro" --entrypoint sleep "$image" infinity >/dev/null 2>&1 && rc=0
   fi

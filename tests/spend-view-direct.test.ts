@@ -57,3 +57,47 @@ test("pace in the view only when a share is known", () => {
   expect(view(r, [])!.pace).toBeUndefined();
   expect(view(r)!.pace).toBeUndefined();
 });
+
+test("provider and origin totals use one bounded interval even without a plan reset", () => {
+  const r = rig();
+  const hour = 3_600_000;
+  const add = (n: number, opts: Partial<SpendInput>) =>
+    r.ledger.bookSpend(row({ spent: rd(n), booked: rd(n), w7dReset: undefined, ...opts }));
+  add(11, { subagentCalls: 2 });
+  add(2, { source: "review", rule: "partial" });
+  add(17, { provider: "codex", at: NOW - 2 * hour });
+  add(19, { source: "direct", agentKind: "main", at: NOW - 24 * hour });
+  add(23, { source: "direct", agentKind: "fork", at: NOW - hour });
+  add(5, { source: "direct", agentKind: "helper", at: NOW });
+  add(7, { source: "unlabelled" });
+  add(1000, { at: NOW - 24 * hour - 1 });
+  add(1000, { at: NOW + 1 });
+  const observed = spendView({ book: r.book, now: NOW, limits: [], days: 1, maxAgeMs: hour })!.observed!;
+  expect(observed).toMatchObject({ since: NOW - 24 * hour, until: NOW });
+  expect(observed.rows).toContainEqual(expect.objectContaining({ provider: "claude", source: "neo", tokens: 13, helperCalls: 2, partial: true }));
+  expect(observed.rows).toContainEqual(expect.objectContaining({ provider: "claude", source: "direct", tokens: 19, status: "stale" }));
+  expect(observed.rows).toContainEqual(expect.objectContaining({ provider: "claude", source: "helper", tokens: 28, lastAt: NOW, status: "recent" }));
+  expect(observed.rows).toContainEqual(expect.objectContaining({ provider: "codex", source: "neo", tokens: 17, status: "stale" }));
+  expect(observed.rows).toContainEqual(expect.objectContaining({ provider: "claude", source: "unknown", tokens: 7 }));
+  expect(observed.rows.reduce((total, s) => total + (s.tokens ?? 0), 0)).toBe(84);
+});
+
+test("absent readings and unsupported direct Codex sessions never become a zero or a spend estimate", () => {
+  const r = rig();
+  const v = view(r)!;
+  expect(v.observed!.rows).toContainEqual({ provider: "codex", source: "direct", status: "unsupported" });
+  expect(v.observed!.rows).toContainEqual({ provider: "claude", source: "direct", status: "missing" });
+  expect(v.observed!.rows.every(s => s.tokens === undefined && s.lastAt === undefined)).toBe(true);
+});
+
+test("unattributed rows never inflate the weekly Neo share, and bookkeeping cannot refresh an old reading", () => {
+  const r = rig();
+  r.ledger.bookSpend(row({ source: "direct", agentKind: "main" }));
+  r.ledger.bookSpend(row({ source: "future-source" }));
+  r.ledger.bookSpend(row({ source: "dispatch", at: NOW - 4 * 3_600_000 }));
+  r.ledger.bookSpend(row({ source: "dispatch", rule: "zeroed", spent: rd(0), at: NOW }));
+  const v = view(r)!;
+  expect(v.split).toBeUndefined();
+  expect(v.observed!.rows).toContainEqual(expect.objectContaining({ source: "unknown", tokens: 100 }));
+  expect(v.observed!.rows).toContainEqual(expect.objectContaining({ source: "neo", tokens: 100, status: "stale" }));
+});

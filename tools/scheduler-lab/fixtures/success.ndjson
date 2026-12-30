@@ -1,0 +1,4 @@
+{"v":1,"type":"start","job":"job1","project":"P01","epoch":2,"seq":1,"provider":"claude","billing":"subscription","capabilities":["read","test"]}
+{"v":1,"type":"progress","job":"job1","project":"P01","epoch":2,"seq":2,"provider":"claude","billing":"subscription","stage":"started"}
+{"v":1,"type":"tool","job":"job1","project":"P01","epoch":2,"seq":3,"provider":"claude","billing":"subscription","callId":"c1","capability":"test"}
+{"v":1,"type":"result","job":"job1","project":"P01","epoch":2,"seq":4,"provider":"claude","billing":"subscription","status":"ok"}

@@ -1,5 +1,8 @@
 import { test, expect } from "bun:test";
 import { decide } from "../src/engine/governor";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 
 const CTX = { folder: "/p" };
 
@@ -149,4 +152,47 @@ test("a waiter loop on `pgrep -f text` is refused: it matches its own shell and 
   expect(selfMatchingWaiter("while kill -0 123 2>/dev/null; do sleep 3; done")).toBe(false);
   expect(selfMatchingWaiter("pgrep -f scan.sh || echo none")).toBe(false);
   expect(decide("Bash", { command: bad }, ctx)).toEqual({ deny: SELF_WAIT_DENY });
+});
+
+test("a shell needs both ls patterns even after one report appears", () => {
+  const cwd = mkdtempSync(join(tmpdir(), "neo-file-wait-"));
+  try {
+    const probe = () => Bun.spawnSync(["bash", "--noprofile", "--norc", "-c", "ls report-{a,b}* >/dev/null 2>&1"], {
+      cwd, env: { PATH: process.env.PATH },
+    }).exitCode;
+    writeFileSync(join(cwd, "report-a.txt"), "ok");
+    expect(probe()).not.toBe(0);
+    writeFileSync(join(cwd, "report-b.txt"), "ok");
+    expect(probe()).toBe(0);
+  } finally { rmSync(cwd, { force: true, recursive: true }); }
+});
+
+test("an unbounded sleep loop requiring every report pattern is refused with a recovery path", () => {
+  for (const command of [
+    "until ls .logs/report-202612{20,21}* >/dev/null 2>&1; do sleep 5; done; tail -2 result",
+    "cd .logs && while ! ls -d -- a*.txt b*.txt &>/dev/null; do sleep 0.5; done",
+    'until ls "$dir"/run-{old,new}-*.log 2>/dev/null\ndo\n  sleep 2s\ndone',
+    "until ls reports/{a,b}/*.json; do sleep 1; done",
+  ]) {
+    const verdict = decide("Bash", { command, run_in_background: true }, CTX);
+    expect("deny" in verdict && verdict.deny).toContain("every pattern");
+    expect("deny" in verdict && verdict.deny).toContain("counter");
+  }
+});
+
+test("ordinary checks, bounded loops, quoted text and heredocs stay available", () => {
+  const wait = "until ls report-{old,new}*; do sleep 1; done";
+  for (const command of [
+    "sleep 5", "ls report-{old,new}*", "until ls report*; do sleep 2; done",
+    "until ls report-{a,b}*; do sleep 2; tries=$((tries+1)); [ $tries -lt 3 ] || break; done",
+    "while ! ls report-{a,b}* && [ $SECONDS -lt 10 ]; do sleep 2; done",
+    "until ls 'literal-{old,new}'*; do sleep 2; done",
+    "shopt -s nullglob; " + wait, "set -f; " + wait, "set +B; " + wait,
+    "until ls report-\\{old,new\\}*; do sleep 2; done",
+    "until ls report-*-${version:-new}; do sleep 1; done",
+    "until ls \"report-*.txt\" \"report-*.json\"; do sleep 1; done",
+    "printf '%s' '" + wait + "'", "cat <<'EOF'\n" + wait + "\nEOF",
+  ]) expect([command, decide("Bash", { command }, CTX)]).toEqual([command, { allow: true }]);
+  // Keep the existing approval for kill, including signal zero.
+  expect(decide("Bash", { command: "while kill -0 $pid; do sleep 1; done" }, CTX)).toHaveProperty("escalate");
 });
