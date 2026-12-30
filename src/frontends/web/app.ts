@@ -720,6 +720,9 @@ function dismissDecision(id: string, btn: Element | null, done: () => void): voi
     else loadPins();
   });
 }
+/** A waiting row's button label (`pins.action.*`), by what the item needs next. It only opens the item: nothing
+ *  is approved or dropped from the row. */
+const WAITING_OPEN: Record<string, string> = { approve: "review", acknowledge: "acknowledge", allow: "open", answer: "answer", judge: "answer" };
 function renderTodos(): void {
   const v = $("vtodos");
   const T: Any[] = S.todos || [];
@@ -733,10 +736,13 @@ function renderTodos(): void {
     ? `<div class="card"><h3>${t("waiting.title")} ${ltr(W.length)}</h3>` +
       W.map(
         (i) =>
-          `<div class="rrow"><div style="flex:1;min-width:0"><div class="tw">${waitingLine(i)}</div>` +
+          `<div class="rrow"><div style="flex:1 1 100%;min-width:0"><div class="tw">${waitingLine(i)}</div>` +
           `<div class="tm">${ltr("#" + String(i.id).slice(0, 8))}${i.project ? " · " + iso(i.project) : ""} · ${t("waiting.since", { age: age(Date.now() - i.since) })}</div></div>` +
+          `<div class="acts">` +
+          // The row may be the only way to the item: a card hidden from the strip still waits here.
+          `<button type="button" class="pinact" data-act="project-next" data-ref="dec:${esc(i.id)}">${t(`pins.action.${WAITING_OPEN[i.next] ?? "open"}`)}</button>` +
           (canDismissWaiting(i) ? `<button type="button" class="pinact" data-act="dismiss-waiting" data-id="${esc(i.id)}" title="${esc(tx("waiting.dismissHint"))}">${t("waiting.dismiss")}</button>` : "") +
-          `</div>`,
+          `</div></div>`,
       ).join("") +
       `</div>`
     : "";
@@ -2205,9 +2211,10 @@ function renderItemSheet(d: Any): void {
   $("tdhead").replaceChildren(title);
   const body = $("tdbody");
   body.replaceChildren();
-  // Once the item is answered, approved or dropped, the strip reloads and the sheet closes.
+  // Once the item is answered, approved or dropped, the strip and the Queue's waiting rows reload and the sheet closes.
   const done = (): void => {
-    loadPins();
+    void loadState();
+    loadPins(); // the strip does not wait for /api/state
     if (sheet().open) sheet().close();
   };
   if (d.type === "decision") return void body.appendChild(decisionBlock(d.decision, done));
