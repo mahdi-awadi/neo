@@ -154,7 +154,7 @@ test("five exact scoped observations form a bounded incident graph and survive r
     nodes: expect.arrayContaining([expect.objectContaining({ role: "database", state: "manual", value: 7, limit: 50 }),
       expect.objectContaining({ role: "api", source: "read", binding: "reported", value: 4 })]) });
   expect(f.events()).toHaveLength(5);
-  expect(readServiceSummary(f.operator, project, Date.now(), f.directory, () => true, f.root)).toHaveLength(5);
+  expect(readServiceSummary(f.operator, project, Date.now(), f.directory, () => true, f.root, undefined, f.ledger)).toHaveLength(5);
   expect(JSON.stringify({ persisted, events: f.events(), result })).not.toMatch(/private-provider|synthetic-test|deployment-9|services\.example|neo_repo/);
   expect((await f.open().tick()).results).toEqual([]);
   f.advance(60_000);
@@ -168,7 +168,7 @@ test("five exact scoped observations form a bounded incident graph and survive r
   expect(f.open(true).status().groups[0]?.incident?.state).toBe("no-current-incident");
   f.advance(90_001);
   expect(f.open(true).status().groups[0]?.pins.every(p => p.freshness === "stale")).toBe(true);
-  expect(readServiceSummary(f.operator, project, Date.now(), f.directory, () => true, f.root)).toEqual([]);
+  expect(readServiceSummary(f.operator, project, Date.now(), f.directory, () => true, f.root, undefined, f.ledger)).toEqual([]);
 });
 
 test("mapped scope, exact pin and independent sample window are required for an incident", async () => {
@@ -192,7 +192,7 @@ test("mapped scope, exact pin and independent sample window are required for an 
   renameSync(f.root, f.root + "-old");
   mkdirSync(join(f.root, ".git"), { recursive: true });
   expect(f.open(true).status().groups[0]?.incident?.state).toBe("partial");
-  expect(readServiceSummary(f.operator, project, Date.now(), f.directory, () => true, f.root)).toEqual([]);
+  expect(readServiceSummary(f.operator, project, Date.now(), f.directory, () => true, f.root, undefined, f.ledger)).toEqual([]);
 });
 
 test("one lease per due pin shares a small fair pass budget, backs off failures, and closes on recovery", async () => {
@@ -260,7 +260,7 @@ test("hold, unsafe manifests, stale pins and mid-read scope changes prevent effe
   await f.open().tick();
   expect(f.calls).toEqual(["issue"]);
   expect(f.events()).toEqual([]);
-  expect(readServiceSummary(f.root, project, Date.now(), f.directory)).toEqual([]);
+  expect(readServiceSummary(f.root, project, Date.now(), f.directory, undefined, undefined, undefined, f.ledger)).toEqual([]);
 });
 
 test("a revoked due pin cannot starve the next eligible pin with a one-read budget", async () => {
@@ -377,8 +377,10 @@ test("a fresh signed fact with expired lease publishes exactly once after a cras
       monitor: { ref: pin.ref, checkout: pin.scope.checkout, lease, freshMs: pin.scope.freshMs, delivery: schemaHash(delivery) } });
   expect(f.events()).toHaveLength(0);
   f.advance(60_000);
-  expect(readServiceSummary(f.root, project, Date.now(), f.directory)[0]).toMatchObject({ state: "failed", source: "webhook" });
+  expect(readServiceSummary(f.root, project, Date.now(), f.directory, undefined, undefined, undefined, f.ledger)).toEqual([]);
   await f.open().tick();
+  expect(readServiceSummary(f.root, project, Date.now(), f.directory, undefined, undefined, undefined, f.ledger)[0])
+    .toMatchObject({ state: "failed", source: "webhook" });
   await f.open().tick();
   expect(f.calls).toHaveLength(0);
   expect(f.dnsCalls()).toBe(0);
@@ -393,13 +395,13 @@ test.each([85_000, 80_000, Number.NaN])("%i ms vector age cannot regress or cont
   f.changeDatabaseValue("88");
   await f.open().tick();
   expect(f.events()).toHaveLength(1);
-  expect(readServiceSummary(f.root, project, Date.now(), f.directory)[0]).toMatchObject({ state: "failed", sampledAt: start - 20_000 });
+  expect(readServiceSummary(f.root, project, Date.now(), f.directory, undefined, undefined, undefined, f.ledger)[0]).toMatchObject({ state: "failed", sampledAt: start - 20_000 });
   f.advance(60_000);
   f.respond(() => Response.json(vector("database", { __name__: "pg_stat_database_numbackends", datname: "checkout" }, "0", age)));
   expect((await f.open().tick()).results[0]).toMatchObject({ outcome: "unavailable", reason: "response" });
   expect(f.calls).toHaveLength(2);
   expect(f.events()).toHaveLength(1);
-  expect(readServiceSummary(f.root, project, Date.now(), f.directory)[0]).toMatchObject({ state: "failed", sampledAt: start - 20_000 });
+  expect(readServiceSummary(f.root, project, Date.now(), f.directory, undefined, undefined, undefined, f.ledger)).toEqual([]);
   expect(f.open(true).status().groups[0]!.pins[0]).toMatchObject({ freshness: "unavailable" });
 });
 
@@ -431,4 +433,32 @@ test("an identical producer sample clears a transport failure without advancing 
   expect(f.open(true).status().groups[0]!.pins[0]).toMatchObject({ freshness: "fresh", sampledAt: start - 20_000 });
   f.advance(40_000);
   expect(f.open(true).status().groups[0]!.pins[0]).toMatchObject({ freshness: "stale" });
+});
+
+
+test("Workspace requires the latest settled checkpoint even during and after an abandoned refresh", async () => {
+  const f = fixture(["issue"], { freshMs: 240_000 });
+  await f.open().tick();
+  const scope = loadMonitorScope(f.manifestPath);
+  const pin = scope.pins[0]!;
+  const state = serviceMonitorState(f.ledger, scope.id, new Set([pin.ref]));
+  const view = () => readServiceSummary(f.operator, project, Date.now(), f.directory, undefined, f.root, undefined, f.ledger);
+  expect(view()).toHaveLength(1);
+  expect(readServiceSummary(f.operator, project, Date.now(), f.directory, undefined, f.root)).toEqual([]);
+
+  f.advance(60_000);
+  expect(state.reserve(pin, Date.now(), Date.now() + 55_000, () => true)).toBeDefined();
+  expect(view()).toEqual([]);
+  f.advance(55_001);
+  expect(view()).toEqual([]);
+  expect((await f.open().tick()).results[0]).toMatchObject({outcome: "unavailable", reason: "interrupted"});
+  expect(view()).toEqual([]);
+
+  f.advance(60_000);
+  expect((await f.open().tick()).results[0]).toMatchObject({outcome: "changed"});
+  expect(view()).toHaveLength(1);
+  const checkpoint = f.ledger.getMeta(monitorStateKey)!.value as {id: string; rows: [{success: {digest: string}}]};
+  checkpoint.rows[0].success.digest = "e".repeat(64);
+  f.ledger.setMeta(monitorStateKey, checkpoint, Date.now());
+  expect(view()).toEqual([]);
 });

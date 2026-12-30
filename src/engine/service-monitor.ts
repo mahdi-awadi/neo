@@ -11,7 +11,7 @@ import { captureService, hasServicePin, readMonitoredServiceFact, ServiceReadUna
 import { readPrivateMonitorFile } from "./service-monitor-files";
 import { serviceIncidentGraph } from "./service-monitor-graph";
 import { loadMonitorScope, type MonitorPin } from "./service-monitor-scope";
-import { monitorCircuit, serviceMonitorState, type MonitorFailure, type MonitorRecord } from "./service-monitor-state";
+import { monitorCircuit, serviceMonitorState, settledMonitorRecord, type MonitorFailure, type MonitorRecord } from "./service-monitor-state";
 
 type Seams = Pick<Parameters<typeof readConnection>[2], "resolve" | "transport">;
 type Outcome = "changed" | "refreshed" | "unavailable" | "held" | "replayed" | "superseded";
@@ -65,8 +65,8 @@ export function openServiceMonitor(manifest: string, options: Seams & { readOnly
         const old = row.success;
         const stale = !!old && at - old.measuredAt >= pin.scope.freshMs;
         const record = reason || stale || !old ? undefined : exact(pin, at);
-        const fresh = !!record && old?.digest === record.digest;
-        if (fresh && !row.lease) evidence.set(pin.ref, record);
+        const fresh = !!record && settledMonitorRecord(row, record, at);
+        if (fresh) evidence.set(pin.ref, record);
         const freshness = reason ? "unavailable" : stale ? "stale" : fresh ? "fresh" : "unavailable";
         return { ref: pin.ref, task: pin.task, mode: pin.mode, freshness, reason,
           circuit: monitorCircuit(row, at), checking: !!row.lease && row.lease.until > at,

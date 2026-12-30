@@ -8,6 +8,8 @@ import { needsServiceExport, serviceWebhook, freshService, normalizeService, ser
 import type { readConnection } from "./connection-client";
 import { z } from "zod";
 import { monitorFactFresh, monitorFactSchema, type MonitorFact } from "./service-monitor-fact";
+import { readMonitorCheckpoints, settledMonitorRecord } from "./service-monitor-state";
+import type { Ledger } from "./ledger";
 import { isPrEvidenceTarget } from "./service-pr-evidence";
 import { portfolioScope } from "./workspace-portfolio";
 export type { ServiceSummary } from "./service-adapters";
@@ -230,7 +232,8 @@ export function readMonitoredServiceFact(root: string, directory: string, plan: 
 
 /** No network, credential lookup or database creation. Rotation and revocation hide old evidence immediately. */
 export function readServiceSummary(root: string, project: string, now = Date.now(), directory = connectionDirectory(),
-  visible: (fact: ServiceSummary) => boolean = () => true, checkout?: string, observeGitHub?: ObserveGitHubReport): ServiceSummary[] {
+  visible: (fact: ServiceSummary) => boolean = () => true, checkout?: string, observeGitHub?: ObserveGitHubReport,
+  ledger?: Pick<Ledger, "getMeta">): ServiceSummary[] {
   let store: ConnectionStore | undefined;
   let db: Database | undefined;
   try {
@@ -238,6 +241,9 @@ export function readServiceSummary(root: string, project: string, now = Date.now
     store = openConnectionStore(directory, { readOnly: true });
     db = summaries(directory, true);
     const checkoutKey = checkout ? key(checkout, project) : projectKey;
+    // The operator writes the receipt before settling the monitor lease. The
+    // stamped receipt is usable only with the matching successful checkpoint.
+    const checkpoints = readMonitorCheckpoints(ledger);
     const rows = db.query<Row, [string, string, number]>(
       "SELECT * FROM facts WHERE project_key IN (?,?) AND length(summary)<=? ORDER BY observed DESC, name, env LIMIT 2048"
     ).iterate(projectKey, checkoutKey, maxFactLength);
@@ -264,6 +270,7 @@ export function readServiceSummary(root: string, project: string, now = Date.now
       const record = readFactRow(row, row.project_key, inLegacyScope ? root : checkout!, project, now, entry.connection);
       if (!record || (!inLegacyScope && !record.monitor)) continue;
       const { fact, monitor } = record;
+      if (monitor && !settledMonitorRecord(checkpoints?.get(monitor.ref), {fact, monitor, digest: row.stamp}, now)) continue;
       const action = entry.connection.actions[0];
       // Legacy imported reports can appear in the service display. A task join needs a receipt bound to this checkout.
       const github = observeGitHub && checkout && row.project_key === checkoutKey && monitor &&

@@ -33,7 +33,7 @@ parentPort!.on("message", (query: WorkspaceQuery | null) => {
       }, now, Number.MAX_SAFE_INTEGER, sessions);
       return workspaceView({
         ledger, registry:map, sessions, list, companion, now, workRoot, composeFolders, includePortfolio: true, ...options.settings,
-        services:(project, visible, observeGitHub, checkout) => readServiceSummary(neoFolder, project, now, options.serviceDirectory, visible, checkout, observeGitHub),
+        services:(project, visible, observeGitHub, checkout) => readServiceSummary(neoFolder, project, now, options.serviceDirectory, visible, checkout, observeGitHub, ledger),
       }, environment);
     });
     parentPort!.postMessage({view});

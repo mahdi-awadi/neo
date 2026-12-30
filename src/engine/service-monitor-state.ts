@@ -38,11 +38,30 @@ export function monitorCircuit(row: Row, at: number) {
   return row.failures < 2 ? "closed" : at < row.nextDue && (!row.lease || row.lease.until <= at) ? "open" : "half-open";
 }
 
+function monitorDocument(ledger: Pick<Ledger, "getMeta">) {
+  const saved = ledger.getMeta(monitorStateKey, { strict: true });
+  return saved && document.parse(saved.value);
+}
+
+export function readMonitorCheckpoints(ledger?: Pick<Ledger, "getMeta">) {
+  try {
+    return ledger && new Map(monitorDocument(ledger)?.rows.map(row => [row.ref, row]));
+  } catch { return undefined; }
+}
+
+export function settledMonitorRecord(row: Row | undefined, record: MonitorRecord, now: number) {
+  const { fact, monitor, digest } = record;
+  if (!row?.success || row.lease || row.reason) return false;
+  const { success } = row;
+  return row.ref === monitor.ref &&
+    success.digest === digest && success.observedAt === fact.observedAt && success.measuredAt === measuredAt(fact) &&
+    success.delivery === monitor.delivery && success.changedAt <= now;
+}
+
 export function serviceMonitorState(ledger: Ledger, id: string, refs: ReadonlySet<string>) {
   function read() {
-    const saved = ledger.getMeta(monitorStateKey, { strict: true });
-    if (!saved) return new Map<string, Row>();
-    const parsed = document.parse(saved.value);
+    const parsed = monitorDocument(ledger);
+    if (!parsed) return new Map<string, Row>();
     if (parsed.id !== id) throw Error("service monitor manifest identity changed");
     return new Map(parsed.rows.map(row => [row.ref, row]));
   }

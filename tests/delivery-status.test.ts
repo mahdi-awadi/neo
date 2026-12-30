@@ -186,7 +186,7 @@ test("the PR journal preserves a failed check until current complete reported ch
     .toMatchObject({feedback: "unknown", ci: "incomplete"});
 });
 
-test("the connected store supplies scoped identity only to an internal observer and stops after revocation", async () => {
+test("legacy exports and unsettled captures cannot reach the delivery observer", async () => {
   const {mkdirSync, mkdtempSync, renameSync, rmSync} = await import("node:fs");
   const {tmpdir} = await import("node:os");
   const {join} = await import("node:path");
@@ -232,10 +232,9 @@ test("the connected store supplies scoped identity only to an internal observer 
       }),
     });
     const summaries = readServiceSummary(root, scope.project, now, directory, () => true, checkout, observer);
-    expect(summaries).toHaveLength(1);
-    expect(JSON.stringify(summaries)).not.toContain(link.repo);
-    expect(github).toMatchObject([{repository: link.repo, run: report.run, fact: {runAttempt: 1, revision: head}}]);
-    expect(projectTaskDelivery(item, scope, {...reads, github}, now)).toMatchObject({ci: "incomplete", pull: "open", next: "ci"});
+    expect(summaries).toEqual([]);
+    expect(github).toEqual([]);
+    expect(projectTaskDelivery(item, scope, {...reads, github}, now)).toMatchObject({ci: "unknown", pull: "unknown", next: "pull"});
     github.length = 0;
     readServiceSummary(root, scope.project, now + 60_000, directory, () => true, checkout, observer);
     expect(github).toEqual([]);

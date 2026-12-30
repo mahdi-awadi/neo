@@ -193,7 +193,8 @@ export function createWebApp(deps: WebAppDeps): WebApp {
     ...workspaceInputs(list), companion: devices, includePortfolio: includeServices, workRoot: deps.engine.cfg.workRoot,
     composeFolders: includeServices ? new Set(listRepos(deps.engine.cfg.workRoot)) : undefined,
     ...settings,
-    ...(includeServices ? { services: (project: string, visible: (fact: ServiceSummary) => boolean, observeGitHub?: ObserveGitHubReport, checkout?: string) => readServiceSummary(deps.neoFolder ?? process.cwd(), project, now() * 1000, deps.serviceDirectory, visible, checkout, observeGitHub) } : {}),
+    ...(includeServices ? { services: (project: string, visible: (fact: ServiceSummary) => boolean, observeGitHub?: ObserveGitHubReport, checkout?: string) => readServiceSummary(deps.neoFolder ?? process.cwd(), project, now() * 1000, deps.serviceDirectory,
+      visible, checkout, observeGitHub, deps.engine.ledger) } : {}),
   }, environment));
   const companion = devices ? createCompanion({
     ledger: deps.engine.ledger, cards: channel.cards, admin: deps.admin, sessions: deps.sessions,

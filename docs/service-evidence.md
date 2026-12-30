@@ -277,3 +277,5 @@ bun --no-env-file test ./tests/service-monitor.test.ts ./tests/service-priority.
 ```
 
 Activation, real provider credentials, a protected HTTPS gateway, source telemetry, an installed signed receiver, cost measurement and deployed verification require separately approved operator work.
+
+Workspace reads current monitored summaries only when their stamped receipts match a settled successful checkpoint in the same journal. A pending refresh, abandoned lease or failed refresh withholds the previous summary. If the checkpoint is unavailable, the monitored summary is unavailable as well. The Workspace reader uses the journal and normalized receipt, and does not open a credential file.

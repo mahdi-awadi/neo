@@ -135,7 +135,7 @@ test("the operator monitor independently persists PR, jobs and reviews for deliv
       function result(expectedPolicy = policy) {
         const github: import("../src/engine/delivery-status").ScopedDeliveryGitHub[] = [];
         const output = readServiceSummary(operatorRoot, scope.project, now, directory, () => true, checkout,
-          (fact, scope) => github.push({...scope, fact}));
+          (fact, scope) => github.push({...scope, fact}), ledger);
         expect(output.map(fact => fact.service)).toEqual(["github"]);
         return projectTaskDelivery(item, scope, {github, policy: expectedPolicy, links: [link], events: () => [], localProof: () => true,
           todo: () => ({ id: 7, project: scope.project, folder: checkout, status: "done", orderId: "fixture" }) as import("../src/engine/ledger").TodoRow}, now);
