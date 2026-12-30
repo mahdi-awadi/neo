@@ -162,6 +162,29 @@ test("settled monitor samples qualify only under live exact dev pins and compara
   const lowReview = forWeb(finopsOpportunities(low, [cost, quote], at, wider).proposals);
   expect(lowReview.find(proposal => proposal.kind === "resize-down")?.peaks).toEqual([5]);
   expect(lowReview.find(proposal => proposal.kind === "consolidate")?.peaks).toEqual([5, 11]);
+  // The secondary health signal must remain current even when CPU and behavior are refreshed.
+  const threeSignals = observed.series.flatMap(row => {
+    const latest = row.samples.at(-1)!;
+    const refreshed = { ...latest, at: latest.at + 60_000 };
+    if (row.signal === "cpuPercent") return [{ ...row, samples: [...row.samples, refreshed] }];
+    return [row, { ...row, signal: "behavior" as const, samples: [...row.samples, refreshed].map(sample => ({
+      ...sample, signal: "behavior" as const,
+    })) }];
+  });
+  const boundary = at + step;
+  const lastCurrent = finopsOpportunities(threeSignals, [], boundary, observed.policy);
+  expect(lastCurrent.resources.every(row => row.reasons.length === 0)).toBe(true);
+  expect(lastCurrent.proposals.map(proposal => proposal.kind)).toEqual(["resize-down", "resize-down", "consolidate"]);
+  expect(lastCurrent.proposals.every(proposal => proposal.expiresAt === boundary + 1)).toBe(true);
+  const expired = finopsOpportunities(threeSignals, [], boundary + 1, observed.policy);
+  expect(expired.resources.every(row => row.reasons.includes("insufficient-coverage"))).toBe(true);
+  expect(expired.proposals).toEqual([]);
+
+  const earlierDeadline = at + 1000;
+  const revocable = threeSignals.map(row => row.signal === "containerHealth" ? { ...row, expiresAt: earlierDeadline }
+    : { ...row, samples: row.samples.slice(0, -1) });
+  expect(finopsOpportunities(revocable, [], earlierDeadline - 1, observed.policy).proposals).toHaveLength(3);
+  expect(finopsOpportunities(revocable, [], earlierDeadline, observed.policy).proposals).toEqual([]);
   expect(JSON.stringify(result)).not.toMatch(/example\.invalid|simulated-only|credential/);
 
   // The repeated timestamp cannot add proof and a failed latest polling result suppresses advice.

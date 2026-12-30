@@ -113,15 +113,13 @@ export function finopsOpportunities(series: Series[], money: PlannerConfirmedFac
     });
     const reasons: FinopsResource["reasons"] = [];
     if (rows.length !== unique.length) reasons.push("duplicate-signal");
-    if (metrics.length !== unique.length) reasons.push("no-current-sample");
+    if (metrics.length !== unique.length || unique.some(row => row.expiresAt <= at)) reasons.push("no-current-sample");
     if (metrics.some(metric => !sufficient(metric.coverage, at, policy))) reasons.push("insufficient-coverage");
     resources.push({ key, resource, metrics, reasons });
     const cpu = unique.find(row => row.signal === "cpuPercent");
-    const health = unique.find(row => row.signal === "behavior") ?? unique.find(row => row.signal === "containerHealth");
+    const hasHealth = unique.some(row => row.signal !== "cpuPercent");
     const usage = metrics.find(metric => metric.unit === "percent");
-    if (rows.length !== unique.length || metrics.length !== rows.length || !cpu || !health || !usage ||
-        !sufficient(usage.coverage, at, policy) ||
-        !sufficient(coverage(health.samples, windowStart), at, policy)) continue;
+    if (reasons.length || !cpu || !hasHealth || !usage) continue;
     const shared = sharedWindow(unique, policy);
     if (!shared || unique.some(row => row.signal !== "cpuPercent" && row.samples.some(sample => sample.value !== 1))) continue;
     const scopedMoney = money.filter(fact => fact.scope.kind === "project" && fact.scope.environment === "dev" &&
@@ -136,6 +134,7 @@ export function finopsOpportunities(series: Series[], money: PlannerConfirmedFac
     const high = sharedCpu.filter(sample => sample.value > limit).length >= 2;
     const expiresAt = Math.min(...unique.map(row => Math.min(row.expiresAt,
       row.samples.at(-1)!.at + policy.maximumGapMs + 1, row.samples[0]!.at + policy.windowMs + 1)));
+    if (expiresAt <= at) continue;
     if (low || high) {
       proposals.push({ kind: low ? "resize-down" : "resize-up", resources: [{ key, resource }],
         window: shared.window, peaks: [peak], threshold: low ? Math.min(policy.lowPeakPercent, limit) : limit,
