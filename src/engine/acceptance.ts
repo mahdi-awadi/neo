@@ -3,6 +3,7 @@
  * worker can call changes items or passes. An auto check runs outside the worker's governor, so it must use
  * a program of the accepted policy AND be allowed by the governor as a worker's Bash call in that folder.
  */
+import { createHash } from "node:crypto";
 import { decide } from "./governor";
 
 export type AcceptanceKind = "required-auto" | "required-tester" | "required-human" | "info";
@@ -92,6 +93,26 @@ export function parseAcceptance(
     }
   });
   return problems.length ? { ok: false, problems } : { ok: true, items };
+}
+
+/** Stable across object key order and legacy defaults. Array order and command argument order are significant. */
+export function acceptanceDigest(items: readonly AcceptanceItem[]): string {
+  const fields = items.map(i => [
+    i.id, i.text, i.kind, i.check ?? null,
+    i.i18n ? [i.i18n.key, Object.entries(i.i18n.params).sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0)] : null,
+    i.origin ?? "company", i.phase ?? "agreed", i.addedAt ?? null, i.surface ?? null, i.visible ?? null,
+  ]);
+  return createHash("sha256").update(JSON.stringify([1, fields])).digest("hex");
+}
+
+/** Worker additions may extend a plan but cannot substitute for or alter its operator criteria. */
+export function matchesAdmittedAcceptance(items: readonly AcceptanceItem[], admitted: readonly AcceptanceItem[]): boolean {
+  return new Set(items.map(i => i.id)).size === items.length &&
+    acceptanceDigest(items.filter(i => i.origin !== "worker")) === acceptanceDigest(admitted);
+}
+
+export function operatorCriteria(criteria: readonly string[]): AcceptanceItem[] {
+  return criteria.map((text, index) => ({ id: `a${index + 1}`, kind: "required-human", origin: "operator", text }));
 }
 
 /** Required items without a recorded pass. `info` never blocks. */

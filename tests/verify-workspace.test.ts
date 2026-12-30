@@ -214,7 +214,9 @@ function heldOutFixture() {
 }
 
 test('persistent heldout cleanup throw is unavailable, never grants engine acceptance passes or replays a pass cache',async()=>{
- const f=heldOutFixture();f.input.acceptance=[{id:'a1',text:'works',kind:'required-auto',check:['acceptance']}];let attempts=0;
+ const f=heldOutFixture();f.input.acceptance=[{id:'a1',text:'works',kind:'required-auto',check:['acceptance']}];
+ f.ledger.updateTodo(f.todo.id,{acceptance:f.input.acceptance});
+ let attempts=0;
  f.bundle.git.worktreeRemove=async(_repo,path)=>{if(path==='/scratch/heldout'){attempts++;throw Error('heldout removal failed');}return true;};
  const first=await f.hub.verify(f.input);expect(first.result).toBe('unavailable');expect(first.reason).toContain('cleanup');expect(attempts).toBe(2);expect(f.ledger.todoById(f.todo.id)?.passes).toEqual({});
  f.bundle.git.worktreeRemove=async()=>true;

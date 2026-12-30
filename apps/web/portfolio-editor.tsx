@@ -1,4 +1,6 @@
 import { useState, type FormEvent } from "react";
+import { deliverySpecialistsFor, type DeliverySpecialist } from "../../src/engine/delivery-specialists";
+import { ORDER_SIZES } from "../../src/engine/order-size";
 import { WORK_KINDS } from "../../src/engine/verdict";
 import {
   PORTFOLIO_LIMITS as limits,
@@ -40,6 +42,9 @@ export function RoadmapForm({ edit, roadmap, busy, frozen, save, close }: {
   const task = edit.kind === "task" ? edit.item : undefined;
   const [criteria, setCriteria] = useState(() =>
     (task?.criteria ?? [""]).map(text => ({ id: crypto.randomUUID(), text })));
+  const [kind, setKind] = useState<PortfolioTask["workKind"]>(task?.workKind ?? WORK_KINDS[0]);
+  const [specialist, setSpecialist] = useState<DeliverySpecialist | "">(task?.specialist ?? "");
+  const roles = deliverySpecialistsFor(kind);
   const [dependencies, setDependencies] = useState(task?.dependsOn ?? []);
   const [removing, setRemoving] = useState(false);
   const referenced = item && (
@@ -92,7 +97,9 @@ export function RoadmapForm({ edit, roadmap, busy, frozen, save, close }: {
       case "task":
         save({ ...roadmap, tasks: replace(roadmap.tasks, {
           id, title, epicId: value("epic"), owner: value("owner"),
-          workKind: value("kind") as PortfolioTask["workKind"], priority: value("priority") as PortfolioTask["priority"],
+          workKind: kind, priority: value("priority") as PortfolioTask["priority"],
+          ...(specialist ? { specialist } : {}),
+          ...(optional("requestedSize") ? { requestedSize: value("requestedSize") as PortfolioTask["requestedSize"] } : {}),
           due: optional("due"), blocker: optional("blocker"), dependsOn: dependencies,
           criteria: criteria.map(criterion => criterion.text.trim()),
         }) });
@@ -132,8 +139,21 @@ export function RoadmapForm({ edit, roadmap, busy, frozen, save, close }: {
             <label>{labels.priorityLabel}<select name="priority" defaultValue={task?.priority ?? "normal"}>
               {Object.entries(labels.priority).map(([priority, label]) => <option key={priority} value={priority}>{label}</option>)}
             </select></label>
-            <label>{labels.kindLabel}<select name="kind" defaultValue={task?.workKind ?? WORK_KINDS[0]}>
+            <label>{labels.kindLabel}<select name="kind" value={kind} onChange={event => {
+              const next = event.target.value as PortfolioTask["workKind"];
+              setKind(next);
+              if (specialist && !deliverySpecialistsFor(next).includes(specialist)) setSpecialist("");
+            }}>
               {WORK_KINDS.map(kind => <option key={kind} value={kind}>{labels.kind[kind]}</option>)}
+            </select></label>
+            <label>{labels.specialistLabel}<select name="specialist" value={specialist}
+              onChange={event => setSpecialist(event.target.value as DeliverySpecialist | "")}>
+              <option value="">{labels.automatic}</option>
+              {roles.map(role => <option key={role} value={role}>{labels.specialist[role]}</option>)}
+            </select></label>
+            <label>{labels.requestedSize}<select name="requestedSize" defaultValue={task?.requestedSize ?? ""}>
+              <option value="">{labels.automatic}</option>
+              {ORDER_SIZES.map(size => <option key={size} value={size}>{labels.size[size]}</option>)}
             </select></label>
             <label>{labels.deadline}<input name="due" type="date" defaultValue={task?.due}/></label>
             <label className="portfolio-field-wide">{labels.blocker}

@@ -36,6 +36,9 @@ function summaries(directory: string, readOnly: boolean) {
   } catch (e) { db.close(); throw e; }
 }
 
+export interface GitHubReportScope { repository: string; run: string }
+export type ObserveGitHubReport = (fact: ServiceSummary, scope: GitHubReportScope) => void;
+
 interface Row { project_key: string; name: string; env: string; version: number; observed: number; stamp: string; summary: string }
 const key = (root: string, project: string) => schemaHash([resolve(root), project]);
 const stamp = (projectKey: string, version: number, connection: Connection, fact: unknown) =>
@@ -219,7 +222,7 @@ export function readMonitoredServiceFact(root: string, directory: string, plan: 
 
 /** No network, credential lookup or database creation. Rotation and revocation hide old evidence immediately. */
 export function readServiceSummary(root: string, project: string, now = Date.now(), directory = connectionDirectory(),
-  visible: (fact: ServiceSummary) => boolean = () => true, checkout?: string): ServiceSummary[] {
+  visible: (fact: ServiceSummary) => boolean = () => true, checkout?: string, observeGitHub?: ObserveGitHubReport): ServiceSummary[] {
   let store: ConnectionStore | undefined;
   let db: Database | undefined;
   try {
@@ -231,6 +234,7 @@ export function readServiceSummary(root: string, project: string, now = Date.now
       "SELECT * FROM facts WHERE project_key IN (?,?) AND length(summary)<=? ORDER BY observed DESC, name, env LIMIT 2048"
     ).iterate(projectKey, checkoutKey, maxFactLength);
     const result: ServiceSummary[] = [];
+    const scopedReports: Array<{fact: ServiceSummary; scope: GitHubReportScope}> = [];
     const graphDates = new Set<string>();
     const displayedPins = new Set<string>();
     const aliases = new Map<string, { attempt: number; basic?: ServiceSummary; review?: ServiceSummary }>();
@@ -250,8 +254,16 @@ export function readServiceSummary(root: string, project: string, now = Date.now
       if (!entry || entry.revision !== row.version) continue;
       const inLegacyScope = row.project_key === projectKey;
       const record = readFactRow(row, row.project_key, inLegacyScope ? root : checkout!, project, now, entry.connection);
-      if (!record || (!inLegacyScope && !record.monitor) || !visible(record.fact)) continue;
-      const { fact } = record;
+      if (!record || (!inLegacyScope && !record.monitor)) continue;
+      const { fact, monitor } = record;
+      const action = entry.connection.actions[0];
+      // Legacy imported reports can appear in the service display. A task join needs a receipt bound to this checkout.
+      const github = observeGitHub && checkout && row.project_key === checkoutKey && monitor &&
+        fact.service === "github" && entry.connection.endpoint === "https://api.github.com" &&
+        action?.method === "GET" && action.scope === "actions:read" ?
+        /^\/repos\/([A-Za-z0-9][A-Za-z0-9-]{0,38}\/[A-Za-z0-9][\w.-]{0,99})\/actions\/runs\/([1-9]\d{0,18})$/.exec(action.path) : undefined;
+      if (github) scopedReports.push({fact, scope: {repository: github[1]!, run: github[2]!}});
+      if (!visible(fact)) continue;
       const pin = schemaHash([row.name, row.env]);
       if (displayedPins.has(pin)) continue;
       displayedPins.add(pin);
@@ -289,6 +301,8 @@ export function readServiceSummary(root: string, project: string, now = Date.now
         result.push(basic);
       else if (review) result.push(review);
     }
+    // Send internal scopes after completing the validated read. They never enter the response.
+    for (const {fact, scope} of scopedReports) observeGitHub?.(fact, scope);
     // A higher attempt can have an earlier receipt than the alias it replaced.
     return result.sort((a,b) => b.observedAt - a.observedAt).slice(0,64);
   } catch { return []; }

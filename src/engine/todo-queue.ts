@@ -24,10 +24,11 @@ import { reviewedPath } from "./plan-review";
 import type { Registry } from "./registry";
 import type { SessionControl, SessionInfo } from "../types";
 import { heldByReserve, type WorkClass } from "./budget";
-import { acceptanceState, type AcceptanceItem } from "./acceptance";
+import { acceptanceDigest, operatorCriteria, acceptanceState, type AcceptanceItem } from "./acceptance";
 import { todoEndFor, type TodoVerdictEnd, type WorkKind } from "./verdict";
 import { bindCiTask, ciAdmission, type CiTask } from "./ci-admission";
 import { bindPortfolioTodo, PortfolioConflict, type PortfolioAssignment } from "./workspace-portfolio";
+import { boundTodoVerification } from "./delivery-proof";
 import { portfolioAdmission, readyPortfolioTask } from "./workspace-portfolio-view";
 import { wizardPlanAdmission } from "./workspace-wizard-admission";
 import { storedWizardPlan, wizardDigest } from "./workspace-wizard-store";
@@ -2187,9 +2188,8 @@ export function createTodoQueue(q: TodoQueueDeps): TodoQueue {
         }
         if (portfolio) {
           const task = readyPortfolioTask(ledger, portfolio.assignment, deps.workRoot ?? q.dispatchOpts?.root, now());
-          if (task.workKind !== p.workKind || p.acceptance?.length !== task.criteria.length ||
-              !p.acceptance.every((criterion, index) => criterion.kind === "required-human" && criterion.origin === "operator" &&
-                criterion.text === task.criteria[index])) throw new PortfolioConflict();
+          if (task.workKind !== p.workKind || !p.acceptance ||
+              acceptanceDigest(p.acceptance) !== acceptanceDigest(operatorCriteria(task.criteria))) throw new PortfolioConflict();
         }
         const row = enqueue(after);
         if (plan) ledger.upsertPlan({ ...plan, status: "executing", todoId: row.id });
@@ -2318,13 +2318,18 @@ export function createTodoQueue(q: TodoQueueDeps): TodoQueue {
       const hold = nativeHold(t.folder);
       if (hold) return hold;
       if (t.status !== "awaiting-acceptance") return `#${id} is not waiting for your check (it is ${t.status}).`;
-      const passes = { ...t.passes };
-      for (const i of acceptanceState(t.acceptance, t.passes).unmetHuman) passes[i.id] = { by: "operator", at };
       ledger.transaction(() => {
+        const proof = boundTodoVerification(ledger, t);
+        const verificationId = proof?.row.result === "pass" && at >= proof.row.endedAt &&
+          (proof.verdict === "ready" || proof.verdict === "no_change_needed") ? proof.row.id : undefined;
+        const passes = { ...t.passes };
+        const items = verificationId === undefined ? acceptanceState(t.acceptance, passes).unmetHuman :
+          t.acceptance.filter(item => item.kind === "required-human");
+        for (const i of items) passes[i.id] = { by: "operator", at, ...(verificationId === undefined ? {} : { verificationId }) };
         ledger.updateTodo(id, { status: "done", passes, endedAt: at });
         const verdict = t.orderId ? ledger.orderFacts(t.orderId).verdict : undefined;
         timing(id, verdict === "ready" || verdict === "no_change_needed" ? "verified" : "closed", at, t.orderId);
-        ledger.recordEvent("acceptance_accepted", { folder: t.folder, orderId: t.orderId, data: { project: t.project, id }, cause: t.cause });
+        ledger.recordEvent("acceptance_accepted", { folder: t.folder, orderId: t.orderId, data: { project: t.project, id, ...(verificationId === undefined ? {} : { verificationId }) }, cause: t.cause });
         settleVerifyItems(t, at);
       });
       const done = ledger.todoById(id);

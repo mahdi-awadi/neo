@@ -1,3 +1,4 @@
+import { matchesAdmittedAcceptance } from "./acceptance";
 import { basename } from "node:path";
 import type { Ledger, PlanRow, TodoRow } from "./ledger";
 import type { Registry } from "./registry";
@@ -62,5 +63,5 @@ export function wizardTodoAdmission(ledger: Ledger, todo: TodoRow, root: string 
       todo.createdBy !== "operator" || todo.workClass !== "interactive" || todo.lane !== "main" ||
       todo.execution !== "exclusive" || plan.todoId !== todo.id) return "stale";
   const current = wizardPlanAdmission(ledger, plan, root, sessions);
-  return current && current.task.workKind === todo.workKind && wizardDigest(current.acceptance) === wizardDigest(todo.acceptance) ? "current" : "stale";
+  return current && current.task.workKind === todo.workKind && matchesAdmittedAcceptance(todo.acceptance, current.acceptance) ? "current" : "stale";
 }

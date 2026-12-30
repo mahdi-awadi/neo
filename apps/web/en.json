@@ -1,5 +1,61 @@
 {
   "portfolio": {
+    "specialistLabel": "Delivery specialist",
+    "automatic": "Automatic",
+    "requestedSize": "Requested size",
+    "specialist": {
+      "product": "Product analysis",
+      "architecture": "Architecture",
+      "frontend": "Frontend",
+      "backend": "Backend",
+      "database": "Database",
+      "integrations": "Integrations",
+      "qa": "Quality assurance",
+      "review": "Code review",
+      "documentation": "Technical documentation"
+    },
+    "size": {
+      "quick": "Quick",
+      "standard": "Standard",
+      "big": "Big"
+    },
+    "delivery": {
+      "label": "Delivery evidence",
+      "local": "Local verification",
+      "pull": "Pull request",
+      "feedback": "PR feedback",
+      "ci": "Reported CI",
+      "mergeProof": "Merge revision proof",
+      "release": "Release record",
+      "digest": "Artifact digest",
+      "health": "Pinned service health",
+      "behavior": "Observed task behavior",
+      "next": "Next evidence check",
+      "state": {
+        "unknown": "Unknown",
+        "verified": "Verified",
+        "failed": "Failed",
+        "open": "Open",
+        "paused": "Paused",
+        "closed": "Closed",
+        "merged": "Merged",
+        "recorded": "Recorded",
+        "passed": "Passed",
+        "pending": "Pending",
+        "rolledBack": "Rolled back",
+        "superseded": "Superseded",
+        "observed": "Observed"
+      },
+      "check": {
+        "local": "Verify the exact local revision",
+        "pull": "Check the scoped pull request",
+        "ci": "Check current CI and review feedback",
+        "merge": "Check the merge revision",
+        "mergeProof": "Verify the exact merge revision",
+        "release": "Check the release receipt and artifact",
+        "observe": "Observe the agreed behavior on the released revision"
+      }
+    },
     "title": "Portfolio",
     "ranking": "Project priorities",
     "empty": "No projects in this portfolio.",

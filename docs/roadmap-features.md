@@ -50,3 +50,9 @@ bun --no-env-file test ./tests/planner-browser.test.ts ./tests/workspace-browser
 ```
 
 Check for zero skips. Tests use disposable data and simulated Gemini responses. See [ADR 0137](adr/0137-email-and-planner.md).
+
+## Portfolio delivery
+
+In Workspace, edit a development roadmap task to select a delivery specialist and requested size. Automatic selection follows the work kind. Documentation defaults to quick, ordinary work to standard, and migrations to big. A higher requested size, forced provider size and sensitive-change guard still apply. The task editor keeps the accountable owner separate from worker routing. A delegated task's saved contract stays fixed through queue retries and handoffs.
+
+Open a linked task to check local verification, PR feedback, the reported CI attempt, merge revision, release artifact and observed service health. These fields use exact, existing receipts. A new merge revision needs its own checks. The release view keeps observed task behavior unknown until there is evidence of the agreed behavior on that released revision. A CI workflow, deploy job or health response alone supplies no such evidence. This view has no publication, merge, deployment or approval controls.

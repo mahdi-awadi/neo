@@ -16,7 +16,7 @@ import { createHash } from "node:crypto";
 import { hostname } from "node:os";
 import { join, resolve } from "node:path";
 import { spawnSync } from "node:child_process";
-import type { AcceptanceItem } from "./acceptance";
+import { acceptanceDigest, type AcceptanceItem } from "./acceptance";
 import type { CauseRow } from "./cause";
 import { git, isAncestor, uncommittedFrom } from "./git-read";
 import { createDetachedWorktree, gitWrite, removeWorktree } from "./lane-worktree";
@@ -317,7 +317,7 @@ interface State {
   /** Extra worktrees made by `prepare`; removed in `verify`'s finally if still there. */
   extraWts: Set<string>;
   /** The claim and the capture inbox at the start: part of the cache key (a fixed inbox must not replay a block). */
-  inputSig: string; cleanups: Array<() => Awaitable<void>>;
+  inputSig: string; acceptanceDigest?: string; cleanups: Array<() => Awaitable<void>>;
 }
 
 // ADR-0121: the kinds beyond code run their own checks after the code ones (each one fails closed when its producer is missing).
@@ -337,6 +337,8 @@ export async function verify(i: VerifyInput, d: VerifyDeps): Promise<VerifyOutco
   let out: Outcome = { result: "unavailable", reason: "verification did not complete" };
   let release: (() => void) | undefined;
   try {
+    i = { ...i, acceptance: structuredClone(i.acceptance) };
+    s.acceptanceDigest = acceptanceDigest(i.acceptance);
     s.inputSig = inputSigOf(i, await (d.files ?? realVerifyFiles).captureFingerprint(i.evidenceInbox));
     d.onStep?.("verifying: waiting for a slot");
     release = await d.slot(i.policyFolder ?? i.repoFolder);
@@ -359,6 +361,7 @@ export async function verify(i: VerifyInput, d: VerifyDeps): Promise<VerifyOutco
     result: out.result, reason: out.reason, evidence: s.evidence, findings: s.findings,
     headSha: s.head ?? "", ...(i.baseSha ? { baseSha: i.baseSha } : {}),
     ...(s.policyHash ? { policyHash: s.policyHash } : {}), envId: s.envId,
+    ...(s.acceptanceDigest ? { acceptanceDigest: s.acceptanceDigest } : {}),
     ...(out.tokens ? { tokens: out.tokens } : {}),
     ...(out.passes?.length ? { acceptancePasses: out.passes } : {}),
     ...(out.reviewFindings?.length ? { reviewFindings: out.reviewFindings } : {}),
@@ -369,7 +372,7 @@ export async function verify(i: VerifyInput, d: VerifyDeps): Promise<VerifyOutco
   } catch { /* the result stands without a row id */ }
   // `blocked` is never cached (it depends on worker-supplied evidence that can be fixed at the same head);
   // a policy with env probes is not cached either (its env id is only known after the probe, AC 1.6.5).
-  if (!d.freshEvidence && out.cacheable && out.result !== "blocked" && !s.probed && i.trigger !== "reverify" && i.trigger !== "compat") {
+  if (v.id !== undefined && !d.freshEvidence && out.cacheable && out.result !== "blocked" && !s.probed && i.trigger !== "reverify" && i.trigger !== "compat") {
     if (cache.size >= CACHE_MAX) cache.delete(cache.keys().next().value!);
     cache.set(cacheKey(i, s), v);
   }
@@ -381,7 +384,8 @@ function baseEnvId(): string {
   return sha256([hostname(), process.platform, process.arch, Bun.version].join("\0")).slice(0, 16);
 }
 const cacheKey = (i: VerifyInput, s: State): string =>
-  [i.orderId, i.folder, i.repoFolder, i.policyFolder ?? i.folder, s.head, s.policyHash ?? "", s.envId, s.required.join(","), s.inputSig].join("|");
+  JSON.stringify([i.orderId, i.todoId, i.project, i.folder, i.repoFolder, i.policyFolder ?? i.folder,
+    i.baseSha, s.head, i.size, i.workKind, i.laneKind, i.trigger, s.policyHash, s.envId, s.required, s.acceptanceDigest, s.inputSig]);
 
 /** Hash of the claim (status, migration, evidence refs...) and the capture inbox manifest. */
 function inputSigOf(i: VerifyInput, fingerprint: string): string {

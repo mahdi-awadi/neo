@@ -87,7 +87,10 @@ function syntheticPortfolio(lang: "en" | "ar"): PortfolioView {
         due: "2026-12-29", risk: "overdue", canDelegate: false, followUpAt: at - 600_000 },
       { taskId: "ready", state: "ready", action: "delegate", owner: "specialist", due: "2027-01-03", risk: "soon", canDelegate: true },
       { taskId: "verified", state: "verified", action: "none", owner: "none", risk: "none", canDelegate: false,
-        planId: 7, planState: "done", todoId: 8, verificationId: 4, checkedRevision: "a".repeat(40) },
+        planId: 7, planState: "done", todoId: 8, verificationId: 4, checkedRevision: "a".repeat(40),
+        delivery: { local: "verified", pull: "merged", pullNumber: 17, feedback: "recorded", ci: "passed",
+          mergeSha: "b".repeat(40), mergeProof: "verified", release: "recorded", releaseSha: "b".repeat(40),
+          digests: ["sha256:" + "f".repeat(64)], health: "observed", behavior: "unknown", next: "observe" } },
     ],
     next: { taskId: "setup", action: "unblock", owner: "assignee", reason: "blocker", due: "2026-12-29", risk: "overdue" },
   };
@@ -150,6 +153,13 @@ for (const lang of ["en", "ar"] as const) {
       const verified = panel.locator('[data-portfolio-task="verified"]');
       await verified.locator("summary").press("Space");
       await verified.getByText("a".repeat(40), { exact: true }).waitFor();
+      const delivery = verified.getByRole("region", {name: labels.delivery.label});
+      expect(await delivery.getByText(labels.delivery.local, {exact: true}).count()).toBe(1);
+      expect(await delivery.getByText(labels.delivery.ci, {exact: true}).count()).toBe(1);
+      expect(await delivery.getByText(labels.delivery.release, {exact: true}).count()).toBe(1);
+      expect(await delivery.getByText(labels.delivery.behavior, {exact: true}).count()).toBe(1);
+      expect(await delivery.getByText(labels.delivery.state.unknown, {exact: true}).count()).toBe(1);
+      expect(await delivery.getByText(labels.delivery.check.observe, {exact: true}).count()).toBe(1);
       expect(await verified.getByRole("button", { name: labels.editTask }).count()).toBe(0);
       expect(await verified.getByRole("link", { name: labels.reviewConsole }).getAttribute("href")).toBe("/#project-review=shop-api");
       expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
@@ -157,6 +167,7 @@ for (const lang of ["en", "ar"] as const) {
         mkdirSync(shots, { recursive: true });
         await toggle.evaluate(element => element.scrollIntoView({ block: "start" }));
         await page.screenshot({ path: join(shots, "portfolio-" + lang + ".png"), animations: "disabled" });
+        await delivery.screenshot({path: join(shots, "delivery-" + lang + ".png"), animations: "disabled"});
         if (lang === "ar") {
           await page.locator("#portfolio-project-title").evaluate(element => element.scrollIntoView({ block: "start" }));
           await page.screenshot({ path: join(shots, "portfolio-project-ar.png"), animations: "disabled" });
@@ -177,6 +188,13 @@ for (const lang of ["en", "ar"] as const) {
       await panel.locator(".portfolio-ready button:focus").waitFor();
       await modal.waitFor({ state: "hidden" });
       await panel.getByRole("button", { name: labels.addTask }).click();
+      await modal.getByLabel(labels.kindLabel).selectOption("investigate");
+      await modal.getByLabel(labels.specialistLabel).selectOption("review");
+      expect(await modal.getByLabel(labels.specialistLabel).locator("option:checked").innerText()).toBe(labels.specialist.review);
+      await modal.getByLabel(labels.kindLabel).selectOption("bug");
+      expect(await modal.getByLabel(labels.specialistLabel).inputValue()).toBe("");
+      await modal.getByLabel(labels.requestedSize).selectOption("big");
+      expect(await modal.getByLabel(labels.requestedSize).locator("option:checked").innerText()).toBe(labels.size.big);
       for (let index = 0; index < 7; index++) await modal.getByRole("button", { name: labels.addCriterion }).click();
       await modal.evaluate(element => {
         element.scrollTop = 0;
@@ -259,6 +277,8 @@ check("portfolio saves typed edits and refreshes conflicts between tabs without 
     await form.getByLabel(labels.taskTitle).fill("Validate settlement");
     await form.getByLabel(labels.owner).fill("Finance engineering");
     await form.getByLabel(labels.kindLabel).selectOption("feature");
+    await form.getByLabel(labels.specialistLabel).selectOption("database");
+    await form.getByLabel(labels.requestedSize).selectOption("big");
     await form.getByLabel(labels.priorityLabel).selectOption("high");
     await form.getByLabel(labels.deadline).fill("2027-01-02");
     await form.getByLabel(labels.criterion + " 1", { exact: true }).fill("Close the reconciliation run");
@@ -274,7 +294,8 @@ check("portfolio saves typed edits and refreshes conflicts between tabs without 
     const added = commands[0].roadmap.tasks.at(-1)!;
     expect(added).toMatchObject({
       epicId: "e1", title: "Validate settlement", owner: "Finance engineering", priority: "high", workKind: "feature",
-      due: "2027-01-02", dependsOn: ["setup"], criteria: ["Close the reconciliation run", "Keep the ledger balanced"],
+      specialist: "database", requestedSize: "big", due: "2027-01-02", dependsOn: ["setup"],
+      criteria: ["Close the reconciliation run", "Keep the ledger balanced"],
     });
     expect(added.id).toMatch(/^[a-z0-9-]{36}$/);
 

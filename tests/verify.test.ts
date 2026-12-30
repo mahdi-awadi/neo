@@ -441,6 +441,46 @@ describe("verify: producers seam and cache", () => {
     expect(v.reason).toBe("bad failed (exit 2)");
     expect(called).toBe(0);
   });
+  test("cache identity binds the exact acceptance contract, comparison base, and delivery scope", async () => {
+    const r = mkRepo([run("ok", "exit 0")]);
+    const h = harness();
+    const item = { id: "a1", text: "Approved wording", kind: "required-human" as const, origin: "operator" as const };
+    const i = input(r, h, { todoId: 2, acceptance: [item] });
+    const first = await verify(i, h.deps);
+    expect(first.result).toBe("pass");
+    expect(await verify({ ...i, acceptance: [{ ...item }] }, h.deps)).toBe(first);
+    for (const change of [
+      { acceptance: [{ ...item, text: "Other wording" }] },
+      { acceptance: [{ ...item, id: "a2" }] },
+      { acceptance: [{ ...item, origin: "company" as const }] },
+      { acceptance: [{ ...item, phase: "late" as const }] },
+      { todoId: 3 }, { project: "other" }, { size: "standard" as const }, { workKind: "feature" as const },
+      { baseSha: r.head },
+    ]) {
+      const current = await verify({ ...i, ...change }, h.deps);
+      expect(current.id).not.toBe(first.id);
+    }
+    expect(first.acceptanceDigest).toMatch(/^[a-f0-9]{64}$/);
+    expect((await verify(i, { ...h.deps, freshEvidence: true })).id).not.toBe(first.id);
+  });
+
+  test("the verification snapshots acceptance before its first asynchronous wait", async () => {
+    const r = mkRepo([run("ok", "exit 0")]);
+    const h = harness();
+    const item = { id: "a1", text: "Approved wording", kind: "required-human" as const, origin: "operator" as const };
+    const i = input(r, h, { todoId: 2, acceptance: [item] });
+    const first = await verify(i, h.deps);
+    const second = await verify(i, {
+      ...h.deps, freshEvidence: true,
+      slot: async folder => {
+        item.text = "Changed while waiting";
+        return h.deps.slot(folder);
+      },
+    });
+    expect(second.acceptanceDigest).toBe(first.acceptanceDigest);
+    expect((await verify(i, h.deps)).acceptanceDigest).not.toBe(first.acceptanceDigest);
+  });
+
   test("a settled verification at the same head is returned as is (no new row); reverify bypasses; unavailable is not cached", async () => {
     const r = mkRepo([run("ok", "exit 0")]);
     const h = harness();

@@ -220,7 +220,7 @@ export async function runTester(i: TesterInput, d: TesterDeps): Promise<TesterRe
  *  pass counts only with a validated capture for each locale when `visible` (else one validated capture or one
  *  recorded request); a missing item, a missing locale or a capture that failed validation → unknown. */
 export function gradeTester(
-  items: AcceptanceItem[], r: TesterResult, captures: Map<string, { ok: boolean; ref?: string }>, locales: string[],
+  items: AcceptanceItem[], r: TesterResult, captures: Map<string, { ok: boolean; ref?: string; sha256?: string }>, locales: string[],
 ): { evidence: Evidence[]; passes: string[]; failed: string[]; unknown: string[] } {
   const evidence: Evidence[] = [];
   const passes: string[] = [];
@@ -257,7 +257,8 @@ export function gradeTester(
     for (const l of rep?.locales ?? []) {
       for (const c of l.captures) {
         const v = captures.get(c);
-        if (v?.ok === true) kept.push({ kind: "capture", name: `${item.id}:${l.locale}`, source: "engine", ok: true, ...(v.ref ? { ref: v.ref } : {}) });
+        if (v?.ok === true) kept.push({ kind: "capture", name: `${item.id}:${l.locale}`, source: "engine", ok: true, ...(v.ref ? { ref: v.ref } : {}),
+          ...(v.sha256 ? { sha256: v.sha256 } : {}) });
       }
     }
     evidence.push({ kind: "tester", name: item.id, source: "engine", ok: verdict === "pass", note: `${verdict} — ${why || "no note"}`.slice(0, NOTE_MAX) });

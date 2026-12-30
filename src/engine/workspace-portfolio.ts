@@ -3,8 +3,12 @@ import { createHash } from "node:crypto";
 import { realpathSync, statSync } from "node:fs";
 import { basename, join } from "node:path";
 import { z } from "zod";
+import { portfolioDeliveryMatches, portfolioDeliveryBrief } from "./delivery-profile";
+import { DELIVERY_SPECIALISTS, deliverySpecialistsFor } from "./delivery-specialists";
+import { continuationBrief } from "./context-policy";
+import { ORDER_SIZES } from "./order-size";
 import { resolveProject } from "./project-folder";
-import type { Ledger, TodoRow } from "./ledger";
+import type { Ledger, NewTodo, TodoRow } from "./ledger";
 import { findSecret } from "./secret-patterns";
 import { storedWizardPlan, wizardDeliveryMatches } from "./workspace-wizard-store";
 import { WORK_KINDS } from "./verdict";
@@ -30,9 +34,10 @@ const milestone = z.strictObject({ id, title: text(limit.title), release: text(l
 const epic = z.strictObject({ id, milestoneId: id, title: text(limit.title) });
 const task = z.strictObject({
   id, epicId: id, title: text(limit.title), owner: text(limit.owner), priority: z.enum(["high", "normal", "low"]),
-  workKind: z.enum(WORK_KINDS), due: date.optional(), blocker: text(limit.blocker).optional(),
+  workKind: z.enum(WORK_KINDS), specialist: z.enum(DELIVERY_SPECIALISTS).optional(),
+  requestedSize: z.enum(ORDER_SIZES).optional(), due: date.optional(), blocker: text(limit.blocker).optional(),
   dependsOn: z.array(id).max(limit.dependencies), criteria: z.array(text(limit.criterion)).min(1).max(limit.criteria),
-});
+}).refine(value => !value.specialist || deliverySpecialistsFor(value.workKind).includes(value.specialist));
 
 function unique(xs: readonly unknown[]) {
   return new Set(xs).size === xs.length;
@@ -84,7 +89,7 @@ const document = z.strictObject({
 export type PortfolioDocument = z.infer<typeof document>;
 type BoundPlan = z.infer<typeof planBinding>;
 export interface PortfolioScope { project: string; folder: string; stamp: string }
-export interface PortfolioAssignment extends PortfolioScope { revision: number; taskId: string }
+export interface PortfolioAssignment extends PortfolioScope { revision: number; taskId: string; delivery?: true }
 export class PortfolioConflict extends Error {
   constructor() { super("Portfolio checkout, revision or eligibility changed"); }
 }
@@ -204,6 +209,7 @@ export function bindPortfolioTodo(ledger: Ledger, assignment: PortfolioAssignmen
   if (!target || saved.links.some(l => l.taskId === target.id || ("todoId" in l && l.todoId === t.id)) ||
       t.folder !== assignment.folder || t.project !== assignment.project || t.workClass !== "background" ||
       t.createdBy !== "company" || t.lane !== "main" || t.workKind !== target.workKind || t.planId !== undefined) throw new PortfolioConflict();
+  if (assignment.delivery && (t.brief !== portfolioDeliveryBrief(target) || !portfolioDeliveryMatches(target, t))) throw new PortfolioConflict();
   saved.links.push({ taskId: target.id, todoId: t.id });
   ledger.setMeta(portfolioAssignmentKey(t.id), assignment, at);
   return write(ledger, assignment, saved, at, "portfolio_delegated", target.id);
@@ -212,7 +218,7 @@ export function bindPortfolioTodo(ledger: Ledger, assignment: PortfolioAssignmen
 const portfolioAssignmentKey = (todoId: number) => "workspace:portfolio:assignment:" + todoId;
 const assignmentSchema = z.strictObject({
   project: projectName, folder: z.string().max(4096), stamp: hash,
-  revision: z.number().int().nonnegative(), taskId: id,
+  revision: z.number().int().nonnegative(), taskId: id, delivery: z.literal(true).optional(),
 });
 export function storedPortfolioAssignment(ledger: Ledger, todoId: number) {
   try {
@@ -235,4 +241,16 @@ export function continuePortfolioAssignment(ledger: Ledger, old: TodoRow, next: 
   saved.links[position] = { taskId: assignment.taskId, todoId: next.id };
   ledger.setMeta(portfolioAssignmentKey(next.id), assignment, at);
   write(ledger, assignment, saved, at, "portfolio_assignment_continued", assignment.taskId);
+}
+
+/** Preserve the admitted profile when the queue supplies a handoff containing only the next step. */
+export function portfolioContinuation(ledger: Ledger, old: TodoRow, next: NewTodo): NewTodo {
+  const assignment = storedPortfolioAssignment(ledger, old.id);
+  if (!assignment?.delivery) return next;
+  const task = readPortfolio(ledger, assignment).roadmap.tasks.find(t => t.id === assignment.taskId);
+  if (!task || !portfolioDeliveryMatches(task, old)) throw new PortfolioConflict();
+  const sized = { ...next, size: next.size ?? old.size, sizeBy: next.sizeBy ?? old.sizeBy };
+  const brief = portfolioDeliveryMatches(task, sized) ? next.brief : continuationBrief(portfolioDeliveryBrief(task)) + "\n\n" + next.brief;
+  if (!portfolioDeliveryMatches(task, { ...sized, brief })) throw new PortfolioConflict();
+  return { ...sized, brief };
 }

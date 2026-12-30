@@ -1,3 +1,5 @@
+import { deliverySpecialistFor } from "../../src/engine/delivery-specialists";
+import type { TaskDelivery } from "../../src/engine/delivery-status";
 import { useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { ArrowUpRight, ChevronDown, Layers3, Plus, X } from "lucide-react";
 import {
@@ -97,11 +99,31 @@ function Progress({ items }: { items: PortfolioItem[] }) {
   </span>;
 }
 
+function DeliveryFacts({ delivery }: { delivery: TaskDelivery }) {
+  const d = labels.delivery;
+  return <section aria-label={d.label} data-task-delivery>
+    <dl className="portfolio-facts">
+      <Fact label={d.local}>{d.state[delivery.local]}</Fact>
+      <Fact label={d.pull}>{d.state[delivery.pull]}{delivery.pullNumber && <> <bdi>#{number.format(delivery.pullNumber)}</bdi></>}</Fact>
+      <Fact label={d.feedback}>{d.state[delivery.feedback]}</Fact>
+      <Fact label={d.ci}>{d.state[delivery.ci]}</Fact>
+      {delivery.mergeSha && <Fact label={d.mergeProof}>{d.state[delivery.mergeProof]} <code dir="ltr">{delivery.mergeSha}</code></Fact>}
+      <Fact label={d.release}>{d.state[delivery.release]}{delivery.releaseSha && <> <code dir="ltr">{delivery.releaseSha}</code></>}</Fact>
+      {delivery.digests?.map(digest => <Fact key={digest} label={d.digest}><code dir="ltr">{digest}</code></Fact>)}
+      <Fact label={d.health}>{d.state[delivery.health]}</Fact>
+      <Fact label={d.behavior}>{d.state[delivery.behavior]}</Fact>
+      <Fact label={d.next}>{d.check[delivery.next]}</Fact>
+    </dl>
+  </section>;
+}
+
 function TaskScope({ task, item, tasks }: { task: PortfolioTask; item: PortfolioItem; tasks: PortfolioTask[] }) {
   return <>
     <dl className="portfolio-facts">
       <Fact label={labels.owner}><bdi>{task.owner}</bdi></Fact>
       <Fact label={labels.kindLabel}>{labels.kind[task.workKind]}</Fact>
+      <Fact label={labels.specialistLabel}>{labels.specialist[task.specialist ?? deliverySpecialistFor(task.workKind)]}</Fact>
+      {task.requestedSize && <Fact label={labels.requestedSize}>{labels.size[task.requestedSize]}</Fact>}
       <Fact label={labels.priorityLabel}>{labels.priority[task.priority]}</Fact>
       {task.due && <Fact label={labels.deadline}><Day value={task.due}/></Fact>}
       {item.due && item.due !== task.due && <Fact label={labels.effectiveDeadline}><Day value={item.due}/></Fact>}
@@ -119,6 +141,7 @@ function TaskScope({ task, item, tasks }: { task: PortfolioTask; item: Portfolio
       {item.verificationId !== undefined && <Fact label={t.result}><bdi>#{number.format(item.verificationId)}</bdi></Fact>}
       {item.checkedRevision && <Fact label={labels.confirmedRevision}><code dir="ltr">{item.checkedRevision}</code></Fact>}
     </dl>
+    {item.delivery && <DeliveryFacts delivery={item.delivery}/>}
     {task.dependsOn.length > 0 && <div className="portfolio-task-list">
       <strong>{labels.dependencies}</strong>
       <ul>{task.dependsOn.map(id => <li key={id}><bdi>{tasks.find(dependency => dependency.id === id)?.title ?? t.missing}</bdi></li>)}</ul>

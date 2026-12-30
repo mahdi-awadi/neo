@@ -30,7 +30,7 @@ import type { FireHow, FireMode, GateMark, LoopRunOutcome, LoopRunRow } from "./
 import { decisionText, type SettleFacts } from "./decision-settle";
 import { faults } from "./fault";
 import { reviewedPath } from "./plan-review";
-import { continuePortfolioAssignment } from "./workspace-portfolio";
+import { continuePortfolioAssignment, portfolioContinuation } from "./workspace-portfolio";
 import { storedWizardPlan } from "./workspace-wizard-store";
 import { CUSTOMER_CHAT, REPLAY_CHAT } from "./chats";
 import type { TrailerValues } from "./trailers";
@@ -60,7 +60,7 @@ interface VerificationDbRow {
   id: number; order_id: string; todo_id: number | null; folder: string; project: string; trigger: string;
   work_kind: string; required: string; base_sha: string | null; head_sha: string; policy_hash: string | null;
   env_id: string; result: string; reason: string; evidence: string; findings: string; tokens: string | null;
-  started_at: number; ended_at: number;
+  started_at: number; ended_at: number; acceptance_digest: string | null;
 }
 function mapVerification(r: VerificationDbRow): StoredVerification {
   const tokens = parseJson<RunTokens>(r.tokens);
@@ -70,6 +70,7 @@ function mapVerification(r: VerificationDbRow): StoredVerification {
     required: parseJson<StoredVerification["required"]>(r.required) ?? [],
     ...(r.base_sha !== null ? { baseSha: r.base_sha } : {}), headSha: r.head_sha,
     ...(r.policy_hash !== null ? { policyHash: r.policy_hash } : {}), envId: r.env_id,
+    ...(r.acceptance_digest ? { acceptanceDigest: r.acceptance_digest } : {}),
     result: r.result as StoredVerification["result"], reason: r.reason,
     evidence: parseJson<StoredVerification["evidence"]>(r.evidence) ?? [],
     findings: parseJson<StoredVerification["findings"]>(r.findings) ?? [],
@@ -1500,7 +1501,7 @@ export interface Ledger {
   upsertPrLink(input: NewPrLink, at?: number): PrLink;
   prLinkById(id: number): PrLink | undefined;
   prLinkByPr(repo: string, number: number): PrLink | undefined;
-  prLinks(opts: { state?: PrLinkState; project?: string }): PrLink[];
+  prLinks(opts: { state?: PrLinkState; project?: string; folder?: string; limit?: number }): PrLink[];
   /** Write the given fields (`null` clears one) and `updatedAt = at`. An empty patch or an unknown id writes nothing. */
   updatePrLink(id: number, patch: PrLinkPatch, at?: number): void;
   /** Resume a paused link: state `open`, the pause reason cleared and the round budget restarted (`roundsBase =
@@ -1515,7 +1516,7 @@ export interface Ledger {
   unsentNotices(): PrLink[];
   /** Insert events; a known (link, key) is ignored. Returns the keys that were new. Never stores text. */
   insertPrEvents(linkId: number, drafts: PrEventInput[], at: number): string[];
-  prEvents(linkId: number, states?: PrEventState[]): PrEvent[];
+  prEvents(linkId: number, states?: PrEventState[], exact?: { head: string; limit: number }): PrEvent[];
   /** One transaction: for an `open` link with `new` events, `rounds + 1` and those events `queued` with that
    *  round. With `maxRounds > 0` and `rounds >= maxRounds` the link becomes `paused` (`max_rounds`), nothing is
    *  marked and `{ paused: true }` comes back. `undefined`: no such open link, or no new event. */
@@ -2554,6 +2555,7 @@ export function openLedger(
           ws.generation !== attempt.generation ||
           (ws.orderId !== undefined && old.orderId !== ws.orderId)))
           throw new Error("stale workspace attempt");
+      next = portfolioContinuation(ledger, old, next);
       const existing = db.query(`SELECT * FROM project_todos WHERE continuation_of=?`).get(oldId) as TodoDbRow | null;
       if (existing) {
           const expected = {
@@ -5050,14 +5052,14 @@ export function openLedger(
       const r = db
         .query(
           `INSERT INTO verifications (order_id, todo_id, folder, project, trigger, work_kind, required, base_sha, head_sha, policy_hash,
-             env_id, result, reason, evidence, findings, tokens, started_at, ended_at)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING id`,
+             env_id, result, reason, evidence, findings, tokens, started_at, ended_at, acceptance_digest)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING id`,
         )
         .get(
           v.orderId, v.todoId ?? null, v.folder, v.project, v.trigger, v.workKind, JSON.stringify(v.required),
           v.baseSha ?? null, v.headSha, v.policyHash ?? null, v.envId, v.result, v.reason,
           JSON.stringify(v.evidence), JSON.stringify(v.findings), v.tokens ? JSON.stringify(v.tokens) : null,
-          v.startedAt, v.endedAt,
+          v.startedAt, v.endedAt, v.acceptanceDigest ?? null,
         ) as { id: number };
       // Amortised retention, like events: a sweep every VERIFICATION_PRUNE_INTERVAL inserts.
       if (++verificationInserts % VERIFICATION_PRUNE_INTERVAL === 0) {
@@ -6010,12 +6012,14 @@ export function openLedger(
       const r = db.query(`SELECT * FROM pr_links WHERE repo = ? AND number = ?`).get(repo, number) as PrLinkDbRow | null;
       return r ? mapPrLink(r) : undefined;
     },
-    prLinks({ state, project }) {
+    prLinks({ state, project, folder, limit }) {
       const where: string[] = [];
-      const params: string[] = [];
+      const params: Array<string | number> = [];
       if (state !== undefined) { where.push("state = ?"); params.push(state); }
       if (project !== undefined) { where.push("project = ?"); params.push(project); }
-      return (db.query(`SELECT * FROM pr_links ${where.length ? `WHERE ${where.join(" AND ")}` : ""} ORDER BY id`).all(...params) as PrLinkDbRow[]).map(mapPrLink);
+      if (folder !== undefined) { where.push("folder = ?"); params.push(folder); }
+      if (limit !== undefined) params.push(Math.max(0, Math.min(PAGE_MAX, limit)));
+      return (db.query(`SELECT * FROM pr_links ${where.length ? `WHERE ${where.join(" AND ")}` : ""} ORDER BY id ${limit === undefined ? "" : "LIMIT ?"}`).all(...params) as PrLinkDbRow[]).map(mapPrLink);
     },
     updatePrLink(id, patch, at = Date.now()) {
       const set = (Object.keys(PR_LINK_COLUMNS) as Array<keyof PrLinkPatch>).filter((k) => patch[k] !== undefined);
@@ -6052,9 +6056,11 @@ export function openLedger(
         return fresh;
       })();
     },
-    prEvents(linkId, states) {
+    prEvents(linkId, states, exact) {
       const q = states?.length ? ` AND state IN (${states.map(() => "?").join(", ")})` : "";
-      return (db.query(`SELECT * FROM pr_events WHERE link_id = ?${q} ORDER BY rowid`).all(linkId, ...(states ?? [])) as PrEventDbRow[]).map(mapPrEvent);
+      const tail = exact ? " AND head_sha = ? ORDER BY rowid DESC LIMIT ?" : " ORDER BY rowid";
+      return (db.query(`SELECT * FROM pr_events WHERE link_id = ?${q}${tail}`)
+        .all(linkId, ...(states ?? []), ...(exact ? [exact.head, Math.max(0, Math.min(PAGE_MAX, exact.limit))] : [])) as PrEventDbRow[]).map(mapPrEvent);
     },
     queueRound(linkId, at, maxRounds) {
       return writeTx(() => {

@@ -1,5 +1,8 @@
 // Shared transport for the operator's Workspace. Only PortfolioRoadmap is editable.
 // A release target records intent. No field grants approval or changes a deployment.
+import type { TaskDelivery } from "./delivery-status";
+import type { DeliverySpecialist } from "./delivery-specialists";
+import type { OrderSize } from "./order-size";
 import type { PlanState } from "./plans";
 import type { WORK_KINDS } from "./verdict";
 
@@ -23,6 +26,8 @@ export interface PortfolioTask {
   owner: string; // accountable person or team
   priority: "high" | "normal" | "low";
   workKind: PortfolioKind;
+  specialist?: DeliverySpecialist;
+  requestedSize?: OrderSize;
   due?: string;
   blocker?: string;
   dependsOn: string[];
@@ -55,6 +60,7 @@ export interface PortfolioItem extends PortfolioNext {
   planState?: PlanState | "stale";
   verificationId?: number;
   checkedRevision?: string;
+  delivery?: TaskDelivery;
   followUpAt?: number;
 }
 export interface PortfolioRow {

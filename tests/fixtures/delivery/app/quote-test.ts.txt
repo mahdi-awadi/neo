@@ -1,0 +1,9 @@
+import { expect, test } from "bun:test";
+import { quote } from "../quote";
+
+test("partial boxes make room for the remaining units", () => {
+  expect(quote(5)).toBe(2);
+  expect(quote(1)).toBe(1);
+  expect(quote(4)).toBe(1);
+  expect(quote(8)).toBe(2);
+});

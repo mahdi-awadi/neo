@@ -37,7 +37,7 @@ import { makeProducers, type EvidenceStore, type HeldOutSuite } from "./verify-p
 import { createReviewReuse } from "./review-reuse";
 import type { StartAppOpts, StartedApp } from "./app-under-test";
 import { compileSizeRules, DEFAULT_SIZES_CFG } from "./order-size";
-import { doneContractFacts, governorAllows } from "./acceptance";
+import { acceptanceDigest, doneContractFacts, governorAllows } from "./acceptance";
 import { oldSideRanges, resolveOpen } from "./review-findings";
 import { testerGate, type runTester, type TesterInput, type TesterResult } from "./tester";
 import { fetchLink, pdfTextOf } from "./link-check";
@@ -784,16 +784,17 @@ export function createVerifyHub(d: {
 
   /** The ledger row, the engine passes in the todo, the `verification_end` event, and the store prune cadence. */
   function record(v: Verification, meta: { folder: string; project: string; todoId?: number }, cfg: VerifyCfg): number {
-    const id = d.ledger.recordVerification({ ...v, folder: meta.folder, project: meta.project, ...(meta.todoId !== undefined ? { todoId: meta.todoId } : {}) });
-    const passIds = (v as VerifyOutcome).acceptancePasses ?? [];
-    if (meta.todoId !== undefined && passIds.length > 0) {
-      const t = d.ledger.todoById(meta.todoId);
-      if (t) {
-        const passes = { ...t.passes };
+    const id = d.ledger.transaction(() => {
+      const id = d.ledger.recordVerification({ ...v, ...meta });
+      const passIds = (v as VerifyOutcome).acceptancePasses ?? [];
+      const todo = meta.todoId !== undefined && passIds.length > 0 ? d.ledger.todoById(meta.todoId) : undefined;
+      if (todo && todo.project === meta.project && todo.folder === meta.folder && v.acceptanceDigest === acceptanceDigest(todo.acceptance)) {
+        const passes = { ...todo.passes };
         for (const pid of passIds) passes[pid] = { by: "engine", at: d.now(), verificationId: id };
-        d.ledger.updateTodo(t.id, { passes });
+        d.ledger.updateTodo(todo.id, { passes });
       }
-    }
+      return id;
+    });
     // W2 §3.10: a pass whose evidence holds the cause and a passing reproduction supports that cause.
     if (v.result === "pass" && v.evidence.some((e) => e.kind === "reproduction" && e.name === "reproduced" && e.ok)) {
       const ref = v.evidence.find((e) => e.kind === "cause" && e.ok && e.ref !== undefined && /^cause:\d+$/.test(e.ref))?.ref;

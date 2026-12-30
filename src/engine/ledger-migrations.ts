@@ -1116,6 +1116,9 @@ export const MIGRATIONS: Migration[] = [
     db.run("CREATE INDEX idx_orders_recent ON orders (created_at DESC)");
     db.run("CREATE INDEX idx_orders_folder_recent ON orders (folder, created_at DESC)");
   } },
+  { version: 37, name: "verification acceptance digest", up(db) {
+    db.run("ALTER TABLE verifications ADD COLUMN acceptance_digest TEXT");
+  } },
 ];
 
 /** The newest schema version the code knows: a tool that must not migrate compares a db's `user_version` with it. */

@@ -91,6 +91,8 @@ export interface Verification extends Binding {
   trigger: VerificationTrigger;
   workKind: WorkKind;
   required: RequiredKind[];
+  /** Digest of the ordered acceptance items snapshotted for this verification. Legacy rows may lack it. */
+  acceptanceDigest?: string;
   result: VerificationResult;
   reason: string; // one line
   evidence: Evidence[];

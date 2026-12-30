@@ -1,8 +1,10 @@
 import type { Registry } from "./registry";
+import { portfolioDeliveryMatches } from "./delivery-profile";
 import { wizardTodoAdmission } from "./workspace-wizard-admission";
 /** Read-only projection. Only stable references and explicitly selected facts leave the engine. */
 import { z } from "zod";
-import { acceptanceState } from "./acceptance";
+import { matchesAdmittedAcceptance, operatorCriteria } from "./acceptance";
+import { boundTodoVerification, hasDeliveryEvidence } from "./delivery-proof";
 import { escalationShape } from "./decision-settle";
 import type { Ledger, TodoRow, WorkspaceTaskFact } from "./ledger";
 import { planState } from "./plans";
@@ -14,7 +16,6 @@ import type { PortfolioItem, PortfolioNext, PortfolioReport, PortfolioRisk, Port
 type ItemFact = { item: PortfolioItem; terminalAt?: number; attempt?: string };
 type ProjectFact = { row: PortfolioRow; scope: PortfolioScope; items: ItemFact[]; down: boolean };
 type Options = { canDelegate?: (scope: PortfolioScope) => boolean; partial?: boolean };
-const head = /^[a-f0-9]{40}$/;
 const monthDay = (now: number) => Math.floor(now / PORTFOLIO_DAY) * PORTFOLIO_DAY;
 
 export function deadlineRisk(due: string | undefined, now: number): PortfolioRisk {
@@ -24,28 +25,29 @@ export function deadlineRisk(due: string | undefined, now: number): PortfolioRis
 }
 
 export function exactPortfolioProof(ledger: Ledger, scope: PortfolioScope, t: TodoRow, task: PortfolioTask, policy: ReturnType<Ledger["acceptedPolicy"]>) {
-  if (!t.orderId || !policy) return;
-  const order = ledger.orderById(t.orderId);
-  const f = ledger.orderFacts(t.orderId);
-  if (order?.source !== "neo" || order.folder !== scope.folder || f.todoId !== t.id || f.verifyMode !== "enforce" ||
-      f.workKind !== task.workKind || !head.test(f.headSha ?? "") || !head.test(f.baseSha ?? "") ||
-      f.policyHash !== policy.hash || !f.verificationId) return;
-  const v = ledger.verificationById(f.verificationId);
-  if (!v || v.orderId !== t.orderId || v.todoId !== t.id || v.folder !== scope.folder || v.project !== scope.project ||
-      v.workKind !== task.workKind || v.baseSha !== f.baseSha || v.headSha !== f.headSha || v.policyHash !== f.policyHash ||
-      !v.required.includes("checks") || !["settle", "stop", "reverify"].includes(v.trigger)) return;
+  if (!policy || t.project !== scope.project || t.folder !== scope.folder || t.workKind !== task.workKind) return;
+  const proof = boundTodoVerification(ledger, t);
+  if (!proof || proof.row.policyHash !== policy.hash || !proof.row.required.includes("checks")) return;
+  const { row: v, verdict } = proof;
   const required = t.acceptance.filter(a => a.kind !== "info");
   const body = policy.body as ResolvedPolicy;
-  const verified = v.result === "pass" && t.status === "done" && ["ready", "no_change_needed"].includes(f.verdict ?? "") &&
+  const verified = v.result === "pass" && t.status === "done" && (verdict === "ready" || verdict === "no_change_needed") &&
+    matchesAdmittedAcceptance(t.acceptance, operatorCriteria(task.criteria)) && hasDeliveryEvidence(v) &&
     Array.isArray(body?.checks) && body.checks.length > 0 && policyHash(body) === policy.hash &&
     body.checks.every(c => {
       const checks = v.evidence.filter(e => e.kind === "check" && e.name === c.name);
       const e = checks[0];
-      return checks.length === 1 && e?.source === "engine" && e.ok && !e.private && e.exit === 0 && !e.timedOut;
-    }) && acceptanceState(required, t.passes).complete &&
-    task.criteria.every(c => required.some(a => a.text === c)) &&
-    required.every(a => a.kind === "required-human" ? t.passes[a.id]?.by === "operator" :
-      t.passes[a.id]?.by === "engine" && t.passes[a.id]?.verificationId === v.id);
+      return checks.length === 1 && e?.source === "engine" && e.ok && !e.private && e.exit === 0 && !e.timedOut &&
+        e.cmd?.length === c.argv.length && c.argv.every((arg, index) => arg === e.cmd?.[index]);
+    }) &&
+    required.every(a => {
+      const pass = t.passes[a.id];
+      if (!pass || pass.verificationId !== v.id) return false;
+      if (a.kind === "required-human") return pass.by === "operator" && pass.at >= v.endedAt;
+      if (pass.by !== "engine") return false;
+      const kind = a.kind === "required-auto" ? "acceptance" : "tester";
+      return v.evidence.some(e => e.kind === kind && e.name === a.id && e.source === "engine" && e.ok);
+    });
   return { verificationId: v.id, checkedRevision: v.headSha, failed: v.result === "fail", verified, at: v.endedAt };
 }
 
@@ -289,6 +291,8 @@ export function portfolioAdmission(ledger: Ledger, todo: TodoRow, root: string |
     const link = saved.links.find(l => l.taskId === assignment.taskId);
     const task = saved.roadmap.tasks.find(t => t.id === assignment.taskId);
     if (!link || !("todoId" in link) || link.todoId !== todo.id || !task || !matchingPortfolioTodo(assignment, task, todo) ||
+        !matchesAdmittedAcceptance(todo.acceptance, operatorCriteria(task.criteria)) ||
+        (assignment.delivery === true && !portfolioDeliveryMatches(task, todo)) ||
         todo.createdBy !== "company" || todo.workClass !== "background" || task.blocker ||
         saved.roadmap.stage === "paused" || saved.roadmap.stage === "retired") return "stale";
     const fact = projectPortfolio(ledger, assignmentProject(assignment), assignment, saved, new Map(), at, {});

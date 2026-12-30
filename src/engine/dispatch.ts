@@ -1,3 +1,5 @@
+import { portfolioGuardSizes } from "./delivery-profile";
+import { storedPortfolioAssignment } from "./workspace-portfolio";
 import { unaskedOperatorQuestion, unaskedQuestionBrief } from "./unasked-question";
 import type { PreparedMainWorkspace } from './main-workspace';
 import type { BoundWorkspaceAttempt, TodoAttempt, FinalizationResult } from './main-workspace-types';
@@ -1095,7 +1097,10 @@ export async function dispatchToProject(
   // The order's size (ADR-0072). Only a Claude worker can be guarded (the PreToolUse hook), and a team
   // order is big by rule: those, and sizes turned off, run big with no guard — today's flow. A brief for a
   // live session is delivered into that session's run, where no guard of its own can attach: big too.
-  const sizesCfg = deps.sizes ?? DEFAULT_SIZES_CFG;
+  const defaultSizes = deps.sizes ?? DEFAULT_SIZES_CFG;
+  const portfolioDelivery = !customer && !replay && !sideKind && opts.todoId !== undefined &&
+    storedPortfolioAssignment(deps.ledger, opts.todoId)?.delivery === true;
+  const sizesCfg = portfolioDelivery ? portfolioGuardSizes(defaultSizes) : defaultSizes;
   const asked: OrderSize = opts.size ?? "big";
   const codexWorker = ownWork === "codex";
   let size: OrderSize = !sizesCfg.enabled || codexWorker || teamAgents || wasRunning ? "big" : asked;

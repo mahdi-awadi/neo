@@ -1,0 +1,25 @@
+import { quote } from "./quote";
+
+const messages = {
+  en: { dir: "ltr", one: "box", many: "boxes" },
+  ar: { dir: "rtl", one: "صندوق", many: "صندوقان" },
+};
+Bun.serve({
+  hostname: "127.0.0.1",
+  port: Number(process.argv[2]),
+  fetch(req) {
+    const url = new URL(req.url);
+    if (url.pathname === "/health") return Response.json({ alive: true });
+    if (url.pathname === "/api/quote") return Response.json({ boxes: quote(Number(url.searchParams.get("units"))) });
+    const locale = url.pathname === "/ar/" ? "ar" : "en";
+    const text = messages[locale];
+    const page = [
+      '<!doctype html><html lang="' + locale + '" dir="' + text.dir + '"><title>Parcel quote</title>',
+      '<main><output id="quote">Loading</output></main><script>',
+      'fetch("/api/quote?units=5").then(r => r.json()).then(({ boxes }) => {',
+      'document.querySelector("#quote").textContent = boxes + " " + (boxes === 1 ? ' + JSON.stringify(text.one) + ' : ' + JSON.stringify(text.many) + ');',
+      '});</script></html>',
+    ];
+    return new Response(page.join("\n"), { headers: { "content-type": "text/html;charset=utf-8" } });
+  },
+});

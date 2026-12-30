@@ -1,0 +1,4 @@
+import { expect, test } from "bun:test";
+import { quote } from "../quote";
+
+test("an exact multiple fills the expected number of boxes", () => expect(quote(8)).toBe(2));

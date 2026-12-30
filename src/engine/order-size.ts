@@ -71,7 +71,7 @@ export interface SizesCfg {
   /** The operator's override phrases: a message that starts with one sets the size. */
   override: { quick: string[]; big: string[] };
   quick: SizeLimits & { resultMaxLines: number; noNewFiles: string[] };
-  standard: SizeLimits;
+  standard: SizeLimits & { portfolioMaxServices?: number };
   /** `noWords`: paths a rule meets by `paths` and `names` only, never by `words`; the limits still count them. */
   guard: { rules: SizeRule[]; serviceMarkers: string[]; ignore: string[]; noWords: string[] };
   /** An attention kind's size, over its brief's own (spec §9). */
@@ -252,6 +252,8 @@ export function readSizesCfg(raw: unknown): SizesCfg {
       maxFiles: limit(standard.maxFiles, d.standard.maxFiles),
       maxLines: limit(standard.maxLines, d.standard.maxLines),
       maxServices: limit(standard.maxServices, d.standard.maxServices),
+      ...(typeof standard.portfolioMaxServices === "number" && Number.isInteger(standard.portfolioMaxServices) &&
+        standard.portfolioMaxServices >= 1 ? { portfolioMaxServices: standard.portfolioMaxServices } : {}),
     },
     guard: {
       rules: readRules(guard.rules) ?? d.guard.rules,

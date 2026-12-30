@@ -107,3 +107,19 @@ export function afterWindow(index: number, verdicts: WindowVerdict[], windows: n
   if (v.kind === "soft") return prevSoft ? "breach" : "live_warn";
   return prevSoft ? "live_warn" : "live";
 }
+
+/** Recent pinned container health for a recorded deploy. Generic health does not prove a task's behavior. */
+export function observedPinnedHealth(samples: HealthSample[] | undefined, manifest: DeployManifest,
+  startedAt: number, now: number): "unknown" | "observed" | "failed" {
+  if (!samples?.length || !Number.isSafeInteger(startedAt) || !Number.isSafeInteger(now)) return "unknown";
+  const window = manifest.verify.windowMs;
+  if (!Number.isSafeInteger(window) || window <= 0) return "unknown";
+  const latest = samples.reduce((a, b) => b.at >= a.at ? b : a);
+  if (!Number.isSafeInteger(latest.at) || latest.at < startedAt || latest.at > now || now - latest.at >= window ||
+      samples.filter(sample => sample.at === latest.at).length !== 1) return "unknown";
+  if (!latest.reached || failingSubjects(latest, manifest.services).length) return "failed";
+  return manifest.services.every(name => {
+    const matches = latest.services.filter(s => s.service === name);
+    return matches.length === 1 && matches[0]?.state === RUNNING_STATE && matches[0].image === manifest.images[name];
+  }) ? "observed" : "unknown";
+}

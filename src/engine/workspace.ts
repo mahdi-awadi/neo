@@ -2,6 +2,7 @@
 // No git commands, worker launches or network reads. Revisions always come from the ledger.
 import { basename } from "node:path";
 import type { LegRole, LegState } from "./changeset-types";
+import { attachTaskDelivery, type ScopedDeliveryGitHub } from "./delivery-status";
 import { manifestHash } from "./deploy-manifest";
 import type { MobileProject } from "../../contracts/ui";
 import { hasOwnCardEditor, textAnswerRefusal } from "./decision-settle";
@@ -12,7 +13,7 @@ import { sessionFacts, workspaceActivity, type SessionFact, type WorkspaceActivi
 import type { ProjectRegistry } from "./project-registry";
 import type { ProjectSummary } from "./project-view";
 import { findSecret } from "./secret-patterns";
-import type { ServiceSummary } from "./service-evidence";
+import type { ObserveGitHubReport, ServiceSummary } from "./service-evidence";
 import { goalView, type Goal } from "./workspace-goals";
 import { mapped, productTarget, type Product } from "./workspace-product";
 import { canDelegatePortfolio } from "./workspace-portfolio";
@@ -59,7 +60,8 @@ export interface WorkspaceDeps {
   companion: boolean;
   now: number;
   products?: Array<{ product: Product; reviewed?: string }>;
-  services?: (project: string, visible: (fact: ServiceSummary) => boolean) => ServiceSummary[];
+  services?: (project: string, visible: (fact: ServiceSummary) => boolean,
+    observeGitHub?: ObserveGitHubReport, checkout?: string) => ServiceSummary[];
   goals?: Goal[];
   includePortfolio?: boolean;
   workRoot?: string;
@@ -203,15 +205,30 @@ export function workspaceView(d: WorkspaceDeps, environment: Environment = "dev"
     return false;
   });
   const status = invalid ? "invalid" : graph.projects().length ? "accepted" : "unavailable";
+  const portfolio = d.includePortfolio === false ? undefined : portfolioView(d.ledger, rows, work, d.now, {
+    partial: total > rows.length || ambiguous.size > 0,
+    canDelegate: scope => environment === "dev" && canDelegatePortfolio(scope, d.workRoot),
+  });
+  const deliveryRows = new Map(portfolio?.rows.map(row => [row.project, row]));
   for (const p of projects) {
     // A review and its checks belong to one exact head. Never carry them
     // forward when the operator switches revisions or the latest SHA is unknown.
     const visible = (s: ServiceSummary) => s.environment === (environment === "prod" ? "production" : environment)
       && (s.service !== "github" || (!!p.revision && s.revision === p.revision));
-    p.services = d.services?.(p.name, visible).filter(visible) ?? [];
+    const github: ScopedDeliveryGitHub[] = [];
+    const row = deliveryRows.get(p.name);
+    const revisions = new Set(row?.items.flatMap(item => item.state === "verified" && item.checkedRevision ? [item.checkedRevision] : []));
+    p.services = d.services?.(p.name, visible, revisions.size ? (fact, scope) => {
+      if (fact.environment === (environment === "prod" ? "production" : environment) &&
+          revisions.has(fact.revision) && github.length <= 64) github.push({ ...scope, fact });
+    } : undefined, folders.get(p.name)).filter(visible) ?? [];
+    const delivery = (target?: ReturnType<ProjectRegistry["target"]>) => {
+      if (row) attachTaskDelivery(d.ledger, row, { project: p.name, folder: folders.get(p.name)!, environment },
+        d.now, github.length <= 64 ? github : [], target);
+    };
     p.goals = d.goals?.filter(g => g.project === p.name).map(g => goalView(d.ledger, g, d.now)) ?? [];
     const entry = graph.entry(p.name)?.entry;
-    if (!entry || invalid) continue;
+    if (!entry || invalid) { delivery(); continue; }
     if (entry.system && safeName(entry.system)) p.product = entry.system;
     const match = d.products?.find(x => x.product.name === p.product);
     const repos = match && mapped(d.registry, match.product);
@@ -220,7 +237,8 @@ export function workspaceView(d: WorkspaceDeps, environment: Environment = "dev"
       const identity = repos?.get(project)?.targets[environment]?.identity;
       return !!identity && !!productTarget(d.registry, match.product, project, identity, environment, match.reviewed);
     };
-    if (!inScope(p.name)) continue;
+    if (!inScope(p.name)) { delivery(); continue; }
+    delivery(d.registry.target(p.name, environment));
     p.mapped = true;
     p.deploy = deployment(d.ledger, p, folders.get(p.name)!, environment, d.registry.target(p.name, environment)?.host);
     for (const api of entry.provides) {
@@ -239,10 +257,6 @@ export function workspaceView(d: WorkspaceDeps, environment: Environment = "dev"
     }
     p.clients = [...new Set(p.impacts.map(i => i.client))].sort();
   }
-  const portfolio = d.includePortfolio === false ? undefined : portfolioView(d.ledger, rows, work, d.now, {
-    partial: total > rows.length || ambiguous.size > 0,
-    canDelegate: scope => environment === "dev" && canDelegatePortfolio(scope, d.workRoot),
-  });
   return { version: 1, at: d.now, companion: d.companion, environment, graph: status, projects, total,
     ...(portfolio ? { portfolio } : {}) };
 

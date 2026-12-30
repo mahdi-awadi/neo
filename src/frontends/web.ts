@@ -64,7 +64,7 @@ import { portfolioScope } from "../engine/workspace-portfolio";
 import { workspacePortfolioRequest } from "../engine/workspace-portfolio-request";
 import { workspaceWizardRequest } from "../engine/workspace-wizard-request";
 import { goalTriggers, loadWorkspaceSettings } from "../engine/workspace-goals";
-import { readServiceSummary, type ServiceSummary } from "../engine/service-evidence";
+import { readServiceSummary, type ObserveGitHubReport, type ServiceSummary } from "../engine/service-evidence";
 import { registryCfgOf } from "../engine/deploy-cfg";
 import { isDeployKeyPath } from "../engine/deploy-boot";
 import { acceptedCatalogsOf, createProjectRegistry } from "../engine/project-registry";
@@ -192,7 +192,7 @@ export function createWebApp(deps: WebAppDeps): WebApp {
     ...workspaceInputs(list), companion: devices, includePortfolio: includeServices, workRoot: deps.engine.cfg.workRoot,
     composeFolders: includeServices ? new Set(listRepos(deps.engine.cfg.workRoot)) : undefined,
     ...settings,
-    ...(includeServices ? { services: (project: string, visible: (fact: ServiceSummary) => boolean) => readServiceSummary(deps.neoFolder ?? process.cwd(), project, now() * 1000, deps.serviceDirectory, visible) } : {}),
+    ...(includeServices ? { services: (project: string, visible: (fact: ServiceSummary) => boolean, observeGitHub?: ObserveGitHubReport, checkout?: string) => readServiceSummary(deps.neoFolder ?? process.cwd(), project, now() * 1000, deps.serviceDirectory, visible, checkout, observeGitHub) } : {}),
   }, environment));
   const companion = devices ? createCompanion({
     ledger: deps.engine.ledger, cards: channel.cards, admin: deps.admin, sessions: deps.sessions,

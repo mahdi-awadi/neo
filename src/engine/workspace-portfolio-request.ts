@@ -4,7 +4,7 @@ import type { Ledger } from "./ledger";
 import type { TodoQueue } from "./todo-queue";
 import { workspaceInput } from "./workspace-input";
 import { PortfolioConflict, portfolioCommand, savePortfolio, type PortfolioScope } from "./workspace-portfolio";
-import type { PortfolioTask } from "./workspace-portfolio-types";
+import { portfolioDelivery, portfolioDeliveryBrief } from "./delivery-profile";
 import { readyPortfolioTask } from "./workspace-portfolio-view";
 
 interface PortfolioRequestDeps {
@@ -18,14 +18,6 @@ interface PortfolioRequestDeps {
 const response = (status: number, body: object = {}) => Response.json(body, { status, headers: {
   "cache-control": "private, no-store", "cross-origin-resource-policy": "same-origin", "x-content-type-options": "nosniff",
 } });
-
-function brief(task: PortfolioTask) {
-  return [
-    task.title, `Accountable owner: ${task.owner}`, "",
-    "Acceptance criteria:",
-    ...task.criteria.map(criterion => "- " + criterion),
-  ].join("\n");
-}
 
 export async function workspacePortfolioRequest(req: Request, d: PortfolioRequestDeps): Promise<Response> {
   if (req.method !== "POST") return response(405);
@@ -42,12 +34,13 @@ export async function workspacePortfolioRequest(req: Request, d: PortfolioReques
 
     const launcher = d.todo?.launcher();
     if (!d.todo || !launcher) return response(503);
-    const assignment = { ...scope, revision: input.revision, taskId: input.taskId };
+    const assignment = { ...scope, revision: input.revision, taskId: input.taskId, delivery: true as const };
     const task = readyPortfolioTask(d.ledger, assignment, launcher.deps.workRoot, d.now());
     const acceptance = parseAcceptance(task.criteria.map(text => ({ kind: "required-human", text })),
       { origin: "operator", allowed: () => false });
     if (!acceptance.ok) return response(409);
-    await d.todo.submit({ project: scope.project, brief: brief(task), workClass: "background",
+    await d.todo.submit({ project: scope.project, brief: portfolioDeliveryBrief(task), workClass: "background",
+      engineSize: portfolioDelivery(task).size,
       workKind: task.workKind, acceptance: acceptance.items, portfolio: { assignment, committed: saved => { receipt = saved; } },
     }, launcher.deps, launcher.replyChat);
     return receipt ? response(200, receipt) : response(409);

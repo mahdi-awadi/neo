@@ -324,11 +324,11 @@ function testerProducer(d: ProducerDeps & { tester: NonNullable<ProducerDeps["te
       // Validate and store every capture the answer names (at most maxCaptures; the rest count as invalid).
       const files = d.files ?? realVerifyFiles;
       const named = [...new Set(r.items.flatMap((x) => (x.locales ?? []).flatMap((l) => l.captures)))];
-      const caps = new Map<string, { ok: boolean; ref?: string }>();
+      const caps = new Map<string, { ok: boolean; ref?: string; sha256?: string }>();
       for (const [n, name] of named.entries()) {
         if (n >= tc.maxCaptures) { caps.set(name, { ok: false }); continue; }
         const got = await storeImage(files, store, captureDir, name, input.orderId, cfg.captures.maxBytes, !!d.files);
-        caps.set(name, "problem" in got ? { ok: false } : { ok: true, ref: got.ref });
+        caps.set(name, "problem" in got ? { ok: false } : { ok: true, ref: got.ref, sha256: got.sha256 });
       }
       const g = gradeTester(items, r, caps, locales);
       const out: ProducerOut = { evidence: g.evidence, acceptancePasses: g.passes, ...tokens };

@@ -1,3 +1,4 @@
+import { acceptanceDigest } from "../src/engine/acceptance";
 import { afterEach, expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync, renameSync, rmSync } from "node:fs";
 import { join } from "node:path";
@@ -230,7 +231,7 @@ test("the continuation owns the task, only exact proof unblocks dependency, and 
   db.updateTodo(todo.id, { status: "done", orderId, endedAt: now - 5_000, passes: { a1: { by: "operator", at: now - 5_000 } } });
   const proof = { folder: scope.folder, project: scope.project, orderId, todoId: todo.id, workKind: "bug" as const,
     trigger: "settle" as const, headSha: revision, baseSha: base, policyHash: hash, required: ["checks" as const],
-    evidence: [{ kind: "check" as const, name: "suite", source: "engine" as const, ok: true, exit: 0, excerpt: "private-check-canary" }],
+    evidence: [{ kind: "check" as const, name: "suite", source: "engine" as const, ok: true, cmd: ["fixture"], exit: 0, excerpt: "private-check-canary" }],
     findings: [], result: "pass" as const, reason: "raw-proof-canary", envId: "dev", startedAt: now - 30_000, endedAt: now - 10_000 };
   db.recordOutcome(orderId, "done", "raw outcome", now - 5_000);
   const crossed = db.recordVerification({ ...proof, project: "other" });
@@ -239,8 +240,15 @@ test("the continuation owns the task, only exact proof unblocks dependency, and 
   expect(item("first")?.verificationId).toBeUndefined();
   expect(item("next")).toMatchObject({ state: "blocked", canDelegate: false });
   expect(snapshot().daily.rows[0]).toMatchObject({ unverified: 1, blocked: 1 });
-  const verified = db.recordVerification(proof);
+  const legacy = db.recordVerification(proof);
+  db.setOrderEnd(orderId, { verdict: "ready", verificationId: legacy, headSha: revision });
+  expect(item("first")).toMatchObject({ state: "unverified" });
+  db = openLedger(path);
+  expect(item("first")).toMatchObject({ state: "unverified" });
+  const verified = db.recordVerification({ ...proof, acceptanceDigest: acceptanceDigest(todo.acceptance) });
   db.setOrderEnd(orderId, { verdict: "ready", verificationId: verified, headSha: revision });
+  expect(item("first")).toMatchObject({ state: "unverified" });
+  db.updateTodo(todo.id, { passes: { a1: { by: "operator", at: now - 5_000, verificationId: verified } } });
   expect(item("first")).toMatchObject({ state: "verified", verificationId: verified, checkedRevision: revision });
   expect(item("next")).toMatchObject({ state: "ready", canDelegate: true });
   expect(snapshot().daily.rows[0]).toMatchObject({ verified: 1, blocked: 0 });
