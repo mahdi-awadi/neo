@@ -4,11 +4,10 @@ import { findSecret } from "./secret-patterns";
 import { z } from "zod";
 import { connectionIdentity, connectionSettings, schemaHash, type ConnectionRequest } from "./connections";
 
-const segment = z.string().regex(/^[A-Za-z0-9][A-Za-z0-9_.-]{0,99}$/);
-const digits = z.string().regex(/^[1-9]\d{0,18}$/);
-const repository = z.string().regex(/^[a-zA-Z0-9][a-zA-Z0-9-]{0,38}\/[a-zA-Z0-9][\w.-]{0,99}$/);
+import { priorityRoute, priorityScope, priorityTarget, projectPriority } from "./service-priority";
+import { commit, digits, ensure, measure, repository, sampledTime, segment } from "./service-shapes";
+
 const bundle = z.string().regex(/^[a-zA-Z0-9_-]+(?:\.[a-zA-Z0-9_-]+)+$/).max(180);
-const commit = z.string().regex(/^[a-f0-9]{40}$/);
 const reference = z.string().regex(/^[A-Z][A-Z0-9_-]{0,25}-[A-Z0-9]{1,9}$/);
 const digest = z.string().regex(/^[a-f0-9]{64}$/);
 const graph = z.string().regex(/^v[1-9]\d?\.0$/);
@@ -22,6 +21,7 @@ const link = z.discriminatedUnion("service", [
   z.strictObject({ service: z.literal("linear"), workspace: segment, identifier: reference }),
 ]);
 const target = z.union([
+  priorityTarget,
   z.strictObject({ service: z.literal("github"), repository, run: digits, pull: z.number().int().positive().optional(),
     webhook: z.strictObject({ keySha256: digest, installationId: digits }).optional() }),
   z.strictObject({ service: z.literal("cloud"), projectId: segment, region: segment, serviceId: segment, revisionId: segment }),
@@ -52,15 +52,18 @@ function route(t: Target): [string, string, string] {
       "/v1/builds/" + t.build + ("review" in t ? "/betaAppReviewSubmission" : "groups" in t ? "/betaGroups" : ""), "v1"];
     case "meta": return ["graph.facebook.com", `/${t.graph}/${t.app}/subscriptions`, t.graph];
     case "sentry": return ["sentry.io", "/api/0/issues/" + t.issueId + "/", "v0"];
+    default: return priorityRoute(t);
   }
 }
 
-/** One operator-pinned subject per connection. The only request is a GET to a provider-owned origin. */
+/** One operator-pinned subject per connection. The only request is a GET to a fixed HTTPS origin. */
 export function servicePlan(raw: unknown) {
   const parsed = selection.safeParse(raw);
   if (!parsed.success) throw Error("invalid service selection");
   const { target, revision, account, scope, credentialRef, ...identity } = parsed.data;
   if (target.service === "firebase" && target.app.split(":")[1] !== target.projectNumber) throw Error("invalid service selection");
+  const minimumScope = priorityScope(target.service);
+  if (minimumScope !== undefined && scope !== minimumScope) throw Error("invalid service selection");
   const [host, path, version] = route(target);
   const request: ConnectionRequest = { ...identity, action: "evidence",
     schemaHash: schemaHash({ format: 1, ...parsed.data }) };
@@ -83,7 +86,8 @@ const bounded = z.number().int().nonnegative().max(200);
 const buildNumber = z.string().max(32).regex(/^\d{1,12}(?:\.\d{1,12}){0,3}$/);
 const fraction = z.number().min(0).max(1);
 export const summarySchema = z.strictObject({
-  service: z.enum(["github", "cloud", "firebase", "play", "apple", "meta", "sentry"]),
+  service: z.enum(["github", "cloud", "firebase", "play", "apple", "meta", "sentry",
+    "githubIssue", "coolify", "cloudflare", "temporal", "grafana", "tempo", "loki", "docker", "postgres", "clickhouse", "redis"]),
   environment: connectionIdentity.shape.environment, revision: commit,
   state: z.enum(["failed", "pending", "healthy", "halted", "rejected", "open", "resolved", "manual"]),
   count: z.number().int().positive(), issue: z.union([reference, z.string().regex(/^#[1-9]\d{0,15}$/)]).optional(),
@@ -100,6 +104,8 @@ export const summarySchema = z.strictObject({
     crashRate: z.number().min(0).max(1).optional(), anrRate: z.number().min(0).max(1).optional(),
   }).refine(v => v.crashRate !== undefined || v.anrRate !== undefined).optional(),
   bundleMatched: z.literal(true).optional(), phasedDay: z.number().int().min(0).max(7).optional(), betaGroups: bounded.optional(),
+  signal: z.enum(["overdue", "scheduled", "connections", "lastSeen", "http5xx", "spanErrors", "dashboard"]).optional(),
+  value: measure.optional(), limit: measure.positive().optional(), sampledAt: sampledTime.optional(),
   observedAt: z.number().int().positive(), source: z.enum(["read", "import", "webhook"]), binding: z.enum(["mapped", "reported"]),
 });
 export type ServiceSummary = z.infer<typeof summarySchema>;
@@ -107,7 +113,6 @@ type State = ServiceSummary["state"];
 const text = z.string().max(256);
 const repoId = z.number().int().positive();
 const repo = z.object({ full_name: repository, id: repoId.optional() });
-const ensure: (ok: boolean) => asserts ok = (ok) => { if (!ok) throw Error("mismatch"); };
 function status(value: string, states: Record<string, State>): State {
   ensure(Object.hasOwn(states, value));
   return states[value]!;
@@ -118,7 +123,7 @@ function one<T>(items: T[], matches: (item: T) => boolean): T {
   return found[0]!;
 }
 
-function projectResponse(plan: ServicePlan, raw: unknown): Pick<ServiceSummary, "state" | "binding"> & Partial<ServiceSummary> {
+function projectResponse(plan: ServicePlan, raw: unknown, observedAt: number): Pick<ServiceSummary, "state" | "binding"> & Partial<ServiceSummary> {
   const { target: t, revision } = plan;
   switch (t.service) {
     case "github": {
@@ -210,6 +215,7 @@ function projectResponse(plan: ServicePlan, raw: unknown): Pick<ServiceSummary, 
       return { binding: "reported", issue: t.shortId, count: Number(r.count),
         state: status(r.status, { unresolved: "open", resolved: "resolved", ignored: "manual" }) };
     }
+    default: return projectPriority(plan, t, raw, observedAt);
   }
 }
 
@@ -218,7 +224,7 @@ export function serviceWebhook(plan: ServicePlan, webhook: unknown, secret: stri
   const { run, observedAt } = githubEvent(plan, webhook, secret, now);
   try {
     return summarySchema.parse({ service: "github", environment: plan.identity.environment, revision: plan.revision,
-      source: "webhook", observedAt, count: 1, ...projectResponse(plan, run) });
+      source: "webhook", observedAt, count: 1, ...projectResponse(plan, run, observedAt) });
   } catch { throw Error("invalid or stale webhook"); }
 }
 
@@ -227,7 +233,7 @@ export function normalizeService(plan: ServicePlan, raw: unknown, observedAt: nu
     ensure(!("webhook" in plan.target && plan.target.webhook));
     ensure(source !== "read" || !needsServiceExport(plan.target));
     return summarySchema.parse({ service: plan.target.service, environment: plan.identity.environment, revision: plan.revision,
-      source, observedAt, count: 1, ...projectResponse(plan, raw) });
+      source, observedAt, count: 1, ...projectResponse(plan, raw, observedAt) });
   } catch { throw Error("invalid or mismatched service response"); }
 }
 
