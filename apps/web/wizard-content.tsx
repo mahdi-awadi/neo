@@ -23,10 +23,11 @@ const flowIcons = {
   security: ShieldCheck, migration: Braces, release: PackageCheck,
 };
 
-export function WizardPicker({ index, flow, project, disabled, selectFlow, selectProject, start, resume }: {
+export function WizardPicker({ index, flow, project, disabled, selectFlow, selectProject, start, resume, startIncident }: {
   index: WizardIndex; flow: WizardFlow; project: string; disabled: boolean;
   selectFlow: (flow: WizardFlow) => void; selectProject: (project: string) => void;
   start: () => void; resume: (id: string) => void;
+  startIncident: (proposal: NonNullable<WizardIndex["incidents"]>[number]) => void;
 }) {
   const newProject = flow === "new";
   const canStart = newProject ? WIZARD_NAME.test(project.trim()) : index.targets.some(target => target.project === project);
@@ -66,6 +67,17 @@ export function WizardPicker({ index, flow, project, disabled, selectFlow, selec
           {labels.start}<ChevronRight aria-hidden="true"/>
         </button>
       </form>
+      {!!index.incidents?.length && <section className="wizard-history" aria-labelledby="wizard-monitor-title">
+        <h3 id="wizard-monitor-title">{labels.monitorIncidents}</h3>
+        <ul>{index.incidents.map(proposal => <li key={proposal.id}>
+          <button type="button" disabled={disabled} onClick={() => startIncident(proposal)}>
+            <bdi>{proposal.project} · #{number.format(proposal.id)}</bdi>
+            <small>{labels.monitorSeverity[proposal.severity]} · <time dateTime={new Date(proposal.failureAt).toISOString()}>
+              {stamp(proposal.failureAt)}</time></small>
+            <small>{labels.reviewMonitorIncident}</small>
+          </button>
+        </li>)}</ul>
+      </section>}
     </div>
     <section className="wizard-history" aria-labelledby="wizard-history-title">
       <h3 id="wizard-history-title"><History aria-hidden="true"/>{labels.drafts}</h3>
@@ -201,6 +213,7 @@ export function WizardReview({ draft, confirm, heading, disabled, cancel, decisi
   const criteria = (draft.answers.acceptance ?? draft.defaults.acceptance?.value)?.split("\n").filter(Boolean);
   return <div className="wizard-review">
     <h3 ref={heading} tabIndex={-1}>{prepared ? labels.prepared : labels.review}</h3>
+    {draft.incident && <p>{labels.monitorIncident} <bdi>#{number.format(draft.incident.id)}</bdi></p>}
     {prepared ? <>
       {plan && <div className="wizard-plan">
         <dl>

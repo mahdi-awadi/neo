@@ -1,3 +1,4 @@
+import { isMonitorIncident } from "./incident-monitor-identity";
 // The incident tick (WCCA W2 §3.14, §7.1-§7.3, ADR-0086): an engine job, not a model. Each call reads the
 // configured incident sources (at most every `incidents.readEveryMs`), then derives every incident's state
 // from facts the ledger and git already hold (a `ready` order, a deployed sha, a successful source read),
@@ -149,6 +150,7 @@ export function createIncidentTick(d: IncidentTickDeps): () => Promise<void> {
         }
         for (const issue of read.issues) {
           const known = d.ledger.incidentByFingerprint(project, issue.fingerprint);
+          if (isMonitorIncident({ source: s.kind, fingerprint: issue.fingerprint }) || known && isMonitorIncident(known)) continue;
           const around = known ? undefined : deploysAround(project, issue.firstSeen, s.env);
           const { created, row } = d.ledger.upsertIncidentFromSource(
             { ...issue, project, folder: folder ?? d.neoFolder, source: s.kind, env: s.env, ...(around ?? {}) }, now,
@@ -173,6 +175,7 @@ export function createIncidentTick(d: IncidentTickDeps): () => Promise<void> {
     const inc = cfg.incidents ?? DEFAULT_INCIDENTS_CFG;
     const contained = new Map<string, boolean>(); // one git answer per (folder, fix, deploy, test) per call
     for (const row of d.ledger.listIncidents({ limit: DERIVE_ROW_LIMIT })) {
+      if (isMonitorIncident(row)) continue;
       faults.guard("incident.derive", () => deriveOne(row, cfg, inc, contained, now), { project: row.project });
     }
   }

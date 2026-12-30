@@ -58,7 +58,9 @@ export interface WizardSummary {
   updatedAt: number; // Unix ms
   planId?: number; // present after preparation
 }
+export interface WizardIncidentRef { id: number; episode: string }
 export interface WizardDraft extends WizardSummary {
+  incident?: WizardIncidentRef;
   step: number; // zero based
   answers: WizardAnswers; // operator overrides ONLY, omit blank keys, acceptance = one criterion per line
   defaults: Partial<Record<WizardField, {value: string; source: WizardSource}>>;
@@ -74,6 +76,7 @@ export interface WizardIndex {
   targets: Array<{project: string; stamp: string}>;
   drafts: WizardSummary[]; // most recent first, includes prepared
   partial: boolean;
+  incidents?: Array<WizardIncidentRef & { project: string; stamp: string; severity: "critical" | "high" | "normal" | "low"; failureAt: number }>;
 }
 type Existing = {project: string; stamp: string; flow: Exclude<WizardFlow, "new">};
 type DraftRef = {id: string; revision: number};
@@ -81,6 +84,7 @@ export type WizardCommand = {environment: "dev"} & (
   | {kind: "list"}
   | {kind: "open"; id: string}
   | ({kind: "start"} & (Existing | {project: string; flow: "new"}))
+  | {kind: "start"; project: string; stamp: string; flow: "bug"; incident: WizardIncidentRef}
   | ({kind: "save"; step: number; answers: WizardAnswers} & DraftRef)
   | ({kind: "rescan" | "preview" | "revise"} & DraftRef)
   | ({kind: "prepare"; hash: string} & DraftRef)

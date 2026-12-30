@@ -62,6 +62,7 @@ import { workspaceOperations } from "../engine/workspace-operations";
 import { workspaceSources, workspaceView } from "../engine/workspace";
 import { portfolioScope } from "../engine/workspace-portfolio";
 import { workspacePortfolioRequest } from "../engine/workspace-portfolio-request";
+import { monitorVerification } from "../engine/incident-monitor-intake";
 import { workspaceWizardRequest } from "../engine/workspace-wizard-request";
 import { goalTriggers, loadWorkspaceSettings } from "../engine/workspace-goals";
 import { readServiceSummary, type ObserveGitHubReport, type ServiceSummary } from "../engine/service-evidence";
@@ -494,6 +495,7 @@ export function createWebApp(deps: WebAppDeps): WebApp {
         now: () => now() * 1000, sources: () => workspaceSources({ ...workspaceInputs(), includePortfolio: true }),
         access: () => deps.sessions.verify(token, now()) !== uid0 ? 401 : deps.admin.isAdmin(uid0) ? 200 : 403,
         reservedProject: name => Object.hasOwn(deps.engine.cfg.projects ?? {}, name),
+        incidentVerification: project => monitorVerification(deps.engine.verify, project),
       });
     }
     if (workspace && path === "/api/workspace/portfolio") {

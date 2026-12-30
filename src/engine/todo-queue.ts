@@ -1,3 +1,5 @@
+import { isMonitorIncident } from "./incident-monitor-identity";
+import { bindMonitorIntake, monitorVerification } from "./incident-monitor-intake";
 import type { QueueMainWorkspace, MainClaim, QueueAdmissionFacts, Refusal } from "./queue-main-workspace";
 import { recordedOperatorStop, requestStop, STOPPED_BY_OPERATOR, stopLine, stopOrderId, type RunStop } from "./run-stop";
 import { bestOfNPlan, runBestOfN, type AttemptFacts } from "./best-of-n";
@@ -968,7 +970,11 @@ export function createTodoQueue(q: TodoQueueDeps): TodoQueue {
       return { kind: "refused", reason: "launcher_origin", text: "Not started: this todo's origin does not match the launcher." };
     }
     const ci = ciAdmission(ledger, t, now());
-    const portfolioCurrent = (todo: TodoRow) => portfolioAdmission(ledger, todo, l.deps.workRoot ?? q.dispatchOpts?.root, now(), registry);
+    const portfolioCurrent = (todo: TodoRow) => {
+      const incident = todo.incidentId === undefined ? undefined : ledger.incidentById(todo.incidentId);
+      if (incident && isMonitorIncident(incident) && !monitorVerification(l.deps.verify, todo.project)) return "stale";
+      return portfolioAdmission(ledger, todo, l.deps.workRoot ?? q.dispatchOpts?.root, now(), registry);
+    };
     const portfolio = portfolioCurrent(t);
     const cancelStalePortfolio = (): Extract<LaunchOutcome, { kind: "refused" }> => {
       const text = "The portfolio assignment changed. Review it in Workspace before starting more work.";
@@ -2051,6 +2057,10 @@ export function createTodoQueue(q: TodoQueueDeps): TodoQueue {
       promoteDue();
       // One open todo per incident (project + fingerprint): a `waiting` one counts as open.
       if (p.incidentId !== undefined) {
+        const incident = ledger.incidentById(p.incidentId);
+        if (incident && isMonitorIncident(incident) && (p.planId === undefined || !p.wizardApproval ||
+            storedWizardPlan(ledger, p.planId)?.incident?.id !== incident.id))
+          throw new PortfolioConflict();
         const open = ledger.todosForIncident(p.incidentId).find((t) => OPEN_INCIDENT_TODO.has(t.status));
         if (open) return `incident #${p.incidentId} already has an open todo (#${open.id}, ${open.status}) — no second one was made.`;
       }
@@ -2178,13 +2188,16 @@ export function createTodoQueue(q: TodoQueueDeps): TodoQueue {
       let receipt: { revision: number; todoId: number } | undefined;
       const t = portfolio || p.ciTask || wizard ? ledger.transaction(() => {
         const plan = wizard ? ledger.planById(wizard.planId) : undefined;
+        let linkedIncident;
         if (wizard) {
           const stamp = p.wizardApproval;
           const approved = plan && stamp && ["draft", "sent", "approved"].includes(plan.status) && plan.todoId === undefined &&
             plan.version === stamp.version && plan.sha256 === stamp.sha256 &&
             wizardPlanAdmission(ledger, plan, deps.workRoot ?? q.dispatchOpts?.root, registry);
-          if (!approved || approved.task.workKind !== p.workKind ||
+          if (!approved || approved.task.workKind !== p.workKind || approved.incident?.id !== p.incidentId ||
+              approved.incident && !monitorVerification(deps.verify, project) ||
               wizardDigest(approved.acceptance) !== wizardDigest(p.acceptance)) throw new PortfolioConflict();
+          linkedIncident = approved.incident;
         }
         if (portfolio) {
           const task = readyPortfolioTask(ledger, portfolio.assignment, deps.workRoot ?? q.dispatchOpts?.root, now());
@@ -2193,6 +2206,10 @@ export function createTodoQueue(q: TodoQueueDeps): TodoQueue {
         }
         const row = enqueue(after);
         if (plan) ledger.upsertPlan({ ...plan, status: "executing", todoId: row.id });
+        if (linkedIncident) {
+          if (row.incidentId !== linkedIncident.id) throw new PortfolioConflict();
+          bindMonitorIntake(ledger, linkedIncident, { todoId: row.id }, now());
+        }
         if (p.ciTask) bindCiTask(ledger, p.ciTask, row);
         if (portfolio) receipt = { ...bindPortfolioTodo(ledger, portfolio.assignment, row, now()), todoId: row.id };
         return row;

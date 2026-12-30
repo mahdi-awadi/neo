@@ -565,6 +565,10 @@
   "wizard": {
     "launch": "Project wizards",
     "pickerIntro": "Start a project or plan work in a local development checkout.",
+    "monitorIncidents": "Monitored development incidents",
+    "monitorIncident": "Monitored incident",
+    "reviewMonitorIncident": "Review a development bug",
+    "monitorSeverity": { "critical": "Critical", "high": "High", "normal": "Normal", "low": "Low" },
     "chooseWorkflow": "Choose a workflow",
     "projectName": "New project name",
     "projectNameHint": "Use up to 63 lowercase letters, digits or hyphens. Begin and end with a letter or digit.",

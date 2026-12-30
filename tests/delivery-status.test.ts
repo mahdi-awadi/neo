@@ -159,6 +159,7 @@ test("the connected store supplies scoped identity only to an internal observer 
   const {tmpdir} = await import("node:os");
   const {join} = await import("node:path");
   const {openConnectionStore} = await import("../src/engine/connection-store");
+  const {readConnection} = await import("../src/engine/connection-client");
   const {servicePlan} = await import("../src/engine/service-adapters");
   const {portfolioScope} = await import("../src/engine/workspace-portfolio");
   const {captureService, readServiceSummary} = await import("../src/engine/service-evidence");
@@ -184,12 +185,19 @@ test("the connected store supplies scoped identity only to an internal observer 
     const stamp = portfolioScope(scope.project, checkout)!.stamp;
     expect(readServiceSummary(root, scope.project, now, directory, () => true, checkout, observer)).toHaveLength(1);
     expect(github).toEqual([]); // Legacy export has never been bound to this checkout.
-    await captureService({root: checkout, directory, selection, revision: 1}, {live: true}, {
+    const grant = store.rotate(plan.identity, 1, {
+      value: "fixture-delivery-read", scopes: [selection.scope], expiresAt: Date.now() + 60_000,
+    });
+    if (!grant.ok) throw new Error("Cannot issue the local read fixture grant");
+    await captureService({root: checkout, directory, selection, revision: grant.revision}, {live: true}, {
       now: () => now,
       admitted: () => true,
       monitor: {ref: "f".repeat(64), checkout: stamp, lease: crypto.randomUUID(), freshMs: 60_000},
-      read: async () => ({ok: true, body: {id: Number(report.run), run_attempt: 1, head_sha: head, repository: repo, head_repository: repo,
-        pull_requests: [{number: link.number, head: {sha: head, repo: {id: repo.id}}}], status: "completed", conclusion: "success"}}),
+      read: (store, input, flags) => readConnection(store, input, { ...flags, resolve: async () => ["8.8.8.8"],
+        transport: async () => Response.json({ id: Number(report.run), run_attempt: 1, head_sha: head,
+          repository: repo, head_repository: repo, pull_requests: [{ number: link.number, head: { sha: head, repo: { id: repo.id } } }],
+          status: "completed", conclusion: "success" }),
+      }),
     });
     const summaries = readServiceSummary(root, scope.project, now, directory, () => true, checkout, observer);
     expect(summaries).toHaveLength(1);

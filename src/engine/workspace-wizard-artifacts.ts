@@ -170,7 +170,9 @@ export function renderWizard(row: WizardState, files?: WorkspaceFiles, hasCustom
     "Accountable owner", multiline(task.owner), "", ...sections(fieldsFor(flow).filter(f => !["title", "owner", "acceptance"].includes(f))),
     "## Implementation steps", "", ...steps[flow].map(step => "- [ ] " + step), "",
     "## Required human acceptance", "", ...task.criteria.map(criterion => multiline(criterion)), "",
-    "## Recorded observations", "", ...row.evidence.facts.map(fact =>
+    "## Recorded observations", "",
+    ...(row.incident ? [`- Service monitor incident #${row.incident.id}, episode \`${row.incident.episode}\`.`] : []),
+    ...row.evidence.facts.map(fact =>
       `- ${fact.topic} (${fact.source}): ${fact.status}${fact.values.length ? " — " + fact.values.join(", ") : ""}`), "",
     "## Related artifacts", "", ...artifacts.map(artifact => `- [${artifact.kind}](../${artifact.path})${artifact.action === "keep" ? " (existing)" : artifact.action === "proposal" ? " (proposal)" : ""}`), "",
     "## Exclusions", "", "Work is scoped to the reviewed local checkout and the stated requirements.",

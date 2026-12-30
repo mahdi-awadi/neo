@@ -261,6 +261,7 @@ describe("spawnChild", () => {
     });
     now = T + MIN;
     await s.tick();
+    if (events[0]?.kind !== "backup_done") throw new Error(JSON.stringify(s.state().failing));
     expect(events.map((e) => e.kind)).toEqual(["backup_done"]);
     expect(events[0]!.data).toMatchObject({ name: "hist", rows: 2 });
     expect(readdirSync(join(root, "backups")).some((f) => /^hist-\d{8}T\d{6}Z\.db\.gz$/.test(f))).toBe(true);
@@ -295,4 +296,14 @@ test("a successful drill must cover each configured database exactly once", asyn
     await h.s.tick();
     expect(h.events[0]?.data.ok).toBe(checked === rows);
   }
+});
+
+test("malformed enriched drill evidence cannot fall back to a legacy success", async () => {
+  const start = new Date(2026, 10, 1, 5, 22).getTime();
+  const checked = [{ name: "history", file: JSON.parse(ok().stdout).file, counts: { items: 1 },
+    source: "/home/neo/data/history.db", checkedAt: start, restoredSha256: "wrong" }];
+  const h = harness([{ ...ok(), stdout: JSON.stringify({ ok: true, checked }) }], cfg(), start);
+  h.at(start + MIN);
+  await h.s.tick();
+  expect(h.s.state().failing).toMatchObject([{ kind: "drill", code: "bad_output" }]);
 });

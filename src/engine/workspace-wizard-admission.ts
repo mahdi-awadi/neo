@@ -1,4 +1,6 @@
 import { matchesAdmittedAcceptance } from "./acceptance";
+import { isMonitorIncident } from "./incident-monitor-identity";
+import { validateMonitorIntake } from "./incident-monitor-intake";
 import { basename } from "node:path";
 import type { Ledger, PlanRow, TodoRow } from "./ledger";
 import type { Registry } from "./registry";
@@ -35,6 +37,7 @@ export function wizardPlanAdmission(ledger: Ledger, plan: PlanRow, root: string 
     if (!wizardScopeMatches(ledger, receipt, root, sessions)) return null;
     const row = readWizard(ledger, receipt.id);
     if (!row?.preview || row.summary.planId !== plan.id || row.preview.hash !== receipt.review ||
+        wizardDigest(row.incident) !== wizardDigest(receipt.incident) ||
         row.scope?.stamp !== receipt.scope.stamp) return null;
     const saved = readPortfolio(ledger, receipt.scope);
     if (saved.roadmap.stage === "paused" || saved.roadmap.stage === "retired" || ledger.todoPaused(plan.folder)) return null;
@@ -50,18 +53,24 @@ export function wizardPlanAdmission(ledger: Ledger, plan: PlanRow, root: string 
     const latestRoot = wizardRoot(root);
     if (row.preview.artifacts.some(artifact => files.mutationSnapshot(artifact.path)?.sha256 !== artifact.sha256) ||
         !latestRoot || wizardScope(latestRoot, plan.project)?.stamp !== receipt.scope.stamp) return null;
-    return { task, acceptance };
+    const incident = receipt.incident ? validateMonitorIntake(ledger, receipt.incident, receipt.scope, {
+      wizardId: receipt.id, planId: plan.id, todoId: plan.todoId, criteria: task.criteria,
+    }) : undefined;
+    if (receipt.incident && (!incident || task.workKind !== "bug")) return null;
+    return { task, acceptance, incident };
   } catch { return null; }
 }
 
 export function wizardTodoAdmission(ledger: Ledger, todo: TodoRow, root: string | undefined, sessions?: Registry): "ordinary" | "current" | "stale" {
-  if (todo.planId === undefined) return "ordinary";
+  const source = todo.incidentId === undefined ? undefined : ledger.incidentById(todo.incidentId);
+  const monitor = source && isMonitorIncident(source);
+  if (todo.planId === undefined) return monitor ? "stale" : "ordinary";
   const plan = ledger.planById(todo.planId);
   if (storedWizardPlan(ledger, todo.planId) === undefined)
-    return plan && isWizardPlanPath(plan.path) ? "stale" : "ordinary";
+    return monitor || plan && isWizardPlanPath(plan.path) ? "stale" : "ordinary";
   if (!plan || plan.status !== "executing" || plan.folder !== todo.folder || plan.project !== todo.project ||
       todo.createdBy !== "operator" || todo.workClass !== "interactive" || todo.lane !== "main" ||
       todo.execution !== "exclusive" || plan.todoId !== todo.id) return "stale";
   const current = wizardPlanAdmission(ledger, plan, root, sessions);
-  return current && current.task.workKind === todo.workKind && matchesAdmittedAcceptance(todo.acceptance, current.acceptance) ? "current" : "stale";
+  return current && current.incident?.id === todo.incidentId && current.task.workKind === todo.workKind && matchesAdmittedAcceptance(todo.acceptance, current.acceptance) ? "current" : "stale";
 }

@@ -1,6 +1,7 @@
 // Plan routes pin operator-reviewed subjects. Projections retain only checked facts.
 import { z } from "zod";
 import type { ServicePlan, ServiceSummary } from "./service-adapters";
+import { operationMetricTarget } from "./service-operations-metrics";
 import { metricTarget, projectPriorityMetric } from "./service-priority-metrics";
 import { commit, digits, ensure, repository, segment } from "./service-shapes";
 
@@ -17,13 +18,13 @@ export const priorityTarget = z.union([
   z.strictObject({ service: z.literal("grafana"), host, namespace: segment, uid: segment }),
   z.strictObject({ service: z.literal("tempo"), host, traceId, serviceName: segment }),
   z.strictObject({ service: z.literal("loki"), host, resource: segment, runId: segment, repository, number: issueNumber }),
-  metricTarget,
+  metricTarget, operationMetricTarget,
 ]);
 type Target = z.infer<typeof priorityTarget>;
 export const priorityScopes = {
   githubIssue: "issues:read", coolify: "deployments:read", cloudflare: "zone:read", temporal: "workflows:read",
   grafana: "dashboards:read", tempo: "traces:read", loki: "logs:read", docker: "metrics:read",
-  postgres: "metrics:read", clickhouse: "metrics:read", redis: "metrics:read",
+  postgres: "metrics:read", clickhouse: "metrics:read", redis: "metrics:read", operations: "metrics:read",
 } as const satisfies Record<Target["service"], string>;
 
 export function priorityScope(service: string): string | undefined {
@@ -38,6 +39,7 @@ export function priorityRoute(target: Target): [string, string, string] {
     case "temporal": return [target.host, `/api/v1/namespaces/${target.namespace}/workflows/${target.workflowId}`, "v1"];
     case "grafana": return [target.host, `/apis/dashboard.grafana.app/v1/namespaces/${target.namespace}/dashboards/${target.uid}`, "v1"];
     case "tempo": return [target.host, `/api/traces/${target.traceId}`, "v1"];
+    case "operations": return [target.host, `/neo/v1/operations/${target.signal}/${target.resource}`, "v1"];
     default: return [target.host, `/neo/v1/${target.service}/${target.resource}`, "v1"];
   }
 }

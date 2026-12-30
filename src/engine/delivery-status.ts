@@ -94,6 +94,21 @@ function ciStatus(reports: ScopedDeliveryGitHub[], lastFailure?: number) {
   return {ci, review};
 }
 
+/** Match the recorded approval, completed rollout, live belief and complete immutable image set. */
+export function recordedDeliveryDeploy(row: DeployRow, live: ReturnType<typeof readLive>, revision: string, earliest: number, now: number): boolean {
+  if (row.kind !== "deploy" || row.breakGlass || row.manifest.breakGlass || row.state !== "live" ||
+      row.sha !== revision || row.manifest.sha !== revision || !live || live.deployId !== row.id || live.sha !== revision ||
+      !row.approvedBy || !row.approvedRef || !Number.isSafeInteger(row.attempt) || row.attempt < 1 ||
+      !validTime(row.approvedAt, now) || row.approvedAt < earliest || !validTime(row.startedAt, now) || !validTime(row.endedAt, now) ||
+      !validTime(live.at, now) || row.endedAt < row.startedAt || row.startedAt < row.approvedAt || live.at < row.endedAt) return false;
+  const { services, images } = row.manifest;
+  return !!services.length && services.length <= 64 && new Set(services).size === services.length &&
+    Object.keys(images).length === services.length && Object.keys(row.digests).length === services.length &&
+    Object.keys(live.digests).length === services.length &&
+    services.every(service => /^[^\s@]+@sha256:[a-f0-9]{64}$/.test(images[service] ?? "") &&
+      images[service] === row.digests[service] && images[service] === live.digests[service]);
+}
+
 function releaseStatus(result: TaskDelivery, release: ReleaseRead, mergeSha: string, mergedAt: number, now: number) {
   const { row, live } = release;
   if (row.sha !== mergeSha || row.manifest.sha !== mergeSha) {
@@ -109,19 +124,12 @@ function releaseStatus(result: TaskDelivery, release: ReleaseRead, mergeSha: str
   }
   if (["failed", "rollback_failed", "needs_operator"].includes(row.state)) { result.release = "failed"; return; }
   if (row.state === "superseded") { result.release = "superseded"; return; }
-  if (row.state !== "live" || !release.exactProof(mergeSha) || !live || live.deployId !== row.id || live.sha !== mergeSha ||
-      !row.approvedBy || !row.approvedRef || !Number.isSafeInteger(row.attempt) || row.attempt < 1 ||
-      !validTime(row.approvedAt, now) || row.approvedAt < mergedAt || !validTime(row.startedAt, now) || !validTime(row.endedAt, now) ||
-      !validTime(live.at, now) || row.endedAt < row.startedAt || row.startedAt < row.approvedAt || live.at < row.endedAt) return;
+  if (!release.exactProof(mergeSha) || !recordedDeliveryDeploy(row, live, mergeSha, mergedAt, now)) return;
   const { services, images } = row.manifest;
-  if (!services.length || services.length > 64 || new Set(services).size !== services.length ||
-      Object.keys(images).length !== services.length || Object.keys(row.digests).length !== services.length ||
-      !services.every(service => /^[^\s@]+@sha256:[a-f0-9]{64}$/.test(images[service] ?? "") &&
-        images[service] === row.digests[service] && images[service] === live.digests[service])) return;
   result.release = "recorded";
   result.releaseSha = row.sha;
   result.digests = [...new Set(services.map(service => images[service]!.split("@")[1]!))];
-  result.health = observedPinnedHealth(row.samples, row.manifest, row.startedAt, now);
+  result.health = observedPinnedHealth(row.samples, row.manifest, row.startedAt!, now);
 }
 
 export function projectTaskDelivery(item: PortfolioItem, scope: DeliveryScope, reads: DeliveryReads, now: number): TaskDelivery {

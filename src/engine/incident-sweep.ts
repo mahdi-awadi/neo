@@ -1,3 +1,4 @@
+import { isMonitorIncident } from "./incident-monitor-identity";
 // The two incident built-in loop gates (WCCA W2 spec 3.14, 7.4, 7.5; ADR-0086), registered in loop-gate.ts.
 //  - `incident-sweep`: picks the worst open incidents and queues one bug todo for each (zero tokens here; the
 //    todo's worker does the fixing). It ships nothing: its todos are ordinary dispatches (ADR-0069/0081).
@@ -69,7 +70,7 @@ export const incidentSweepGate: BuiltinGate = async (loop, ctx, d) => {
     const room = sweep.maxTodosPerDay - ledger.incidentTodosMadeSince(project, dayStart(now));
     if (room <= 0) return { fire: false, detail: PAUSED_DETAIL };
     // 3. Selection.
-    const rows = ledger.listIncidents({ project, states: ["open"], limit: ROW_LIMIT });
+    const rows = ledger.listIncidents({ project, states: ["open"], limit: ROW_LIMIT }).filter(row => !isMonitorIncident(row));
     const facts = new Map<number, SweepTodoFacts>(rows.map((r) => [r.id, sweepFacts(ledger, r.id)]));
     const picked = selectForSweep(rows, facts, sweep, room, now);
     if (picked.length === 0) return { fire: false, detail: "no incident to queue" };
@@ -140,7 +141,7 @@ export const incidentActionsGate: BuiltinGate = (loop, ctx, d) => {
     const now = (d.now ?? Date.now)();
     let drafts: ReturnType<typeof incidentDrafts> | "error";
     try {
-      const rows = ledger.listIncidents({ states: LIVE_STATES, limit: ROW_LIMIT });
+      const rows = ledger.listIncidents({ states: LIVE_STATES, limit: ROW_LIMIT }).filter(row => !isMonitorIncident(row));
       drafts = incidentDrafts(rows, actionFacts(ledger, rows), refusedSources(cfg, loop.folder), inc, now);
     } catch {
       drafts = "error"; // a read failed: reconcileAll changes nothing

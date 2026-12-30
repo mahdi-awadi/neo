@@ -2,6 +2,8 @@
 import { z } from "zod";
 import { readConnection } from "./connection-client";
 import { schemaHash } from "./connections";
+import { advanceMonitorIncidents, behaviorSubject, readMonitorEpisode, reportMonitorIncidents } from "./incident-monitor";
+import { measuredAt } from "./service-monitor-fact";
 import { openLedger } from "./ledger";
 import { serviceWebhook } from "./service-adapters";
 import { captureService, hasServicePin, readMonitoredServiceFact, ServiceReadUnavailable } from "./service-evidence";
@@ -40,6 +42,8 @@ export function openServiceMonitor(manifest: string, options: Seams & { readOnly
   const state = serviceMonitorState(ledger, scope.id, new Set(scope.pins.map(pin => pin.ref)));
   const now = () => Date.now();
   function refusal(pin: MonitorPin) {
+    if (pin.scope.environment === "production" && scope.settings.incidents &&
+        scope.settings.incidents.prodTelemetry !== "redacted") return "held";
     if (!scope.eligible(pin.scope)) return "checkout";
     if (!scope.admitted(pin.scope)) return "held";
     if (!hasServicePin(directory, pin.plan, pin.grantRevision)) return "pin";
@@ -47,12 +51,11 @@ export function openServiceMonitor(manifest: string, options: Seams & { readOnly
   function exact(pin: MonitorPin, at: number) {
     return readMonitoredServiceFact(pin.scope.root, directory, pin.plan, pin.grantRevision, pin.ref, at);
   }
-  function status() {
+  function observations(at: number) {
     if (!scope.current()) throw Error("service monitor scope changed");
-    const at = now();
     const snapshot = state.read();
+    const evidence = new Map<string, MonitorRecord>();
     const groups = scope.groups.map(group => {
-      const evidence = new Map<string, MonitorRecord>();
       const pins = group.pins.map(pin => {
         const row = state.get(snapshot, pin.ref);
         const reason = refusal(pin) ?? row.reason;
@@ -60,7 +63,7 @@ export function openServiceMonitor(manifest: string, options: Seams & { readOnly
         const stale = !!old && at - old.measuredAt >= pin.scope.freshMs;
         const record = reason || stale || !old ? undefined : exact(pin, at);
         const fresh = !!record && old?.digest === record.digest;
-        if (fresh) evidence.set(pin.ref, record);
+        if (fresh && !row.lease) evidence.set(pin.ref, record);
         const freshness = reason ? "unavailable" : stale ? "stale" : fresh ? "fresh" : "unavailable";
         return { ref: pin.ref, task: pin.task, mode: pin.mode, freshness, reason,
           circuit: monitorCircuit(row, at), checking: !!row.lease && row.lease.until > at,
@@ -70,7 +73,32 @@ export function openServiceMonitor(manifest: string, options: Seams & { readOnly
       return { ref: group.ref, environment: group.scope.environment, revision: group.scope.revision, pins,
         incident: group.scope.correlate ? serviceIncidentGraph(group.pins, evidence) : undefined };
     });
-    return { enabled: scope.settings.enabled, groups };
+    return { groups, evidence };
+  }
+  function status() {
+    const at = now();
+    const { groups, evidence } = observations(at);
+    const policy = scope.settings.incidents;
+    return { enabled: scope.settings.enabled, groups, ...(policy && { incidents: reportMonitorIncidents(ledger, scope, evidence, at) }) };
+  }
+  function behavior(incidentId: number) {
+    const episode = readMonitorEpisode(ledger, incidentId);
+    if (!episode?.contract || episode.signal !== "behavior" || !scope.settings.incidents ||
+        episode.environment === "prod" && scope.settings.incidents.prodTelemetry !== "redacted") return;
+    const matches = scope.pins.flatMap(pin => {
+      const subject = behaviorSubject(pin);
+      return subject && subject.fingerprint === episode.fingerprint ? [{ subject, pin }] : [];
+    });
+    if (matches.length !== 1) return;
+    const { subject, pin } = matches[0]!;
+    const record = observations(now()).evidence.get(pin.ref);
+    if (!record || record.fact.source !== "read" || !record.monitor.grantUntil || record.monitor.delivery || !record.fact.capture ||
+        record.fact.state !== "healthy" && record.fact.state !== "failed" || refusal(pin)) return;
+    const { fact } = record;
+    return { project: subject.project, folder: subject.folder, checkout: subject.checkout, environment: subject.environment,
+      resource: subject.resource, contract: episode.contract, revision: fact.revision, imageDigest: fact.imageDigest,
+      sampledAt: measuredAt(fact), observation: record.digest, capture: fact.capture, passed: fact.state === "healthy",
+      pin: pin.ref, grantRevision: pin.grantRevision };
   }
   function reconcile(pin: MonitorPin, at: number): Result | undefined {
     const row = state.get(state.read(), pin.ref);
@@ -130,6 +158,12 @@ export function openServiceMonitor(manifest: string, options: Seams & { readOnly
       if (recovered) results.push(recovered);
       else if (pin.mode !== "event") results.push(await observe(pin, { live: true }, at + passMs + leaseGraceMs, signal));
     }
+    if (scope.settings.incidents && scope.admitted()) ledger.transaction(() => {
+      if (!scope.admitted()) return;
+      const at = now();
+      const { evidence } = observations(at);
+      advanceMonitorIncidents(ledger, scope, manifest, evidence, at);
+    });
     return { results };
   }
   async function event(alias: string, input: unknown): Promise<Result> {
@@ -154,5 +188,5 @@ export function openServiceMonitor(manifest: string, options: Seams & { readOnly
     if (state.get(state.read(), pin.ref).success?.delivery === signed.id) return { ref: pin.ref, outcome: "replayed" };
     return observe(pin, { webhook: delivery, secret: key.text.trimEnd() }, at + passMs + leaseGraceMs, AbortSignal.timeout(passMs), signed);
   }
-  return { tick, status, event, close: () => ledger.close?.() };
+  return { tick, status, event, behavior, close: () => ledger.close?.() };
 }

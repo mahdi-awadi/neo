@@ -1,5 +1,6 @@
 import { z } from "zod";
 import type { ServicePlan, ServiceSummary } from "./service-adapters";
+import { operationMetricTarget, projectOperationMetric } from "./service-operations-metrics";
 import { ensure, measure, sampledTime, segment } from "./service-shapes";
 
 export const metricType = z.enum(["docker", "postgres", "clickhouse", "redis"]);
@@ -17,7 +18,7 @@ const vector = z.object({
   warnings: z.tuple([]).optional(), infos: z.tuple([]).optional(),
   data: z.object({ resultType: z.literal("vector"), result: z.tuple([z.object({
     metric: z.record(z.string().max(128), z.string().max(256)).refine(labels => Object.keys(labels).length <= 64),
-    value: z.tuple([z.number().positive(), z.string().regex(/^(?:0|[1-9]\d{0,11})(?:\.0{1,9})?$/)]),
+    value: z.tuple([z.number().positive(), z.string().regex(/^(?:0|[1-9]\d{0,15})(?:\.\d{1,9})?$/)]),
     histogram: absent, values: absent, histograms: absent,
   })]) }),
 });
@@ -27,7 +28,7 @@ type MetricPlan = Pick<ServicePlan, "identity" | "connection" | "revision">;
 type Projection = Pick<ServiceSummary, "state" | "binding"> & Partial<ServiceSummary>;
 type LogTarget = { service: "loki"; resource: string; runId: string; repository: string; number: number };
 
-export function projectPriorityMetric(plan: MetricPlan, target: z.infer<typeof metricTarget> | LogTarget, raw: unknown, observedAt: number): Projection {
+export function projectPriorityMetric(plan: MetricPlan, target: z.infer<typeof metricTarget> | LogTarget | z.infer<typeof operationMetricTarget>, raw: unknown, observedAt: number): Projection {
   const { identity, connection, revision } = plan;
   const { data: { result: [{ metric, value: [seconds, decimal] }] } } = vector.parse(raw);
   const sampledAt = sampledTime.parse(Math.round(seconds * 1000));
@@ -36,6 +37,8 @@ export function projectPriorityMetric(plan: MetricPlan, target: z.infer<typeof m
   ensure(metric.neo_project === identity.project && metric.neo_env === identity.environment &&
     metric.neo_account === connection.account && metric.neo_resource === target.resource &&
     !metric.__error__ && !metric.__error_details__);
+  if (target.service === "operations") return projectOperationMetric(plan, target, metric, decimal, sampledAt);
+  ensure(/^(?:0|[1-9]\d{0,11})(?:\.0{1,9})?$/.test(decimal));
   const value = measure.parse(Number(decimal));
 
   if (target.service === "loki") {

@@ -9,6 +9,7 @@
 // Results: `backup_done` / `backup_drill` events on success (counts only), `backup_failed` on a failure
 // (the code, never the detail text), one operator alert for each failure streak of a job, and `state()`,
 // which the attention producer reads for the `backup_failed` item until the job succeeds again.
+import { createHash } from "node:crypto";
 import { readdirSync, rmSync } from "node:fs";
 import { isAbsolute, join, resolve } from "node:path";
 import { cronDueBetween } from "../trigger";
@@ -16,7 +17,7 @@ import { backupName, type BackupCfg } from "./cfg";
 import { drillArgs } from "./drill";
 import { snapshotArgs } from "./run";
 import { parseSnapshotName } from "./rotate";
-import { checkedFile, snapshotManifest } from "./manifest";
+import { checkedFile, restoreBindingSchema, snapshotBinding, snapshotManifest } from "./manifest";
 import { z } from "zod";
 
 export interface BackupJob {
@@ -161,7 +162,10 @@ const snapshotReceipt = z.object({
   ok: z.literal(true), file: z.string(), deleted: z.array(z.string()),
   manifest: snapshotManifest,
 });
-const drillReceipt = z.object({ ok: z.literal(true), checked: z.array(checkedFile) });
+const drillReceipt = z.object({
+  ok: z.literal(true),
+  checked: z.array(z.union([checkedFile.extend(restoreBindingSchema.shape).strict(), checkedFile.strict()])),
+});
 
 export function createBackupSchedule(deps: BackupScheduleDeps): BackupSchedule {
   const { cfg, events } = deps;
@@ -180,20 +184,31 @@ export function createBackupSchedule(deps: BackupScheduleDeps): BackupSchedule {
       if (!receipt.success) return false;
       const { manifest: m, file, deleted } = receipt.data;
       if (m.name !== job.name || m.file !== file || m.compressed !== cfg.compress) return false;
+      const receiptBinding = snapshotBinding(m);
+      if (receiptBinding && receiptBinding.source !== resolve(deps.baseDir, job.path)) return false;
       const counts = Object.values(m.counts);
       events("backup_done", {
         job: job.id, name: job.name, bytes: m.bytes, rawBytes: m.rawBytes, ms: m.ms,
         tables: counts.length, rows: counts.reduce((a, b) => a + b, 0), deleted: deleted.length,
+        ...(receiptBinding && { snapshot: redactedBinding(receiptBinding) }),
       });
     } else {
       const receipt = drillReceipt.safeParse(out);
       if (!receipt.success) return false;
-      const remaining = new Set(cfg.databases.map(db => backupName(db.path)));
-      for (const { name, file } of receipt.data.checked) {
-        if (!remaining.delete(name) || parseSnapshotName(file)?.name !== name) return false;
+      const stores = jobs.filter(j => j.kind === "snapshot");
+      const remaining = new Map(stores.map(j => [j.name, resolve(deps.baseDir, j.path)]));
+      const restores = [];
+      for (const row of receipt.data.checked) {
+        if ("source" in row) {
+          if (remaining.get(row.name) !== row.source || row.checkedAt < row.at || row.checkedAt > now()) return false;
+          restores.push(redactedBinding(row));
+        }
+        if (!remaining.delete(row.name) || parseSnapshotName(row.file)?.name !== row.name) return false;
       }
       if (remaining.size) return false;
-      events("backup_drill", { ok: true, checked: receipt.data.checked.length });
+      events("backup_drill", { ok: true, checked: receipt.data.checked.length,
+        ...(restores.length === stores.length && { restores }),
+      });
     }
     failing.delete(job.id);
     lastOk[job.id] = now();
@@ -274,4 +289,9 @@ export function createBackupSchedule(deps: BackupScheduleDeps): BackupSchedule {
     },
     state: () => ({ failing: [...failing.values()], ...(running !== undefined ? { running } : {}), lastOk: { ...lastOk } }),
   };
+}
+
+function redactedBinding<T extends { source: string; counts?: unknown }>(row: T) {
+  const { source, counts: _counts, ...refs } = row;
+  return { ...refs, source: createHash("sha256").update(source).digest("hex") };
 }

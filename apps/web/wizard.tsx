@@ -153,6 +153,12 @@ export function WizardPanel({ csrf, disabled, acquire, refresh }: {
     });
   }
 
+  function startIncident(proposal: NonNullable<WizardIndex["incidents"]>[number]) {
+    const { id, episode, project, stamp } = proposal;
+    void run(async () => show(await wizardRequest(csrf, { environment, kind: "start", flow: "bug", project, stamp,
+      incident: { id, episode } })));
+  }
+
   async function save(current: WizardDraft, targetStep: number) {
     const clearReleaseOverride = current.flow === "release" && current.answers.release !== undefined;
     if (!dirty && current.step === targetStep && !clearReleaseOverride) return current;
@@ -279,7 +285,7 @@ export function WizardPanel({ csrf, disabled, acquire, refresh }: {
                 if ((next === "new") !== (flow === "new")) setProject("");
                 setFlow(next);
                 setProblem(undefined);
-              }} selectProject={setProject} start={start} resume={id => void open(id)}/>}
+              }} selectProject={setProject} start={start} resume={id => void open(id)} startIncident={startIncident}/>}
       </div>
       {working && <p className="wizard-status" role="status">{labels.working}</p>}
       {access && !exit && <div className="wizard-footer">

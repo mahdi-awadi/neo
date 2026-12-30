@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { join, relative } from "node:path";
 import { chromium, type Page } from "playwright-core";
 import type { SdkMcpToolDefinition } from "@anthropic-ai/claude-agent-sdk";
@@ -173,6 +173,30 @@ export async function observeCandidate(f: Fixture, head: string): Promise<Observ
   const observation = await observe(f, head, `candidate-${crypto.randomUUID()}`);
   if (!clean()) throw new Error("Candidate changed during observation");
   return observation;
+}
+
+/** Package a committed fixture tree and observe that exact archive in an isolated directory. */
+export function packageCandidate(f: Fixture, head: string) {
+  if (!/^[a-f0-9]{40}$/.test(head)) throw new Error("Expected an exact fixture revision");
+  const out = Bun.spawnSync(["git", "-C", f.folder, "archive", "--format=tar", head], {
+    env: { ...runCommandBaseEnv(), GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: "/dev/null" },
+    stdin: "ignore", stdout: "pipe", stderr: "pipe", timeout: 10_000, maxBuffer: 8 * 1024 * 1024,
+  });
+  if (!out.success || !out.stdout.length) throw new Error("Could not package the exact fixture revision");
+  const archive = out.stdout;
+  return {
+    imageDigest: "sha256:" + hash(archive),
+    async observe() {
+      const folder = mkdtempSync(join(f.root, "artifact-"));
+      try {
+        const unpacked = Bun.spawnSync(["tar", "-xf", "-", "-C", folder], {
+          stdin: archive, stdout: "pipe", stderr: "pipe", timeout: 10_000, env: runCommandBaseEnv(),
+        });
+        if (!unpacked.success) throw new Error("Could not unpack the fixture package");
+        return await observe({ ...f, folder }, head, "artifact-" + crypto.randomUUID());
+      } finally { rmSync(folder, { recursive: true, force: true }); }
+    },
+  };
 }
 
 function hubFor(f: Fixture, options: ProbeOptions = {}) {

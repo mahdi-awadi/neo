@@ -62,6 +62,19 @@ function fixPatch(fix: NonNullable<IncidentFacts["fix"]>): Partial<IncidentRow> 
   return p;
 }
 
+export function reopenIncident(row: IncidentRow): IncidentStep {
+  const patch: Partial<IncidentRow> = { state: "open", reopenedCount: row.reopenedCount + 1, sweepAttempts: 0 };
+  const old: Record<string, unknown> = {};
+  for (const k of CLEARED_ON_REOPEN) {
+    if (row[k] !== undefined) old[k] = row[k];
+    (patch as Record<string, unknown>)[k] = undefined;
+  }
+  return {
+    patch, reopened: true,
+    event: { kind: "incident_reopened", data: { id: row.id, from: row.state, to: "open", why: "seen again after the fix", ...old } },
+  };
+}
+
 /** The state machine, §7.2: the first matching row wins; `undefined` when nothing changes. */
 export function advanceIncident(
   row: IncidentRow, f: IncidentFacts, cfg: { observeDays: number; reopenGraceMs: number }, now: number,
@@ -70,16 +83,7 @@ export function advanceIncident(
   if (row.state === "deployed" || row.state === "observed" || row.state === "resolved") {
     const since = row.deployedAt ?? row.resolvedAt;
     if (since !== undefined && row.lastSeen > since + cfg.reopenGraceMs) {
-      const patch: Partial<IncidentRow> = { state: "open", reopenedCount: row.reopenedCount + 1, sweepAttempts: 0 };
-      const old: Record<string, unknown> = {};
-      for (const k of CLEARED_ON_REOPEN) {
-        if (row[k] !== undefined) old[k] = row[k];
-        (patch as Record<string, unknown>)[k] = undefined;
-      }
-      return {
-        patch, reopened: true,
-        event: { kind: "incident_reopened", data: { id: row.id, from: row.state, to: "open", why: "seen again after the fix", ...old } },
-      };
+      return reopenIncident(row);
     }
   }
   // 2. A verified fix.

@@ -210,6 +210,8 @@ bun --no-env-file test --timeout 30000 ./tests/service-evidence*.test.ts
 
 ## Scoped monitor replay and status
 
+See [scoped incident monitoring](incident-monitor.md) for the optional operational vectors and the reviewed development bug intake.
+
 The monitor adds an optional one-pass command and a signed GitHub receiver handoff to the same connection and evidence stores. Use the existing manual commands when the operator and workers share an account. [Connection rehearsal](connection-rehearsal.md) describes the one-shot tools. [Priority services](service-priority.md) lists the read targets and the expected metrics and logs gateway shapes.
 
 The monitor starts disabled. Before considering activation, verify separation of the operator and every worker at the account, filesystem and mount boundaries. An account with a host-equivalent Docker socket, host mounts or root access requires host separation. Keep the Bun executable, source, operator config, manifest, current-schema ledger, connection store and signing-key files under operator control. Standard shared-UID Neo deployments do not qualify. Only the operator can review and grant the exact connection descriptor. The monitor checks the reviewed worker UIDs against its effective UID, but runtime mount and host separation must be independently verified.

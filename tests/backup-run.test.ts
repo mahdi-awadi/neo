@@ -3,7 +3,7 @@
 import { Database } from "bun:sqlite";
 import { afterEach, describe, expect, test } from "bun:test";
 import { createHash } from "node:crypto";
-import { chmodSync, existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { runDrill } from "../src/engine/backup/drill";
@@ -175,10 +175,34 @@ describe("drill.ts", () => {
     db.prepare("INSERT INTO a(v) VALUES (?)").run("newer");
     const newest = await takeSnapshot(opts(path, dir), { now: () => T0 });
     const r = await runDrill({ dir, names: ["t"] });
-    expect(r).toEqual({ ok: true, checked: [{ name: "t", file: snapshotName("t", T0, true), counts: newest.ok ? newest.manifest.counts : {} }] });
+    expect(r).toMatchObject({ ok: true, checked: [{ name: "t", file: snapshotName("t", T0, true), counts: newest.ok ? newest.manifest.counts : {} }] });
     expect(readdirSync(dir).filter((f) => !f.startsWith("t-"))).toEqual([]); // the temp file is gone
     db.close();
   });
+
+  for (const compress of [false, true]) {
+    test(`isolates and binds a ${compress ? "compressed" : "plaintext"} copy`, async () => {
+      const { path, dir, db } = makeDb(5);
+      db.close();
+      const snap = await takeSnapshot(opts(path, dir, { compress }), { now: () => T0 });
+      if (!snap.ok) throw new Error(snap.code);
+      const result = await runDrill({ dir, names: ["t"] });
+      expect(result).toMatchObject({ ok: true, checked: [{
+        source: path, at: T0, sha256: snap.manifest.sha256, schema: snap.manifest.schema,
+      }] });
+      if (!result.ok) throw new Error(result.code);
+      expect(result.checked[0]?.checkedAt).toBeGreaterThan(T0);
+      expect(result.checked[0]?.data).toMatch(/^[a-f0-9]{64}$/);
+      expect(snap.manifest.schema).toMatch(/^[a-f0-9]{64}$/);
+      const file = join(dir, snap.file);
+      const copied = join(root, "substitute");
+      writeFileSync(copied, readFileSync(file), { mode: 0o600 });
+      rmSync(file);
+      symlinkSync(copied, file);
+      expect(await runDrill({ dir, names: ["t"] })).toMatchObject({ ok: false });
+      expect(readdirSync(dir).filter(f => f.startsWith(".drill-"))).toEqual([]);
+    });
+  }
 
   test("a valid checksum cannot hide inconsistent manifest metadata", async () => {
     const { path, dir, db } = makeDb(20);

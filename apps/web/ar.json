@@ -565,6 +565,10 @@
   "wizard": {
     "launch": "معالجات المشاريع",
     "pickerIntro": "ابدأ مشروعًا أو خطّط للعمل في نسخة تطوير محلية.",
+    "monitorIncidents": "الحوادث المرصودة في بيئة التطوير",
+    "monitorIncident": "حادث مرصود",
+    "reviewMonitorIncident": "مراجعة خلل في بيئة التطوير",
+    "monitorSeverity": { "critical": "حرج", "high": "مرتفع", "normal": "عادي", "low": "منخفض" },
     "chooseWorkflow": "اختر مسار العمل",
     "projectName": "اسم المشروع الجديد",
     "projectNameHint": "استخدم ما يصل إلى ٦٣ حرفًا لاتينيًا صغيرًا أو رقمًا أو شرطة. ابدأ واختتم بحرف أو رقم.",

@@ -1,7 +1,7 @@
 import { needsServiceExport, type ServicePlan } from "./service-adapters";
 import { priorityScopes } from "./service-priority";
 
-type Task = "workflow" | "api" | "database" | "deployment" | "issue" | "container" | "zone" | "dashboard" | "trace" | "ci" | "signal" | "release";
+type Task = "workflow" | "api" | "database" | "deployment" | "issue" | "container" | "zone" | "dashboard" | "trace" | "ci" | "signal" | "release" | "operations";
 interface ServiceCapability {
   task: Task;
   mode: "direct" | "proxy" | "event" | "import";
@@ -26,6 +26,7 @@ const catalogue = {
   docker: { task: "container", mode: "proxy", scope: priorityScopes.docker },
   postgres: { task: "database", mode: "proxy", scope: priorityScopes.postgres },
   clickhouse: { task: "database", mode: "proxy", scope: priorityScopes.clickhouse },
+  operations: { task: "operations", mode: "proxy", scope: priorityScopes.operations },
   redis: { task: "database", mode: "proxy", scope: priorityScopes.redis },
 } as const satisfies Record<ServicePlan["target"]["service"], ServiceCapability>;
 

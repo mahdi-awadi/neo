@@ -71,18 +71,20 @@ const freeBytesOf = (dir: string): number => {
 
 /** The row count of each ordinary table, and `user_version`. Table names come from `sqlite_master` and are
  *  quoted as identifiers (an identifier cannot be a bound parameter). */
-export function countsOf(path: string): { counts: Record<string, number>; userVersion: number } {
+export function countsOf(path: string): { counts: Record<string, number>; userVersion: number; schema: string } {
   const db = new Database(path, { readonly: true });
   try {
     const tables = db
       .query("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite\\_%' ESCAPE '\\' AND sql NOT LIKE 'CREATE VIRTUAL TABLE%' ORDER BY name")
       .all() as Array<{ name: string }>;
-    const counts: Record<string, number> = {};
+    const counts: Record<string, number> = Object.create(null);
     for (const { name } of tables) {
       counts[name] = (db.query(`SELECT count(*) AS n FROM "${name.replaceAll('"', '""')}"`).get() as { n: number }).n;
     }
     const userVersion = (db.query("PRAGMA user_version").get() as { user_version: number }).user_version;
-    return { counts, userVersion };
+    const definitions = db.query("SELECT type, name, tbl_name, sql FROM sqlite_master ORDER BY type, name").all();
+    const schema = createHash("sha256").update(JSON.stringify([userVersion, definitions])).digest("hex");
+    return { counts, userVersion, schema };
   } finally {
     db.close();
   }
@@ -153,7 +155,7 @@ export async function takeSnapshot(opts: SnapshotOpts, deps: SnapshotDeps = {}):
 
     const integrity = (deps.integrity ?? integrityOf)(rawTmp);
     if (integrity !== "ok") throw new BackupError("integrity_failed", integrity.split("\n").slice(0, 3).join(" | "));
-    const { counts, userVersion } = countsOf(rawTmp);
+    const { counts, userVersion, schema } = countsOf(rawTmp);
     const rawBytes = statSync(rawTmp).size;
 
     if (opts.compress) {
@@ -185,6 +187,7 @@ export async function takeSnapshot(opts: SnapshotOpts, deps: SnapshotDeps = {}):
       rawBytes,
       counts,
       userVersion,
+      schema,
       integrity: "ok",
       ms: Math.round(performance.now() - t0),
     };

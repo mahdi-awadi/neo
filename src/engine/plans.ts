@@ -1,3 +1,4 @@
+import { monitorVerification } from "./incident-monitor-intake";
 import { PortfolioConflict } from "./workspace-portfolio";
 import { createEngineWorkspaceFiles } from "./main-workspace-file-access";
 import { WIZARD_FILE_BYTES } from "./workspace-wizard-evidence";
@@ -1009,7 +1010,7 @@ async function executePlan(deps: PlanDeps, plan: PlanRow, anyway: boolean, after
   if (!deps.todo || !launcher) return { ok: false, text: "the todo queue is unavailable — Execute needs it" };
   if (version !== undefined && !cardMatches(deps, plan)) return changedCard();
   const wizard = wizardPlanAdmission(ledger, plan, deps.workRoot ?? launcher.deps.workRoot, deps.registry ?? launcher.deps.registry);
-  if (wizard === null) return changedCard();
+  if (wizard === null || wizard?.incident && !monitorVerification(launcher.deps.verify, plan.project)) return changedCard();
   const verdict = judgeExecute(deps, plan, { anyway, after });
   if (verdict.kind !== "run") {
     ledger.recordEvent("plan_execute_refused", { folder: plan.folder, data: { planId: plan.id, path: plan.path, verdict: verdict.kind } });
@@ -1049,6 +1050,7 @@ async function executePlan(deps: PlanDeps, plan: PlanRow, anyway: boolean, after
     text = await deps.todo.submit({ project: verdict.folder, brief, workClass: "interactive", cause, planId: target.id, engineSize: "big",
       ...(wizard ? { workKind: wizard.task.workKind, acceptance: wizard.acceptance, execution: "exclusive" as const,
         wizardApproval: { version: target.version, sha256: target.sha256 },
+        ...(wizard.incident && { incidentId: wizard.incident.id }),
       } : {}),
     }, launcher.deps, launcher.replyChat);
   } catch (e) {

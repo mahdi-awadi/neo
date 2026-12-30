@@ -191,7 +191,7 @@ export function openConnectionStore(dir = connectionDirectory(), { readOnly = fa
       const stat = fstatSync(fd);
       if (!privateFile(stat) || stat.size > 65536) return;
       const entry = savedGrant.parse(JSON.parse(readFileSync(fd, "utf8")));
-      if (entry.pin === pin(c, row.revision) && grantMatches(c, entry.grant)) return entry.grant.value;
+      if (entry.pin === pin(c, row.revision) && grantMatches(c, entry.grant)) return entry.grant;
     } finally { closeSync(fd); }
   }
   return {
@@ -251,6 +251,13 @@ export function openConnectionStore(dir = connectionDirectory(), { readOnly = fa
         schemaHash(entry.connection) === schemaHash(decode(row)!.connection) &&
         (entry.connection.endpoint.startsWith("stdio:") || !!readToken(row, entry.connection));
     },
+    /** Operator-side capture only. Only the expiry is persisted with the normalized observation. */
+    credentialExpiresAt(entry: Entry) {
+      if (readOnly) return;
+      const row = current(identity(entry.connection));
+      if (row?.revision === entry.revision && schemaHash(entry.connection) === schemaHash(decode(row)?.connection ?? null))
+        return readToken(row, entry.connection)?.expiresAt;
+    },
     /** Host-only. Recheck the entire pinned grant and reserve a call atomically immediately before I/O. */
     reserve(entry: Entry, action: string) {
       if (readOnly) return refuse("readonly");
@@ -265,7 +272,7 @@ export function openConnectionStore(dir = connectionDirectory(), { readOnly = fa
           "SELECT count(*) AS n FROM activity WHERE k=? AND outcome='reserved' AND at>?").get(k, now - 60_000)!.n;
         if (count >= c.maxCallsPerMinute) return refuse("rate");
         const local = c.endpoint.startsWith("stdio:");
-        const value = local ? undefined : readToken(row, c);
+        const value = local ? undefined : readToken(row, c)?.value;
         if (!local && !value) return refuse("credential");
         log(k, row.revision, "reserved");
         return {

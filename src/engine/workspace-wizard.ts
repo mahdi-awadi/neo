@@ -2,9 +2,11 @@ import { randomUUID } from "node:crypto";
 import { basename } from "node:path";
 import { DEFAULT_CATALOG_CFG } from "./changeset-cfg";
 import { listRepos } from "./dashboard";
+import { readMonitorEpisode, type MonitorEpisode } from "./incident-monitor";
+import { bindMonitorIntake, validateMonitorIntake, wizardMonitorOptions } from "./incident-monitor-intake";
 import type { Ledger } from "./ledger";
 import type { ProjectRegistry } from "./project-registry";
-import { createEngineWorkspaceFiles, type WorkspaceFiles } from "./main-workspace-file-access";
+import { createEngineWorkspaceFiles, workspaceSha256, type WorkspaceFiles } from "./main-workspace-file-access";
 import { planActions, planState, registerPlan, reviewHash as planReviewHash } from "./plans";
 import { bindPortfolioPlan, portfolioRoadmap, readPortfolio, type PortfolioScope } from "./workspace-portfolio";
 import type { workspaceSources } from "./workspace";
@@ -29,6 +31,7 @@ export interface WizardDeps {
   sources(): ReturnType<typeof workspaceSources>;
   access(): 200 | 401 | 403;
   reservedProject?(name: string): boolean;
+  incidentVerification?(project: string): boolean;
 }
 
 const targetLimit = 200;
@@ -87,6 +90,7 @@ export function applyWizard(deps: WizardDeps, input: WizardInput): WizardDraft |
   function detail(row: WizardState): WizardDraft {
     const answers = effectiveWizardAnswers(row);
     const draft: WizardDraft = {
+      ...(row.incident && { incident: row.incident }),
       ...row.summary, step: row.step, answers: row.answers, defaults: wizardDefaults(row), facts: row.evidence.facts,
       missing: fieldsFor(row.summary.flow).filter(field => !answers[field]), ...(row.preview ? { preview: row.preview } : {}),
     };
@@ -113,13 +117,15 @@ export function applyWizard(deps: WizardDeps, input: WizardInput): WizardDraft |
     writeWizard(ledger, next, row.summary.revision, event);
     return next;
   }
-  function create(project: string, flow: WizardFlow, scope?: PortfolioScope, prior?: WizardState) {
+  function create(project: string, flow: WizardFlow, scope?: PortfolioScope, prior?: WizardState, incident?: MonitorEpisode) {
     const row: WizardState = {
       summary: { id: randomUUID(), project, flow, title: prior?.summary.title ?? project, revision: 0, updatedAt: deps.now() },
       root: root!.folder, rootIdentity: root!.identity, scope, step: prior?.step ?? 0, answers: prior?.answers ?? {},
       evidence: inspect(project, flow, scope),
+      ...(incident && { incident: { id: incident.id, episode: incident.episode } }),
     };
     writeWizard(ledger, row, undefined, prior ? "wizard_revised" : "wizard_started");
+    if (incident) bindMonitorIntake(ledger, incident, { wizardId: row.summary.id }, deps.now());
     return detail(row);
   }
   if (input.kind === "list") {
@@ -133,7 +139,15 @@ export function applyWizard(deps: WizardDeps, input: WizardInput): WizardDraft |
       try { currentScope(row); return [summary]; }
       catch (error) { if (error instanceof WizardConflict) return []; throw error; }
     });
-    return { targets: candidates.slice(0, targetLimit), drafts, partial: candidates.length > targetLimit || wizardHistoryIsPartial(ledger) };
+    const targets = candidates.slice(0, targetLimit);
+    const incidents = wizardMonitorOptions(ledger).filter(incident => {
+      if (!targets.some(candidate => candidate.project === incident.project && candidate.stamp === incident.stamp) ||
+          !deps.incidentVerification?.(incident.project)) return false;
+      const scope = scoped(incident.project);
+      return scope && !isPaused(ledger, scope);
+    });
+    return { targets, drafts, partial: candidates.length > targetLimit || wizardHistoryIsPartial(ledger),
+      ...(incidents.length > 0 && { incidents }) };
   }
   if (input.kind === "start") return ledger.transaction(() => {
     if (input.flow === "new") {
@@ -149,6 +163,22 @@ export function applyWizard(deps: WizardDeps, input: WizardInput): WizardDraft |
     }
     const scope = scoped(input.project);
     if (!("stamp" in input) || !scope || scope.stamp !== input.stamp) throw new WizardConflict("scope");
+    if ("incident" in input) {
+      if (deps.access() !== 200 || !deps.incidentVerification?.(scope.project) || isPaused(ledger, scope))
+        throw new WizardConflict("unavailable");
+      const prior = readMonitorEpisode(ledger, input.incident.id);
+      const episode = validateMonitorIntake(ledger, input.incident, scope, {
+        wizardId: prior?.wizardId, planId: prior?.planId, todoId: prior?.todoId,
+      });
+      if (!episode) throw new WizardConflict("stale");
+      if (episode.wizardId) {
+        const draft = readWizard(ledger, episode.wizardId);
+        if (!draft || draft.incident?.episode !== episode.episode || draft.incident.id !== episode.id ||
+            draft.scope?.stamp !== scope.stamp) throw new WizardConflict("stale");
+        return detail(draft);
+      }
+      return create(input.project, input.flow, scope, undefined, episode);
+    }
     return create(input.project, input.flow, scope);
   });
 
@@ -158,7 +188,7 @@ export function applyWizard(deps: WizardDeps, input: WizardInput): WizardDraft |
   if (input.kind === "open") return detail(row);
   if (input.revision !== row.summary.revision) throw new WizardConflict("stale");
   if (input.kind === "revise") return ledger.transaction(() => {
-    if (!scope || !row.summary.planId) throw new WizardConflict("stale");
+    if (!scope || !row.summary.planId || row.incident) throw new WizardConflict("stale");
     const plan = ledger.planById(row.summary.planId);
     if (!plan || !["done", "abandoned"].includes(plan.status)) throw new WizardConflict("stale");
     const active = readWizardIndex(ledger).some(s => s.project === row.summary.project &&
@@ -176,6 +206,7 @@ export function applyWizard(deps: WizardDeps, input: WizardInput): WizardDraft |
     evidence: inspect(row.summary.project, row.summary.flow, scope), preview: undefined, portfolioRevision: undefined,
   }, "wizard_rescanned")));
   if (input.kind === "preview") return ledger.transaction(() => {
+    if (row.incident) requireIncident(row, scope);
     const evidence = inspect(row.summary.project, row.summary.flow, scope);
     if (evidence.fingerprint !== row.evidence.fingerprint) throw new WizardConflict("stale");
     const portfolioRevision = scope ? readPortfolio(ledger, scope).revision : 0;
@@ -201,6 +232,7 @@ export function applyWizard(deps: WizardDeps, input: WizardInput): WizardDraft |
       if (!current || current.summary.revision !== row.summary.revision || current.summary.planId ||
           current.preview?.hash !== preview.hash || wizardDigest(current.intent) !== wizardDigest(row.intent)) throw new WizardConflict("stale");
       if (wizardRoot(root.folder)?.identity !== root.identity) throw new WizardConflict("scope");
+      if (row.incident) requireIncident(row, currentScope(row));
     };
     // Persist intent and each identity before crossing its next filesystem boundary.
     const checkpoint = (change: Partial<NonNullable<WizardState["intent"]>>, event: string) => {
@@ -290,18 +322,31 @@ export function applyWizard(deps: WizardDeps, input: WizardInput): WizardDraft |
       bindPortfolioPlan(ledger, scope, { stamp: scope.stamp, revision: row.portfolioRevision!,
         plan: { id: registered.id, version: registered.version, sha256: registered.sha256 }, task, epic, milestone,
       }, deps.now());
+      const episode = row.incident && requireIncident(row, scope);
       storeWizardPlan(ledger, { id: row.summary.id, planId: registered.id, root: root.folder, rootIdentity: root.identity,
         scope, path: registered.path, sha256: registered.sha256, version: registered.version, review: preview.hash,
-        head: wizardDigest(head),
+        head: wizardDigest(head), incident: row.incident,
       }, deps.now());
+      if (episode) bindMonitorIntake(ledger, episode, { planId: registered.id }, deps.now());
       return detail(replace(row, { scope, intent: undefined, summary: { ...row.summary, planId: registered.id } }, "wizard_prepared"));
     });
+  }
+
+  function requireIncident(row: WizardState, scope: PortfolioScope | undefined) {
+    if (!row.incident || !scope || !deps.incidentVerification?.(scope.project)) throw new WizardConflict("stale");
+    const { task } = wizardTask(row);
+    const saved = readMonitorEpisode(ledger, row.incident.id);
+    if (saved?.episode === row.incident.episode && saved.contract &&
+        !task.criteria.some(text => workspaceSha256(text) === saved.contract)) throw new WizardConflict("invalid", ["acceptance"]);
+    const episode = validateMonitorIntake(ledger, row.incident, scope, { wizardId: row.summary.id, criteria: task.criteria });
+    if (!episode) throw new WizardConflict("stale");
+    return episode;
   }
 }
 
 function reviewHash(row: WizardState, revision: number, portfolioRevision: number, catalogPath: string, artifacts: WizardArtifact[]) {
   return wizardDigest([WIZARD_GENERATOR, row.summary.id, revision, row.root, row.rootIdentity, row.scope,
-    row.evidence.fingerprint, portfolioRevision, catalogPath, artifacts]);
+    row.evidence.fingerprint, portfolioRevision, catalogPath, artifacts, ...(row.incident ? [row.incident] : [])]);
 }
 
 function isPaused(ledger: Ledger, scope: PortfolioScope) {

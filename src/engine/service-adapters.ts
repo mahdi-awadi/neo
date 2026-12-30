@@ -4,8 +4,9 @@ import { findSecret } from "./secret-patterns";
 import { z } from "zod";
 import { connectionIdentity, connectionSettings, schemaHash, type ConnectionRequest } from "./connections";
 
+import { maximumOperationQuantity, observationHash, observationImage, operationSignal } from "./service-operations-metrics";
 import { priorityRoute, priorityScope, priorityTarget, projectPriority } from "./service-priority";
-import { commit, digits, ensure, measure, repository, sampledTime, segment } from "./service-shapes";
+import { commit, digits, ensure, repository, sampledTime, segment } from "./service-shapes";
 
 const bundle = z.string().regex(/^[a-zA-Z0-9_-]+(?:\.[a-zA-Z0-9_-]+)+$/).max(180);
 const reference = z.string().regex(/^[A-Z][A-Z0-9_-]{0,25}-[A-Z0-9]{1,9}$/);
@@ -87,7 +88,7 @@ const buildNumber = z.string().max(32).regex(/^\d{1,12}(?:\.\d{1,12}){0,3}$/);
 const fraction = z.number().min(0).max(1);
 export const summarySchema = z.strictObject({
   service: z.enum(["github", "cloud", "firebase", "play", "apple", "meta", "sentry",
-    "githubIssue", "coolify", "cloudflare", "temporal", "grafana", "tempo", "loki", "docker", "postgres", "clickhouse", "redis"]),
+    "githubIssue", "coolify", "cloudflare", "temporal", "grafana", "tempo", "loki", "docker", "postgres", "clickhouse", "redis", "operations"]),
   environment: connectionIdentity.shape.environment, revision: commit,
   state: z.enum(["failed", "pending", "healthy", "halted", "rejected", "open", "resolved", "manual"]),
   count: z.number().int().positive(), issue: z.union([reference, z.string().regex(/^#[1-9]\d{0,15}$/)]).optional(),
@@ -104,8 +105,9 @@ export const summarySchema = z.strictObject({
     crashRate: z.number().min(0).max(1).optional(), anrRate: z.number().min(0).max(1).optional(),
   }).refine(v => v.crashRate !== undefined || v.anrRate !== undefined).optional(),
   bundleMatched: z.literal(true).optional(), phasedDay: z.number().int().min(0).max(7).optional(), betaGroups: bounded.optional(),
-  signal: z.enum(["overdue", "scheduled", "connections", "lastSeen", "http5xx", "spanErrors", "dashboard"]).optional(),
-  value: measure.optional(), limit: measure.positive().optional(), sampledAt: sampledTime.optional(),
+  signal: z.union([z.enum(["overdue", "scheduled", "connections", "lastSeen", "http5xx", "spanErrors", "dashboard"]), operationSignal]).optional(),
+  capture: observationHash.optional(), imageDigest: observationImage.optional(),
+  value: z.number().nonnegative().max(maximumOperationQuantity).optional(), limit: z.number().nonnegative().max(maximumOperationQuantity).optional(), sampledAt: sampledTime.optional(),
   observedAt: z.number().int().positive(), source: z.enum(["read", "import", "webhook"]), binding: z.enum(["mapped", "reported"]),
 });
 export type ServiceSummary = z.infer<typeof summarySchema>;

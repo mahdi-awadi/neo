@@ -1,3 +1,4 @@
+import { monitorIncidentRef } from "./incident-monitor-identity";
 import { posix } from "node:path";
 import { canonicalJson } from "./deploy-manifest";
 import { z } from "zod";
@@ -41,7 +42,7 @@ const intent = z.strictObject({ hash: wizardHash, ownedDirectory: z.string().reg
 const stored = z.strictObject({
   summary, root: z.string().max(4096), rootIdentity: z.string().regex(/^\d+:\d+$/), scope: scope.optional(),
   step: revision, answers: rawAnswers, evidence, preview: preview.optional(),
-  portfolioRevision: revision.optional(), intent: intent.optional(),
+  portfolioRevision: revision.optional(), intent: intent.optional(), incident: monitorIncidentRef.optional(),
 });
 export type WizardState = z.infer<typeof stored>;
 export type WizardEvidence = z.infer<typeof evidence>;
@@ -54,6 +55,8 @@ export const wizardCommand = z.union([
   z.strictObject({ ...common, kind: z.literal("start"), project: z.string().regex(WIZARD_NAME), flow: z.literal("new") }),
   z.strictObject({ ...common, kind: z.literal("start"), project: wizardProject, stamp: wizardHash,
     flow: z.enum(["import", "feature", "bug", "api", "security", "migration", "release"]) }),
+  z.strictObject({ ...common, kind: z.literal("start"), project: wizardProject, stamp: wizardHash,
+    flow: z.literal("bug"), incident: monitorIncidentRef }),
   z.strictObject({ ...ref, kind: z.literal("save"), step: revision, answers: rawAnswers }),
   z.strictObject({ ...ref, kind: z.enum(["rescan", "preview", "revise"]) }),
   z.strictObject({ ...ref, kind: z.literal("prepare"), hash: wizardHash }),
@@ -122,7 +125,7 @@ export function readWizard(ledger: Ledger, id: string): WizardState | undefined 
   const saved = ledger.getMeta(draftKey(id), { strict: true });
   if (!saved) return;
   const row = stored.parse(saved.value);
-  if (row.summary.id !== id || row.scope && row.scope.project !== row.summary.project ||
+  if (row.summary.id !== id || row.incident && row.summary.flow !== "bug" || row.scope && row.scope.project !== row.summary.project ||
       row.intent?.initialized && row.intent.initialized.project !== row.summary.project) throw new WizardConflict("unsafe");
   return row;
 }
@@ -158,7 +161,7 @@ export const isWizardPlanPath = (path: string) => wizardPlanPath.test(posix.norm
 const receiptSchema = z.strictObject({
   id: wizardId, planId: z.number().int().positive(), root: stored.shape.root, rootIdentity: stored.shape.rootIdentity,
   scope, path: z.string().regex(wizardPlanPath), sha256: wizardHash,
-  review: wizardHash, head: wizardHash, version: revision,
+  review: wizardHash, head: wizardHash, version: revision, incident: monitorIncidentRef.optional(),
 });
 export type WizardPlanReceipt = z.infer<typeof receiptSchema>;
 const receiptKey = (planId: number) => "workspace:wizard:plan:" + planId;

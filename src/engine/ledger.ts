@@ -1,3 +1,4 @@
+import { isMonitorIncident, MONITOR_INCIDENT_PREFIX, MONITOR_INCIDENT_SOURCE } from "./incident-monitor-identity";
 import { isDeepStrictEqual } from "node:util";
 import { applyTodoVerdictEffects } from "./todo-verdict-effects";
 import { isAbsolute, resolve } from "node:path";
@@ -1343,6 +1344,7 @@ export interface Ledger {
   /** Create the incident for (project, fingerprint) as `open`, or refresh an existing one's title, excerpt, url,
    *  trace, counts and seen range. Never changes `state` or the fix fields. One transaction. */
   upsertIncidentFromSource(i: SourceIssueRow, at: number): { row: IncidentRow; created: boolean };
+  upsertMonitorIncident(i: SourceIssueRow, at: number): { row: IncidentRow; created: boolean };
   incidentById(id: number): IncidentRow | undefined;
   incidentByFingerprint(project: string, fingerprint: string): IncidentRow | undefined;
   /** Newest `updated_at` first, at most `limit`. */
@@ -2540,6 +2542,7 @@ export function openLedger(
           throw new Error("continuation must preserve project");
       const wizard = old.planId === undefined ? undefined : storedWizardPlan(ledger, old.planId);
       if (wizard !== undefined) {
+          if (wizard?.incident) throw new Error("monitor incident already has a remediation todo");
           if (!wizard || old.createdBy !== next.createdBy || old.workClass !== next.workClass ||
               old.lane !== (next.lane ?? "main") || old.execution !== next.execution || old.workKind !== next.workKind ||
               !isDeepStrictEqual(old.acceptance, next.acceptance)) throw new Error("contradictory wizard continuation");
@@ -2580,6 +2583,33 @@ export function openLedger(
           db.query(`UPDATE todo_workspaces SET next_todo_id=?,updated_at=? WHERE root_todo_id=?`).run(child.id, at, ws.rootTodoId);
       return todoById(child.id)!;
   };
+  function upsertIncident(i: SourceIssueRow, at: number, monitor: boolean) {
+      return writeTx(() => {
+        const found = db.query(`SELECT id, source, folder, env FROM incidents WHERE project = ? AND fingerprint = ?`).get(i.project, i.fingerprint) as Pick<IncidentRow, "id" | "source" | "folder" | "env"> | null;
+        if (found) {
+          if (isMonitorIncident({ source: found.source, fingerprint: i.fingerprint }) !== monitor ||
+              (monitor && (found.source !== MONITOR_INCIDENT_SOURCE || found.folder !== i.folder || found.env !== i.env)))
+            throw Error("incident source collision");
+          db.query(
+            `UPDATE incidents SET title = ?, excerpt = COALESCE(?, excerpt), url = COALESCE(?, url), trace_id = COALESCE(?, trace_id),
+               events = ?, users = COALESCE(?, users), last_seen = max(last_seen, ?), first_seen = min(first_seen, ?), updated_at = ?
+             WHERE id = ?`,
+          ).run(i.title, i.excerpt ?? null, i.url ?? null, i.traceId ?? null, i.count, i.users ?? null, i.lastSeen, i.firstSeen, at, found.id);
+          return { row: mapIncident(db.query(`SELECT * FROM incidents WHERE id = ?`).get(found.id) as Record<string, unknown>), created: false };
+        }
+        const r = db
+          .query(
+            `INSERT INTO incidents (project, folder, fingerprint, source, env, title, excerpt, url, trace_id, events, users, first_seen, last_seen,
+               what_changed_from, what_changed_to, state, opened_at, updated_at)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'open', ?, ?) RETURNING *`,
+          )
+          .get(
+            i.project, i.folder, i.fingerprint, i.source, i.env, i.title, i.excerpt ?? null, i.url ?? null, i.traceId ?? null, i.count,
+            i.users ?? null, i.firstSeen, i.lastSeen, i.whatChangedFrom ?? null, i.whatChangedTo ?? null, at, at,
+          ) as Record<string, unknown>;
+        return { row: mapIncident(r), created: true };
+      })();
+    }
    const ledger: Ledger = {
     close() { db.close(); },
     completeWorkspaceConsumerReverify(input) {
@@ -5386,28 +5416,16 @@ export function openLedger(
       return r !== null;
     },
     upsertIncidentFromSource(i, at) {
-      return writeTx(() => {
-        const found = db.query(`SELECT id FROM incidents WHERE project = ? AND fingerprint = ?`).get(i.project, i.fingerprint) as { id: number } | null;
-        if (found) {
-          db.query(
-            `UPDATE incidents SET title = ?, excerpt = COALESCE(?, excerpt), url = COALESCE(?, url), trace_id = COALESCE(?, trace_id),
-               events = ?, users = COALESCE(?, users), last_seen = max(last_seen, ?), first_seen = min(first_seen, ?), updated_at = ?
-             WHERE id = ?`,
-          ).run(i.title, i.excerpt ?? null, i.url ?? null, i.traceId ?? null, i.count, i.users ?? null, i.lastSeen, i.firstSeen, at, found.id);
-          return { row: mapIncident(db.query(`SELECT * FROM incidents WHERE id = ?`).get(found.id) as Record<string, unknown>), created: false };
-        }
-        const r = db
-          .query(
-            `INSERT INTO incidents (project, folder, fingerprint, source, env, title, excerpt, url, trace_id, events, users, first_seen, last_seen,
-               what_changed_from, what_changed_to, state, opened_at, updated_at)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'open', ?, ?) RETURNING *`,
-          )
-          .get(
-            i.project, i.folder, i.fingerprint, i.source, i.env, i.title, i.excerpt ?? null, i.url ?? null, i.traceId ?? null, i.count,
-            i.users ?? null, i.firstSeen, i.lastSeen, i.whatChangedFrom ?? null, i.whatChangedTo ?? null, at, at,
-          ) as Record<string, unknown>;
-        return { row: mapIncident(r), created: true };
-      })();
+      if (isMonitorIncident(i)) throw Error("reserved incident source");
+      return upsertIncident(i, at, false);
+    },
+    upsertMonitorIncident(i, at) {
+      if (i.source !== MONITOR_INCIDENT_SOURCE ||
+          !i.fingerprint.startsWith(MONITOR_INCIDENT_PREFIX) ||
+          !/^[a-f0-9]{64}$/.test(i.fingerprint.slice(MONITOR_INCIDENT_PREFIX.length)) ||
+          i.excerpt !== undefined || i.url !== undefined || i.traceId !== undefined || i.users !== undefined)
+        throw Error("invalid monitor incident");
+      return upsertIncident(i, at, true);
     },
     incidentById(id) {
       const r = db.query(`SELECT * FROM incidents WHERE id = ?`).get(id) as Record<string, unknown> | null;

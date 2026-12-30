@@ -5,6 +5,7 @@ import { z } from "zod";
 import { connectionSolo } from "./connection-client";
 import { connectionIdentity, schemaHash } from "./connections";
 import { servicePlan, type ServicePlan } from "./service-adapters";
+import { operationSignal } from "./service-operations-metrics";
 import { selectService } from "./service-capabilities";
 import { containsPath, monitorDatabaseIdentity, privateMonitorDirectory, readPrivateMonitorFile } from "./service-monitor-files";
 import { canDelegatePortfolio, portfolioScope } from "./workspace-portfolio";
@@ -12,7 +13,7 @@ import { canDelegatePortfolio, portfolioScope } from "./workspace-portfolio";
 export const monitorHash = z.string().regex(/^[a-f0-9]{64}$/);
 export const monitorLimit = 32;
 const path = z.string().min(2).max(1024).refine(v => resolve(v) === v && !/[\p{Cc}\p{Cf}]/u.test(v));
-const task = z.enum(["workflow", "api", "database", "deployment", "issue", "container", "zone", "dashboard", "trace", "ci", "signal", "release"]);
+const task = z.enum(["workflow", "api", "database", "deployment", "issue", "container", "zone", "dashboard", "trace", "ci", "signal", "release", "operations"]);
 const rawPin = z.strictObject({
   task, selection: z.record(z.string(), z.unknown()), grantRevision: z.number().int().positive(),
   intervalMs: z.number().int().min(60_000).max(86_400_000).optional(), secretFile: path.optional(),
@@ -23,9 +24,20 @@ const rawGroup = z.strictObject({
   freshMs: z.number().int().min(60_000).max(3_600_000), windowMs: z.number().int().min(1000).max(300_000),
   correlate: z.boolean(), pins: z.array(rawPin).min(1).max(monitorLimit),
 });
+export const incidentMonitorSignal = z.union([operationSignal,
+  z.enum(["lastSeen", "connections", "overdue", "http5xx", "correlated"])]);
+export const incidentSeverity = z.enum(["critical", "high", "normal", "low"]);
+const incidentPolicy = z.strictObject({
+  confirmations: z.number().int().min(2).max(8),
+  prodTelemetry: z.enum(["never", "redacted"]).default("never"),
+  severity: z.partialRecord(incidentMonitorSignal, incidentSeverity).default({}),
+  maxTasksPerDay: z.number().int().min(0).max(20),
+  topN: z.number().int().min(1).max(8),
+});
 const rawManifest = z.strictObject({
   version: z.literal(1), enabled: z.boolean(), workerUids: z.array(z.number().int().positive().max(4_294_967_294)).min(1).max(32),
   workRoot: path, operatorRoot: path, directory: path, ledger: path, maxPerPass: z.number().int().min(1).max(8),
+  incidents: incidentPolicy.optional(),
   groups: z.array(rawGroup).min(1).max(8),
 });
 const maxManifestBytes = 64 * 1024;

@@ -113,7 +113,7 @@ export async function captureService(input: Capture, source: Source, deps: Captu
   const { project, name, environment } = plan.identity;
   const projectKey = key(input.root, project);
   const live = "live" in source && source.live === true;
-  const monitor = deps.monitor && monitorFactSchema.parse(deps.monitor);
+  let monitor = deps.monitor && monitorFactSchema.parse(deps.monitor);
   if (monitor && (!deps.admitted || (!live && !("webhook" in source)))) throw Error("invalid monitor capture");
   const checkAdmission = () => {
     if (deps.signal?.aborted || (deps.admitted && !deps.admitted())) throw Error("service admission changed");
@@ -121,7 +121,7 @@ export async function captureService(input: Capture, source: Source, deps: Captu
   checkAdmission();
   const store = openConnectionStore(directory, { readOnly: !live, existing: !!monitor });
   try {
-    requirePin(store, plan, input.revision);
+    const current = requirePin(store, plan, input.revision);
     let fact: ServiceSummary;
     let admitted: (() => boolean) | undefined;
     if ("webhook" in source) {
@@ -146,6 +146,11 @@ export async function captureService(input: Capture, source: Source, deps: Captu
     if (admitted && !admitted()) throw Error("Solo disables connected reads");
     if (monitor && (portfolioScope(project, input.root)?.stamp !== monitor.checkout ||
       (!!monitor.delivery !== (fact.source === "webhook")))) throw Error("stale service checkout");
+    if (monitor && fact.source === "read") {
+      const grantUntil = store.credentialExpiresAt(current);
+      if (!grantUntil) throw new ServiceReadUnavailable("credential");
+      monitor = { ...monitor, grantUntil };
+    }
     const payload = monitor ? { fact, monitor } : fact;
     const db = summaries(directory, false);
     try {

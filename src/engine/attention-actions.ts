@@ -1,3 +1,4 @@
+import { isMonitorIncident } from "./incident-monitor-identity";
 /** What the operator does with an attention item (ADR-0018, spec §7): `→ todo`, `snooze`, `dismiss` —
  *  one set of rules for the Telegram buttons, the console and `/attention`. `→ todo` builds the brief
  *  from the item's template, roots an `attention` thread, and queues it through the project's todo
@@ -646,7 +647,8 @@ function incidentOf(ledger: Ledger, row: AttentionRow): IncidentRow | undefined 
   const f = factsOf(row).incident;
   const fromKey = /^incident:(\d+)$/.exec(row.key)?.[1];
   const n = typeof f === "number" ? f : fromKey !== undefined ? Number(fromKey) : NaN;
-  return Number.isSafeInteger(n) && n > 0 ? ledger.incidentById(n) : undefined;
+  const incident = Number.isSafeInteger(n) && n > 0 ? ledger.incidentById(n) : undefined;
+  return incident && !isMonitorIncident(incident) ? incident : undefined;
 }
 
 /** The cause of a project note: its operator message and that message's thread, when both are known. */
@@ -674,16 +676,18 @@ export function attentionSize(kind: string, cfg: SizesCfg): OrderSize {
 
 async function toTodo(deps: AttentionActionDeps, row: AttentionRow): Promise<AttentionActionResult> {
   const { ledger } = deps;
+  const inc = row.source === "incident" ? incidentOf(ledger, row) : undefined;
+  if (row.source === "incident" && !inc) return { ok: false, text: `#${row.id} names no incident` };
   // The linked todo is THE todo unless it failed or was cancelled — even "done": a brief delivered into
   // an open session is done at once while the item is still open. A returning item has no link (reopen).
   const existing = row.todoId !== undefined ? ledger.todoById(row.todoId) : undefined;
+  const linkedIncident = existing?.incidentId === undefined ? undefined : ledger.incidentById(existing.incidentId);
+  if (linkedIncident && isMonitorIncident(linkedIncident)) return { ok: false, text: `#${row.id} names no incident` };
   if (existing && existing.status !== "failed" && existing.status !== "cancelled") return { ok: true, text: `already todo #${existing.id} (${existing.status})` };
   // A failed linked todo is re-run as the SAME row, never copied (ADR-0027).
   if (existing?.status === "failed" && deps.todo) return { ok: true, text: deps.todo.retry(existing.id, { by: "operator" }) };
   const launcher = deps.todo?.launcher();
   if (!deps.todo || !launcher || !deps.trace) return { ok: false, text: "the todo queue is unavailable — → todo needs it" };
-  const inc = row.source === "incident" ? incidentOf(ledger, row) : undefined;
-  if (row.source === "incident" && !inc) return { ok: false, text: `#${row.id} names no incident` };
   const brief = inc ? incidentBrief(inc) : attentionBrief(row);
   if (!brief) return { ok: false, text: `no brief template for ${row.kind}` };
   if (queueing.has(row.id)) return { ok: false, text: `#${row.id} is being queued` };
