@@ -23,7 +23,7 @@ const registry = (t: DeployTarget[] = [target()]): ProjectRegistry => ({
   localEnv: () => "dev", hosts: () => [host()], host: (n) => (n === "prod-1" ? host() : undefined),
   targets: (p) => t.filter((x) => x.project === p), target: (p, e) => t.find((x) => x.project === p && x.env === e),
   graph: () => EMPTY_GRAPH, primaryEnv: () => "prod", endpoints: () => ({ names: new Map(), suffixes: [], dockerContexts: new Map(), kubeContexts: new Map() }),
-  problems: () => [],
+  resolveDomain: () => ({ kind: "unknown" }), problems: () => [],
 });
 const ok = (verb: string, req: unknown, data: unknown, extra: object = {}): CallResult => ({
   ok: true, res: { v: 1, ok: true, verb: verb as never, opId: (req as { opId: string }).opId, data, shim: { version: "1.2.0", build: "x" }, ...extra } as never,

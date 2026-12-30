@@ -228,7 +228,7 @@ export async function recoverPortfolio(projects: Size) {
       return initFixtureRepo(folder, basename(folder));
     });
     const source = run("intake");
-    const error = source.stderr.text();
+    const error = new Response(source.stderr).text();
     try {
       await observe("intake checkpoint", () => existsSync(join(root, "ready")) || source.exitCode !== null, deadlineMs * 1.5);
       if (!existsSync(join(root, "ready"))) throw Error(await error);
@@ -247,7 +247,7 @@ export async function recoverPortfolio(projects: Size) {
       verified.archiveSha256 === sealed.archiveSha256 && receipt.archiveSha256 === sealed.archiveSha256;
     ok(archiveMatched, "Verified archive identity matches the restore receipt");
     const reboot = run("recover");
-    const [stderr, code] = await Promise.all([reboot.stderr.text(), reboot.exited]);
+    const [stderr, code] = await Promise.all([new Response(reboot.stderr).text(), reboot.exited]);
     if (code !== 0) throw Error(stderr);
     deepStrictEqual(repos.map(cleanHead), heads, "Recovery preserves each isolated Git checkout");
     const { timings, ...report } = await Bun.file(join(root, "recovery.json")).json() as Awaited<ReturnType<typeof recover>>;
