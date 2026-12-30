@@ -6,6 +6,14 @@ eticket-v3; local edits/tests/commits only in this task. See `docs/release-polic
 Do not push, trigger/retry workflows, publish artifacts, deploy or alter remote CI configuration on the
 strength of an old handoff or automatic main-release workflow. Preserve work and safe migration handling.
 
+## Waiting card with no button · 2026-12-30
+
+Todo #2343. Built on `dev` (`3ead584e`), not live until the next reload (ADR-0054). No push, no CI/CD.
+- Cause: a plan card hidden from the "needs you" strip still showed on the Queue tab under "Waiting on someone",
+  and that row had no button. Each waiting row now opens its item sheet.
+- The stuck card (`#8bf97936`, adminli plan 7008) was closed as Drop in the ledger on the operator's order. The
+  plan file stays in adminli (`docs/plans/iraq-platform-2026-12-17.md`); it was not archived.
+
 ## Fewer easy orders moved to BIG · 2026-12-29
 
 Live: the 30 Dec 07:17 `/reload` booted `2e47cc8`, which includes the "session" correction (`65e3f17c`).
