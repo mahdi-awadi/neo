@@ -504,5 +504,342 @@
     "amount": "Amount",
     "currency": "Currency",
     "add": "Add entry"
+  },
+  "wizard": {
+    "launch": "Project wizards",
+    "pickerIntro": "Start a project or plan work in a local development checkout.",
+    "chooseWorkflow": "Choose a workflow",
+    "projectName": "New project name",
+    "projectNameHint": "Use up to 63 lowercase letters, digits or hyphens. Begin and end with a letter or digit.",
+    "checkout": "Local checkout",
+    "chooseCheckout": "Select a project",
+    "noCheckouts": "There are no eligible local checkouts.",
+    "start": "Start draft",
+    "drafts": "Saved work",
+    "noDrafts": "Drafts and prepared plans appear here.",
+    "partial": "Some local records are unavailable.",
+    "statusDraft": "Draft",
+    "statusPrepared": "Prepared",
+    "close": "Close",
+    "working": "Updating project wizard…",
+    "retryList": "Reload projects and drafts",
+    "draftList": "All project wizards",
+    "steps": "Draft steps",
+    "stepCount": "Step {current} of {total}",
+    "next": "Save and continue",
+    "back": "Back",
+    "saveClose": "Save and close",
+    "preview": "Review files",
+    "edit": "Edit answers",
+    "rescan": "Rescan checkout",
+    "evidenceTitle": "Local observations",
+    "prefilled": "Prefilled answers",
+    "useSource": "Use source value",
+    "acceptanceHelp": "One measurable criterion per line, up to 10.",
+    "chooseRunner": "Select a test runner",
+    "fieldInvalid": "Check this answer.",
+    "fieldIncomplete": "Add an answer before review.",
+    "reopen": "Reopen latest draft",
+    "reconciled": "Latest draft opened. Review your edits alongside the saved answers before continuing.",
+    "confirmClose": "Discard unsaved edits?",
+    "continueEditing": "Keep editing",
+    "discard": "Discard edits",
+    "review": "Review local files",
+    "reviewNew": "Preparing creates a local Git checkout, writes the reviewed files and registers a plan for approval.",
+    "reviewExisting": "Preparing writes the reviewed files to this checkout and registers a plan for approval.",
+    "reviewLimits": "Preparation is local. Building requires separate approval. Releases follow the existing release gates.",
+    "prepare": "Prepare files and plan",
+    "artifactList": "Proposed files",
+    "preparedFiles": "Reviewed file snapshot",
+    "artifactsUnavailable": "This review is unavailable. Reopen the latest draft to check its state.",
+    "filesKept": "This file stays as it is.",
+    "sidecar": "This separate proposal preserves the existing file.",
+    "prepared": "Prepared plan",
+    "plan": "Plan",
+    "task": "Backlog task",
+    "todo": "Queued work",
+    "criteria": "Acceptance criteria",
+    "verification": "See the project review for verification evidence.",
+    "approve": "Approve and build",
+    "drop": "Drop plan",
+    "confirmApprove": "Confirm build approval",
+    "confirmDrop": "Confirm drop",
+    "approveExplanation": "Approval uses Neo’s existing build queue and project checks for this exact plan.",
+    "dropExplanation": "Dropping archives the plan. The reviewed project files stay in the checkout.",
+    "cancel": "Cancel",
+    "revisit": "Refresh plan status",
+    "revise": "Start a revised draft",
+    "openReview": "Open project review",
+    "moreEvidence": "More local observations",
+    "savedValue": "Latest saved answer",
+    "emptyValue": "Blank",
+    "keepSaved": "Use saved answer",
+    "resetField": "Use source value for {field}",
+    "releaseCandidate": "Release candidate revision",
+    "releaseHeadHint": "This is the checkout’s observed Git HEAD. Rescan the checkout if HEAD changes before review.",
+    "releaseMissing": "Neo could not read a committed Git HEAD. Confirm this checkout has a readable commit, then rescan before reviewing files.",
+    "flow": {
+      "new": {
+        "name": "New project",
+        "summary": "Take a product idea from discovery through operations."
+      },
+      "import": {
+        "name": "Import project",
+        "summary": "Inspect a checkout and fill gaps in its plan."
+      },
+      "feature": {
+        "name": "New feature",
+        "summary": "Define scope, user experience and delivery."
+      },
+      "bug": {
+        "name": "Verified bug",
+        "summary": "Capture observed behavior and define the fix."
+      },
+      "api": {
+        "name": "API integration",
+        "summary": "Define the contract and plan for failures."
+      },
+      "security": {
+        "name": "Security remediation",
+        "summary": "Document the finding and plan the fix."
+      },
+      "migration": {
+        "name": "Infrastructure migration",
+        "summary": "Plan the move, validation and rollback."
+      },
+      "release": {
+        "name": "Release preparation",
+        "summary": "Gather readiness evidence and plan the handoff."
+      }
+    },
+    "field": {
+      "title": {
+        "label": "Work title",
+        "hint": "Use an outcome-focused name."
+      },
+      "idea": {
+        "label": "Product idea",
+        "hint": "Who is this for, and what problem does it solve?"
+      },
+      "owner": {
+        "label": "Accountable owner",
+        "hint": "Name the person or team who will own the work."
+      },
+      "requirements": {
+        "label": "Requirements",
+        "hint": "Describe the capabilities users need."
+      },
+      "market": {
+        "label": "Market and business model",
+        "hint": "Describe the audience, alternatives and business model."
+      },
+      "scope": {
+        "label": "Scope and exclusions",
+        "hint": "Describe what is included and what is out of scope."
+      },
+      "architecture": {
+        "label": "Architecture",
+        "hint": "Describe the main components and how they connect."
+      },
+      "data": {
+        "label": "Data and storage",
+        "hint": "Identify data stores, ownership and retention."
+      },
+      "security": {
+        "label": "Security and privacy",
+        "hint": "Record access controls, sensitive data and isolation needs."
+      },
+      "ux": {
+        "label": "User experience",
+        "hint": "Describe the main interactions and accessibility needs."
+      },
+      "phases": {
+        "label": "Phases and milestones",
+        "hint": "List the main milestones in delivery order."
+      },
+      "infrastructure": {
+        "label": "Infrastructure and environments",
+        "hint": "Describe hosting and environment boundaries."
+      },
+      "integrations": {
+        "label": "Integrations",
+        "hint": "List external dependencies or state that there are none."
+      },
+      "runner": {
+        "label": "Test runner",
+        "hint": "Choose the runner used by the local checks."
+      },
+      "implementation": {
+        "label": "Implementation approach",
+        "hint": "Describe the first changes and their order."
+      },
+      "qa": {
+        "label": "QA approach",
+        "hint": "Describe the checks and review required before handoff."
+      },
+      "acceptance": {
+        "label": "Acceptance criteria",
+        "hint": "Describe observable outcomes needed to accept this work."
+      },
+      "release": {
+        "label": "Release scope",
+        "hint": "Identify what will ship and any release dependencies."
+      },
+      "operations": {
+        "label": "Operations and handoff",
+        "hint": "Identify who monitors the result and how they respond."
+      },
+      "rollback": {
+        "label": "Rollback plan",
+        "hint": "Describe when to reverse the change and how to recover."
+      },
+      "observed": {
+        "label": "Observed behavior",
+        "hint": "Describe the failure and when it occurs."
+      },
+      "expected": {
+        "label": "Expected behavior",
+        "hint": "Describe the correct result under the same conditions."
+      },
+      "reproduction": {
+        "label": "Evidence reference",
+        "hint": "Point to existing, sanitized evidence of the issue."
+      },
+      "evidence": {
+        "label": "Supporting evidence",
+        "hint": "Record local references or exact revisions. Omit sensitive data."
+      },
+      "contract": {
+        "label": "API contract",
+        "hint": "Describe the interfaces, compatibility and ownership."
+      },
+      "failures": {
+        "label": "Failure handling",
+        "hint": "Describe retries, timeouts and recovery behavior."
+      },
+      "finding": {
+        "label": "Finding",
+        "hint": "Summarize the diagnosed issue and the requested remediation."
+      },
+      "impact": {
+        "label": "Impact",
+        "hint": "Record the affected components and users."
+      },
+      "source": {
+        "label": "Current infrastructure",
+        "hint": "Describe the existing environment and dependencies."
+      },
+      "target": {
+        "label": "Target infrastructure",
+        "hint": "Describe the intended development or deployment topology."
+      },
+      "preflight": {
+        "label": "Readiness checks",
+        "hint": "List checks and prerequisites to review before proceeding."
+      },
+      "validation": {
+        "label": "Validation after migration",
+        "hint": "Describe how to compare behavior before and after the move."
+      }
+    },
+    "sections": {
+      "new": [
+        "Product idea",
+        "Requirements and scope",
+        "Design and security",
+        "Phases and infrastructure",
+        "Implementation and QA",
+        "Release and operations"
+      ],
+      "import": [
+        "Project context",
+        "Architecture and environment",
+        "Scope and gaps",
+        "Implementation and QA",
+        "Operations"
+      ],
+      "feature": [
+        "Feature definition",
+        "Implementation and QA"
+      ],
+      "bug": [
+        "Behavior",
+        "Evidence",
+        "Implementation and QA"
+      ],
+      "api": [
+        "Integration contract",
+        "Failure and recovery",
+        "Implementation and QA"
+      ],
+      "security": [
+        "Finding and evidence",
+        "Impact and recovery",
+        "Implementation and QA"
+      ],
+      "migration": [
+        "Migration scope",
+        "Readiness and rollback",
+        "Implementation and QA"
+      ],
+      "release": [
+        "Release scope",
+        "Readiness and handoff",
+        "Implementation and QA"
+      ]
+    },
+    "error": {
+      "invalid": "Check the highlighted answers and try again.",
+      "scope": "This checkout is no longer available for this draft. Reopen or return to saved work.",
+      "exists": "This project name is already in use. Check saved work or choose a different name.",
+      "stale": "This draft or checkout changed. Reopen the latest draft to reconcile your edits.",
+      "incomplete": "Complete the highlighted answers to review the files.",
+      "unsafe": "The checkout or its files need attention before this action can continue.",
+      "capacity": "There is no room for another draft.",
+      "unavailable": "The last request could not be confirmed. Reopen the draft to check its state.",
+      "access": "Your Workspace access has expired. Sign in again to continue.",
+      "tooLarge": "The draft is too large. Shorten some answers before saving.",
+      "blocked": "Neo could not apply the plan action. Review its current status before trying again.",
+      "preparedElsewhere": "This draft was prepared in another session. Copy any unsaved edits you need before reopening it from saved work."
+    },
+    "source": {
+      "catalog": "Project catalogue",
+      "repository": "Local checkout",
+      "registry": "Project registry",
+      "ledger": "Workspace history",
+      "suggestion": "Editable suggestion"
+    },
+    "fact": {
+      "revision": "Revision",
+      "architecture": "Architecture",
+      "environments": "Environments",
+      "health": "Health evidence",
+      "dependencies": "Dependencies",
+      "ci": "CI",
+      "documents": "Documents",
+      "checks": "Verification policy",
+      "catalog": "Catalogue"
+    },
+    "observation": {
+      "observed": "Observed",
+      "missing": "Missing",
+      "unknown": "Unknown"
+    },
+    "artifact": {
+      "prd": "Requirements",
+      "adr": "Architecture decision",
+      "diagram": "Diagram",
+      "plan": "Implementation plan",
+      "backlog": "Backlog",
+      "catalog": "Project catalogue",
+      "checks": "Verification policy",
+      "manifest": "Deployment manifest",
+      "runbook": "Runbook"
+    },
+    "action": {
+      "create": "Create",
+      "keep": "Keep",
+      "proposal": "Proposal"
+    }
   }
 }

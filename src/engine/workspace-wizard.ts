@@ -15,7 +15,7 @@ import {
   writeWizard, type WizardInput, type WizardState,
 } from "./workspace-wizard-store";
 import {
-  initializeWizardDirectory, reserveWizardDirectory, wizardDirectoryExists, wizardRoot, wizardScope, type WizardRoot,
+  initializeWizardDirectory, reserveWizardDirectory, wizardDirectoryExists, wizardReservedDirectoryMatches, wizardRoot, wizardScope, type WizardRoot,
 } from "./workspace-wizard-scope";
 import { wizardPlanAdmission } from "./workspace-wizard-admission";
 import type { WizardArtifact, WizardDraft, WizardFlow, WizardIndex } from "./workspace-wizard-types";
@@ -78,8 +78,9 @@ export function applyWizard(deps: WizardDeps, input: WizardInput): WizardDraft |
     if (row.root !== root!.folder || row.rootIdentity !== root!.identity) throw new WizardConflict("scope");
     const scope = expected && scoped(row.summary.project);
     if (expected && scope?.stamp !== expected.stamp) throw new WizardConflict("scope");
-    if (!expected && !row.intent?.ownedDirectory && !absent(row.summary.project, root!))
-      throw new WizardConflict("scope");
+    if (!expected && (row.intent?.ownedDirectory ?
+      !wizardReservedDirectoryMatches(root!, row.summary.project, row.intent.ownedDirectory) :
+      !absent(row.summary.project, root!))) throw new WizardConflict("scope");
     return scope;
   }
 

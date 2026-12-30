@@ -1,5 +1,6 @@
 import { useEffect, useEffectEvent, useLayoutEffect, useRef, useState } from "react";
 import { PlannerPanel } from "./planner";
+import { WizardPanel } from "./wizard";
 import { OperationsPanel } from "./operations";
 import { PortfolioPanel, type PortfolioOutcome } from "./portfolio";
 import type { PortfolioCommand } from "../../src/engine/workspace-portfolio-types";
@@ -183,6 +184,15 @@ function Workspace() {
   };
 
   const portfolioAction = (command: PortfolioCommand) => act("workspace/portfolio", command, command.project);
+  const acquireWizard = () => {
+    if (lock.current || loading || stale) return;
+    current.current++;
+    refreshing.current = false;
+    lock.current = true;
+    setBusy(true);
+    setPair(undefined);
+    return () => { lock.current = false; setBusy(false); };
+  };
 
   const groups = new Map<string, WorkspaceProject[]>();
   for (const row of projects) {
@@ -232,6 +242,8 @@ function Workspace() {
       </aside>
       <main aria-busy={loading}>
         {p && view && <Filters model={model} choose={choose}/>}
+        {view?.environment === "dev" && <WizardPanel csrf={csrf} disabled={busy || stale} acquire={acquireWizard}
+          refresh={async target => { await load("dev"); setProject(target); }}/>}
         {view?.portfolio && view.environment === "dev" && <PortfolioPanel portfolio={view.portfolio}
           projects={projects} projectName={project} busy={busy} stale={stale} selectProject={select} act={portfolioAction}
           refresh={() => void load(view.environment)}/>}

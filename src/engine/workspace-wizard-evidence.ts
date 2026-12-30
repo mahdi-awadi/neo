@@ -30,7 +30,9 @@ export function wizardHead(files: WorkspaceFiles) {
   const detached = sha(head.data);
   if (detached) return { status: "observed", revision: detached } as const;
   const ref = /^ref: (refs\/heads\/[A-Za-z0-9._/-]{1,250})$/.exec(head.data)?.[1];
-  if (!ref) return { status: "unknown" } as const;
+  if (!ref || ref.includes("..") || ref.endsWith(".") ||
+      ref.split("/").some(part => !part || part.startsWith(".") || part.endsWith(".lock")))
+    return { status: "unknown" } as const;
   const loose = optional(() => decode(files.gitMetadata(ref, 1024)).trim());
   if (loose.status !== "missing") {
     const revision = loose.status === "observed" ? sha(loose.data) : undefined;

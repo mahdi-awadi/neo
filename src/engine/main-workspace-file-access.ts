@@ -93,8 +93,10 @@ export class WorkspaceFiles {
   }
   /** Wizard revision detection reads only HEAD, a validated local ref, and packed refs. */
   gitMetadata(path: string, maxBytes: number): Buffer {
-    if (this.capability !== engineAccess || !/^(?:HEAD|packed-refs|refs\/heads\/[A-Za-z0-9._/-]+)$/.test(path) ||
-        path.split('/').some(part => !part || part === '.' || part === '..')) throw new Error('Invalid git metadata path');
+    const localRef = path.startsWith('refs/heads/') && path.length <= 250 &&
+      path.split('/').every(part => /^[A-Za-z0-9._-]{1,250}$/.test(part) && !part.startsWith('.') && !part.endsWith('.lock'));
+    if (this.capability !== engineAccess || (path !== 'HEAD' && path !== 'packed-refs' && !localRef))
+      throw new Error('Invalid git metadata path');
     const git = new WorkspaceFiles(join(this.root, ".git"), this.maxFileBytes, engineAccess);
     return git.readEngineBytes(path, maxBytes, false);
   }

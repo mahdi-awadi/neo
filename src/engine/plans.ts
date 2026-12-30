@@ -1,3 +1,4 @@
+import { PortfolioConflict } from "./workspace-portfolio";
 import { createEngineWorkspaceFiles } from "./main-workspace-file-access";
 import { WIZARD_FILE_BYTES } from "./workspace-wizard-evidence";
 import { wizardPlanAdmission, wizardScopeMatches } from "./workspace-wizard-admission";
@@ -1030,30 +1031,29 @@ async function executePlan(deps: PlanDeps, plan: PlanRow, anyway: boolean, after
   }
   const rows = target.id === plan.id ? [plan] : [plan, target];
   const cause = plan.decisionId ? ledger.decisionById(plan.decisionId)?.cause : undefined;
-  // Marked before the await, so a second tap meanwhile is refused instead of queueing twice. After
-  // it, only status and todo are written over a fresh read (a run end may have moved the plan).
-  const before = rows.map((r) => ({ id: r.id, status: r.status, todoId: r.todoId }));
-  for (const r of rows) ledger.upsertPlan({ ...r, status: "executing" });
+  // Ordinary plans reserve before the await. A wizard reserves its plan and todo atomically in the queue.
+  const before = rows.map((r) => ({ id: r.id, status: r.status }));
+  if (!wizard) for (const r of rows) ledger.upsertPlan({ ...r, status: "executing" });
   const setStatus = (patch: (id: number) => Pick<PlanRow, "status"> & Partial<Pick<PlanRow, "todoId" | "heldAt">>) => {
     for (const { id } of before) {
       const now = ledger.planById(id);
       if (now) ledger.upsertPlan({ ...now, ...patch(id) });
     }
   };
-  const restore = () => setStatus((id) => {
-    const previous = before.find(b => b.id === id)!;
-    return { status: previous.status, ...(wizard ? { todoId: previous.todoId } : {}) };
-  });
+  const restore = () => { if (!wizard) setStatus(id => ({ status: before.find(b => b.id === id)!.status })); };
   const brief = deps.cfg.executeBrief.replaceAll("{path}", target.path);
   let text: string;
   try {
     // Returns once the todo is queued or its run has started — never after the run (dispatch runs in the background).
     // An Execute builds an approved plan: big, today's full flow (ADR-0072, spec §9).
     text = await deps.todo.submit({ project: verdict.folder, brief, workClass: "interactive", cause, planId: target.id, engineSize: "big",
-      ...(wizard ? { workKind: wizard.task.workKind, acceptance: wizard.acceptance, execution: "exclusive" as const } : {}),
+      ...(wizard ? { workKind: wizard.task.workKind, acceptance: wizard.acceptance, execution: "exclusive" as const,
+        wizardApproval: { version: target.version, sha256: target.sha256 },
+      } : {}),
     }, launcher.deps, launcher.replyChat);
   } catch (e) {
     restore();
+    if (wizard && e instanceof PortfolioConflict) return changedCard();
     throw e;
   }
   const todo = ledger.todoForPlan(target.id);
@@ -1065,7 +1065,7 @@ async function executePlan(deps: PlanDeps, plan: PlanRow, anyway: boolean, after
   const planner = plan.orderId ? ledger.todoByOrder(plan.orderId) : undefined;
   if (planner && planner.id !== todo.id && planner.changesetLegId !== undefined) ledger.moveLegLink(planner.id, todo.id);
   // The build is its own todo now: no writer waits on the plan any more.
-  setStatus(() => ({ status: "executing", todoId: todo.id, heldAt: undefined }));
+  if (!wizard) setStatus(() => ({ status: "executing", todoId: todo.id, heldAt: undefined }));
   answerCard(deps, plan, "execute", by);
   for (const { id } of before) {
     const row = ledger.planById(id);

@@ -51,6 +51,11 @@ export function wizardDirectoryExists(root: WizardRoot, project: string) {
   return !!lstatSync(join(root.folder, project), { throwIfNoEntry: false });
 }
 
+export function wizardReservedDirectoryMatches(root: WizardRoot, project: string, owned: string) {
+  const directory = wizardRoot(join(root.folder, project));
+  return directory?.identity === owned && wizardRoot(root.folder)?.identity === root.identity;
+}
+
 /** Anchor creation to the configured parent. mkdir is exclusive and is never recursive. */
 export function reserveWizardDirectory(root: WizardRoot, project: string) {
   const fd = openSync(root.folder, constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW);

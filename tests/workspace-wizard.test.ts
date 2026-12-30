@@ -160,6 +160,15 @@ test("the real versioned card queues one approved wizard task and rechecks it on
     expect((await card()).ok).toBe(false);
     expect(f.ledger.listTodos({ folder })).toHaveLength(0);
     writeFileSync(join(folder, prd.path), prd.content!);
+    const updatePlan = f.ledger.upsertPlan;
+    f.ledger.upsertPlan = row => {
+      if (row.todoId !== undefined) throw new Error("synthetic commit failure");
+      return updatePlan(row);
+    };
+    try { expect((await card()).ok).toBe(false); }
+    finally { f.ledger.upsertPlan = updatePlan; }
+    expect(f.ledger.planById(plan!.id)?.status).toBe("sent");
+    expect(f.ledger.listTodos({ folder })).toHaveLength(0);
     const busy = registry.add({ id: "busy", source: "neo", folder, task: "existing", chatId: 1, createdAt: f.now }, f.now);
     const race = await Promise.all([card(), card()]);
     expect(race.some(r => r.ok)).toBe(true);
@@ -325,5 +334,38 @@ test("expired or revoked console access during body read cannot reserve a projec
       f.deps.admin.isAdmin = isAdmin;
     }
     expect((await f.index()).drafts).toEqual([]);
+  } finally { f.stop(); }
+});
+
+test("a full resume index archives a closed draft, retaining its receipt and prepared project", async () => {
+  const { randomUUID } = await import("node:crypto");
+  const { readWizard, WIZARD_CAPACITY, writeWizard } = await import("../src/engine/workspace-wizard-store");
+  const f = wizard();
+  try {
+    const started = await f.draft({ kind: "start", flow: "new", project: "archived-notes" });
+    const saved = await f.draft({ kind: "save", id: started.id, revision: started.revision, step: 5, answers: newAnswers });
+    const review = await f.draft({ kind: "preview", id: saved.id, revision: saved.revision });
+    const prepared = await f.draft({ kind: "prepare", id: review.id, revision: review.revision, hash: review.preview!.hash });
+    const plan = f.ledger.planById(prepared.plan!.id)!;
+    f.ledger.upsertPlan({ ...plan, status: "abandoned" });
+    const template = readWizard(f.ledger, started.id)!;
+    f.ledger.transaction(() => {
+      for (let i = 1; i < WIZARD_CAPACITY; i++) {
+        const project = "synthetic-" + i;
+        writeWizard(f.ledger, { ...template, summary: { id: randomUUID(), project, title: project, flow: "new",
+          revision: 0, updatedAt: f.now }, scope: undefined, preview: undefined, portfolioRevision: undefined,
+        }, undefined, "wizard_started");
+      }
+    });
+    const future = await f.draft({ kind: "start", flow: "new", project: "future-notes" });
+    const index = await f.index();
+    expect(index).toMatchObject({ partial: true });
+    expect(index.drafts).toHaveLength(WIZARD_CAPACITY);
+    expect(index.drafts.some(draft => draft.id === future.id)).toBe(true);
+    expect(index.drafts.some(draft => draft.id === started.id)).toBe(false);
+    expect((await f.draft({ kind: "open", id: started.id })).plan?.state).toBe("dropped");
+    const visible = await (await f.request("/api/workspace")).json() as { projects: { name: string }[] };
+    expect(visible.projects.some(p => p.name === "archived-notes")).toBe(true);
+    expect((await f.post({ kind: "start", flow: "new", project: "one-too-many" })).status).toBe(409);
   } finally { f.stop(); }
 });

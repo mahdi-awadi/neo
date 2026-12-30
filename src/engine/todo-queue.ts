@@ -168,6 +168,8 @@ export interface TodoQueue {
       cause?: Cause;
       parentOrderId?: string;
       planId?: number;
+      /** Internal stamp from the operator card. Checked again inside the wizard enqueue transaction. */
+      wizardApproval?: { version: number; sha256: string };
       /** The chief of staff's lane (ADR-0057): `side` runs beside a busy project's main task, as `kind`. */
       lane?: "side" | "queue";
       kind?: LaneKind;
@@ -2067,7 +2069,7 @@ export function createTodoQueue(q: TodoQueueDeps): TodoQueue {
       const normalized = normalizeTodoSubmission(p, { ...deps, workRoot: deps.workRoot ?? q.dispatchOpts?.root, desks: q.dispatchOpts?.desks }, replyChat === CUSTOMER_CHAT);
       const { folder } = normalized;
       const wizard = p.planId === undefined ? undefined : storedWizardPlan(ledger, p.planId);
-      if (wizard !== undefined && (!wizard || folder !== wizard.scope.folder || replyChat === CUSTOMER_CHAT ||
+      if (wizard !== undefined && (!wizard || !p.wizardApproval || folder !== wizard.scope.folder || replyChat === CUSTOMER_CHAT ||
           p.workClass !== "interactive" || p.lane === "side" || p.execution !== "exclusive" ||
           p.operatorMessageId !== undefined || p.portfolio || p.ciTask))
         return "The wizard plan requires its reviewed operator approval and checkout.";
@@ -2176,7 +2178,9 @@ export function createTodoQueue(q: TodoQueueDeps): TodoQueue {
       const t = portfolio || p.ciTask || wizard ? ledger.transaction(() => {
         const plan = wizard ? ledger.planById(wizard.planId) : undefined;
         if (wizard) {
-          const approved = plan && plan.status === "executing" && plan.todoId === undefined &&
+          const stamp = p.wizardApproval;
+          const approved = plan && stamp && ["draft", "sent", "approved"].includes(plan.status) && plan.todoId === undefined &&
+            plan.version === stamp.version && plan.sha256 === stamp.sha256 &&
             wizardPlanAdmission(ledger, plan, deps.workRoot ?? q.dispatchOpts?.root);
           if (!approved || approved.task.workKind !== p.workKind ||
               wizardDigest(approved.acceptance) !== wizardDigest(p.acceptance)) throw new PortfolioConflict();
@@ -2188,7 +2192,7 @@ export function createTodoQueue(q: TodoQueueDeps): TodoQueue {
                 criterion.text === task.criteria[index])) throw new PortfolioConflict();
         }
         const row = enqueue(after);
-        if (plan) ledger.upsertPlan({ ...plan, todoId: row.id });
+        if (plan) ledger.upsertPlan({ ...plan, status: "executing", todoId: row.id });
         if (p.ciTask) bindCiTask(ledger, p.ciTask, row);
         if (portfolio) receipt = { ...bindPortfolioTodo(ledger, portfolio.assignment, row, now()), todoId: row.id };
         return row;
