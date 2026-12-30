@@ -16,10 +16,10 @@ const base = {
 };
 const on = (over: Record<string, unknown> = {}) => ({ ...base, subagents: readSubagentsCfg({ searcher: { enabled: true, ...over } }) });
 
-test("config: searcher and denyForks default off; the searcher defaults to Haiku 5.5, low effort, a 100k window", () => {
+test("config: searcher and denyForks default off; the searcher defaults to Haiku, low effort, a 100k window", () => {
   const s = readSubagentsCfg(undefined);
   expect(s.searcher).toEqual(SEARCHER_DEFAULTS);
-  expect(SEARCHER_DEFAULTS).toMatchObject({ enabled: false, model: "claude-haiku-5-5", effort: "low", autoCompactWindow: 100000 });
+  expect(SEARCHER_DEFAULTS).toMatchObject({ enabled: false, model: "haiku", effort: "low", autoCompactWindow: 100000 });
   expect(SEARCHER_DEFAULTS.tools).toEqual(expect.arrayContaining(["Read", "Grep", "Glob", "mcp__codebase-memory__search_graph"]));
   expect(s.denyForks).toBe(false);
   const bad = readSubagentsCfg({ searcher: { enabled: "yes", effort: "huge", autoCompactWindow: -1, tools: "Read", model: "" }, denyForks: 1 });
@@ -37,7 +37,7 @@ test("searcher off: no searcher agent and no fork flag (today's behaviour)", () 
 test("searcher on: a read-only Haiku helper with no CLAUDE.md, low effort and a 100k window survives the agent normalisation", () => {
   const d = profileDeps(on(), "dispatch");
   const s = d.agents!.searcher!;
-  expect(s.model).toBe("claude-haiku-5-5");
+  expect(s.model).toBe("haiku");
   expect(s.effort).toBe("low");
   expect(s.autoCompactWindow).toBe(100000);
   expect(s.omitClaudeMd).toBe(true);
