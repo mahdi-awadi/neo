@@ -59,7 +59,9 @@ import { WEB_CHAT } from "../engine/chats";
 import { createCompanion } from "../engine/companion";
 import { plannerRequest, type Planner } from "../engine/planner";
 import { workspaceOperations } from "../engine/workspace-operations";
-import { workspaceView } from "../engine/workspace";
+import { workspaceSources, workspaceView } from "../engine/workspace";
+import { portfolioScope } from "../engine/workspace-portfolio";
+import { workspacePortfolioRequest } from "../engine/workspace-portfolio-request";
 import { goalTriggers, loadWorkspaceSettings } from "../engine/workspace-goals";
 import { readServiceSummary, type ServiceSummary } from "../engine/service-evidence";
 import { registryCfgOf } from "../engine/deploy-cfg";
@@ -180,13 +182,16 @@ export function createWebApp(deps: WebAppDeps): WebApp {
   const registry = workspace || devices ? createProjectRegistry(registryCfgOf(deps.engine.cfg), {
     workRoot: deps.engine.cfg.workRoot, isSecretPath: isDeployKeyPath, catalogs: () => acceptedCatalogsOf(deps.engine.ledger),
   }) : undefined;
-  const view = (environment: Environment = "dev", includeServices = false, list = channel.projects("workspace")) => workspaceView({
-    ledger: deps.engine.ledger, registry: registry!, list, companion: devices, now: now() * 1000,
-    sessions: deps.engine.registry,
+  const workspaceInputs = (list = channel.projects("workspace")) => ({
+    ledger: deps.engine.ledger, registry: registry!, list, now: now() * 1000, sessions: deps.engine.registry,
+  });
+  const view = (environment: Environment = "dev", includeServices = false, list?: ReturnType<typeof channel.projects>) =>
+    deps.engine.ledger.transaction(() => workspaceView({
+    ...workspaceInputs(list), companion: devices, includePortfolio: includeServices, workRoot: deps.engine.cfg.workRoot,
     composeFolders: includeServices ? new Set(listRepos(deps.engine.cfg.workRoot)) : undefined,
     ...settings,
     ...(includeServices ? { services: (project: string, visible: (fact: ServiceSummary) => boolean) => readServiceSummary(deps.neoFolder ?? process.cwd(), project, now() * 1000, deps.serviceDirectory, visible) } : {}),
-  }, environment);
+  }, environment));
   const companion = devices ? createCompanion({
     ledger: deps.engine.ledger, cards: channel.cards, admin: deps.admin, sessions: deps.sessions,
     now: () => now() * 1000, projects: () => {
@@ -479,6 +484,16 @@ export function createWebApp(deps: WebAppDeps): WebApp {
     if (workspace && path === "/api/workspace/planner") {
       if (!deps.planner) return new Response(null, {status:404});
       return plannerRequest(req, deps.planner, () => deps.admin.isAdmin(uid0) && deps.sessions.verify(token, now()) === uid0);
+    }
+    if (workspace && path === "/api/workspace/portfolio") {
+      return workspacePortfolioRequest(req, {
+        ledger: deps.engine.ledger, todo: deps.engine.todo, now: () => now() * 1000,
+        project: name => {
+          const row = workspaceSources(workspaceInputs()).selected.find(({ p }) => p.name === name);
+          return row && portfolioScope(row.p.name, row.p.folder);
+        },
+        access: () => deps.sessions.verify(token, now()) !== uid0 ? 401 : deps.admin.isAdmin(uid0) ? 200 : 403,
+      });
     }
     if (workspace && path === "/api/workspace/operations") {
       return workspaceOperations(req, {

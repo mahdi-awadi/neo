@@ -63,8 +63,12 @@ function category(reason: unknown): Hold | undefined {
   }
 }
 
+export function workspaceTaskHold(t: WorkspaceTaskFact): Hold | undefined {
+  return t.status === "queued" ? t.paused ? "paused" : category(t.reason) : undefined;
+}
+
 function preview(t: WorkspaceTaskFact): WorkspaceTask {
-  const hold = t.status === "queued" ? t.paused ? "paused" : category(t.reason) : undefined;
+  const hold = workspaceTaskHold(t);
   return {
     id: t.id, kind: isWorkKind(t.kind) ? t.kind : "feature", status: t.status,
     since: t.status === "running" ? t.startedAt ?? t.createdAt : t.createdAt,

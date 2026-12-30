@@ -2,6 +2,9 @@
  *  one set of rules for the Telegram buttons, the console and `/attention`. `→ todo` builds the brief
  *  from the item's template, roots an `attention` thread, and queues it through the project's todo
  *  queue as the operator's own work; a second tap shows the existing todo, never a second one. */
+import { preparePortfolioReports, recordPortfolioDelivery } from "./workspace-portfolio-reports";
+import type { portfolioFacts } from "./workspace-portfolio-view";
+
 import { engineTimeouts } from "./limits";
 import type { AttentionRow, Ledger } from "./ledger";
 import type { StopMark, TodoQueue } from "./todo-queue";
@@ -823,6 +826,8 @@ export interface DigestDeps {
   paceLine?: () => string | undefined;
   /** Most held quiet-hours lines shown (config quietHours.digestLines). */
   heldLines?: number;
+  /** Workspace uses the same scheduled cut and keeps a local report even without delivery. */
+  portfolio?: { weeklyDay: number; send: boolean; snapshot(now: number): ReturnType<typeof portfolioFacts> };
   /** The daily brief (plan v2 T.3): with `cfg.enabled` the digest carries its sections — still one message. */
   brief?: { cfg: BriefCfg } & Omit<BriefDeps, "ledger">;
   /** Post the digest: `result` → the Decisions group, `progress` → the operator's DM. Returns the
@@ -846,11 +851,37 @@ export async function runDigest(deps: DigestDeps, now: number): Promise<boolean>
   const heldText = renderHeld(held, deps.heldLines);
   if (heldText.length) d.text = [d.text, ...heldText].join("\n");
   d.text = fitMessage(d.text);
-  // Written before the send, so a restart or a retry never sends twice; a failed send loses that
-  // day's digest (logged by the heartbeat), and /attention still shows everything.
-  deps.ledger.setMeta("digest:last", { at: now, ids: d.ids }, now);
+  // Recheck after gathering the optional async brief, then claim the cut before sending.
+  const included = deps.ledger.transaction(() => {
+    const current = deps.ledger.getMeta("digest:last")?.value as { at: number } | undefined;
+    if (!isDue({ kind: "cron", expr: deps.digestAt }, current?.at, now)) return;
+    const portfolio = deps.portfolio;
+    const snapshot = portfolio && faults.guard("digest.portfolio", () => portfolio.snapshot(now));
+    const reports = portfolio && snapshot ? preparePortfolioReports(deps.ledger, snapshot, now, portfolio.weeklyDay) : [];
+    const appended = [];
+    if (portfolio?.send) {
+      for (const report of reports) {
+        const text = [d.text, ...report.lines].join("\n");
+        if (text.length <= DIGEST_MAX_CHARS) {
+          d.text = text;
+          appended.push(report);
+        }
+      }
+      recordPortfolioDelivery(deps.ledger, appended, "attempted", now);
+    }
+    deps.ledger.setMeta("digest:last", { at: now, ids: d.ids }, now);
+    return appended;
+  });
+  if (!included) return false;
   const cause = deps.trace?.root({ origin: "attention", title: "daily attention digest" });
-  const posted = await deps.send(d.text, d.priority, d.buttons.map((b) => ({ id: b.id, actions: b.actions })));
+  let posted: { chatId: number; messageId: number } | void;
+  try {
+    posted = await deps.send(d.text, d.priority, d.buttons.map((b) => ({ id: b.id, actions: b.actions })));
+    if (included.length) recordPortfolioDelivery(deps.ledger, included, posted ? "delivered" : "no_sink", now);
+  } catch (error) {
+    if (included.length) recordPortfolioDelivery(deps.ledger, included, "failed", now);
+    throw error;
+  }
   const upto = held.lines[held.lines.length - 1]?.id;
   if (upto !== undefined || held.dropped) releaseHeld(deps.ledger, upto ?? 0, now);
   // The line is filed under the chat it was posted in and bound to its message (like a plan card),

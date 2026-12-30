@@ -81,6 +81,10 @@ import type { Meter } from "./engine/budget";
 import { createDaemonUsageMeter } from "./engine/usage-reader";
 import { createDashboardJournal } from "./engine/dashboard-journal";
 import { createWorkspaceJournal } from "./engine/workspace-journal";
+import { workspaceSources } from "./engine/workspace";
+import { canDelegatePortfolio, PORTFOLIO_ROADMAP_PREFIX } from "./engine/workspace-portfolio";
+import { portfolioFacts, recordPortfolioFollowups } from "./engine/workspace-portfolio-view";
+import { DEFAULT_BRIEF_CFG } from "./engine/daily-brief";
 import { openTrustStore } from "./engine/trust";
 import { openPlanner } from "./engine/planner";
 import { openInbox } from "./engine/inbox";
@@ -98,7 +102,7 @@ import { pinnedModel, profileDeps } from "./engine/worker-profile";
 import { sweepStuck } from "./engine/watchdog";
 import { retiredMemoryAlert } from "./engine/learn-cfg";
 import { pruneProposals, type TidyCard } from "./engine/proposals";
-import { memoryViewDepsOf } from "./engine/project-view";
+import { memoryViewDepsOf, projectDeps, projectSummaries } from "./engine/project-view";
 import { requireWithoutVerify } from "./engine/trailers";
 import { effectiveLoops, isScriptOnly, startScheduledLoop, resolveLoopCfg, resolveSecretaryLoop, resolveProposerLoop, prLoopFor, goldenLoopFor, type LoopDef, type ProposerDeps } from "./engine/loops";
 import { singleFlight } from "./engine/single-flight";
@@ -182,6 +186,7 @@ async function main(): Promise<void> {
   // nothing that starts below can take the process down; until configureFaults it logs to stderr.
   installSafetyNet(process);
   const cfg = loadConfig();
+  const neoFolder = process.cwd();
   /** The `pr` config, read live; absent = the defaults (every PR switch off, ADR-0097). */
   const prCfg = (): PrCfg => cfg.pr ?? DEFAULT_PR_CFG;
   for (const w of contextPolicyWarnings(cfg.contextPolicy)) console.log(`  WARN: ${w}`);
@@ -229,6 +234,16 @@ async function main(): Promise<void> {
   // The project registry (W5, ADR-0095): hosts and environments from the config alone. Every dropped entry is one
   // `registry_problem` item. With `neoEnv` on, workers get the engine host's own environment (read from `cfg.localEnv`).
   const projectRegistry = bootRegistry({ cfg, ledger, now: Date.now });
+  const portfolioEnabled = Boolean(cfg.telegramToken) && process.env.NEO_WORKSPACE === "1";
+  const portfolioProjectDeps = projectDeps({ ledger, registry, cfg, neoFolder, deployTargets: p => projectRegistry.targets(p) });
+  const portfolioSnapshot = (now: number) => {
+    const list = projectSummaries(portfolioProjectDeps, now, Number.MAX_SAFE_INTEGER);
+    const { selected, total, work, ambiguous } = workspaceSources({ ledger, registry: projectRegistry, sessions: registry, list, now });
+    return portfolioFacts(ledger, selected.map(x => x.p), work, now, {
+      partial: total > selected.length || ambiguous.size > 0,
+      canDelegate: scope => canDelegatePortfolio(scope, cfg.workRoot),
+    });
+  };
   if (cfg.neoEnv?.enabled === true) cfg.localEnv = projectRegistry.localEnv();
   // The cause seam (ADR-0015): ONE trace per daemon, shared by Telegram, the web console, the todo
   // queue (through the frontends' dispatch deps), scheduled loops and ingress — so every surface
@@ -314,7 +329,6 @@ async function main(): Promise<void> {
   };
   // The running build (spec §8.4): recorded once at boot, so the restart producer and /gated can say
   // what is built but not running. The Neo repo is the daemon's working folder.
-  const neoFolder = process.cwd();
   const configHashNow = (): string | undefined => {
     try {
       return createHash("sha256").update(readFileSync(join(neoFolder, "config.json"))).digest("hex");
@@ -1162,7 +1176,14 @@ async function main(): Promise<void> {
           ["attention.engine", attentionEngineTick],
           ["attention.scan", attentionScanTick],
           ["memory.targets", () => targetList.refresh()],
+          ["workspace.portfolioFollowup", () => {
+            if (!portfolioEnabled || !ledger.hasMetaWithPrefix(PORTFOLIO_ROADMAP_PREFIX)) return;
+            const now = Date.now();
+            ledger.transaction(() => recordPortfolioFollowups(ledger, portfolioSnapshot(now).facts, now));
+          }],
           ["attention.digest", () => runDigest({ ledger, trace, digestAt: (cfg.attention ?? DEFAULT_ATTENTION_CFG).digestAt, maxLines: (cfg.attention ?? DEFAULT_ATTENTION_CFG).listLines, consoleUrl: cfg.publicUrl || undefined, send: sendDigest, heldLines: cfg.quietHours?.digestLines,
+            ...(portfolioEnabled ? { portfolio: { weeklyDay: (cfg.brief ?? DEFAULT_BRIEF_CFG).weeklyDay,
+              send: process.env.NEO_WORKSPACE_PORTFOLIO_DIGEST === "1", snapshot: portfolioSnapshot } } : {}),
             paceLine: () => { const p = currentPaces().find((x) => x.type === "seven_day"); return p ? paceLine(p) : undefined; },
             // The pace line comes from P0 (paceLine above); the brief's own pace seam stays unset so it never shows twice.
             // The daily brief (plan v2 T.3): one message.

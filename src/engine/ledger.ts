@@ -30,6 +30,7 @@ import type { FireHow, FireMode, GateMark, LoopRunOutcome, LoopRunRow } from "./
 import { decisionText, type SettleFacts } from "./decision-settle";
 import { faults } from "./fault";
 import { reviewedPath } from "./plan-review";
+import { continuePortfolioAssignment } from "./workspace-portfolio";
 import { CUSTOMER_CHAT, REPLAY_CHAT } from "./chats";
 import type { TrailerValues } from "./trailers";
 import type { ChangesetKind, ChangesetPlan, ChangesetState, GateRecord, LegRole, LegState, LiveFact } from "./changeset-types";
@@ -885,7 +886,8 @@ export interface Ledger {
    *  ones its next reconcile must visit even when it reports nothing there. */
   attentionProjects(source: AttentionSource): string[];
   /** Small per-key engine state as JSON (`gh:<project>` → the last scan). */
-  getMeta(key: string): { value: unknown; updatedAt: number } | undefined;
+  getMeta(key: string, opts?: { strict?: boolean }): { value: unknown; updatedAt: number } | undefined;
+  hasMetaWithPrefix(prefix: string): boolean;
   setMeta(key: string, value: unknown, at: number): void;
   deleteMeta(key: string): void;
   /** The operator's pins (ADR-0065), newest first. `state` null removes the pin. */
@@ -2555,6 +2557,7 @@ export function openLedger(
       const child = addTodo(next, at);
       db.query(`UPDATE project_todos SET continuation_of=? WHERE id=?`).run(oldId, child.id);
       db.query(`UPDATE dispatch_batch_members SET current_todo_id=? WHERE current_todo_id=?`).run(child.id, oldId);
+      continuePortfolioAssignment(ledger, old, child, at);
       if (ws)
           db.query(`UPDATE todo_workspaces SET next_todo_id=?,updated_at=? WHERE root_todo_id=?`).run(child.id, at, ws.rootTodoId);
       return todoById(child.id)!;
@@ -3791,14 +3794,18 @@ export function openLedger(
         db.query(`SELECT DISTINCT project FROM attention_items WHERE source = ? AND (resolved_at IS NULL OR dismissed = 1)`).all(source) as Array<{ project: string }>
       ).map((r) => r.project);
     },
-    getMeta(key) {
+    getMeta(key, opts) {
       const r = db.query(`SELECT value, updated_at FROM meta WHERE key = ?`).get(key) as { value: string; updated_at: number } | null;
       if (!r) return undefined;
       try {
         return { value: JSON.parse(r.value) as unknown, updatedAt: r.updated_at };
       } catch {
+        if (opts?.strict) throw Error("Invalid ledger metadata");
         return undefined; // unreadable: as if never written
       }
+    },
+    hasMetaWithPrefix(prefix) {
+      return db.query("SELECT 1 FROM meta WHERE key >= ? AND key < ? LIMIT 1").get(prefix, prefix + "\uffff") !== null;
     },
     setMeta(key, value, at) {
       db.query(`INSERT INTO meta (key, value, updated_at) VALUES (?, ?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at`).run(key, JSON.stringify(value), at);

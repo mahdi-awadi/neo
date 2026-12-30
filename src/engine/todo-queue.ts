@@ -27,6 +27,8 @@ import { heldByReserve, type WorkClass } from "./budget";
 import { acceptanceState, type AcceptanceItem } from "./acceptance";
 import { todoEndFor, type TodoVerdictEnd, type WorkKind } from "./verdict";
 import { bindCiTask, ciAdmission, type CiTask } from "./ci-admission";
+import { bindPortfolioTodo, PortfolioConflict, type PortfolioAssignment } from "./workspace-portfolio";
+import { portfolioAdmission, readyPortfolioTask } from "./workspace-portfolio-view";
 import { normalizeTodoSubmission } from "./todo-admission";
 import { DEFAULT_GOAL_MODE_CFG, goalBrief, goalStep, type GoalModeCfg } from "./goal-mode";
 import { totalTokens } from "./session-runner";
@@ -180,6 +182,8 @@ export interface TodoQueue {
       onMainAccepted?: (id: number) => void;
       /** Internal. A signed CI failure narrowed by the operator's project policy. */
       ciTask?: CiTask;
+      /** Operator Workspace. This receipt is observed only after the enqueue transaction commits. */
+      portfolio?: { assignment: PortfolioAssignment; committed: (receipt: { revision: number; todoId: number }) => void };
       /** Plan P2 2.2 (ADR-0122): "1M for this order", from the company's `long_context` or the operator's phrase. Stored
        *  in the `todo_size_set` provenance, so a queued start, a retry and a continuation keep it. */
       longContext?: boolean;
@@ -959,6 +963,19 @@ export function createTodoQueue(q: TodoQueueDeps): TodoQueue {
       return { kind: "refused", reason: "launcher_origin", text: "Not started: this todo's origin does not match the launcher." };
     }
     const ci = ciAdmission(ledger, t, now());
+    const portfolioCurrent = (todo: TodoRow) => portfolioAdmission(ledger, todo, l.deps.workRoot ?? q.dispatchOpts?.root, now());
+    const portfolio = portfolioCurrent(t);
+    const cancelStalePortfolio = (): Extract<LaunchOutcome, { kind: "refused" }> => {
+      const text = "The portfolio assignment changed. Review it in Workspace before starting more work.";
+      closeUnrun(t.id, "cancelled", text);
+      ledger.recordEvent("portfolio_assignment_stale", { data: { project: t.project, todoId: t.id } });
+      settleWait(t);
+      return { kind: "refused", reason: "portfolio_stale", text };
+    };
+    if (portfolio === "stale") return cancelStalePortfolio();
+    if (portfolio === "current" && !q.mainWorkspace && registry.findByFolder(t.folder)?.status === "running")
+      return { kind: "refused", reason: "portfolio_session_open", text: "The portfolio task waits for its own order." };
+
     const cancelStaleCi = (): Extract<LaunchOutcome, { kind: "refused" }> => {
       const text = "The CI assignment expired or changed. Review the current failure before starting another task.";
       closeUnrun(t.id, "cancelled", text);
@@ -1011,7 +1028,7 @@ export function createTodoQueue(q: TodoQueueDeps): TodoQueue {
         if(freshHold || check) { await q.mainWorkspace.refused(claim);return refusedWait(t,freshHold??check!.wait,freshHold?`Not started: ${freshHold}.`:notStarted(check!),freshHold?undefined:check!.holder); }
       } catch(e) {await q.mainWorkspace.refused(claim);throw e;}
       // Best of N (ADR-0120): only a prepared worktree attempt forks. Off: `forkBestOfN` reads nothing more.
-      if(claim.placement==='worktree' && prepared) {
+      if(claim.placement==='worktree' && prepared && portfolio !== "current") {
         let siblings: Awaited<ReturnType<typeof forkBestOfN>>;
         try { siblings=await forkBestOfN(t,l); } catch(e) { await q.mainWorkspace.refused(claim);throw e; }
         if(siblings)return runGroup(t,l,quiet,{claim,prepared},siblings);
@@ -1026,6 +1043,10 @@ export function createTodoQueue(q: TodoQueueDeps): TodoQueue {
     if (claim && ci === "current" && ciAdmission(ledger, t, now()) !== "current") {
       await q.mainWorkspace!.refused(claim);
       return cancelStaleCi();
+    }
+    if (portfolio === "current" && portfolioCurrent(t) !== "current") {
+      if (claim) await q.mainWorkspace!.refused(claim);
+      return cancelStalePortfolio();
     }
     if (!claim) timing(t.id, ["eligible", "claimed"]);
     waitsNoted.delete(t.id);
@@ -1063,7 +1084,7 @@ export function createTodoQueue(q: TodoQueueDeps): TodoQueue {
         quietStart: quiet,
         // A checkout scan or handoff leaves time for another session, branch
         // change or operator command. Subscribe to any new sibling commit hold.
-        recheckLaunch: !prepared && t.lane === "main" && t.status === "queued" ? () => {
+        recheckLaunch: (!prepared || portfolio === "current") && t.lane === "main" && t.status === "queued" ? () => {
           const fresh = ledger.todoById(t.id);
           if (fresh?.status !== "queued" || fresh.folder !== t.folder || fresh.orderId !== t.orderId)
             return { reason: "stale_workspace_claim", text: "This task left the queue during preparation." };
@@ -1072,6 +1093,7 @@ export function createTodoQueue(q: TodoQueueDeps): TodoQueue {
             : holdReason(l.deps, t.workClass, now()) ?? (claim && (admission = q.mainWorkspace?.recheck(claim))?.wait);
           if (reason) return { reason, text: admission?.wait === reason ? admissionText(admission) : waitWords(reason) };
           if (ci === "current" && ciAdmission(ledger, fresh, now()) !== "current") return cancelStaleCi();
+          if (portfolio === "current" && portfolioCurrent(fresh) !== "current") return cancelStalePortfolio();
           return checkPrBranch();
         } : undefined,
         // A transfer can spend most of a minute writing its note before
@@ -2041,6 +2063,10 @@ export function createTodoQueue(q: TodoQueueDeps): TodoQueue {
       if (p.prLinkId !== undefined && deps.providers?.ownWork === "codex") return `PR round not queued: a round needs the Claude worker's governor, and the worker SDK is Codex.`;
       const normalized = normalizeTodoSubmission(p, { ...deps, workRoot: deps.workRoot ?? q.dispatchOpts?.root, desks: q.dispatchOpts?.desks }, replyChat === CUSTOMER_CHAT);
       const { folder } = normalized;
+      if (p.portfolio && (!folder || folder !== p.portfolio.assignment.folder || replyChat === CUSTOMER_CHAT ||
+          p.workClass !== "background" || p.lane === "side" || p.planId !== undefined || p.operatorMessageId !== undefined || p.ciTask))
+        throw new PortfolioConflict();
+
       if (p.ciTask && (!folder || replyChat === CUSTOMER_CHAT || p.lane === "side" || p.workClass !== "background"))
         return "CI assignment refused by the project queue.";
       // Unknown project: dispatch reports it exactly as before, and no todo is created.
@@ -2126,6 +2152,7 @@ export function createTodoQueue(q: TodoQueueDeps): TodoQueue {
       // A free project under a hold (reload, cooldown, reserve) is refused exactly as before, by
       // dispatch itself, and no todo is created — the queue never turns a refusal into a promise.
       if (!mustWait && holdReason(deps, p.workClass, now())) {
+        if (p.portfolio) throw new PortfolioConflict();
         if (lifted) recordResumedByOrder(folder, project, p.operatorMessageId, undefined, lifted.ahead, p.cause);
         return liftNote + (await dispatchToProject(folder, p.brief, deps, replyChat, { ...q.dispatchOpts, root: deps.workRoot ?? q.dispatchOpts?.root, workClass: p.workClass, ...traced }));
       }
@@ -2135,11 +2162,21 @@ export function createTodoQueue(q: TodoQueueDeps): TodoQueue {
       );
       // A restart can never expose a queued specialist without its release check.
       const after: Array<() => void> = [];
-      const t = p.ciTask ? ledger.transaction(() => {
+      const portfolio = p.portfolio;
+      let receipt: { revision: number; todoId: number } | undefined;
+      const t = portfolio || p.ciTask ? ledger.transaction(() => {
+        if (portfolio) {
+          const task = readyPortfolioTask(ledger, portfolio.assignment, deps.workRoot ?? q.dispatchOpts?.root, now());
+          if (task.workKind !== p.workKind || p.acceptance?.length !== task.criteria.length ||
+              !p.acceptance.every((criterion, index) => criterion.kind === "required-human" && criterion.origin === "operator" &&
+                criterion.text === task.criteria[index])) throw new PortfolioConflict();
+        }
         const row = enqueue(after);
-        bindCiTask(ledger, p.ciTask!, row);
+        if (p.ciTask) bindCiTask(ledger, p.ciTask, row);
+        if (portfolio) receipt = { ...bindPortfolioTodo(ledger, portfolio.assignment, row, now()), todoId: row.id };
         return row;
       }) : enqueue();
+      if (receipt) portfolio?.committed(receipt);
       for (const fn of after) fn();
       sizeSet(t);
       if (p.parentOrderId) parents.set(t.id, p.parentOrderId);
@@ -2178,8 +2215,8 @@ export function createTodoQueue(q: TodoQueueDeps): TodoQueue {
       }
       const r = await launch(t, { deps, replyChat }, false);
       if (r.kind === "refused") {
-        if (r.reason === "goal_stale") return r.text;
-        if (r.reason === "ci_session_open" || q.mainWorkspace) {
+        if (r.reason === "goal_stale" || r.reason === "portfolio_stale") return r.text;
+        if (r.reason === "ci_session_open" || r.reason === "portfolio_session_open" || q.mainWorkspace) {
           p.onMainAccepted?.(t.id);
           const w = readTodoWait(ledger, t.id);
           return `queued as #${t.id} for ${project} — ${w ? waitLine(w, holderView(), now(), "worker") : waitWords(r.reason)}`;

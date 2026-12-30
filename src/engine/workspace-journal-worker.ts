@@ -32,7 +32,7 @@ parentPort!.on("message", (query: WorkspaceQuery | null) => {
         deployTargets:project => map.targets(project),
       }, now, Number.MAX_SAFE_INTEGER, sessions);
       return workspaceView({
-        ledger, registry:map, sessions, list, companion, now, composeFolders, ...options.settings,
+        ledger, registry:map, sessions, list, companion, now, workRoot, composeFolders, ...options.settings,
         services:(project, visible) => readServiceSummary(neoFolder, project, now, options.serviceDirectory, visible),
       }, environment);
     });

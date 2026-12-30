@@ -15,6 +15,9 @@ import { findSecret } from "./secret-patterns";
 import type { ServiceSummary } from "./service-evidence";
 import { goalView, type Goal } from "./workspace-goals";
 import { mapped, productTarget, type Product } from "./workspace-product";
+import { canDelegatePortfolio } from "./workspace-portfolio";
+import type { PortfolioView } from "./workspace-portfolio-types";
+import { portfolioView } from "./workspace-portfolio-view";
 
 export interface WorkspaceProject extends MobileProject {
   activity: WorkspaceActivity;
@@ -36,6 +39,7 @@ export interface WorkspaceProject extends MobileProject {
 }
 export interface WorkspaceView {
   plannerEnabled?: boolean;
+  portfolio?: PortfolioView;
   version: 1;
   at: number;
   companion: boolean;
@@ -56,6 +60,8 @@ export interface WorkspaceDeps {
   products?: Array<{ product: Product; reviewed?: string }>;
   services?: (project: string, visible: (fact: ServiceSummary) => boolean) => ServiceSummary[];
   goals?: Goal[];
+  includePortfolio?: boolean;
+  workRoot?: string;
 }
 const safeName = (v: string) => /^[\w.-]{1,100}$/.test(v) && !findSecret(v);
 const revision = (v: string | undefined) => v && /^[0-9a-f]{40}$/.test(v) ? v : undefined;
@@ -128,7 +134,9 @@ function deployment(ledger: Ledger, p: WorkspaceProject, folder: string, environ
     ...(verified ? { verificationId: v.id } : {}) };
 }
 
-export function workspaceView(d: WorkspaceDeps, environment: Environment = "dev"): WorkspaceView {
+export type WorkspaceSources = Pick<WorkspaceDeps, "ledger" | "registry" | "sessions" | "list" | "now" | "includePortfolio">;
+
+export function workspaceSources(d: WorkspaceSources) {
   const graph = d.registry.graph();
   // A service report is indexed by project name. Never attach it, an actionable card, or a
   // phone grant to whichever of two equally named checkouts happened to be returned first.
@@ -147,9 +155,23 @@ export function workspaceView(d: WorkspaceDeps, environment: Environment = "dev"
   for (const n of graph.projects()) bind(n, graph.entry(n)!.folder);
   // Rank before capping the expensive evidence reads. A busy project near the
   // end of the alphabet must remain visible among hundreds of idle projects.
-  const visible = workspaceActivity(sessions, work, d.list.rows)
+  const sources: WorkspaceSource[] = [...d.list.rows];
+  if (d.includePortfolio !== false) {
+    const known = new Set(sources.map(p => p.name));
+    for (const name of graph.projects()) {
+      if (!known.has(name) && !ambiguous.has(name)) sources.push({
+        name, folder: graph.entry(name)!.folder, health: "unknown", needs: 0,
+      });
+    }
+  }
+  const visible = workspaceActivity(sessions, work, sources)
     .filter(({p}) => safeName(p.name) && !ambiguous.has(p.name));
   const selected = visible.sort((a, b) => a.priority - b.priority).slice(0, PAGE_MAX);
+  return { graph, ambiguous, work, selected, total: visible.length };
+}
+
+export function workspaceView(d: WorkspaceDeps, environment: Environment = "dev"): WorkspaceView {
+  const { graph, ambiguous, work, selected, total } = workspaceSources(d);
   const rows = selected.map(r => r.p);
   const facts = d.ledger.workspaceFacts(rows, 20, 5);
   const hidden = new Map<string, number>();
@@ -207,5 +229,11 @@ export function workspaceView(d: WorkspaceDeps, environment: Environment = "dev"
     }
     p.clients = [...new Set(p.impacts.map(i => i.client))].sort();
   }
-  return { version: 1, at: d.now, companion: d.companion, environment, graph: status, projects, total: visible.length };
+  const portfolio = d.includePortfolio === false ? undefined : portfolioView(d.ledger, rows, work, d.now, {
+    partial: total > rows.length || ambiguous.size > 0,
+    canDelegate: scope => environment === "dev" && canDelegatePortfolio(scope, d.workRoot),
+  });
+  return { version: 1, at: d.now, companion: d.companion, environment, graph: status, projects, total,
+    ...(portfolio ? { portfolio } : {}) };
+
 }

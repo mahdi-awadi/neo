@@ -145,6 +145,8 @@ import { todoTitle } from "./todo-title";
 import { createCheckpointWatch, steerAllows, createResumeProbe, type ResumeProbe } from "./context-checkpoint";
 import { APPROVAL_WAIT, clearDecisionBlock, describeSession, planApprovalBlock, sessionEvidence, sessionsReport, stateOf } from "./session-status";
 import { knownProjects, projectDeps, projectSummaries, summaryLine } from "./project-view";
+import { canDelegatePortfolio, PORTFOLIO_ROADMAP_PREFIX } from "./workspace-portfolio";
+import { portfolioFacts } from "./workspace-portfolio-view";
 import { DEFAULT_LIVENESS_THRESHOLDS, type LivenessThresholds } from "./liveness";
 import type { CodebaseMemoryIndexer, IndexResult } from "./codebase-memory";
 import { codexCodebaseMemory } from "./codex-codebase-memory";
@@ -4471,6 +4473,18 @@ function companyProjectLines(deps: DispatchDeps, now: number): { lines: string[]
     const r = projectSummaries(d, now, PAGE_MAX + 1);
     const rows = r.rows.filter((x) => x.name !== company).slice(0, PAGE_MAX);
     const hidden = company !== undefined && knownProjects(d).includes(company) ? 1 : 0;
-    return { lines: rows.map(summaryLine), total: r.total - hidden };
+    const lines = rows.map(summaryLine);
+    if (process.env.NEO_WORKSPACE !== "1" || !deps.ledger.hasMetaWithPrefix(PORTFOLIO_ROADMAP_PREFIX))
+      return { lines, total: r.total - hidden };
+    const folders = Map.groupBy(deps.ledger.folders(), f => basename(f));
+    const { facts } = portfolioFacts(deps.ledger, rows.filter(p => (folders.get(p.name)?.length ?? 0) <= 1),
+      deps.ledger.workspaceTasks(), now, { canDelegate: scope => canDelegatePortfolio(scope, deps.workRoot) });
+    const rank = new Map(facts.filter(f => f.row.roadmap.tasks.length > 0).map((f, index) => [f.row.project, { f, index }]));
+    return { lines: rows.map((row, i) => {
+      const match = rank.get(row.name);
+      if (!match) return lines[i]!;
+      const next = match.f.row.next;
+      return `${lines[i]} · portfolio rank ${match.index + 1} · ${[next.taskId, next.action, next.owner, next.reason, next.risk].filter(Boolean).join(" ")}`;
+    }), total: r.total - hidden };
   });
 }

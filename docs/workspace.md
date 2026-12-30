@@ -30,6 +30,18 @@ While visible, Workspace refreshes every 15 seconds. An open dialog, a pending a
 
 Phone pairing is separate. Set `NEO_COMPANION=1` to expose **Pair phone** for the selected project. Set `NEO_COMPANION_READ_ONLY=1` to prevent phone answers. Select the one-time code and copy it privately. It disappears on expiry, project change or hiding the tab. A code requested before hiding the tab stays hidden even if it arrives after you return. **Revoke all phones** invalidates outstanding grants and codes. Revoke before disabling the feature.
 
+## Manage the portfolio
+
+**Portfolio** ranks the accessible checkouts and shows the next action, its owner role and any deadline at risk. Open a project to see its lifecycle, milestones, release targets, epics, tasks and dependencies. A checkout can appear as **Unplanned** before it runs work. Coverage is marked partial when Workspace has to omit projects. Service health comes from the existing project view.
+
+Use Development to edit a roadmap or review a ready task for delegation. Dates are UTC calendar days. A task inherits its milestone's deadline when that date is earlier, and work becomes overdue after the end of that day. Dependencies are within one project. Use the existing compatibility and client views for cross-project impacts.
+
+Every task has an accountable owner, code work profile and one or more acceptance criteria. Delegation puts an operator-authorized background task in the project's ordinary main queue. Its criteria become required human checks. Queue holds, budgets and plan or tool approvals use Console. A linked task's contract is frozen. If another tab changes the roadmap, refresh before submitting the intended edit again. After any uncertain submission, refresh to check for the linked todo before acting.
+
+Verified work uses an accepted project policy with checks, verification in enforce mode, passing evidence tied to the linked order and revision, and recorded acceptance passes. An older unchecked run, a no-change outcome without recorded acceptance, or an approved plan without matching task criteria stays unverified. Plans brought in by an engine workflow keep their Console cards. A changed plan version needs the existing operator review before its link can be updated. Release targets are scheduling metadata.
+
+Workspace shows daily and weekly previews over dated task evidence and current blockers. The existing `attention.digestAt` heartbeat saves local report cuts, with the weekly cut on `brief.weeklyDay` in server time. Local follow-up tracks actionable state changes once per attempt and resolves them on recovery. Set `NEO_WORKSPACE_PORTFOLIO_DIGEST=1` on the console process only to include the sections in the existing attention digest. The opt-in is off by default. A failed post or missing sink leaves the saved local reports available. See [the portfolio ADR](adr/0176-workspace-portfolio.md).
+
 ## Read the evidence
 
 - The project list has the existing console limit. Ambiguous folder names are omitted so checkouts cannot share grants, decisions or service evidence.
