@@ -100,6 +100,9 @@ export async function runOperationsDelivery({ workRoot, operator, ledgerPath, pr
     ledger.setOrderEnd(orderId, { verdict: verdict.verdict, headSha: candidate.head, verificationId: proof.id });
     ledger.updateTodo(todo.id, { status: "awaiting-acceptance" });
     if (!(await queue.acceptTodo(todo.id, Date.now())).includes("accepted")) throw new Error("Operator acceptance was refused");
+    const operatorPass = ledger.todoById(todo.id)?.passes.a1;
+    if (operatorPass?.by !== "operator" || operatorPass.verificationId !== proof.id)
+      throw new Error("The operator pass was not bound to the exact fixture verification");
     const artifact = packageCandidate(fixture, candidate.head);
     function report(source: OperationsReceipts) {
       const session = monitor.open(true);
@@ -144,6 +147,8 @@ export async function runOperationsDelivery({ workRoot, operator, ledgerPath, pr
         todoId: todo.id, orderId, verificationId: proof.id, acceptanceDigest: candidate.acceptanceDigest,
         policyHash: candidate.policyHash, deploymentId: recovery.deployment },
       captures: { first: first.captureSha256, broken: broken.captureSha256, recovered: observed.captureSha256 },
+      independent: { checks: independent.checks, captures: independent.captures },
+      operatorPass: { by: operatorPass.by, verificationId: operatorPass.verificationId },
       steps: { todos: ledger.todosForIncident(incident.id).length, workerStarts: web.workerStarts(),
         red: candidate.red.classification, verified: independent.result } };
   } finally {

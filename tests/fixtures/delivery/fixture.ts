@@ -358,7 +358,7 @@ export async function repair(f: Fixture, identity: RepairIdentity, broken: Obser
   git(f.folder, "add", "--all"); // a caller's approved wizard artifacts belong to this same candidate
   git(f.folder, "commit", "-qm", "Include partial boxes in the parcel quote");
   const head = git(f.folder, "rev-parse", "HEAD");
-  const dev = await observe(f, head, "repaired-dev");
+  const dev = await observe(f, head, "repaired-dev-" + f.project);
   if (!dev.passed) throw new Error("The restarted development app still exhibits the defect");
   const claim: Claim = { status: "ready", summary: task.id, ran: [], changed: [SERVICE, TEST], ref: { commit: head }, risks: [], assumptions: [] };
   hub.recordClaim(orderId, f.folder, claim, Date.now());

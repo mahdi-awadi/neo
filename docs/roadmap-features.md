@@ -1,8 +1,25 @@
-# Email drafts and Workspace
+# Roadmap features and local evidence
 
-These are opt-in features of the development build. Neither is required by Neo Solo. The following settings apply to the daemon after an authorized restart.
+Use this map to find setup and local checks for the [Neo roadmap](https://github.com/mahdi-awadi/neo/issues/5).
+
+| Issue | Feature guide | Local check entry point |
+| --- | --- | --- |
+| #6 | [Engine and foundation](../MVP-PLAN.md#current-local-acceptance) | `bun --no-env-file tools/mvp-check.ts` |
+| #7 | [Workspace](workspace.md) and [portfolio decisions](adr/0176-workspace-portfolio.md) | [Workspace operations](../tests/workspace-operations.test.ts) and [portfolio](../tests/workspace-portfolio.test.ts) |
+| #8 | [Project lifecycle wizards](#project-lifecycle-wizards) | [Integrated wizard browser](../tests/workspace-wizard-integrated-browser.test.ts) |
+| #9 | [Scoped service connections](connection-rehearsal.md) | [Connection broker](../tests/connections-broker.test.ts) and [CLI](../tests/connections-cli.test.ts) |
+| #10 | [Portfolio delivery](#portfolio-delivery) | [Independent delivery loop](../tests/delivery-loop.test.ts) and [delivery status](../tests/delivery-status.test.ts) |
+| #11 | [Incident monitoring](incident-monitor.md), [operations evidence](operations-evidence.md) and [backup](backup.md) | [Incident wizard](../tests/incident-monitor-wizard.test.ts), [operations delivery](../tests/operations-delivery.test.ts) and [recovery drill](../tests/ops-drill.test.ts) |
+| #12 | [Private support cases](support.md) and [intake](support-intake.md) | [Support delivery](../tests/support-workflow-delivery.test.ts) and [browser](../tests/support-workflow-browser.test.ts) |
+| #13 | [Engineering efficiency and golden reports](engineering-efficiency.md) | [Scheduled evidence](../tests/efficiency-loops.test.ts) and [golden accounting](../tests/efficiency-golden.test.ts) |
+| #14 | [Planner](#finance-and-reminders) and [FinOps](finops.md) | [Planner records](../tests/planner-records.test.ts) and [FinOps dashboard](../tests/finops-dashboard.test.ts) |
+| #15 | [Delivery and scale rehearsal](../tests/fixtures/delivery/README.md) and [Solo trial](solo-pilot.md) | [Portfolio and operations rehearsals](#portfolio-and-operations-rehearsals) |
+
+Run linked test files from the repository root with `bun --no-env-file test --timeout 120000 ./tests/<file>.test.ts`. Check the selected cases ran with zero skips. Record the Neo source revision and worktree status with the logs and receipts. See the [release policy](release-policy.md) for deployment authorization and live verification.
 
 ## Customer email
+
+Gemini email drafts and the Workspace Planner are opt-in features of the development build. Neo Solo can run without either. The daemon reads these settings after an authorized restart.
 
 Keep the existing gateway configured for the authenticated inbox. To choose Gemini for email drafts, set `NEO_GEMINI_EMAIL_MODEL` to an available Gemini text model ID beginning with `gemini-`, set `GEMINI_API_KEY` in the daemon's private environment and use `providers.customerWork` set to `gemini`. Solo blocks the API. Do not place keys in a project or browser.
 
@@ -66,3 +83,16 @@ Check for zero skips. Tests use disposable data and simulated Gemini responses. 
 In Workspace, edit a development roadmap task to select a delivery specialist and requested size. Automatic selection follows the work kind. Documentation defaults to quick, ordinary work to standard, and migrations to big. A higher requested size, forced provider size and sensitive-change guard still apply. The task editor keeps the accountable owner separate from worker routing. A delegated task's saved contract stays fixed through queue retries and handoffs.
 
 Open a linked task to check local verification, PR feedback, the reported CI attempt, merge revision, release artifact and observed service health. These fields use exact, existing receipts. A new merge revision needs its own checks. The release view keeps observed task behavior unknown until there is evidence of the agreed behavior on that released revision. A CI workflow, deploy job or health response alone supplies no such evidence. This view has no publication, merge, deployment or approval controls.
+
+## Portfolio and operations rehearsals
+
+With dependencies and Playwright Chromium installed, use a private test home with live SDK switches unset and run these as separate commands. Follow the [delivery fixture setup](../tests/fixtures/delivery/README.md) to set the browser cache and an optional private `NEO_REHEARSAL_DIR` outside the checkout for the synthetic receipts.
+
+```sh
+bun --no-env-file test --timeout 120000 ./tests/operations-delivery.test.ts
+NEO_PORTFOLIO_SCALE=1 bun --no-env-file test --timeout 120000 ./tests/portfolio-delivery.test.ts
+bun --no-env-file tools/ops/portfolio-recovery.ts
+bun --no-env-file test --timeout 120000 ./tests/golden-grade.test.ts
+```
+
+The operations case rehearses detection, repair and exact local verification through readiness and simulated recovery. The portfolio case expands one ledger across 1, 3 and 10 development fixtures and reconciles verified work after reopen. The recovery drill separately exercises process interruption and restore. For a grader comparison, use identical test and fixture bytes on clean baseline and candidate snapshots and compare individual outcomes. Fixture timing measures local wall time. Live behavior, comparative worker quality, actual spend and active operator time require separate evidence.
