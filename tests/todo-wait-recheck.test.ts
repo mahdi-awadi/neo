@@ -38,12 +38,13 @@ function setup(withAdmission = false, onHandoffStart?: () => void, scheduleParke
   const ledger = openLedger(":memory:"); const registry = createRegistry();
   const replies: string[] = [];
   const deps: DispatchDeps = { models: cfg.models, workers: cfg.workers, providers: cfg.providers, workerContext: cfg.workerContext, workerEnv: cfg.workerEnv, workerShell: cfg.workerShell, contextPolicy: cfg.contextPolicy, sizes: cfg.sizes, governor: cfg.governor, ledger, registry, meter: createMeter({ windowBudgetUsd: 100, reservePct: .2 }), trust: openTrustStore(":memory:"), workRoot: root, reply: (_c: number, text: string) => { replies.push(text); }, askApproval: async () => "deny" };
-  // A finished 1M "big" Claude session; the next ordinary todo runs at 200k, so a handoff is needed first.
+  // The todo is a repeat of a known 1M Claude task, so it needs a handoff before running at 200k.
   const prior = { id: "old-big", source: "neo" as const, folder, task: "earlier big order", chatId: SUB_CHAT, createdAt: 1 };
   const s = registry.add(prior, 1); registry.setStatus(s.id, "idle"); registry.setSdkSessionId(s.id, "big-original", "subscription");
   ledger.recordOrder(prior); ledger.recordSession(prior.id, "big-original", "subscription");
-  recordSessionContextLaunch(ledger, { sdkSessionId: "big-original", ...profileDeps(cfg, "dispatch", { orderSize: "big" }) });
+  recordSessionContextLaunch(ledger, { sdkSessionId: "big-original", claudeBilling: "subscription", ...profileDeps(cfg, "dispatch", { orderSize: "big" }) });
   const todo = ledger.addTodo({ project: "project", folder, brief: "next request", workClass: "interactive", createdBy: "operator", size: "standard" }, 2);
+  ledger.setOrderStart(prior.id, { todoId: todo.id });
   const state = { started: 0, handoffs: 0, now: 10_000 };
   const admission = withAdmission ? createQueueMainWorkspace({ ledger, registry, cfg: readParallelCfg(undefined, () => {}), now: () => state.now, facts: (t: import("../src/engine/ledger").TodoRow) => ({ project: t.project, projectFolder: t.folder, configuredSlots: 1, hostCap: 4, provider: "subscription" as const, gitAvailable: false, sealedProfileAvailable: false, localExecutorAvailable: false, checkImageLocal: false, dockerAvailable: false, frozenChecksAvailable: false }) } as never) : undefined;
   const makeQueue = () => { const q = createTodoQueue({ ledger, registry, now: () => state.now, scheduleParked, ...(admission ? { mainWorkspace: admission } : {}), waitAlertMs: () => 10 * 60_000, onFailure: () => "continue", dispatchOpts: {
@@ -224,20 +225,24 @@ test("the same, with the production main-workspace admission", async () => {
 
 const ADMITTED = true;
 
-test("a todo submitted while the transition is blocked is kept, the reply says why, and the pump starts it once clear", async () => {
+test("submission behind a blocked same-task transition stays queued and the pump releases the head once clear", async () => {
   const { folder, ledger, queue, deps, state, todo, block, unblock } = setup(ADMITTED);
-  ledger.updateTodo(todo.id, { status: "cancelled" });
   block();
+  await queue.pump();
+  const wait = readTodoWait(ledger, todo.id)!;
+  expect(wait.text).toContain("git could not be read");
+  expect(wait.text).toContain("starts by itself");
   const out = await queue.submit({ project: "project", brief: "second request", workClass: "interactive", engineSize: "standard" }, deps, 1);
-  expect(out).toContain("git could not be read");
-  expect(out).toContain("starts by itself");
-  const row = ledger.listTodos({ folder, statuses: ["queued"] })[0]!;
+  const rows = ledger.listTodos({ folder, statuses: ["queued"] });
+  expect(rows.map(row => row.brief)).toEqual(["next request", "second request"]);
+  expect(out).toContain(`queued as #${rows[1]!.id}`);
   expect(state.started).toBe(0);
   unblock();
   await queue.pump(); await tick();
   expect(state.started).toBe(1);
-  expect(ledger.todoById(row.id)?.status).toBe("running");
-  expect(readTodoWait(ledger, row.id)).toBeUndefined();
+  expect(ledger.todoById(todo.id)?.status).toBe("running");
+  expect(readTodoWait(ledger, todo.id)).toBeUndefined();
+  expect(ledger.todoById(rows[1]!.id)?.status).toBe("queued");
 });
 
 test("a waiting todo shows its reason in `todo list` and in the sessions project line", async () => {
@@ -450,6 +455,7 @@ test("a direct session wakes its queued task after the grace and actual close wi
   const { root, folder, deps, ledger, registry, state, queue, todo } =
     setup(true, undefined, (delay, wake) => timers.push({ delay, wake }));
   registry.remove("old-big");
+  ledger.recordSession("old-big", "", "subscription");
   let handlers!: RunHandlers, active = true, bg = false, closed = 0;
   const done = Promise.withResolvers<RunResult>();
   const run = await handleMessage(`/open ${folder} original request`, 12, {

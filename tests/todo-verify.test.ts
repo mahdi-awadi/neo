@@ -8,7 +8,7 @@ import { openLedger, type TodoRow } from "../src/engine/ledger";
 import { createRegistry } from "../src/engine/registry";
 import { createMeter } from "../src/engine/budget";
 import { openTrustStore } from "../src/engine/trust";
-import type { DispatchDeps, TodoEnd } from "../src/engine/dispatch";
+import { SUB_CHAT, type DispatchDeps, type TodoEnd } from "../src/engine/dispatch";
 import type { RunResult } from "../src/engine/session-runner";
 import type { Order } from "../src/types";
 import { readQueueTimeline } from "../src/engine/queue-timing";
@@ -378,18 +378,40 @@ test("reverify of an awaiting-acceptance todo applies the new verdict (a fail ->
 
 // ---- final review findings (W1) ----
 
-test("review finding 5: a brief delivered into the operator's open session stays done and says it is not verified by Neo (spec 5)", async () => {
+test("review finding 5: an owned continuation delivered into an open session stays done and records that Neo did not verify it (spec 5)", async () => {
   const s = setup();
   const hub = { ...fakeHub({ mode: "observe" }).hub, cfg: () => DEFAULT_VERIFY_CFG } as unknown as VerifyHub;
   wire(s, hub);
-  const live = s.registry.add({ id: "d1", source: "neo", folder: s.folder, task: "x", chatId: -2, createdAt: 0 }, 0);
-  s.registry.setStatus(live.id, "running");
-  s.registry.attachControl(live.id, { followUp: () => {}, queued: () => 0, active: () => false, interrupt: async () => {} });
-  const out = await s.queue.submit({ project: "alpha", brief: "into the open one", workClass: "interactive" }, s.deps, 1);
-  const t = s.ledger.listTodos({ folder: s.folder, limit: 5 })[0]!;
-  expect(t.status).toBe("done");
-  expect(t.result).toContain("not verified by Neo (your open session)");
-  expect(out).toContain("not verified by Neo (your open session)");
+
+  const work = { project: "alpha", folder: s.folder, brief: "into the open one", workClass: "interactive", createdBy: "operator" } as const;
+  const prior = s.ledger.addTodo(work, 1);
+  const order = { id: "d1", source: "neo", folder: s.folder, task: work.brief, chatId: SUB_CHAT, createdAt: 2 } as const;
+  s.ledger.recordOrder(order);
+  s.ledger.setOrderStart(order.id, { todoId: prior.id });
+  s.ledger.recordSession(order.id, "open-thread", "subscription");
+  s.ledger.setMeta("worker-context-launch:open-thread", { provider: "subscription", claudeBilling: "subscription",
+    model: "opus", orderSize: "ordinary", contextTokens: 200000 }, 2);
+  s.ledger.updateTodo(prior.id, { status: "done", orderId: order.id });
+  const continuation = s.ledger.continueTodo(prior.id, work, 3);
+
+  const live = s.registry.add(order);
+  s.registry.setSdkSessionId(live.id, "open-thread", "subscription");
+  const delivered: string[] = [];
+  s.registry.attachControl(live.id, { followUp: text => void delivered.push(text), queued: () => 0, active: () => false, interrupt: async () => {} });
+  await s.queue.pump();
+  const row = s.ledger.todoById(continuation.id)!;
+  expect(delivered).toHaveLength(1);
+  expect(delivered[0]).toContain(work.brief);
+  expect(row.status).toBe("done");
+  expect(row.result).toContain("not verified by Neo (your open session)");
+  expect(s.ledger.orderFacts(row.orderId!).verdict).toBeUndefined();
+
+  const out = await s.queue.submit({ project: "alpha", brief: "independent work", workClass: "interactive" }, s.deps, 1);
+  const unrelated = s.ledger.listTodos({ folder: s.folder, statuses: ["queued"] })[0]!;
+  expect(out).toContain(`queued as #${unrelated.id}`);
+  expect(out).not.toContain("not verified by Neo (your open session)");
+  expect(unrelated.brief).toBe("independent work");
+  expect(delivered).toHaveLength(1);
 });
 
 test("review finding 4: reverify reads the claim from the outcome first (the events table is pruned)", async () => {
