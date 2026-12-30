@@ -626,6 +626,6 @@ export const SIZE_GUIDE =
   "services (a list filter with its API) — a short plan in its task list, test-first, no approval gate. `big`: " +
   "new modules or services, migrations, auth, payment/money, prod or deploy, multi-service work — the full " +
   "flow; a big plan waits for the operator's Approve & build. A text, layout or style change on a money or " +
-  "login screen is not `big`. Only reading a log or a status on the live server is not `big`. Unsure: pick the larger. No size = `big`. The " +
+  "login screen is not `big`. Unsure: pick the larger. No size = `big`. The " +
   "operator's `/quick`, `/full` or \"quick fix\" overrides you. The engine moves an order UP a size when it " +
   "touches a sensitive area or grows, never down, and says so.";

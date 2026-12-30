@@ -5,9 +5,7 @@ import { join } from "node:path";
 import { configureFaults, createFaultReporter } from "../src/engine/fault";
 import { createSizeGuard, touchOf, type GuardFiles, type SizeGuardOpts } from "../src/engine/size-guard";
 import {
-  compileSizeRules,
   DEFAULT_SIZES_CFG,
-  judgeTouch,
   GUARD_ERROR_TEXT,
   JUST_FIX_TEXT,
   measureFailedText,
@@ -580,58 +578,4 @@ test("trusted measurement uses the same commit transition and final measurement"
   expect(trusted.sg.steerTouch(touch, "work")).toBe(native.sg.steer("Bash", { command: "git commit -m checkpoint" }));
   expect(trusted.ups).toEqual(native.ups);
   expect(trusted.sg.end({ planAwaiting: false }).measured).toBe(measured);
-});
-
-// ── read-only ssh (the `prod` exemption) ─────────────────────────────────────────────────────────────
-const sshRules = compileSizeRules(DEFAULT_SIZES_CFG, "p", DEFAULT_PLAN_PATHS);
-const judged = (command: string) => {
-  const touch = touchOf("Bash", { command }, { folder: FOLDER, files: fakeFiles(), rules: sshRules });
-  return judgeTouch("standard", { files: new Map(), services: new Set() }, touch, sshRules).kind;
-};
-
-test("read-only ssh does not move an order; anything else still does", () => {
-  for (const c of [
-    `ssh -i k -o BatchMode=yes h 'cd /srv && docker compose ps'`,
-    "ssh root@10.0.0.1 journalctl -u neo -n 100 --no-pager",
-    `ssh h "docker ps --format '{{.Names}}'"`,
-  ]) expect(judged(c)).toBe("ok");
-  expect(judged(`ssh h "docker logs x 2>&1 | tail -50"`)).toBe("ok");
-  expect(judged(`ssh h "df -h; free -m; uptime" 2>&1 | tail`)).toBe("ok");
-  expect(judged("ssh h cat x; ssh h rm x")).toBe("up");
-  expect(judged("ssh h systemctl restart x")).toBe("up");
-  expect(judged("scp h:/a b")).toBe("up");
-});
-
-test("read-only ssh: text the walker removes or rewrites gives no exemption", () => {
-  expect(judged(`ssh h "bash -c 'rm x' uptime"`)).toBe("up");
-  expect(judged(`ssh h cat eval 'x;rm -rf /'`)).toBe("up");
-  expect(judged(`ssh h sh -c 'rm x' ls`)).toBe("up");
-  expect(judged(`ssh h "cat $HOME_X"`)).toBe("up");
-  expect(judged(`ssh h 'cat $HOME'`)).toBe("up");
-  expect(judged("ssh h 'grep -\\\nr KEY /app'")).toBe("up");
-  // A substitution elsewhere on the line runs a second ssh the walker cannot name.
-  expect(judged("ssh h uptime; OUT=$(ssh h systemctl restart x)")).toBe("up");
-  expect(judged("echo `ssh h rm x`; ssh h ls")).toBe("up");
-  expect(judged(`cd "$(ssh h rm x)" && ssh h ls`)).toBe("up");
-  expect(judged("ssh h ls; cat <(ssh h rm x)")).toBe("up");
-  // `env -S` runs its glued value; bash does not split at a no-break space or a form feed.
-  expect(judged("env -S'ssh h rm x' ssh h ls")).toBe("up");
-  expect(judged("env --split-string='ssh h rm x' ssh h ls")).toBe("up");
-  expect(judged("ssh -i k\u00a0h cat rm -rf /x")).toBe("up");
-  expect(judged("ssh -i k\fh cat rm -rf /x")).toBe("up");
-});
-
-test("read-only ssh: no rules, no exemption; other effects of the segment stay", () => {
-  const o = { folder: FOLDER, files: fakeFiles() };
-  expect(touchOf("Bash", { command: "ssh h uptime" }, o).commands).toEqual(["ssh h uptime"]);
-  const t = touchOf("Bash", { command: "ssh h uptime > out.txt" }, { ...o, rules: sshRules });
-  expect(t.paths.map((p) => p.path)).toEqual(["out.txt"]);
-});
-
-test("read-only ssh through the guard: a standard order is not moved", () => {
-  const { sg, ups } = guard("standard");
-  expect(call(sg, "Bash", { command: "ssh h uptime" })).toBeUndefined();
-  expect(ups).toEqual([]);
-  expect(call(sg, "Bash", { command: "ssh h reboot" })).toBeDefined();
-  expect(ups.length).toBe(1);
 });

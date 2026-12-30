@@ -5,13 +5,12 @@
 // `gitRun()` of git-read.ts); no ledger, no network. Created by dispatch like createPlanWatch.
 import { closeSync, existsSync, openSync, readSync, statSync } from "node:fs";
 import { isAbsolute, join, relative, resolve } from "node:path";
-import { gitCall, hasNestedShell, realish, walkBash, writeTargets } from "./bash-walk";
+import { gitCall, realish, walkBash, writeTargets } from "./bash-walk";
 import { gitRun, type GitRunWithStatus } from "./git-read";
 import type { RunBaseline } from "./commit-finish";
 import type { LaneKind } from "./lanes";
 import { faults } from "./fault";
 import { READ_TOOLS, WRITE_TOOLS } from "./plan-watch";
-import { readOnlySsh } from "./ssh-read";
 import {
   GUARD_ERROR_TEXT,
   JUST_FIX_TEXT,
@@ -21,7 +20,6 @@ import {
   measureFailedText,
   planFirstSteer,
   plannerDenyText,
-  riskRulesHit,
   serviceOf,
   sideStopSteer,
   upSteer,
@@ -298,16 +296,10 @@ export function commandHeads(words: string[]): string[] {
   return heads;
 }
 
-/** Text the walker drops or reads differently from bash, so a second command could hide in it: a substitution,
- *  `env`'s own options (`-S` runs its value), `$HOME` (expanded here), a joined line, and any character outside
- *  plain ASCII, tab and newline (the walker splits words where bash does not). */
-const HIDDEN_TEXT = /\$\(|`|[<>]\(|\benv["']?\s+-|\$\{?HOME|\\\n|[^\x20-\x7e\t\n]/;
-
 /** What one tool call changes or runs, from its input (spec §5.1). Paths are folder-relative; a path
  *  outside the folder is not the project's change and is dropped. Bash writes count 0 lines (the commit
- *  measure counts them). `service` is the guard's to set. With `rules`, an ssh call that only reads on the server
- *  (ssh-read.ts) gives no command head, so the command rules (`prod`) do not see it. */
-export function touchOf(tool: string, input: unknown, o: { folder: string; shellFolder?: string; files?: GuardFiles; rules?: SizeRules }): Touch {
+ *  measure counts them). `service` is the guard's to set. */
+export function touchOf(tool: string, input: unknown, o: { folder: string; shellFolder?: string; files?: GuardFiles }): Touch {
   const files = o.files ?? realGuardFiles;
   // Where the call's relative paths start: the shell's folder (ADR-0092). The change is still the project's (`root`).
   const start = o.shellFolder ?? o.folder;
@@ -342,11 +334,8 @@ export function touchOf(tool: string, input: unknown, o: { folder: string; shell
     });
   } else if (tool === "NotebookEdit" && target) add(target, () => linesOf(str(inp.new_source)).length);
   else if (tool === "Bash" && typeof inp.command === "string") {
-    // Any text that could hide a write on the line: no read-only exemption.
-    const rules = hasNestedShell(inp.command) || HIDDEN_TEXT.test(inp.command) ? undefined : o.rules;
-    const isSecret = (w: string) => rules !== undefined && riskRulesHit([w], rules, ["secrets"]).length > 0;
     walkBash(inp.command, start, (seg) => {
-      if (!rules || !readOnlySsh(seg, isSecret)) touch.commands.push(...commandHeads(seg.words));
+      touch.commands.push(...commandHeads(seg.words));
       // `sed -i SCRIPT FILE…`: writeTargets names every word; the script (no -e/-f given) is not a file.
       const script = seg.words[0] === "sed" && !seg.words.some((w) => /^(?:-e|-f|--expression|--file)/.test(w)) ? seg.words.slice(1).find((w) => !w.startsWith("-")) : undefined;
       for (const t of [...seg.redirects, ...writeTargets(seg).filter((w) => w !== script)]) add(resolve(seg.cwd, t), () => 0);
@@ -445,7 +434,7 @@ export function createSizeGuard(o: SizeGuardOpts): SizeGuard {
   const ignored = (p: string) => rules.ignore.some((g) => g.match(p));
   const key = (tool: string, input: unknown, shellFolder?: string) => `${tool}\0${shellFolder ?? ""}\0${JSON.stringify(input) ?? ""}`;
   const build = (tool: string, input: unknown, shellFolder?: string): Touch => {
-    const t = touchOf(tool, input, { folder: o.folder, ...(shellFolder ? { shellFolder } : {}), files, rules });
+    const t = touchOf(tool, input, { folder: o.folder, ...(shellFolder ? { shellFolder } : {}), files });
     for (const p of t.paths) {
       const service = serviceOf(p.path, rules, hasFile);
       if (service) p.service = service;

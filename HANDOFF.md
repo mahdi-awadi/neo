@@ -15,9 +15,7 @@ live until the next reload (ADR-0054). No push, no CI/CD. ADR-0174 amends ADR-00
   `infrastructure/` counts as deploy at the root only. A source file with "session" in its name still counts as
   auth (agent-session files too); tests and screens do not. Backend money/auth code, migrations, `.env`,
   compose/CI and prod commands still move to BIG.
-- Operator chose "Let read-only checks through" (2026-12-30, ADR-0175): a plain read over `ssh` (logs, status,
-  listings; fixed list in `ssh-read.ts`) no longer moves an order up. Scripts, loops, `$`, `scp` and `rsync` still
-  do, so the gain is small. Not live until a `/reload`.
+- Open (operator's policy): a prod `ssh` command moves an order to BIG even for a read-only check.
 
 ## "database is locked" in ledger transactions · 2026-12-25
 
