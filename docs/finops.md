@@ -53,7 +53,9 @@ makes the history unavailable for that signal. A replacement pin starts its own 
 ## Review a candidate
 
 The dashboard presents resize candidates when repeated CPU, observed peaks and overlapping
-healthy checks qualify. Consolidation review additionally requires same-account resources in the
+healthy checks qualify. Displayed peaks and repeated high-CPU observations come from the
+shared window. Higher peaks elsewhere in the retained history can rule out a downsize or
+consolidation. Consolidation review additionally requires same-account resources in the
 same compatibility group, comparable overlapping samples, and the sum of their peaks to fit
 inside the configured headroom. It includes the observation window, peaks, risks, proof references
 in the monitored resource panel, and the current evidence deadline. The operator reviews
@@ -63,6 +65,7 @@ Use the full **Resource ID** from the monitored resource panel on both the cost 
 quote records. The ID binds the provider, account, endpoint and resource. When one confirmed quote
 and cost match the exact scope, resource, currency, exponent and period, and the quote has confirmed
 fees and a recent observation, the dashboard can show the difference for that period after fees.
+The period must be current, and both rates must be effective by its start.
 A signed difference describes the quote comparison. Consolidation has no single-resource rate
 comparison. Missing rates or fees leave the comparison unavailable.
 

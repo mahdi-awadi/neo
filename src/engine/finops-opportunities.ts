@@ -54,19 +54,30 @@ function sufficient(value: FinopsCoverage | undefined, at: number, policy: Finop
     value.maxGapMs <= policy.maximumGapMs && at - value.last <= policy.maximumGapMs;
 }
 
-function recordedCosts(money: PlannerConfirmedFact[], resource: string) {
-  return money.filter(fact => fact.resource === resource && fact.kind === "infrastructure-cost");
+function sharedWindow(rows: Series[], policy: FinopsMonitorPolicy) {
+  const start = Math.max(...rows.map(row => row.samples[0]!.at));
+  const end = Math.min(...rows.map(row => row.samples.at(-1)!.at));
+  const samples = new Map(rows.map(row => [row, row.samples.filter(sample => sample.at >= start && sample.at <= end)]));
+  if (![...samples.values()].every(points => {
+    const evidence = coverage(points, start);
+    return sufficient(evidence, end, policy) && evidence!.first - start <= policy.maximumGapMs;
+  })) return;
+  return { window: { start, end }, samples };
 }
 
-function comparison(costs: PlannerConfirmedFact[], money: PlannerConfirmedFact[], now: number, policy: FinopsMonitorPolicy): QuoteBasis | null {
-  const quotes = money.filter(row => row.kind === "alternative-quote");
+function comparison(costs: PlannerConfirmedFact[], quotes: PlannerConfirmedFact[], now: number, policy: FinopsMonitorPolicy): QuoteBasis | null {
+  const dayMs = 86_400_000;
+  const quoteCutoff = Math.floor((now - policy.windowMs) / dayMs) * dayMs;
   const matches = costs.flatMap(cost => quotes.flatMap(quote => {
     const { fees, period } = quote;
     if (!fees || !period || !cost.period || quote.resource !== cost.resource ||
-        Date.parse(quote.observed) < Math.floor((now - policy.windowMs) / 86_400_000) * 86_400_000 ||
-        Date.parse(period.end) <= now || quote.money.currency !== cost.money.currency || quote.money.exponent !== cost.money.exponent ||
-        fees.currency !== cost.money.currency || fees.exponent !== cost.money.exponent ||
-        period.start !== cost.period.start || period.end !== cost.period.end) return [];
+        Date.parse(quote.observed) < quoteCutoff ||
+        period.start !== cost.period.start || period.end !== cost.period.end ||
+        quote.money.currency !== cost.money.currency || quote.money.exponent !== cost.money.exponent ||
+        fees.currency !== cost.money.currency || fees.exponent !== cost.money.exponent) return [];
+    // Planner validates the exact UTC dates. Both rates must apply to the entire current period.
+    const start = Date.parse(period.start), end = Date.parse(period.end);
+    if (!(start <= now && now < end && Date.parse(cost.effective) <= start && Date.parse(quote.effective) <= start)) return [];
     const netDifference = cost.money.minor - quote.money.minor - fees.minor;
     if (!Number.isSafeInteger(netDifference)) return [];
     return [{ period, cost: cost.money, quote: quote.money, fees, netDifference: { ...cost.money, minor: netDifference },
@@ -86,7 +97,7 @@ export function finopsOpportunities(series: Series[], money: PlannerConfirmedFac
     siblings.push(row);
     perResource.set(key, siblings);
   }
-  const eligible: { row: Series; health: Series; peak: number; costs: PlannerConfirmedFact[] }[] = [];
+  const eligible: { row: Series; signals: Series[]; fullPeak: number; expiresAt: number; costs: PlannerConfirmedFact[] }[] = [];
   const windowStart = at - policy.windowMs;
   for (const [key, rows] of perResource) {
     const { resource } = rows[0]!;
@@ -111,36 +122,38 @@ export function finopsOpportunities(series: Series[], money: PlannerConfirmedFac
     if (rows.length !== unique.length || metrics.length !== rows.length || !cpu || !health || !usage ||
         !sufficient(usage.coverage, at, policy) ||
         !sufficient(coverage(health.samples, windowStart), at, policy)) continue;
-    const start = Math.max(cpu.samples[0]!.at, health.samples[0]!.at);
-    const end = Math.min(cpu.samples.at(-1)!.at, health.samples.at(-1)!.at);
-    const inCommon = (row: Series) => row.samples.filter(sample => sample.at >= start && sample.at <= end);
-    if (!sufficient(coverage(inCommon(cpu), start), end, policy) || !sufficient(coverage(inCommon(health), start), end, policy) ||
-        unique.some(row => row.signal !== "cpuPercent" && (!sufficient(coverage(inCommon(row), start), end, policy) ||
-          row.samples.some(sample => sample.value !== 1)))) continue;
-    const costs = recordedCosts(money, key);
+    const shared = sharedWindow(unique, policy);
+    if (!shared || unique.some(row => row.signal !== "cpuPercent" && row.samples.some(sample => sample.value !== 1))) continue;
+    const scopedMoney = money.filter(fact => fact.scope.kind === "project" && fact.scope.environment === "dev" &&
+      fact.scope.project === cpu.project && fact.scope.stamp === cpu.stamp && fact.resource === key &&
+      fact.confirmedAt <= at && Date.parse(fact.observed) <= at);
+    const costs = scopedMoney.filter(fact => fact.kind === "infrastructure-cost");
+    const quotes = scopedMoney.filter(fact => fact.kind === "alternative-quote");
     const limit = 100 - policy.headroomPercent;
+    const sharedCpu = shared.samples.get(cpu)!;
+    const peak = Math.max(...sharedCpu.map(sample => sample.value));
     const low = usage.peak <= Math.min(policy.lowPeakPercent, limit);
-    const high = cpu.samples.filter(sample => sample.value > limit).length >= 2;
+    const high = sharedCpu.filter(sample => sample.value > limit).length >= 2;
     const expiresAt = Math.min(...unique.map(row => Math.min(row.expiresAt,
       row.samples.at(-1)!.at + policy.maximumGapMs + 1, row.samples[0]!.at + policy.windowMs + 1)));
     if (low || high) {
       proposals.push({ kind: low ? "resize-down" : "resize-up", resources: [{ key, resource }],
-        window: { start, end }, peaks: [usage.peak], threshold: low ? Math.min(policy.lowPeakPercent, limit) : limit,
-        expiresAt, costIds: costs.map(item => item.id), comparison: comparison(costs, money, at, policy) });
+        window: shared.window, peaks: [peak], threshold: low ? Math.min(policy.lowPeakPercent, limit) : limit,
+        expiresAt, costIds: costs.map(item => item.id), comparison: comparison(costs, quotes, at, policy) });
     }
-    if (low && cpu.compatible) eligible.push({ row: { ...cpu, expiresAt }, health, peak: usage.peak, costs });
+    if (low && cpu.compatible) eligible.push({ row: cpu, signals: unique, expiresAt, fullPeak: usage.peak, costs });
   }
   for (const [index, a] of eligible.entries()) {
     for (const b of eligible.slice(index + 1)) {
-      if (a.row.account !== b.row.account || a.row.compatible !== b.row.compatible || a.health.signal !== b.health.signal ||
-          a.peak + b.peak > 100 - policy.headroomPercent) continue;
-      const comparisonRows = [a.row, a.health, b.row, b.health];
-      const start = Math.max(...comparisonRows.map(row => row.samples[0]!.at));
-      const end = Math.min(...comparisonRows.map(row => row.samples.at(-1)!.at));
-      if (!comparisonRows.every(row => sufficient(coverage(row.samples.filter(sample => sample.at >= start && sample.at <= end), start), end, policy))) continue;
+      if (a.row.account !== b.row.account || a.row.compatible !== b.row.compatible ||
+          a.signals.length !== b.signals.length || a.signals.some(row => !b.signals.some(other => other.signal === row.signal)) ||
+          a.fullPeak + b.fullPeak > 100 - policy.headroomPercent) continue;
+      const shared = sharedWindow([...a.signals, ...b.signals], policy);
+      if (!shared) continue;
+      const peaks = [a.row, b.row].map(row => Math.max(...shared.samples.get(row)!.map(sample => sample.value)));
       proposals.push({ kind: "consolidate", resources: [a.row, b.row].map(({ resourceKey, resource }) => ({ key: resourceKey, resource })),
-        window: { start, end }, peaks: [a.peak, b.peak], threshold: 100 - policy.headroomPercent,
-        expiresAt: Math.min(a.row.expiresAt, b.row.expiresAt), costIds: [...a.costs, ...b.costs].map(item => item.id), comparison: null });
+        window: shared.window, peaks, threshold: 100 - policy.headroomPercent,
+        expiresAt: Math.min(a.expiresAt, b.expiresAt), costIds: [...a.costs, ...b.costs].map(item => item.id), comparison: null });
     }
   }
   return { resources, proposals };

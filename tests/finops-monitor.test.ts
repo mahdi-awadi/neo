@@ -127,6 +127,41 @@ test("settled monitor samples qualify only under live exact dev pins and compara
   for (const other of attempts) {
     expect(webReview(finopsOpportunities(observed.series, [cost, other], at, observed.policy).proposals)?.comparison).toBeNull();
   }
+  for (const [currentCost, currentQuote] of [
+    [cost, { ...quote, effective: "2028-04-04" }],
+    [cost, { ...quote, effective: "2026-09-02" }],
+    [{ ...cost, effective: "2026-09-02" }, quote],
+    [cost, { ...quote, scope: { ...scope, stamp: "b".repeat(64) } }],
+    [cost, { ...quote, confirmedAt: at + 1 }],
+  ] as const) {
+    expect(webReview(finopsOpportunities(observed.series, [currentCost, currentQuote], at, observed.policy).proposals)?.comparison).toBeNull();
+  }
+  expect(webReview(finopsOpportunities(observed.series, [cost, quote, { ...quote, id: "ambiguous" }], at, observed.policy).proposals)
+    ?.comparison).toBeNull();
+  const wider = { ...observed.policy!, windowMs: 120 * 60_000 };
+  const shared = observed.series.map(row => {
+    if (row.resource !== "web" || row.signal !== "cpuPercent") return row;
+    const first = row.samples[0]!;
+    return { ...row, samples: [
+      { ...first, at: first.at - 2 * step, value: 82 },
+      { ...first, at: first.at - step, value: 81 },
+      ...row.samples,
+    ] };
+  });
+  const forWeb = (rows: typeof result.proposals) => rows.filter(row => row.resources.some(resource => resource.resource === "web"));
+  expect(forWeb(finopsOpportunities(shared, [cost, quote], at, wider).proposals)).toEqual([]);
+  const high = shared.map(row => row.resource === "web" && row.signal === "cpuPercent" ? { ...row, samples: row.samples.map(
+    (sample, i) => ({ ...sample, value: [99, 98, 79, 78, 4][i]! }),
+  ) } : row);
+  const review = forWeb(finopsOpportunities(high, [cost, quote], at, wider).proposals);
+  expect(review).toHaveLength(1);
+  expect(review[0]).toMatchObject({ kind: "resize-up", peaks: [79], window: { start: at - 2 * step, end: at } });
+  const low = shared.map(row => row.resource === "web" && row.signal === "cpuPercent" ? { ...row, samples: row.samples.map(
+    (sample, i) => ({ ...sample, value: [19, 18, 5, 3, 4][i]! }),
+  ) } : row);
+  const lowReview = forWeb(finopsOpportunities(low, [cost, quote], at, wider).proposals);
+  expect(lowReview.find(proposal => proposal.kind === "resize-down")?.peaks).toEqual([5]);
+  expect(lowReview.find(proposal => proposal.kind === "consolidate")?.peaks).toEqual([5, 11]);
   expect(JSON.stringify(result)).not.toMatch(/example\.invalid|simulated-only|credential/);
 
   // The repeated timestamp cannot add proof and a failed latest polling result suppresses advice.
