@@ -3,12 +3,15 @@ import { z } from "zod";
 import { readConnection } from "./connection-client";
 import { schemaHash } from "./connections";
 import { advanceMonitorIncidents, behaviorSubject, readMonitorEpisode, reportMonitorIncidents } from "./incident-monitor";
+import { monitoredSample, monitorSampleSubject, type MonitorSample } from "./service-monitor-samples";
+import { createEngineWorkspaceFiles } from "./main-workspace-file-access";
+import { WIZARD_FILE_BYTES, wizardHead } from "./workspace-wizard-evidence";
 import { measuredAt } from "./service-monitor-fact";
 import { openLedger } from "./ledger";
 import { isPrEvidenceTarget } from "./service-pr-evidence";
 import { serviceWebhook } from "./service-adapters";
 import { captureService, hasServicePin, readMonitoredServiceFact, ServiceReadUnavailable } from "./service-evidence";
-import { readPrivateMonitorFile } from "./service-monitor-files";
+import { monitorDatabaseIdentity, readPrivateMonitorFile } from "./service-monitor-files";
 import { serviceIncidentGraph } from "./service-monitor-graph";
 import { loadMonitorScope, type MonitorPin } from "./service-monitor-scope";
 import { monitorCircuit, serviceMonitorState, settledMonitorRecord, type MonitorFailure, type MonitorRecord } from "./service-monitor-state";
@@ -35,12 +38,14 @@ function captureFailure(error: unknown): MonitorFailure {
   return "storage";
 }
 
-export function openServiceMonitor(manifest: string, options: Seams & { readOnly?: boolean } = {}) {
+export function openServiceMonitor(manifest: string, options: Seams & { readOnly?: boolean; ledgerPath?: string } = {}) {
   if (!!options.resolve !== !!options.transport) throw Error("incomplete service monitor transport");
   const scope = loadMonitorScope(manifest);
   const { directory, ledger: path, maxPerPass } = scope.settings;
+  if (options.ledgerPath && monitorDatabaseIdentity(options.ledgerPath) !== monitorDatabaseIdentity(path))
+    throw Error("service monitor ledger mismatch");
   const ledger = openLedger(path, { noMigrate: true, readonly: options.readOnly, busyTimeoutMs: 2000 });
-  const state = serviceMonitorState(ledger, scope.id, new Set(scope.pins.map(pin => pin.ref)));
+  const state = serviceMonitorState(ledger, scope.id, new Set(scope.pins.map(pin => pin.ref)), scope.settings.finops);
   const now = () => Date.now();
   function refusal(pin: MonitorPin) {
     if (pin.scope.environment === "production" && scope.settings.incidents &&
@@ -54,11 +59,11 @@ export function openServiceMonitor(manifest: string, options: Seams & { readOnly
   function exact(pin: MonitorPin, at: number) {
     return readMonitoredServiceFact(pin.scope.root, directory, pin.plan, pin.grantRevision, pin.ref, at);
   }
-  function observations(at: number) {
+  function observations(at: number, selected = scope.groups) {
     if (!scope.current()) throw Error("service monitor scope changed");
     const snapshot = state.read();
     const evidence = new Map<string, MonitorRecord>();
-    const groups = scope.groups.map(group => {
+    const groups = selected.map(group => {
       const pins = group.pins.map(pin => {
         const row = state.get(snapshot, pin.ref);
         const reason = refusal(pin) ?? row.reason;
@@ -76,13 +81,60 @@ export function openServiceMonitor(manifest: string, options: Seams & { readOnly
       return { ref: group.ref, environment: group.scope.environment, revision: group.scope.revision, pins,
         incident: group.scope.correlate ? serviceIncidentGraph(group.pins, evidence) : undefined };
     });
-    return { groups, evidence };
+    return { groups, evidence, snapshot };
   }
   function status() {
     const at = now();
     const { groups, evidence } = observations(at);
     const policy = scope.settings.incidents;
     return { enabled: scope.settings.enabled, groups, ...(policy && { incidents: reportMonitorIncidents(ledger, scope, evidence, at) }) };
+  }
+  function finops(at: number, projects: ReadonlyMap<string, { folder: string; stamp: string }>) {
+    return ledger.transaction(() => {
+      if (!options.readOnly || !options.ledgerPath) throw Error("FinOps requires the private read-only ledger");
+      const policy = scope.settings.finops;
+      const heads = new Map<string, ReturnType<typeof wizardHead>>();
+      const groups = scope.groups.filter(({ scope: group }) => {
+        const project = projects.get(group.project);
+        if (!project || group.environment !== "dev" || group.checkout !== project.stamp ||
+            group.root !== project.folder || !scope.admitted(group)) return false;
+        const head = heads.get(group.root) ?? wizardHead(createEngineWorkspaceFiles(group.root, WIZARD_FILE_BYTES));
+        heads.set(group.root, head);
+        return head.status === "observed" && head.revision === group.revision;
+      });
+      const { evidence, snapshot } = observations(at, groups);
+      const series = groups.flatMap(({ pins }) => pins.flatMap(pin => {
+        const identity = monitorSampleSubject(pin);
+        if (!identity) return [];
+        const record = evidence.get(pin.ref);
+        const latest = record && monitoredSample(pin, record, at);
+        const history = policy && latest && snapshot.get(pin.ref)?.samples;
+        const prior = history && history.at(-1);
+        const samples: MonitorSample[] = prior && latest && prior.at === latest.at && prior.value === latest.value &&
+          prior.subject === latest.subject && history ? history.filter(sample => sample.subject === latest.subject &&
+          sample.at >= at - policy!.windowMs && sample.at <= at) : [];
+        return [{ ...identity, project: pin.scope.project, stamp: pin.scope.checkout,
+          expiresAt: record && latest ? Math.min(latest.at + pin.scope.freshMs, record.monitor.grantUntil!) : at,
+          compatible: policy?.compatibleCpu?.[pin.plan.identity.name], samples }];
+      }));
+      const eligible = new Set<string>();
+      if (scope.settings.incidents) {
+        const byCheckout = Map.groupBy(groups.flatMap(group => group.pins).filter(pin => pin.mode !== "event"),
+          pin => pin.scope.checkout);
+        for (const [checkout, pins] of byCheckout) {
+          const covered = pins.every(pin => {
+            const record = evidence.get(pin.ref);
+            return record?.fact.source === "read" && !!record.monitor.grantUntil;
+          });
+          if (covered) eligible.add(checkout);
+        }
+      }
+      const incidents = scope.settings.incidents ? reportMonitorIncidents(ledger, {
+        ...scope, groups, pins: groups.flatMap(group => group.pins),
+      }, evidence, at).filter(row => row.status === "active" && eligible.has(row.checkout)) : [];
+      if (!scope.current()) throw Error("service monitor scope changed");
+      return { policy, series, incidents, eligible };
+    });
   }
   function behavior(incidentId: number) {
     const episode = readMonitorEpisode(ledger, incidentId);
@@ -191,5 +243,5 @@ export function openServiceMonitor(manifest: string, options: Seams & { readOnly
     if (state.get(state.read(), pin.ref).success?.delivery === signed.id) return { ref: pin.ref, outcome: "replayed" };
     return observe(pin, { webhook: delivery, secret: key.text.trimEnd() }, at + passMs + leaseGraceMs, AbortSignal.timeout(passMs), signed);
   }
-  return { tick, status, event, behavior, close: () => ledger.close?.() };
+  return { tick, status, event, behavior, finops, close: () => ledger.close?.() };
 }

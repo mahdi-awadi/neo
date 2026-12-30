@@ -19,7 +19,7 @@ import { readFileSync } from "node:fs";
 import { ensureDaemonData } from "./engine/daemon-data";
 import { createHash } from "node:crypto";
 import { availableParallelism, homedir, loadavg } from "node:os";
-import { basename, isAbsolute, join } from "node:path";
+import { basename, isAbsolute, join, resolve } from "node:path";
 import { DEFAULT_TOOLS_CFG, openCatalogue, relayKeyNames } from "./engine/tools-catalogue";
 import { createToolUsageReader } from "./engine/tool-usage-reader";
 import { fsSkillSource } from "./engine/tool-skills";
@@ -86,7 +86,9 @@ import { canDelegatePortfolio, PORTFOLIO_ROADMAP_PREFIX } from "./engine/workspa
 import { portfolioFacts, recordPortfolioFollowups } from "./engine/workspace-portfolio-view";
 import { DEFAULT_BRIEF_CFG } from "./engine/daily-brief";
 import { openTrustStore } from "./engine/trust";
+import { finopsDashboard } from "./engine/finops-dashboard";
 import { openPlanner } from "./engine/planner";
+import { plannerContext } from "./engine/planner-scope";
 import { openInbox } from "./engine/inbox";
 import { openSupportAccess } from "./engine/support-access";
 import { supportRecoveryFor } from "./engine/support-recovery";
@@ -704,6 +706,13 @@ async function main(): Promise<void> {
   setDeployFacts({ neoFolder, gap: deployGap });
   const stopHooks: Array<() => Promise<unknown>> = [async () => usage.reader.close(), async () => restartScan.close()];
   if (toolUsage) stopHooks.push(async () => toolUsage?.close());
+  const planner = portfolioEnabled && process.env.NEO_WORKSPACE_PLANNER === "1"
+    ? faults.guard("planner.open", () => openPlanner("data/planner.db", {
+      busyTimeoutMs,
+      followupsEnabled: process.env.NEO_WORKSPACE_PLANNER_FOLLOWUPS === "1",
+      currencies: process.env.NEO_WORKSPACE_PLANNER_CURRENCIES?.split(",").map(code => code.trim()),
+      reportDays: process.env.NEO_WORKSPACE_PLANNER_REPORT_DAYS === undefined ? undefined : Number(process.env.NEO_WORKSPACE_PLANNER_REPORT_DAYS),
+    })) : undefined;
   // Set once the operator Bot API and the notice store exist (below); a no-op before that.
   let clearCards: () => Promise<void> = async () => {};
   let drainStarted = false;
@@ -1182,6 +1191,15 @@ async function main(): Promise<void> {
             const now = Date.now();
             ledger.transaction(() => recordPortfolioFollowups(ledger, portfolioSnapshot(now).facts, now));
           }],
+          ["workspace.plannerFollowup", () => {
+            if (!planner || lifecycle.draining()) return;
+            const now = Date.now();
+            if (!planner.hasDueFollowups(now)) return;
+            const list = projectSummaries(portfolioProjectDeps, now, Number.MAX_SAFE_INTEGER);
+            const sources = workspaceSources({ ledger, registry: projectRegistry, sessions: registry, list, now,
+              includePortfolio: true, workRoot: cfg.workRoot });
+            planner.tick(plannerContext(sources, cfg.workRoot, now));
+          }],
           ["attention.digest", () => runDigest({ ledger, trace, digestAt: (cfg.attention ?? DEFAULT_ATTENTION_CFG).digestAt, maxLines: (cfg.attention ?? DEFAULT_ATTENTION_CFG).listLines, consoleUrl: cfg.publicUrl || undefined, send: sendDigest, heldLines: cfg.quietHours?.digestLines,
             ...(portfolioEnabled ? { portfolio: { weeklyDay: (cfg.brief ?? DEFAULT_BRIEF_CFG).weeklyDay,
               send: process.env.NEO_WORKSPACE_PORTFOLIO_DIGEST === "1", snapshot: portfolioSnapshot } } : {}),
@@ -1365,11 +1383,14 @@ async function main(): Promise<void> {
     const sessions = createSessionStore({
       secret: createHash("sha256").update(`${cfg.telegramToken}:web-session`).digest("hex"),
     });
-    const planner = process.env.NEO_WORKSPACE === "1" && process.env.NEO_WORKSPACE_PLANNER === "1"
-      ? faults.guard("planner.open", () => openPlanner("data/planner.db")) : undefined;
     const supportAccess = inbox.support && cfg.support?.staff ? openSupportAccess("data/support-access.db", busyTimeoutMs) : undefined;
     const supportRecovery = inbox.support ? supportRecoveryFor(ledger, LEDGER_PATH, cfg.support?.recoveryPolicies) : undefined;
     const webDeps: WebAppDeps = { planner, supportAccess, supportRecovery, desk, cards, engine: { cfg, ledger, registry, meter, trust, lifecycle, cooldown, apiWaits, todo, trace, admission, ...(postDecision ? { postDecision } : {}), postPlan, editPlan, notes, tools, history, verify: verifyHub, consult: consultRunner, ...(deployBoot ? { deploy: deployBoot.tools } : {}), ...changesetBoot.front.pipeline, archive, spendBook: spend.book, contextCfg }, requestReload, requestReloadWhenIdle, updates: updater, gated, deployGap, buildCheck, ...(build ? { build } : {}), usage, botToken: cfg.telegramToken, botUsername, sessions, admin, ingressSecret: cfg.agentIngressSecret, inboxSecret: inboxSecretOf(cfg), inbox, gatewaySendUrl, bus, neoFolder, deployFront, ...(deployBoot ? { deploy: { runner: deployBoot.runner, hosts: deployBoot.heartbeat } } : {}), ...(changesetBoot.web ? { changesets: changesetBoot.web } : {}), pr: prWiring, memory: memoryView, efficiency };
+    if (planner) {
+      const manifest = process.env.NEO_FINOPS_MONITOR_MANIFEST;
+      const monitor = manifest ? { manifest, ledgerPath: resolve(LEDGER_PATH) } : undefined;
+      webDeps.plannerDashboard = input => finopsDashboard(input, monitor);
+    }
     const journal = createDashboardJournal({
       path: LEDGER_PATH, busyTimeoutMs, days: cfg.spend?.viewDays, windowGuard: cfg.spend?.windowGuard,
       since: spend.since, pace: cfg.usage?.pace,

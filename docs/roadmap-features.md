@@ -16,12 +16,22 @@ Without the model setting, the existing operator-mediated draft flow remains in 
 
 ## Finance and reminders
 
-Enable `NEO_WORKSPACE=1` and `NEO_WORKSPACE_PLANNER=1`. Sign in as the operator and open **Workspace → Planner** using the calendar icon. The planner is shared across the operator's projects. Project and environment selection do not filter it.
+Enable `NEO_WORKSPACE=1` and `NEO_WORKSPACE_PLANNER=1`. Sign in as the operator and open **Workspace → Planner** using the calendar icon. Choose company scope or an eligible development checkout when adding a scoped record.
 
-- Choose **Reminder**, **To pay** or **To receive**, enter a description and due date, then add the entry. Amounts support USD, EUR and GBP with up to two decimals.
-- The badge counts due and overdue entries in the browser's local calendar. The visible Workspace refreshes the badge every minute with the dialog closed. Open the dialog for dates and totals. No messages are sent while the browser is closed.
-- **Mark done** closes the entry locally. No payment is made, and no transaction is verified. For a correction, close the incorrect entry and add the replacement. After an uncertain response refresh the list before entering the item again.
-- The limit is 500 open records. Completed records remain in `data/planner.db`. Keep that file and its SQLite sidecars private and outside worker mounts. Include the planner explicitly in an authorized [SQLite backup](backup.md). The default history backup does not cover it.
+| Daemon setting | Default | Purpose |
+| --- | --- | --- |
+| `NEO_WORKSPACE_PLANNER_FOLLOWUPS` | `0` | Set to `1` to materialize due and overdue UTC follow-ups in the private Planner inbox. |
+| `NEO_WORKSPACE_PLANNER_CURRENCIES` | `USD,EUR,GBP` | Comma-separated supported ISO currency codes for new scoped amounts. |
+| `NEO_WORKSPACE_PLANNER_REPORT_DAYS` | `90` | UTC reporting window in days, including the current day. Accepts 1 through 365. |
+
+- Record a due date and a separate UTC follow-up date for a reminder, server, domain or subscription renewal, payable or receivable. With follow-ups enabled, Neo's heartbeat saves one local notice per occurrence even when the browser is closed. It catches up after downtime. Rescheduling or completing a record resolves its previous notice. Planner is the only notice destination.
+- Previously saved manual reminders use the browser's local calendar. The old USD, EUR and GBP totals show manual open amounts. Completing an obligation closes its reminder.
+- Save infrastructure cost, realized revenue, outstanding payable, outstanding receivable or alternative quote as a dated private draft. Provide an opaque source reference and line, and add the resource and period where applicable. Include applicable quote fees in the same currency, with zero when the source explicitly states there are none. Review and confirm the exact saved draft to attest to the amount. Corrections take effect when the replacement is confirmed. Completing a reminder never creates a cost or revenue fact.
+- Money stays in the recorded currency and its exact minor units. No exchange rate is applied. Hands-on time is captured in completed, non-overlapping intervals recorded by the operator for a development checkout. Reporting uses intervals contained in the selected UTC window.
+- A replaced or ambiguous checkout holds the old scope's entries and notices. Reload Planner after a conflict. An unchanged retry of a scoped submission reuses its original ID.
+- The limit is 500 open obligations and manual items combined, plus 500 pending financial drafts. Planner bounds the recent financial and interval lists and reports partial coverage when capped. Completed items, corrections and source references remain in `data/planner.db`. Keep that file and its SQLite sidecars private and outside worker mounts. Include it explicitly in an authorized [SQLite backup](backup.md). The default history backup excludes Planner.
+
+The records establish operator attestation. Bank, invoice and provider data require independent verification. Planner has no payment, external delivery or provider account connection. See [ADR 0183](adr/0183-private-planner-records-and-followups.md).
 
 ## Project lifecycle wizards
 
@@ -44,7 +54,7 @@ From the repository root with dependencies installed, including the web app, Pla
 
 ```sh
 bun --no-env-file test --timeout 120000 ./tests/gemini-email.test.ts ./tests/provider-router.test.ts ./tests/inbox-actions.test.ts ./tests/card-actions-kinds.test.ts ./tests/history-firewall.test.ts
-bun --no-env-file test --timeout 120000 ./tests/planner.test.ts ./tests/dashboard.test.ts ./tests/project-dashboard.test.ts ./tests/workspace.test.ts ./tests/workspace-operations.test.ts
+bun --no-env-file test --timeout 120000 ./tests/planner.test.ts ./tests/planner-records.test.ts ./tests/dashboard.test.ts ./tests/project-dashboard.test.ts ./tests/workspace.test.ts ./tests/workspace-operations.test.ts
 bun --no-env-file test ./tests/console-hardening.e2e.test.ts
 bun --no-env-file test ./tests/planner-browser.test.ts ./tests/workspace-browser.test.ts
 ```

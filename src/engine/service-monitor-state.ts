@@ -7,6 +7,8 @@ import type { readMonitoredServiceFact } from "./service-evidence";
 import { measuredAt } from "./service-monitor-fact";
 import { monitorHash, monitorLimit, type MonitorPin } from "./service-monitor-scope";
 
+import { monitoredSample, monitorSampleLimit, monitorSampleSchema, type FinopsMonitorPolicy } from "./service-monitor-samples";
+
 export const monitorStateKey = "service-monitor:v1";
 const time = z.number().int().nonnegative();
 const failure = z.enum(["backoff", "rate", "response", "credential", "storage", "interrupted"]);
@@ -18,6 +20,7 @@ const success = z.strictObject({
 const rowSchema = z.strictObject({
   ref: monitorHash, failures: z.number().int().nonnegative().max(8), nextDue: time,
   success: success.optional(), reason: failure.optional(),
+  samples: z.array(monitorSampleSchema).max(monitorSampleLimit).optional(),
   lease: z.strictObject({ id: z.uuidv4(), until: time }).optional(),
 }).refine(row => (row.failures > 0) === !!row.reason && (!row.success || row.success.measuredAt <= row.success.observedAt));
 const document = z.strictObject({ id: monitorHash, rows: z.array(rowSchema).max(monitorLimit) })
@@ -58,7 +61,7 @@ export function settledMonitorRecord(row: Row | undefined, record: MonitorRecord
     success.delivery === monitor.delivery && success.changedAt <= now;
 }
 
-export function serviceMonitorState(ledger: Ledger, id: string, refs: ReadonlySet<string>) {
+export function serviceMonitorState(ledger: Ledger, id: string, refs: ReadonlySet<string>, finops?: FinopsMonitorPolicy) {
   function read() {
     const parsed = monitorDocument(ledger);
     if (!parsed) return new Map<string, Row>();
@@ -96,7 +99,14 @@ export function serviceMonitorState(ledger: Ledger, id: string, refs: ReadonlySe
         const changed = !row.success || row.success.key !== key || (row.failures > 0 && !repeatedSample);
         const transition = changed ? schemaHash([pin.ref, row.success?.transition ?? null, key]) : row.success!.transition;
         const changedAt = changed ? now : row.success!.changedAt;
-        rows.set(pin.ref, { ...row, failures: 0, reason: undefined, success: {
+        const sample = finops && monitoredSample(pin, result.record, now);
+        let samples = row.samples;
+        if (sample && finops) {
+          samples = (samples ?? []).filter(old => old.subject === sample.subject && old.at >= now - finops.windowMs);
+          if (!samples.length || samples.at(-1)!.at < sample.at) samples.push(sample);
+          samples = samples.slice(-monitorSampleLimit);
+        }
+        rows.set(pin.ref, { ...row, samples, failures: 0, reason: undefined, success: {
           key, transition, digest, changedAt, observedAt: fact.observedAt, measuredAt: measuredAt(fact), delivery: monitor.delivery,
         } });
         if (changed) {

@@ -611,3 +611,25 @@ h2{font-weight:640;font-size:1.02rem}
 .wizard-conflict bdi{font-weight:655;color:#684119;white-space:pre-wrap}
 .wizard-candidate{margin-block:10px 15px;padding:10px 12px;border:1px solid #bdd8cc;border-radius:9px;background:#eef7f2}
 .wizard-candidate code{display:block;color:var(--ink);overflow-wrap:anywhere;user-select:all;margin-block:4px}
+
+.planner { width: min(840px, 96vw); }
+.plannerNav { display:flex; flex-wrap:wrap; gap:6px; }
+.plannerNav [aria-pressed=true] { background:var(--green); color:#fff; }
+.plannerSection { display:grid; gap:10px; min-width:0; }
+.plannerCard { background:white; border:1px solid var(--line); border-radius:10px; min-width:0; padding:12px; }
+.plannerCard h3, .plannerResource h4 { flex-wrap:wrap; overflow-wrap:anywhere; }
+.plannerCard h4 { margin:8px 0; }
+.plannerCard summary, .plannerResource summary { cursor:pointer; padding-block:8px; overflow-wrap:anywhere; }
+.plannerCard summary:focus-visible, .plannerResource summary:focus-visible { outline:2px solid var(--green); outline-offset:3px; }
+.plannerFacts { display:grid; grid-template-columns:minmax(0, 1fr) minmax(0, 2fr); gap:5px 12px; margin:8px 0; }
+.plannerFacts dt { color:var(--muted); }
+.plannerFacts dd { margin:0; overflow-wrap:anywhere; }
+.plannerMoney { margin-block:8px; padding-inline-start:24px; }
+.plannerMoney small { display:block; }
+.plannerResource { border-block-start:1px solid var(--line); padding-block:8px; }
+.plannerSection legend { font-weight:650; }
+.plannerSection .opsButtons { flex-wrap:wrap; }
+.plannerSection fieldset button[type=submit] { align-self:end; }
+.plannerSection .planTitle { overflow-wrap:anywhere; }
+
+.plannerRef { overflow-wrap:anywhere; }

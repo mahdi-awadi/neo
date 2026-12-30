@@ -1,86 +1,121 @@
-// Operator-only manual records. No provider, payment, notification or worker integration.
+// Private operator Planner. Separate from the ledger, worker context and public projections.
 import { closeSync, constants, fstatSync, openSync } from "node:fs";
-import { z } from "zod";
+import { plannerCommand, type LegacyPlannerCommand, type PlannerCommand } from "./planner-command";
+import { openPlannerRecords, PLANNER_ACTIVE_LIMIT, plannerFacts, type PlannerOptions } from "./planner-records";
+import type { PlannerContext, PlannerFacts, PlannerItem, PlannerView } from "./planner-types";
 import { openSqlite } from "./sqlite";
 import { workspaceInput } from "./workspace-input";
 
-const entry = { action:z.literal("add"), id:z.uuid(), title:z.string().trim().min(1).max(120),
-  due:z.iso.date() };
-const amount = z.string().regex(/^(0|[1-9][0-9]{0,7})([.][0-9]{1,2})?$/)
-  .transform(raw => {
-    const [whole, fraction = ""] = raw.split(".");
-    return Number(whole) * 100 + Number(fraction.padEnd(2, "0"));
-  }).refine(cents => cents > 0);
-export const plannerCommand = z.union([
-  z.strictObject({...entry, kind:z.literal("reminder")}),
-  z.strictObject({...entry, kind:z.enum(["payable","receivable"]), amount, currency:z.enum(["USD","EUR","GBP"])}),
-  z.strictObject({ action:z.literal("complete"), id:z.uuid() }),
-]);
-type Command = z.infer<typeof plannerCommand>;
-type Item = { id:string; title:string; due:string; kind:"reminder"|"payable"|"receivable"; cents:number|null; currency:string|null };
-export type PlannerView = { items:Item[]; totals:Record<string,{payable:number;receivable:number}> };
+export { plannerCommand };
+export type { PlannerView };
 export type Planner = ReturnType<typeof openPlanner>;
 
-export function openPlanner(path:string) {
-  // SQLite derives WAL permissions from the main file. Set them before opening either.
-  if (path !== ":memory:") {
-    const fd = openSync(path, constants.O_CREAT | constants.O_RDWR | constants.O_NOFOLLOW | constants.O_NONBLOCK, 0o600);
-    try {
-      const file = fstatSync(fd);
-      if (!file.isFile() || file.nlink !== 1 || (file.mode & 0o077) !== 0 || file.uid !== process.getuid?.()) {
-        throw new Error("Planner requires a private database owned by the daemon user.");
-      }
-    } finally { closeSync(fd); }
+function requirePrivateFile(path: string, create = false) {
+  let fd: number;
+  try {
+    fd = openSync(path, constants.O_RDWR | constants.O_NOFOLLOW | constants.O_NONBLOCK | (create ? constants.O_CREAT : 0), 0o600);
+  } catch (error) {
+    if (!create && (error as NodeJS.ErrnoException).code === "ENOENT") return;
+    throw error;
   }
-  const db = openSqlite(path);
-  db.run(`CREATE TABLE IF NOT EXISTS planner(
-    id TEXT PRIMARY KEY, title TEXT NOT NULL, due TEXT NOT NULL, kind TEXT NOT NULL,
-    cents INTEGER, currency TEXT, completed INTEGER
-  )`);
-  db.run("CREATE INDEX IF NOT EXISTS planner_active ON planner(due,id) WHERE completed IS NULL");
-  const apply = db.transaction((op:Command) => {
-    if (op.action === "complete") {
-      return db.run("UPDATE planner SET completed=? WHERE id=? AND completed IS NULL", [Date.now(),op.id]).changes === 1;
+  try {
+    const file = fstatSync(fd);
+    if (!file.isFile() || file.nlink !== 1 || (file.mode & 0o077) !== 0 || file.uid !== process.getuid?.()) {
+      throw new Error("Planner requires a private database owned by the daemon user.");
     }
-    const cents = op.kind === "reminder" ? null : op.amount;
-    const currency = op.kind === "reminder" ? null : op.currency;
-    const prior = db.query<Item & {completed:number|null},[string]>("SELECT * FROM planner WHERE id=?").get(op.id);
-    if (prior) return prior.completed === null && prior.kind === op.kind && prior.title === op.title &&
-      prior.due === op.due && prior.cents === cents && prior.currency === currency;
-    if (db.query<{n:number},[]>("SELECT count(*) AS n FROM planner WHERE completed IS NULL").get()!.n >= 500) return false;
-    db.run("INSERT INTO planner(id,title,due,kind,cents,currency) VALUES(?,?,?,?,?,?)",
-      [op.id,op.title,op.due,op.kind,cents,currency]);
-    return true;
-  });
-  return {
-    close: () => db.close(),
-    apply: (command:Command) => apply.immediate(command),
-    list():PlannerView {
-      const items = db.query<Item,[]>("SELECT id,title,due,kind,cents,currency FROM planner WHERE completed IS NULL ORDER BY due,id").all();
-      const totals:PlannerView["totals"] = {};
-      for (const row of items) {
-        if (row.kind === "reminder" || !row.currency || row.cents === null) continue;
-        const bucket = totals[row.currency] ??= {payable:0,receivable:0};
-        bucket[row.kind] += row.cents;
-      }
-      return {items,totals};
-    },
-  };
+  } finally { closeSync(fd); }
 }
 
-export async function plannerRequest(req:Request, planner:Planner, authorized:()=>boolean) {
-  const send = (status:number, body:object = {}) => Response.json(body,{status,headers:{
-    "cache-control":"private, no-store","cross-origin-resource-policy":"same-origin","x-content-type-options":"nosniff",
-  }});
-  const site = req.headers.get("sec-fetch-site");
-  if (site && site !== "same-origin" && site !== "none") return send(403);
+const defaultContext = (): PlannerContext => ({ now: Date.now(), scopes: [] });
+
+export function openPlanner(path: string, options: PlannerOptions = {}) {
+  // SQLite derives WAL permissions from the main file. Check existing sidecars before attaching.
+  if (path !== ":memory:") {
+    for (const suffix of ["-wal", "-shm", "-journal"]) requirePrivateFile(path + suffix);
+    requirePrivateFile(path, true);
+  }
+  const db = openSqlite(path, { busyTimeoutMs: options.busyTimeoutMs });
   try {
-    if (req.method === "GET") return send(200,planner.list());
-    if (req.method !== "POST") return send(405);
-    const command = plannerCommand.safeParse(await workspaceInput(req));
-    if (!command.success) return send(400);
+    db.exec(`
+      PRAGMA foreign_keys = ON;
+      CREATE TABLE IF NOT EXISTS planner(
+        id TEXT PRIMARY KEY, title TEXT NOT NULL, due TEXT NOT NULL, kind TEXT NOT NULL,
+        cents INTEGER, currency TEXT, completed INTEGER
+      );
+      CREATE INDEX IF NOT EXISTS planner_active ON planner(due,id) WHERE completed IS NULL
+    `);
+    const records = openPlannerRecords(db, options);
+    const applyLegacy = db.transaction((op: LegacyPlannerCommand, now: number) => {
+      if (op.action === "complete") {
+        return db.run("UPDATE planner SET completed=? WHERE id=? AND completed IS NULL", [now, op.id]).changes === 1;
+      }
+      const cents = op.kind === "reminder" ? null : op.amount;
+      const currency = op.kind === "reminder" ? null : op.currency;
+      const prior = db.query<PlannerItem & { completed: number | null }, [string]>("SELECT * FROM planner WHERE id=?").get(op.id);
+      if (prior) return prior.completed === null && prior.kind === op.kind && prior.title === op.title &&
+        prior.due === op.due && prior.cents === cents && prior.currency === currency;
+      if (records.activeCount() >= PLANNER_ACTIVE_LIMIT) return false;
+      db.run("INSERT INTO planner(id,title,due,kind,cents,currency) VALUES(?,?,?,?,?,?)",
+        [op.id, op.title, op.due, op.kind, cents, currency]);
+      return true;
+    });
+
+    const list = db.transaction((context: PlannerContext): PlannerView => {
+      const items = db.query<PlannerItem, []>("SELECT id,title,due,kind,cents,currency FROM planner WHERE completed IS NULL ORDER BY due,id").all();
+      const totals: PlannerView["totals"] = {};
+      for (const row of items) {
+        if (row.kind === "reminder" || !row.currency || row.cents === null) continue;
+        const bucket = totals[row.currency] ??= { payable: 0, receivable: 0 };
+        bucket[row.kind] += row.cents;
+      }
+      return { items, totals, ...records.read(context) };
+    });
+
+    return {
+      close: () => db.close(),
+      apply: (command: PlannerCommand, context = defaultContext()) => command.action === "add" || command.action === "complete"
+        ? applyLegacy.immediate(command, context.now) : records.apply(command, context),
+      list: (context = defaultContext()) => list(context),
+      facts: (context = defaultContext()): PlannerFacts => plannerFacts(records.read(context)),
+      tick: records.tick,
+      hasDueFollowups: records.hasDueFollowups,
+      deliverNotices: records.deliverNotices,
+    };
+  } catch (error) {
+    db.close();
+    throw error;
+  }
+}
+
+export const PLANNER_PRIVATE_HEADERS = {
+  "cache-control": "private, no-store", "cross-origin-resource-policy": "same-origin", "x-content-type-options": "nosniff",
+};
+
+export async function plannerRequest(req: Request, planner: Planner, authorized: () => boolean, options: {
+  context?: () => PlannerContext;
+  dashboard?: (facts: PlannerFacts) => unknown;
+  https?: boolean;
+} = {}) {
+  const send = (status: number, body: object = {}) => Response.json(body, { status, headers: PLANNER_PRIVATE_HEADERS });
+  const site = req.headers.get("sec-fetch-site");
+  const origin = req.headers.get("origin");
+  const current = new URL(req.url);
+  if (options.https) current.protocol = "https:";
+  if ((site && site !== "same-origin" && site !== "none") || (origin && origin !== current.origin)) return send(403);
+  try {
+    if (req.method !== "GET" && req.method !== "POST") return send(405);
     if (!authorized()) return send(403);
-    if (!planner.apply(command.data)) return send(409);
-    return send(200,planner.list());
-  } catch (e) { return send(e === 413 ? 413 : 503); }
+    const command = req.method === "POST" ? plannerCommand.safeParse(await workspaceInput(req)) : undefined;
+    if (command && !command.success) return send(400);
+    if (!authorized()) return send(403);
+    const context = options.context?.() ?? defaultContext();
+    if (!authorized()) return send(403);
+    if (command && !planner.apply(command.data, context)) return send(409);
+    const view = planner.list(context);
+    try {
+      if (options.dashboard) view.dashboard = options.dashboard(plannerFacts(view));
+    } catch { /* The private Planner remains usable if optional dashboard evidence is unavailable. */ }
+    if (!authorized()) return send(403);
+    return send(200, view);
+  } catch (error) { return send(error === 413 ? 413 : 503); }
 }

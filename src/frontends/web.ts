@@ -61,7 +61,9 @@ import type { ThreadFilter, ThreadOrigin, ThreadState } from "../engine/ledger";
 import { THREAD_ORIGINS as ORIGIN_LIST } from "../engine/thread-origins";
 import { WEB_CHAT } from "../engine/chats";
 import { createCompanion } from "../engine/companion";
-import { plannerRequest, type Planner } from "../engine/planner";
+import { plannerRequest, PLANNER_PRIVATE_HEADERS, type Planner } from "../engine/planner";
+import { plannerContext } from "../engine/planner-scope";
+import type { PlannerFacts } from "../engine/planner-types";
 import { workspaceOperations } from "../engine/workspace-operations";
 import { workspaceSources, workspaceView } from "../engine/workspace";
 import { portfolioScope } from "../engine/workspace-portfolio";
@@ -89,6 +91,13 @@ export interface WebAppDeps {
   /** Separate opt-ins. Neither feature grants a general console session. */
   workspaceEnabled?: boolean;
   planner?: Planner;
+  plannerDashboard?: (input: {
+    ledger: EngineDeps["ledger"];
+    sources: ReturnType<typeof workspaceSources>;
+    workRoot: EngineDeps["cfg"]["workRoot"];
+    now: number;
+    facts: PlannerFacts;
+  }) => unknown;
   workspaceConnections?: boolean;
   trialSummary?: string;
   companionEnabled?: boolean;
@@ -504,7 +513,10 @@ export function createWebApp(deps: WebAppDeps): WebApp {
     //     console itself (ADR-0102, spec §7). The checks have no switch. ---
     const token = sessionToken(req);
     const uid0 = token === undefined ? undefined : deps.sessions.verify(token, now());
-    if (token === undefined || uid0 === undefined) return new Response("unauthorized", { status: 401 });
+    const plannerRoute = workspace && path === "/api/workspace/planner";
+    if (token === undefined || uid0 === undefined) return new Response("unauthorized", {
+      status: 401, headers: plannerRoute ? PLANNER_PRIVATE_HEADERS : undefined,
+    });
     if (!deps.admin.isAdmin(uid0)) return refuse(req, path, 403, "not_admin");
     if (req.method !== "GET" && req.method !== "HEAD") {
       // The session cookie is SameSite=Lax, which a sibling subdomain on this public host still gets (ADR-0071).
@@ -523,9 +535,22 @@ export function createWebApp(deps: WebAppDeps): WebApp {
         ?? new Response(null, { status: 404 });
     }
 
-    if (workspace && path === "/api/workspace/planner") {
-      if (!deps.planner) return new Response(null, {status:404});
-      return plannerRequest(req, deps.planner, () => deps.admin.isAdmin(uid0) && deps.sessions.verify(token, now()) === uid0);
+    if (plannerRoute) {
+      if (!deps.planner) return new Response(null, { status: 404, headers: PLANNER_PRIVATE_HEADERS });
+      const { ledger, cfg: { workRoot } } = deps.engine;
+      const dashboard = deps.plannerDashboard;
+      let sources: ReturnType<typeof workspaceSources>;
+      let at: number;
+      return plannerRequest(req, deps.planner, () => deps.admin.isAdmin(uid0) && deps.sessions.verify(token, now()) === uid0, {
+        https: isHttps(req),
+        context: () => {
+          const inputs = workspaceInputs();
+          at = inputs.now;
+          sources = workspaceSources({ ...inputs, includePortfolio: true });
+          return plannerContext(sources, workRoot, at);
+        },
+        dashboard: dashboard && (facts => dashboard({ ledger, sources, workRoot, now: at, facts })),
+      });
     }
     if (workspace && path === "/api/workspace/wizard") {
       return workspaceWizardRequest(req, {

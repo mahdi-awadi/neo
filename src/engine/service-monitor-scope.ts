@@ -5,6 +5,7 @@ import { z } from "zod";
 import { connectionSolo } from "./connection-client";
 import { connectionIdentity, schemaHash } from "./connections";
 import { servicePlan, type ServicePlan } from "./service-adapters";
+import { finopsMonitorPolicy } from "./service-monitor-samples";
 import { operationSignal } from "./service-operations-metrics";
 import { selectService } from "./service-capabilities";
 import { containsPath, monitorDatabaseIdentity, privateMonitorDirectory, readPrivateMonitorFile } from "./service-monitor-files";
@@ -38,6 +39,7 @@ const rawManifest = z.strictObject({
   version: z.literal(1), enabled: z.boolean(), workerUids: z.array(z.number().int().positive().max(4_294_967_294)).min(1).max(32),
   workRoot: path, operatorRoot: path, directory: path, ledger: path, maxPerPass: z.number().int().min(1).max(8),
   incidents: incidentPolicy.optional(),
+  finops: finopsMonitorPolicy.optional(),
   groups: z.array(rawGroup).min(1).max(8),
 });
 const maxManifestBytes = 64 * 1024;
