@@ -72,6 +72,7 @@ export function judgeGoal(opts: {
   onEvent?: (kind: string, data?: Record<string, unknown>) => void;
   /** What the judge run is booked as (W4 §4.5: source `judge`, with the loop run id). Absent: unlabelled. */
   spend?: SpendLabels;
+  requireCompletion?: boolean;
 }): GoalCheck {
   const run = opts.run ?? runOrder;
   return async () => {
@@ -102,6 +103,9 @@ export function judgeGoal(opts: {
       ...(result.costUsd !== undefined ? { costUsd: result.costUsd } : {}),
       ...(result.tokens ? { tokens: result.tokens } : {}),
     };
+    if (opts.requireCompletion && (timedOut || !result.ok || result.stopped || result.apiError)) {
+      return { met: false, unavailable: true, detail: "judge unavailable", ...cost };
+    }
     if (timedOut) return { met: false, detail: `judge: timed out after ${opts.timeoutMs}ms`, ...cost };
     const blob = `${text}\n${result.summary}`;
     const met = /^\s*VERDICT:\s*DONE\b/im.test(blob);
@@ -112,9 +116,9 @@ export function judgeGoal(opts: {
 
 /** Build the GoalCheck for a declarative Goal. Verifiable command is preferred; judge is for
  * docs/refactor-style sweeps (docs/loops.md). */
-export function makeGoalCheck(goal: Goal, deps: { cwd: string; run?: typeof runOrder; runDeps?: RunDeps; onEvent?: (kind: string, data?: Record<string, unknown>) => void; spend?: SpendLabels }): GoalCheck {
+export function makeGoalCheck(goal: Goal, deps: { cwd: string; run?: typeof runOrder; runDeps?: RunDeps; onEvent?: (kind: string, data?: Record<string, unknown>) => void; spend?: SpendLabels; requireCompletion?: boolean }): GoalCheck {
   if (goal.kind === "command") {
     return commandGoal({ command: goal.command, cwd: deps.cwd, timeoutMs: goal.timeoutMs });
   }
-  return judgeGoal({ criteria: goal.criteria, cwd: deps.cwd, run: deps.run, timeoutMs: goal.timeoutMs, runDeps: deps.runDeps, onEvent: deps.onEvent, ...(deps.spend ? { spend: deps.spend } : {}) });
+  return judgeGoal({ criteria: goal.criteria, cwd: deps.cwd, run: deps.run, timeoutMs: goal.timeoutMs, runDeps: deps.runDeps, onEvent: deps.onEvent, requireCompletion: deps.requireCompletion, ...(deps.spend ? { spend: deps.spend } : {}) });
 }

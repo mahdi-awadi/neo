@@ -1,11 +1,14 @@
 /** The one loop gate path (W2 spec 3.3, ADR-0086): a bounded command (through `runCommand`, ADR-0084) or a
  *  built-in rule. Never throws; every fault is a gate error (`error: true`), never a fire. */
+import { createHash } from "node:crypto";
+import { realpathSync } from "node:fs";
+import { resolve } from "node:path";
 import type { NeoConfig } from "../config";
 import { depUpdatesGate } from "./deps-loop";
 import type { GitRead } from "./git-read";
 import { incidentActionsGate, incidentSweepGate } from "./incident-sweep";
 import type { CorrectionRow, Ledger } from "./ledger";
-import type { LoopsCfg } from "./loop-cfg";
+import { DEFAULT_LOOPS_CFG, type LoopsCfg } from "./loop-cfg";
 import type { FireHow, GateResult } from "./loop-types";
 import type { LoopDef } from "./loops";
 import type { PrCfg } from "./pr-cfg";
@@ -27,7 +30,6 @@ import { goldenReplayGate, hermesRaceGate, type GoldenGateDeps } from "./golden-
 import { basename, join } from "node:path";
 import type { TodoQueue } from "./todo-queue";
 import { msgRef, type Trace } from "./trace";
-import { decisionsFingerprint } from "./quiet-hours";
 import { briefKeepsDecision, type BriefCfg } from "./daily-brief";
 
 export interface BuiltinGateDeps {
@@ -87,26 +89,38 @@ export function configureLoopBuiltins(d?: BuiltinGateDeps): void {
   configured = d;
 }
 
-/** The secretary loop's rule (moved from loops.ts): a quiet queue means a quiet secretary. */
+export function evidenceFingerprint(facts: unknown): string {
+  return createHash("sha256").update(JSON.stringify(facts)).digest("hex");
+}
+
+export function evidenceFolder(folder: string): string {
+  try { return realpathSync(folder); } catch { return resolve(folder); }
+}
+
+/** The secretary sees the operator's queue. Project loops can see only decisions in their own folder. */
 export function openDecisionsRule(
-  _loop: LoopDef,
-  ledger: Pick<Ledger, "listOpenDecisions"> & Partial<Pick<Ledger, "getMeta" | "setMeta">>,
-  opts: { onChangeOnly?: boolean; now?: number; brief?: BriefCfg } = {},
+  loop: LoopDef,
+  ledger: Pick<Ledger, "listOpenDecisions">,
+  opts: { onChangeOnly?: boolean; now?: number; brief?: BriefCfg; scheduled?: boolean } = {},
 ): GateResult {
   const now = opts.now ?? Date.now();
-  // Plan v2 T.3: a decision older than the brief's age is the daily brief's; it never wakes the secretary.
-  const open = ledger.listOpenDecisions().filter((d) => !briefKeepsDecision(opts.brief, d, now));
-  if (open.length === 0) return { fire: false, detail: NO_DECISIONS_DETAIL };
-  // Plan v2 T.2: speak only on change. The print of the set the last fire saw is kept in meta; the same set is quiet.
-  if (opts.onChangeOnly && ledger.getMeta && ledger.setMeta) {
-    const print = decisionsFingerprint(open.map((d) => d.id));
-    if (ledger.getMeta(OPEN_DECISIONS_PRINT_META)?.value === print) return { fire: false, detail: UNCHANGED_DETAIL };
-    ledger.setMeta(OPEN_DECISIONS_PRINT_META, print, now);
-  }
-  return { fire: true };
+  const folder = evidenceFolder(loop.folder);
+  const open = ledger.listOpenDecisions().filter((d) =>
+    !d.tainted && (loop.secretary || !opts.scheduled || (d.folder !== undefined && evidenceFolder(d.folder) === folder)));
+  const actionable = open.filter((d) => !briefKeepsDecision(opts.brief, d, now));
+  if (actionable.length === 0) return { fire: false, detail: NO_DECISIONS_DETAIL };
+  if (!opts.scheduled) return { fire: true };
+
+  // Age and reminder counters are display facts. An item aging into the daily brief does not wake the secretary.
+  const facts = open.map((d) => [d.id, d.folder, d.project, d.kind, d.question, d.options, d.spec]).sort(
+    (a, b) => String(a[0]).localeCompare(String(b[0])),
+  );
+  return {
+    fire: true,
+    decisions: actionable,
+    ...(opts.onChangeOnly ? { evidence: { fingerprint: evidenceFingerprint(facts), policy: opts.brief } } : {}),
+  };
 }
-const OPEN_DECISIONS_PRINT_META = "secretary:openPrint";
-const UNCHANGED_DETAIL = "open decisions unchanged since the last digest";
 
 const unavailable = (what: string): GateResult => ({ fire: false, error: true, detail: `built-in gate not available: ${what}` });
 
@@ -287,32 +301,65 @@ export function docsAuditGate(loop: LoopDef, ctx: GateCtx, d: BuiltinGateArgs): 
   return { fire: false, detail: `${n} findings` };
 }
 
-const capText = (text: string, max: number): string => (max > 0 && text.length > max ? `${text.slice(0, max)}\n[output truncated at ${max} chars]` : text);
+/** Bound the entire evidence block, leaving room for the omission count before selecting display rows. */
+export function boundedEvidenceContext(lines: readonly string[], max: number): { text: string; included: number } {
+  const shown: string[] = [];
+  let bytes = 0;
+  const omission = (n: number) => `[${n} items omitted]`;
+  const reserve = Buffer.byteLength(omission(lines.length)) + 1;
+  for (const line of lines) {
+    const next = bytes + Buffer.byteLength(line) + (shown.length > 0 ? 1 : 0);
+    if (next + (shown.length + 1 < lines.length ? reserve : 0) > max) break;
+    shown.push(line);
+    bytes = next;
+  }
+  const included = shown.length;
+  if (included < lines.length) shown.push(omission(lines.length - included).slice(0, Math.max(0, max)));
+  return { text: shown.join("\n"), included };
+}
 
-/** The `docs-changed` gate (W4 §8.3, D.3): the docs sweep wakes a model only when the lookback holds a commit.
- *  `git log` goes through the bounded reader. No commit -> a quiet skip; commits -> a fire whose context is the commit
- *  list and the audit findings; a folder git cannot read -> a gate error. */
-export function docsChangedGate(loop: LoopDef, _ctx: GateCtx, d: BuiltinGateArgs): GateResult {
+/** A recent non-merge commit is the wake-up signal. Hash the complete newest identity and audit
+ *  findings; the older commit display may age out without changing the last processed evidence. */
+export function docsChangedGate(loop: LoopDef, ctx: GateCtx, d: BuiltinGateArgs): GateResult {
   const run = d.docs?.git ?? git;
   if (run(loop.folder, ["rev-parse", "--is-inside-work-tree"])?.trim() !== "true") {
     return { fire: false, error: true, detail: `docs-changed: ${loop.folder} is not a git repository` };
   }
-  const { report, cfg } = runAudit(loop, d);
+  const cfg = d.cfg?.docsAudit ?? DOCS_AUDIT_DEFAULTS;
   const hours = cfg.lookbackHours;
-  const args = ["log", "--no-merges", "--name-only", "--format=%h %s"];
+  const args = ["log", "--no-merges", "--name-only", "--format=%H %s"];
   if (hours > 0) args.push(`--since=${hours} hours ago`);
   const log = run(loop.folder, args);
-  if (log === undefined) return { fire: false, error: true, detail: "docs-changed: cannot read the git log" };
+  if (log === undefined) {
+    const symbolic = run(loop.folder, ["symbolic-ref", "-q", "HEAD"]);
+    if (symbolic && run(loop.folder, ["rev-list", "--all", "--max-count=1"])?.trim() === "") {
+      return { fire: false, detail: "no commits" };
+    }
+    return { fire: false, error: true, detail: "docs-changed: cannot read the git log" };
+  }
   if (log.trim() === "") return { fire: false, detail: `no commits in the last ${hours} hours` };
-  const max = d.loops?.gateMaxOutputChars ?? d.cfg?.loops?.gateMaxOutputChars ?? 0;
-  const parts = [`Commits in the last ${hours} hours (newest first, files under each):`, capText(log.trim(), max)];
-  parts.push("", report.findings.length > 0 ? `Docs audit findings (${report.findings.length}):` : "Docs audit findings: none", ...report.findings.map(findingLine));
-  return { fire: true, context: parts.join("\n") };
+  const fullHead = log.trimStart().match(/^[0-9a-f]{40}(?:[0-9a-f]{24})?(?= )/)?.[0];
+  if (!fullHead) return { fire: false, error: true, detail: "docs-changed: latest commit is unreadable" };
+  const { report } = runAudit(loop, d);
+  if (report.unreadable.length > 0 && ctx.how === "scheduled" && !ctx.observe && loop.prompt.trim()) {
+    return { fire: false, error: true, detail: "docs-changed: audit evidence is unreadable" };
+  }
+  const max = d.loops?.gateMaxOutputChars ?? d.cfg?.loops?.gateMaxOutputChars ?? DEFAULT_LOOPS_CFG.gateMaxOutputChars;
+  const lines = [
+    `Commits in the last ${hours} hours (newest first, files under each):`,
+    ...log.trim().split("\n"),
+    `Docs audit findings (${report.findings.length}):`,
+    ...report.findings.map(findingLine),
+  ];
+  return {
+    fire: true, context: boundedEvidenceContext(lines, max).text,
+    evidence: { fingerprint: evidenceFingerprint([fullHead, report.findings, report.unreadable]), policy: cfg },
+  };
 }
 
 const BUILTINS: Record<string, BuiltinGate> = {
-  "open-decisions": (loop, _ctx, d) =>
-    d.ledger ? openDecisionsRule(loop, d.ledger, { onChangeOnly: d.cfg?.quietHours?.onChangeOnly === true, now: (d.now ?? Date.now)(), ...(d.cfg?.brief ? { brief: d.cfg.brief } : {}) }) : unavailable("open-decisions (no ledger)"),
+  "open-decisions": (loop, ctx, d) =>
+    d.ledger ? openDecisionsRule(loop, d.ledger, { scheduled: ctx.how === "scheduled", onChangeOnly: d.cfg?.quietHours?.onChangeOnly === true, now: (d.now ?? Date.now)(), ...(d.cfg?.brief ? { brief: d.cfg.brief } : {}) }) : unavailable("open-decisions (no ledger)"),
   "incident-sweep": (loop, ctx, d) => incidentSweepGate(loop, ctx, d),
   "incident-actions": (loop, ctx, d) => incidentActionsGate(loop, ctx, d),
   "pr-reactions": (loop, ctx, d) => prReactionsGate(loop, ctx, d),
@@ -337,7 +384,7 @@ function lastLine(s: string): string {
 export async function runGate(
   loop: LoopDef,
   ctx: GateCtx,
-  d: { loops: LoopsCfg; cfg?: NeoConfig; ledger?: Pick<Ledger, "listOpenDecisions">; run?: typeof runCommand },
+  d: { loops: LoopsCfg; cfg?: NeoConfig; ledger?: Pick<Ledger, "listOpenDecisions">; run?: typeof runCommand; now?: () => number },
 ): Promise<GateResult> {
   try {
     const gate = loop.gate;
@@ -363,6 +410,7 @@ export async function runGate(
       }
       if (d.cfg) args.cfg = d.cfg;
       if (d.ledger) args.ledger = d.ledger;
+      if (d.now) args.now = d.now;
       return await fn(loop, ctx, args);
     }
     const run = d.run ?? runCommand;

@@ -4,8 +4,8 @@
 import { basename } from "node:path";
 import type { NeoConfig } from "../config";
 import { READONLY_DENY } from "./goal";
-import type { Ledger, LoopRunEnd, NewLoopRun } from "./ledger";
-import { gateSection, runGate } from "./loop-gate";
+import type { DecisionRow, Ledger, LoopRunEnd, NewLoopRun } from "./ledger";
+import { evidenceFingerprint, evidenceFolder, gateSection, runGate } from "./loop-gate";
 import type { LoopsCfg } from "./loop-cfg";
 import type { LoopOutcome } from "./loop-runner";
 import { isScriptOnly, type FireHow, type FireMode, type GateMark, type LoopRunOutcome } from "./loop-types";
@@ -49,6 +49,7 @@ export interface FireDeps {
   ledger?: Ledger;
   run?: typeof runCommand;
   now: () => number;
+  shouldStop?: () => boolean;
   /** The OS sandbox check (ADR-0117); default `sandboxMissing`. */
   sandboxCheck?: () => string | undefined;
 }
@@ -56,9 +57,42 @@ export interface FireDeps {
 export type FirePlan =
   | { kind: "skip"; outcome: LoopOutcome; notice?: string; runId?: number }
   | { kind: "done"; outcome: LoopOutcome; report?: string; alert?: string; runId?: number }
-  | { kind: "worker"; loop: LoopDef; observe: boolean; readOnly: boolean; runId?: number };
+  | { kind: "worker"; loop: LoopDef; observe: boolean; readOnly: boolean; runId?: number; decisions?: DecisionRow[]; evidence?: PendingEvidence };
 
-export interface FireEnd { outcome: LoopOutcome; delivered: boolean }
+export interface FireEnd { outcome: LoopOutcome; delivered: boolean; deliveryFailed?: boolean; reminded?: string[] }
+
+interface PendingEvidence { complete(): void; release(): void }
+const activeEvidence = new WeakMap<Ledger, Set<string>>();
+
+const evidenceKey = (loop: LoopDef): string => `loop-evidence:v1:${evidenceFingerprint([evidenceFolder(loop.folder), loop.name, loop.gate])}`;
+
+function claimEvidence(
+  loop: LoopDef, evidence: { fingerprint: string; policy: unknown }, d: FireDeps,
+): PendingEvidence | "unchanged" | "active" | "unavailable" {
+  const ledger = d.ledger;
+  if (!ledger) return "unavailable";
+  const policy = evidenceFingerprint([
+    loop.prompt, loop.goal, loop.bounds, loop.report, evidence.policy, d.loops.gateMaxOutputChars,
+    d.cfg?.providers?.ownWork, d.cfg?.claudeAuth?.mode,
+    d.cfg?.workers?.[loop.secretary ? "secretary" : "loop"], d.cfg?.workers?.judge, d.cfg?.secretaryStaleHours, d.cfg?.models, d.cfg?.briefs,
+  ]);
+  const key = evidenceKey(loop);
+  if (activeEvidence.get(ledger)?.has(key)) return "active";
+  const saved = ledger.getMeta(key)?.value as { policy?: string; fingerprint?: string } | undefined;
+  if (saved?.policy === policy && saved.fingerprint === evidence.fingerprint) return "unchanged";
+  const active = activeEvidence.get(ledger) ?? new Set<string>();
+  activeEvidence.set(ledger, active);
+  active.add(key);
+  let released = false;
+  return {
+    complete: () => ledger.setMeta(key, { policy, fingerprint: evidence.fingerprint }, d.now()),
+    release: () => {
+      if (released) return;
+      released = true;
+      active.delete(key);
+    },
+  };
+}
 
 const STORE_METHODS = [
   "startLoopRun", "endLoopRun", "loopDaySpend", "getObserve", "setObserve", "quietRuns", "setQuietRuns", "noticeDay", "setNoticeDay",
@@ -172,6 +206,7 @@ async function plan(loop: LoopDef, how: FireHow, d: FireDeps): Promise<FirePlan>
   const mode = modeOf(loop);
 
   const tokenCap = dailyTokenCap(loop, d.loops);
+  let tokenRemaining: number | undefined;
   if (how === "scheduled" && store && (loop.bounds.dailyFires !== undefined || tokenCap !== undefined)) {
     const spend = store.loopDaySpend(loop.name, dayStart(d.now()));
     if (overCap(loop, tokenCap, spend)) {
@@ -184,6 +219,7 @@ async function plan(loop: LoopDef, how: FireHow, d: FireDeps): Promise<FirePlan>
         : undefined;
       return { kind: "skip", outcome: stopped("paused at the daily cap"), ...(notice ? { notice } : {}), ...(id !== undefined ? { runId: id } : {}) };
     }
+    if (tokenCap !== undefined) tokenRemaining = tokenCap - spend.tokens;
   }
 
   const runId = startRow(d, loop, how, mode, observe);
@@ -196,8 +232,13 @@ async function plan(loop: LoopDef, how: FireHow, d: FireDeps): Promise<FirePlan>
     endRow(d, runId, { outcome: "error", detail: refusal });
     return { kind: "skip", outcome: stopped(refusal), ...(notice ? { notice } : {}), ...withId };
   }
+  if (how === "scheduled" && mode === "worker" && d.shouldStop?.()) {
+    const detail = "background work held";
+    endRow(d, runId, { outcome: "gated", detail });
+    return { kind: "skip", outcome: stopped(detail), ...withId };
+  }
   const gate = loop.gate;
-  if (!gate) return { kind: "worker", loop: workerLoop(loop, observe, undefined), observe, readOnly: observe, ...withId };
+  if (!gate) return { kind: "worker", loop: workerLoop(loop, observe, undefined, tokenRemaining), observe, readOnly: observe, ...withId };
 
   if (mode === "script" && observe && gate.kind === "command") {
     const report = `🔎 observe · would run: ${gate.command.join(" ")}`;
@@ -205,12 +246,32 @@ async function plan(loop: LoopDef, how: FireHow, d: FireDeps): Promise<FirePlan>
     return { kind: "done", outcome: stopped("observe: not run"), report, ...withId };
   }
 
-  const g = await runGate(loop, { observe, how }, { loops: d.loops, ...(d.cfg ? { cfg: d.cfg } : {}), ...(d.ledger ? { ledger: d.ledger } : {}), ...(d.run ? { run: d.run } : {}) });
+  if (how === "scheduled" && mode === "worker" && !observe && d.ledger &&
+    gate.kind === "builtin" && (gate.name === "docs-changed" || gate.name === "open-decisions") &&
+    activeEvidence.get(d.ledger)?.has(evidenceKey(loop))) {
+    const detail = "evidence already being processed";
+    endRow(d, runId, { outcome: "gated", gate: "skip", gateDetail: detail });
+    return { kind: "skip", outcome: stopped(detail), ...withId };
+  }
+  const g = await runGate(loop, { observe, how }, { loops: d.loops, now: d.now, ...(d.cfg ? { cfg: d.cfg } : {}), ...(d.ledger ? { ledger: d.ledger } : {}), ...(d.run ? { run: d.run } : {}) });
 
   if (mode === "worker") {
     if (g.fire) {
+      const worker = workerLoop(loop, observe, g.context, tokenRemaining);
+      if (g.evidence && g.context && how === "scheduled" && worker.goal.kind === "judge") {
+        worker.goal = { ...worker.goal, criteria: `${worker.goal.criteria}\n\n${gateSection(g.context)}` };
+      }
+      const evidence = how === "scheduled" && !observe && g.evidence ? claimEvidence(loop, g.evidence, d) : undefined;
+      if (typeof evidence === "string") {
+        const detail = evidence === "active" ? "evidence already being processed" :
+          evidence === "unchanged" ? "evidence unchanged since last successful fire" : "evidence ledger unavailable";
+        endRow(d, runId, { outcome: evidence === "unavailable" ? "gate-error" : "gated", gate: evidence === "unavailable" ? "error" : "skip", gateDetail: detail });
+        return { kind: "skip", outcome: stopped(detail), ...withId };
+      }
       endRow(d, runId, { outcome: "error", gate: "fire" }); // provisional; finishFire/failFire overwrite
-      return { kind: "worker", loop: workerLoop(loop, observe, g.context), observe, readOnly: observe, ...withId };
+      return { kind: "worker", loop: worker, observe, readOnly: observe, ...withId,
+        ...(evidence ? { evidence } : {}), ...(g.decisions ? { decisions: g.decisions } : {}) };
+
     }
     if (g.error) {
       const notice = errorNotice(d, loop, how, `gate error — ${g.detail}`, g.detail);
@@ -248,10 +309,14 @@ function errorNotice(d: FireDeps, loop: LoopDef, how: FireHow, text: string, det
   return due ? `🔁 ${loop.name}: ${text}` : undefined;
 }
 
-function workerLoop(loop: LoopDef, observe: boolean, context: string | undefined): LoopDef {
-  if (!observe && !context) return loop;
+function workerLoop(loop: LoopDef, observe: boolean, context: string | undefined, tokenRemaining?: number): LoopDef {
   const prompt = (observe ? `${OBSERVE_NOTE}\n\n` : "") + loop.prompt + (context ? `\n\n${gateSection(context)}` : "");
-  return { ...loop, prompt, ...(observe ? { bounds: { ...loop.bounds, maxIterations: 1 } } : {}) };
+  const bounds = {
+    ...loop.bounds,
+    ...(observe ? { maxIterations: 1 } : {}),
+    ...(tokenRemaining !== undefined ? { maxTokens: Math.min(tokenRemaining, loop.bounds.maxTokens ?? tokenRemaining) } : {}),
+  };
+  return { ...loop, prompt, bounds };
 }
 
 function denialsLine(loop: LoopDef, denials: Record<string, number>): string {
@@ -265,6 +330,14 @@ export function finishFire(
   loop: LoopDef, plan: Extract<FirePlan, { kind: "worker" }>, end: FireEnd, d: FireDeps,
 ): { alert?: string; denialsLine?: string } {
   const o = end.outcome;
+  const processed = !end.deliveryFailed && (loop.secretary ? o.reason === "max-iterations" && end.delivered : o.met);
+  if (processed) {
+    guarded(() => d.ledger?.transaction(() => {
+      if (end.reminded?.length) d.ledger!.noteDecisionsReminded(end.reminded, d.now());
+      plan.evidence?.complete();
+    }));
+  }
+  plan.evidence?.release();
   endRow(d, plan.runId, {
     outcome: o.reason as LoopRunOutcome, iterations: o.iterations, ...(o.tokens ? { tokens: o.tokens } : {}),
     costUsd: o.spentUsd, ...(o.denials ? { denials: o.denials } : {}), output: end.delivered,
@@ -300,6 +373,7 @@ export function finishFire(
 }
 
 export function failFire(loop: LoopDef, plan: Extract<FirePlan, { kind: "worker" }>, err: unknown, d: FireDeps): void {
+  plan.evidence?.release();
   endRow(d, plan.runId, { outcome: "error", detail: errMsg(err) });
   event(d, "loop_fire_error", loop, { detail: errMsg(err) });
 }

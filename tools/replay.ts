@@ -142,7 +142,7 @@ export function goldenLedgerProblem(path: string): string | undefined {
 export interface GoldenToolDeps {
   /** `verify.heldOut.root`: the overlay store lives under `<root>/.golden/`. */
   root: string;
-  ledger: GoldenLedger & Pick<Ledger, "putGoldenEntry" | "goldenEntries" | "removeReplayEntry" | "acceptedPolicy" | "replayRuns">;
+  ledger: GoldenLedger & Pick<Ledger, "putGoldenEntry" | "goldenEntries" | "removeReplayEntry" | "acceptedPolicy" | "replayRuns" | "replaySpendGroups">;
   /** The proof seams for a project folder and its accepted policy. */
   proof: (folder: string, policy: ResolvedPolicy | undefined) => ProofDeps;
   now?: () => number;

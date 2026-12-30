@@ -194,8 +194,14 @@ Built on `dev`, not live. Restart-gated. Config: `loops` in `docs/CONFIG.md`.
 - **`at` trigger.** `triggerKind: "at"` with `atTime` (an ISO 8601 time in the future) fires once, then the loop
   is disabled.
 - **Caps.** `maxTokens` (per fire), `dailyFires` and `dailyTokens` (per day, scheduled fires). Config `loops.dailyTokenCaps` (by loop name) caps a loop without editing its definition; the lower cap applies. A spent cap skips the
-  fire and tells the operator once per day. The loop budget also counts judge tokens, and the denials of the worker
-  are summed.
+  fire and tells the operator once per day. The remaining daily tokens can narrow the current fire's budget.
+  Scheduled judges and workers share that budget, and the engine checks the background reserve before each model
+  invocation, including the final judge check after an iteration. The denials of the worker are summed.
+- **Changed evidence.** Scheduled live `docs-changed` workers batch recent commits and audit findings into one
+  bounded evidence section. The gate stores the full latest commit identity and findings fingerprint after a
+  successful goal check. The scheduled secretary uses `quietHours.onChangeOnly` to skip an unchanged decision
+  queue. Failed workers, holds and failed digests leave the evidence eligible for retry. Manual fires, observe
+  runs, and script and time-driven gates retain their own policies. See [efficiency evidence](engineering-efficiency.md).
 - **Silence token.** `loops.silentToken` (for example `NEO_SILENT`, off by default): a scheduled worker that answers
   with exactly that word sends nothing. `loops.quietAlertAfter` sends one alert after N quiet fires in a row
   (0 = never).

@@ -14,7 +14,7 @@ import type { Trigger } from "./trigger";
 import { isScriptOnly, type LoopGate } from "./loop-types";
 import { DEFAULT_LOOPS_CFG } from "./loop-cfg";
 import { asFireStore, asLedger, dailyTokenCap, dayStart, effectiveObserve, failFire, finishFire, overCap, preFire, READONLY_DENY, setLoopObserve, type FireDeps } from "./loop-fire";
-import { openDecisionsRule } from "./loop-gate";
+import { boundedEvidenceContext, openDecisionsRule } from "./loop-gate";
 import { briefKeepsDecision } from "./daily-brief";
 import { DEFAULT_PR_CFG, type PrCfg } from "./pr-cfg";
 import { readGoldenCfg, readHermesCfg, type ReplayCfg } from "./efficiency-cfg";
@@ -875,6 +875,7 @@ function loopRunExtras(
   chatId?: number,
   runId?: number,
   silentToken?: string,
+  requireGoalCompletion = false,
 ): {
   runDeps?: RunDeps;
   resolveRunDeps?: () => RunDeps;
@@ -1016,6 +1017,7 @@ function loopRunExtras(
         runDeps: cfg ? profileDeps(cfg, "judge", { disallowedTools: READONLY_DENY }) : undefined,
         onEvent: instructionEventSink(ledger, { folder: loop.folder }),
         spend: { ...spendLabels, source: "judge" },
+        requireCompletion: requireGoalCompletion,
       })()),
   };
 }
@@ -1039,7 +1041,7 @@ export function launchLoop(loop: LoopDef, chatId: number, deps: LoopDeps): void 
 const OBSERVE_PREFIX = "🔎 observe · ";
 
 /** The fire controller's deps from a fire's own deps (W2 §4.1): no store/ledger → no rows, caps or counter. */
-function fireDepsOf(deps: { cfg?: NeoConfig; store?: unknown; now?: () => number; sandboxCheck?: () => string | undefined }): FireDeps {
+function fireDepsOf(deps: { cfg?: NeoConfig; store?: unknown; now?: () => number; sandboxCheck?: () => string | undefined; shouldStop?: () => boolean }): FireDeps {
   const store = asFireStore(deps.store);
   const ledger = asLedger(deps.store);
   return {
@@ -1049,6 +1051,7 @@ function fireDepsOf(deps: { cfg?: NeoConfig; store?: unknown; now?: () => number
     ...(store ? { store } : {}),
     ...(ledger ? { ledger } : {}),
     now: deps.now ?? Date.now,
+    shouldStop: deps.shouldStop,
   };
 }
 
@@ -1199,7 +1202,7 @@ export function loopProjectTag(loop: LoopDef): string {
  * daemon's loop scheduler so scheduled-loop output reaches Telegram/web, not just daemon stdout.
  */
 export async function startScheduledLoop(loopIn: LoopDef, deps: ScheduledLoopDeps): Promise<LoopOutcome> {
-  const resolved = resolveLoopCfg(loopIn, deps.cfg);
+  const resolved = resolveLoopCfg(resolveSecretaryLoop(loopIn, deps.cfg), deps.cfg);
   const project = loopProjectTag(resolved);
   const fd = fireDepsOf(deps);
   const alertTo = deps.alert ?? ((t: string) => deps.reply(deps.chatId, t));
@@ -1213,43 +1216,63 @@ export async function startScheduledLoop(loopIn: LoopDef, deps: ScheduledLoopDep
     if (plan.alert) await alertTo(plan.alert);
     return plan.outcome;
   }
-  const loop = plan.loop;
-  const silentToken = fd.loops.silentToken;
-  const { line, cause } = loopThread(deps.trace, loop, deps.chatId, deps.cfg);
-  const { check, answers, spendLabels, systemRules, ...extras } = loopRunExtras(loop, deps, plan.readOnly, deps.chatId, plan.runId, silentToken);
-  const planStart = deps.plans ? headSha(loop.folder) : undefined;
-  let delivered = false;
-  let out: LoopOutcome;
   try {
-    out = await runProjectLoop(
-      {
-        folder: loop.folder,
-        prompt: loop.prompt,
-        goal: loop.goal,
-        bounds: loop.bounds,
-        // worker text only — no engine chrome; the silence token means "nothing to report"
-        onMessage: (t) => {
-          if (silentToken && t.trim() === silentToken) return;
-          line(t, "text");
-          if (loop.report === "goal" && !plan.observe) return;
-          delivered = true;
-          void deps.reply(deps.chatId, plan.observe ? `${OBSERVE_PREFIX}${t}` : t, project);
-        },
-        shouldStop: deps.shouldStop,
-        brief: withAnswers(loopBriefBuilder(loop, !!systemRules, silentToken, loopRuleOpts(loop, deps.cfg)), answers),
-        spendLabels,
-        ...(systemRules ? { systemRules } : {}),
-        ...extras,
-      },
-      { run: deps.run, check },
-    ).finally(() => loopPlans(deps.plans, loop, deps.chatId, planStart, cause));
-    finishCorrectionsFire(loop, deps.proposer?.proposals.ledger ?? asLedger(deps.store), plan, (deps.now ?? Date.now)());
+    return await runScheduledWorker(plan, deps, fd, project, alertTo);
   } catch (e) {
-    failFire(loop, plan, e, fd);
+    failFire(plan.loop, plan, e, fd);
     throw e;
   } finally {
-    clearProposerFire(loop, deps.proposer?.proposals.ledger ?? asLedger(deps.store));
+    plan.evidence?.release();
+    clearProposerFire(plan.loop, deps.proposer?.proposals.ledger ?? asLedger(deps.store));
   }
+}
+
+async function runScheduledWorker(
+  plan: Extract<Awaited<ReturnType<typeof preFire>>, { kind: "worker" }>,
+  deps: ScheduledLoopDeps, fd: FireDeps, project: string, alertTo: (text: string) => void | Promise<void>,
+): Promise<LoopOutcome> {
+  const loop = { ...plan.loop };
+  let reminded: string[] | undefined;
+  if (loop.secretary && plan.decisions && loop.prompt.includes(OPEN_DECISIONS_PLACEHOLDER)) {
+    const stale = deps.cfg?.secretaryStaleHours ?? DEFAULT_STALE_HOURS;
+    const rows = [...plan.decisions].sort((a, b) => a.createdAt - b.createdAt || a.id.localeCompare(b.id));
+    const lines = rows.map((row) => renderOpenDecisions([row], fd.now(), stale).replace(/\r?\n/g, " "));
+    const context = boundedEvidenceContext(lines, fd.loops.gateMaxOutputChars);
+    loop.prompt = loop.prompt.replace(OPEN_DECISIONS_PLACEHOLDER, () => context.text).replace(STALE_HOURS_PLACEHOLDER, String(stale));
+    if (!plan.observe) reminded = rows.slice(0, context.included).map((r) => r.id);
+  }
+  const silentToken = fd.loops.silentToken;
+  const { line, cause } = loopThread(deps.trace, loop, deps.chatId, deps.cfg);
+  const { check, answers, spendLabels, systemRules, ...extras } = loopRunExtras(loop, deps, plan.readOnly, deps.chatId, plan.runId, silentToken, true);
+  const planStart = deps.plans ? headSha(loop.folder) : undefined;
+  let delivered = false;
+  const deliveries: Promise<boolean>[] = [];
+  const out = await runProjectLoop(
+    {
+      folder: loop.folder,
+      prompt: loop.prompt,
+      goal: loop.goal,
+      bounds: loop.bounds,
+      // worker text only — no engine chrome; the silence token means "nothing to report"
+      onMessage: (t) => {
+        if (silentToken && t.trim() === silentToken) return;
+        line(t, "text");
+        if (loop.report === "goal" && !plan.observe) return;
+        delivered = true;
+        const sent = deps.reply(deps.chatId, plan.observe ? `${OBSERVE_PREFIX}${t}` : t, project);
+        if (plan.evidence || reminded) deliveries.push(Promise.resolve(sent).then(() => true, () => false));
+      },
+      shouldStop: deps.shouldStop,
+      scheduled: true,
+      requireWorkerSuccess: !!plan.evidence || !!loop.secretary,
+      brief: withAnswers(loopBriefBuilder(loop, !!systemRules, silentToken, loopRuleOpts(loop, deps.cfg)), answers),
+      spendLabels,
+      ...(systemRules ? { systemRules } : {}),
+      ...extras,
+    },
+    { run: deps.run, check },
+  ).finally(() => loopPlans(deps.plans, loop, deps.chatId, planStart, cause));
+  finishCorrectionsFire(loop, deps.proposer?.proposals.ledger ?? asLedger(deps.store), plan, fd.now());
   // A goal-report loop's one message is its goal's output (deterministic), sent once, and only when
   // the goal was met — a failing goal's output is not a report.
   const report = out.met ? (out.lastOutput ?? "").trim() : "";
@@ -1258,7 +1281,8 @@ export async function startScheduledLoop(loopIn: LoopDef, deps: ScheduledLoopDep
     await deps.reply(deps.chatId, plan.observe ? `${OBSERVE_PREFIX}${report}` : report, project);
     delivered = true;
   }
-  const fin = finishFire(loop, plan, { outcome: out, delivered }, fd);
+  const deliveryFailed = (await Promise.all(deliveries)).includes(false);
+  const fin = finishFire(loop, plan, { outcome: out, delivered, reminded, deliveryFailed }, fd);
   if (fin.denialsLine) await deps.reply(deps.chatId, fin.denialsLine, project);
   if (fin.alert) await alertTo(fin.alert);
   return out;

@@ -1119,6 +1119,11 @@ export const MIGRATIONS: Migration[] = [
   { version: 37, name: "verification acceptance digest", up(db) {
     db.run("ALTER TABLE verifications ADD COLUMN acceptance_digest TEXT");
   } },
+  { version: 38, name: "golden attempt receipts", up(db) {
+    db.run("ALTER TABLE replay_runs ADD COLUMN grade_receipt TEXT");
+    db.run("ALTER TABLE replay_runs ADD COLUMN usage_receipt TEXT");
+    db.run("CREATE INDEX idx_replay_runs_order ON replay_runs (order_id) WHERE order_id IS NOT NULL");
+  } },
 ];
 
 /** The newest schema version the code knows: a tool that must not migrate compares a db's `user_version` with it. */

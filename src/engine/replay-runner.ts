@@ -6,7 +6,10 @@
 // base, dispatches there with `replay.sealed` (history clamped to the base time, no codebase-memory), is graded by
 // `gradeRun`, the grade is written with `gradeReplayRun`, and the clone is removed in `finally`.
 import { join } from "node:path";
+import { goldenReceipt } from "./golden-receipt";
+import { replayUsage } from "./replay-usage";
 import { REPLAY_CHAT } from "./chats";
+import { awaitHandoff } from "./context-policy";
 import type { DispatchDeps, TodoEnd } from "./dispatch";
 import { dispatchToProject } from "./dispatch";
 import type { ReplayCfg } from "./efficiency-cfg";
@@ -39,7 +42,7 @@ export interface GoldenRunnerDeps {
 }
 
 export interface ReplayRunnerDeps {
-  ledger: ReplayLedger & Pick<Ledger, "orderTokens"> & Partial<Pick<Ledger, "goldenEntries" | "gradeReplayRun">>;
+  ledger: ReplayLedger & Pick<Ledger, "orderTokens"> & Partial<Pick<Ledger, "goldenEntries" | "gradeReplayRun" | "orderFacts">>;
   /** The deps of the operator path, read per entry (so a config reload applies); stripped by `replayToolDeps`. */
   dispatchDeps: () => DispatchDeps;
   cfg: () => ReplayCfg;
@@ -115,33 +118,66 @@ async function launch(d: ReplayRunnerDeps, entry: ReplayEntry, run: { runId: num
   let interventions = 0;
   const sink = { intervention: () => void interventions++, reply: () => {}, report: () => {} };
   const deps = replayToolDeps(l.dispatchDeps(), sink, l.sealed ? { historyUntil: l.historyUntil ?? 0, noCodebaseMemory: true } : {});
-  let launched = false;
+  let launched: string | undefined;
+  const usage = replayUsage(run.runId);
   let ended!: (e: TodoEnd) => void;
   const done = new Promise<TodoEnd>((r) => (ended = r));
   let refused: string | undefined;
-  const said = await dispatch(entry.project, entry.brief, deps, REPLAY_CHAT, {
-    workClass: "background",
-    root: deps.workRoot,
-    size: entry.size,
-    workKind: entry.workKind,
-    acceptance: entry.acceptance,
-    replay: {
-      batch: run.batch, todoId: entry.todoId, baseSha: entry.baseSha, policyHash: entry.policyHash, verifyMode: l.verifyMode, worktreeRoot: d.cfg().worktreeRoot, runId: run.runId,
-      ...(l.sealed ? { sealed: l.sealed } : {}),
-    },
-    hooks: {
-      quietStart: true,
-      onLaunched: (_id, mode) => { launched = mode === "run"; },
-      onRefused: (reason) => { refused = reason; },
-      onEnd: (e) => ended(e),
-    },
-  });
-  if (!launched) return { state: "failed", detail: refused ? `not started: ${refused}` : said };
+  let said: string;
+  try {
+    said = await usage.scope(() => dispatch(entry.project, entry.brief, deps, REPLAY_CHAT, {
+      workClass: "background",
+      root: deps.workRoot,
+      size: entry.size,
+      workKind: entry.workKind,
+      acceptance: entry.acceptance,
+      replay: {
+        batch: run.batch, todoId: entry.todoId, baseSha: entry.baseSha, policyHash: entry.policyHash, verifyMode: l.verifyMode, worktreeRoot: d.cfg().worktreeRoot, runId: run.runId,
+        ...(l.sealed ? { sealed: l.sealed } : {}),
+      },
+      hooks: {
+        quietStart: true,
+        onLaunched: (id, mode) => { if (mode === "run") launched = id; },
+        onRefused: (reason) => { refused = reason; },
+        onEnd: (e) => ended(e),
+      },
+    }));
+  } catch (error) {
+    return {
+      state: "failed", ...(launched ? { orderId: launched } : {}),
+      usageReceipt: JSON.stringify(usage.receipt(launched)),
+      interventions, minutes: Math.max(0, (d.now() - startedAt) / MINUTE_MS),
+      detail: error instanceof Error ? error.message : String(error),
+    };
+  }
+  if (!launched) return {
+    state: "failed", usageReceipt: JSON.stringify(usage.receipt()),
+    detail: refused ? `not started: ${refused}` : said,
+  };
   const end = await done;
+  const usageReceipt = usage.receipt(end.orderId);
+  if (l.sealed && deps.contextPolicy) {
+    // Dispatch sends its result before a tracked post-turn handoff ends. Keep the sealed clone
+    // and capture its final bookings before freezing the receipt.
+    if (await awaitHandoff(entry.folder) === "timed-out") {
+      usageReceipt.tokenGaps.push("post-turn handoff did not settle");
+      usageReceipt.costGaps.push("post-turn handoff did not settle");
+    } else {
+      Object.assign(usageReceipt, usage.receipt(end.orderId));
+    }
+  }
+  if (l.verifyMode === "observe" && deps.verify) {
+    // Observe verification can launch after dispatch delivers onEnd. A later journal read still
+    // includes its linked bookings, but completion cannot be claimed at this boundary.
+    usageReceipt.tokenGaps.push("observe verification can outlast the replay end");
+    usageReceipt.costGaps.push("observe verification can outlast the replay end");
+  }
   const minutes = Math.max(0, (d.now() - startedAt) / MINUTE_MS);
   const tokens = totalTokens(d.ledger.orderTokens(end.orderId));
-  const base = { orderId: end.orderId, interventions, minutes, tokens };
+  const base = { orderId: end.orderId, interventions, minutes, tokens, usageReceipt: JSON.stringify(usageReceipt) };
+  if (end.orderId !== launched) return { state: "unavailable", ...base, detail: "the run ended under a different order" };
   if (end.continuation) return { state: "unavailable", ...base, detail: "the run was handed off, not finished" };
+  if (end.stopped || (!end.ok && end.verdict?.verdict === "ready")) return { state: "unavailable", ...base, detail: end.failure ?? "the worker did not finish" };
   if (!end.verdict) return { state: "done", ...base, detail: end.failure };
   return { state: "done", ...base, verdict: end.verdict.verdict };
 }
@@ -174,13 +210,21 @@ export function goldenDispatcher(d: ReplayRunnerDeps, g: GoldenRunnerDeps, entri
         });
       if (o.state === "failed" || o.state === "skipped") return o;
       let grade: GoldenGrade;
+      let receipt: string | undefined;
       try {
-        grade = await (g.grade ?? gradeRun)(e, made.path, g.gradeDeps(e));
+        const dGrade = g.gradeDeps(e);
+        const resultHead = (g.git ?? git)(made.path, ["rev-parse", "--verify", `refs/heads/${made.branch}^{commit}`])?.trim();
+        grade = await (g.grade ?? gradeRun)(e, made.path, dGrade);
+        const after = (g.git ?? git)(made.path, ["rev-parse", "--verify", `refs/heads/${made.branch}^{commit}`])?.trim();
+        const orderHead = o.orderId && d.ledger.orderFacts?.(o.orderId).headSha;
+        if (resultHead && resultHead === after && (!o.orderId || resultHead === orderHead)) {
+          receipt = goldenReceipt(e, run.runId, resultHead, grade, JSON.stringify(grade), dGrade);
+        }
       } catch (err) {
         grade = { grade: "unavailable", tests: "unavailable", checks: [], uncommitted: 0, detail: `grading failed: ${err instanceof Error ? err.message : String(err)}` };
       }
       try {
-        d.ledger.gradeReplayRun!(run.runId, grade.grade, JSON.stringify(grade));
+        d.ledger.gradeReplayRun!(run.runId, grade.grade, JSON.stringify(grade), receipt);
       } catch (err) {
         d.report("replay.grade", err);
       }

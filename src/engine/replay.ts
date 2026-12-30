@@ -130,6 +130,7 @@ export interface ReplayOutcome {
   minutes?: number;
   freshCacheRead?: number;
   freshInputSide?: number;
+  usageReceipt?: string;
   detail?: string;
 }
 export interface ReplayBatch {

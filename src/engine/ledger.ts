@@ -677,6 +677,17 @@ export interface ReplayRunStart {
   harnessCfg: string;
   startedAt: number;
 }
+export interface ReplaySpendGroup {
+  runId: number;
+  bookings: number;
+  ambiguous: number;
+  knownTokens: number;
+  knownCacheRead: number;
+  knownUsdProxy: number;
+  tokenGaps: number;
+  costGaps: number;
+}
+
 export interface ReplayRunEnd {
   state: ReplayRunState;
   orderId?: string;
@@ -686,6 +697,7 @@ export interface ReplayRunEnd {
   minutes?: number;
   freshCacheRead?: number;
   freshInputSide?: number;
+  usageReceipt?: string;
   detail?: string;
   endedAt: number;
 }
@@ -696,6 +708,7 @@ export interface ReplayRun extends Omit<ReplayRunStart, "startedAt">, Partial<Om
   /** Golden grade (`pass` | `fail` | `unavailable`) and its JSON text; empty until graded. */
   grade?: string;
   gradeJson?: string;
+  gradeReceipt?: string;
 }
 /** What the ledger knows about a todo's orders, for a replay entry. */
 export interface TodoReplayFacts {
@@ -1155,7 +1168,9 @@ export interface Ledger {
   /** Add a golden entry, or replace the one with the same (cohort, todo). */
   putGoldenEntry(e: GoldenEntryRow): void;
   goldenEntries(cohort: string): GoldenEntryRow[];
-  gradeReplayRun(id: number, grade: string, gradeJson: string): void;
+  gradeReplayRun(id: number, grade: string, gradeJson: string, gradeReceipt?: string): void;
+  /** Aggregate spend deltas by replay attempt, with exact order links for review and tester spends. */
+  replaySpendGroups(cohort: string, batch?: string): ReplaySpendGroup[];
   /** Sum of `spend.total` of replay rows booked at or after `since` (epoch ms, the spend `at` column). */
   replaySpendSince(since: number): number;
   /** Every run of a cohort, ordered by id (the harness index serves the per-harness reads). */
@@ -2249,6 +2264,8 @@ function replayRunRows(rows: Array<Record<string, string | number | null>>): Rep
         ...(r.ended_at !== null ? { endedAt: r.ended_at as number } : {}),
         ...(r.grade !== null ? { grade: r.grade as string } : {}),
         ...(r.grade_json !== null ? { gradeJson: r.grade_json as string } : {}),
+        ...(r.grade_receipt !== null ? { gradeReceipt: r.grade_receipt as string } : {}),
+        ...(r.usage_receipt !== null ? { usageReceipt: r.usage_receipt as string } : {}),
   }));
 }
 
@@ -4890,8 +4907,46 @@ export function openLedger(
         ...(r.overlay !== null ? { overlay: r.overlay as string } : {}),
       }));
     },
-    gradeReplayRun(id, grade, gradeJson) {
-      db.query(`UPDATE replay_runs SET grade = ?, grade_json = ? WHERE id = ?`).run(grade, gradeJson, id);
+    gradeReplayRun(id, grade, gradeJson, gradeReceipt) {
+      db.query(`UPDATE replay_runs SET grade = ?, grade_json = ?, grade_receipt = ? WHERE id = ?`).run(grade, gradeJson, gradeReceipt ?? null, id);
+    },
+    replaySpendGroups(cohort, batch) {
+      // The two index probes are unioned by booking id, so a row carrying both labels counts once.
+      // An exact order id cannot identify an attempt if two attempts claim it, even across batches.
+      return db.query(`
+        WITH runs AS MATERIALIZED (
+          SELECT id, order_id FROM replay_runs WHERE cohort = ? ${batch === undefined ? "" : "AND batch = ?"}
+        ), linked AS (
+          SELECT r.id AS rid, s.id AS sid FROM runs r JOIN spend s ON s.replay_run_id = r.id
+          UNION
+          SELECT r.id AS rid, s.id AS sid FROM runs r JOIN spend s ON s.order_id = r.order_id
+        ), readings AS (
+          SELECT r.id AS runId, s.*,
+            (s.replay_run_id IS NOT NULL AND s.replay_run_id != r.id
+              OR s.order_id IS NOT NULL AND r.order_id IS NOT NULL AND s.order_id != r.order_id
+              OR s.order_id IS NOT NULL AND EXISTS (
+                SELECT 1 FROM replay_runs other WHERE other.order_id = s.order_id AND other.id != r.id
+              )) AS ambiguous,
+            (typeof(s.input) = 'integer' AND s.input >= 0
+              AND typeof(s.output) = 'integer' AND s.output >= 0
+              AND typeof(s.cache_read) = 'integer' AND s.cache_read >= 0
+              AND typeof(s.cache_write) = 'integer' AND s.cache_write >= 0
+              AND typeof(s.total) = 'integer' AND s.total <= 9007199254740991
+              AND s.total = s.input + s.output + s.cache_read + s.cache_write) AS tokenReading,
+            (s.provider = 'claude' AND typeof(s.cost_usd) IN ('integer', 'real')
+              AND s.cost_usd >= 0 AND s.cost_usd <= 1.7976931348623157e308) AS costReading
+          FROM linked JOIN spend s ON s.id = linked.sid JOIN runs r ON r.id = linked.rid
+          WHERE s.rule != 'rebased'
+        )
+        SELECT runId,
+          SUM(NOT ambiguous) AS bookings, SUM(ambiguous) AS ambiguous,
+          TOTAL(CASE WHEN NOT ambiguous AND tokenReading THEN total ELSE 0 END) AS knownTokens,
+          TOTAL(CASE WHEN NOT ambiguous AND tokenReading THEN cache_read ELSE 0 END) AS knownCacheRead,
+          TOTAL(CASE WHEN NOT ambiguous AND costReading THEN cost_usd ELSE 0 END) AS knownUsdProxy,
+          SUM(NOT tokenReading OR rule IN ('partial', 'unknown_base')) AS tokenGaps,
+          SUM(NOT costReading OR rule IN ('partial', 'unknown_base')) AS costGaps
+        FROM readings GROUP BY runId
+      `).all(cohort, ...(batch === undefined ? [] : [batch])) as ReplaySpendGroup[];
     },
     replaySpendSince(since) {
       const r = db.query(`SELECT COALESCE(SUM(total), 0) AS t FROM spend WHERE replay_run_id IS NOT NULL AND at >= ?`).get(since) as { t: number };
@@ -4919,10 +4974,10 @@ export function openLedger(
     endReplayRun(id, r) {
       db.query(
         `UPDATE replay_runs SET state = ?, order_id = ?, verdict = ?, tokens = ?, interventions = ?, minutes = ?,
-           fresh_cache_read = ?, fresh_input_side = ?, detail = ?, ended_at = ? WHERE id = ?`,
+           fresh_cache_read = ?, fresh_input_side = ?, usage_receipt = ?, detail = ?, ended_at = ? WHERE id = ?`,
       ).run(
         r.state, r.orderId ?? null, r.verdict ?? null, r.tokens ?? null, r.interventions ?? null, r.minutes ?? null,
-        r.freshCacheRead ?? null, r.freshInputSide ?? null, r.detail ?? null, r.endedAt, id,
+        r.freshCacheRead ?? null, r.freshInputSide ?? null, r.usageReceipt ?? null, r.detail ?? null, r.endedAt, id,
       );
     },
     replayRuns(cohort, batch) {

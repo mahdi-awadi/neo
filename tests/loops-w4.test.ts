@@ -309,7 +309,8 @@ test("D.3 the commit list is capped by the gate output limit", async () => {
   configureLoopBuiltins({ cfg: () => cfgDocs, ledger: openLedger(":memory:"), now: () => Date.now() });
   const r = await runGate(changedLoop(dir), ctx(), { loops: { ...DEFAULT_LOOPS_CFG, gateMaxOutputChars: 60 } });
   expect(r.fire).toBe(true);
-  expect((r as { context: string }).context).toContain("[output truncated at 60 chars]");
+  expect(Buffer.byteLength((r as { context: string }).context)).toBeLessThanOrEqual(60);
+  expect((r as { context: string }).context).toContain("items omitted");
 });
 
 test("D.3 a folder that is not a git repository is a gate error", async () => {

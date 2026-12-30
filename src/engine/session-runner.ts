@@ -26,7 +26,8 @@ import { MAX_TIMER_MS, engineTimeouts, limitMs, startLimitTimer, stopHookTimeout
 import { randomUUID } from "node:crypto";
 import { SoloHold, assertSoloWorker, soloDeniedKeys, soloEnabled, soloRateLimitSink, verifySoloLaunch } from "./solo-worker";
 import { assertClaudeAuthSource, ClaudeAuthMismatch, currentClaudeAuth, prepareClaudeAuth, type ClaudeAuthCfg, type ClaudeBillingMode } from "./claude-auth";
-import { codexReading, createStreamTally, modelUsageReading, partialDelta, spendDelta, sumReadings, type Delta, type Reading, type SpendRule, type StreamTally, type TallySpan } from "./spend";
+import { claudeUsageKnown, codexUsageKnown, usdProxyKnown, codexReading, createStreamTally, modelUsageReading, partialDelta, spendDelta, sumReadings, type Delta, type Reading, type SpendRule, type StreamTally, type TallySpan } from "./spend";
+import { observeReplayQuery } from "./replay-usage";
 import { dayKey } from "./local-day";
 import { rateLimitSampleSink, spendSink, type SpendLabels, type SpendSink } from "./spend-sink";
 import { claimPlanUsage, planUsageTimeoutMs, readPlanUsage, type PlanUsageQuery } from "./plan-usage";
@@ -1087,11 +1088,12 @@ function toolResultText(content: unknown): string {
 interface SpendRun {
   tally: StreamTally;
   /** A Claude `result`: its reading (undefined when `modelUsage` was unusable) and the streamed span since the last one. */
-  result(sessionId: string, reading: Reading | undefined): void;
+  result(sessionId: string, reading: Reading | undefined, rawUsage?: unknown, rawCost?: unknown): void;
   /** A Codex `turn.completed`. */
   turn(sessionId: string, usage: unknown): void;
   /** Streamed usage that no result closed (an interrupt, a crash, or messages after the last result). */
   flushPartial(sessionId: string): void;
+  finish(completed: boolean): void;
   tokens(): RunTokens | undefined;
   costUsd(): number | undefined;
   /** The optional RunResult fields; only those with a value. */
@@ -1101,6 +1103,7 @@ interface SpendRun {
 function createSpendRun(provider: "claude" | "codex", deps: RunDeps, handlers: RunHandlers): SpendRun {
   const sink = deps.spend?.sink ?? spendSink();
   const labels = deps.spend?.labels ?? UNLABELLED;
+  const observation = observeReplayQuery(labels);
   const runKey = randomUUID();
   const tally = createStreamTally();
   let seq = 0;
@@ -1159,8 +1162,10 @@ function createSpendRun(provider: "claude" | "codex", deps: RunDeps, handlers: R
 
   return {
     tally,
-    result(sessionId, reading) {
+    result(sessionId, reading, rawUsage, rawCost) {
       const span = tally.take();
+      if (reading || span.apiCalls + span.subagentCalls > 0) observation?.book(claudeUsageKnown(rawUsage), usdProxyKnown(rawCost) && !!reading);
+      else observation?.missing();
       if (reading) book(sessionId, reading, span);
       // A result with no usable modelUsage still closes a span that was streamed: book it as a partial (review 19).
       else if (span.apiCalls + span.subagentCalls > 0) book(sessionId, undefined, span, true);
@@ -1168,10 +1173,20 @@ function createSpendRun(provider: "claude" | "codex", deps: RunDeps, handlers: R
     },
     turn(sessionId, usage) {
       const reading = codexReading(usage);
-      if (reading) book(sessionId, reading, { streamed: reading, apiCalls: 0, subagentCalls: 0 });
+      if (reading) {
+        observation?.book(codexUsageKnown(usage), false);
+        book(sessionId, reading, { streamed: reading, apiCalls: 0, subagentCalls: 0 });
+      } else observation?.missing();
     },
     flushPartial(sessionId) {
-      if (tally.pending()) book(sessionId, undefined, tally.take());
+      if (tally.pending()) {
+        observation?.book(false, false);
+        book(sessionId, undefined, tally.take());
+      }
+    },
+    finish(completed) {
+      if (!completed) observation?.missing();
+      observation?.finish();
     },
     tokens,
     costUsd: () => own?.costUsd,
@@ -1188,6 +1203,7 @@ async function consumeStream(queryObj: QueryObject, handlers: RunHandlers, deps:
   let sessionId = "";
   let summary = "";
   let costUsd = 0;
+  let streamFinished = false;
   let apiError: ApiErrorKind | undefined; // set by the assistant fallback message / the result's status
   let advisorCalls = 0; // plan v2 M.1: server-side advisor calls seen in this query
   let lastApiError: ApiErrorKind | undefined; // the error of the LAST turn only (for the final return)
@@ -1341,7 +1357,7 @@ async function consumeStream(queryObj: QueryObject, handlers: RunHandlers, deps:
         });
         if (handlers.withWindowBatch && msg.modelUsage) handlers.withWindowBatch(windows);
         else windows();
-        spend.result(sessionId, modelUsageReading(msg.modelUsage, msg.total_cost_usd));
+        spend.result(sessionId, modelUsageReading(msg.modelUsage, msg.total_cost_usd), msg.modelUsage, msg.total_cost_usd);
         permissionDenials = deniedTools(msg.permission_denials) ?? permissionDenials;
         // Turn boundary: the worker is waiting for the next input, not mid-turn — the
         // watchdog must not treat this as silence or a grinding activity (F1).
@@ -1351,6 +1367,7 @@ async function consumeStream(queryObj: QueryObject, handlers: RunHandlers, deps:
         apiError = undefined; // reset per-turn so this turn's throttle can't taint the next turn
       }
     }
+    streamFinished = true;
   } catch (err) {
     // The SDK throws from readMessages when a turn is interrupted mid-tool-use
     // (idle-close / kill — verified via the P2 spike). Treat it as the session ending,
@@ -1370,6 +1387,7 @@ async function consumeStream(queryObj: QueryObject, handlers: RunHandlers, deps:
 
   // Streamed usage no result closed (an interrupt, a crash, or messages after the last result): one partial entry.
   spend.flushPartial(sessionId);
+  spend.finish(streamFinished);
   // The run's cost is what it booked. The SDK's running total is cumulative over the whole session, so it is never a
   // fallback; when it was seen but nothing was booked for this run, the run reports 0 and says so (review 19).
   const ownCost = spend.costUsd() ?? 0;
@@ -1781,6 +1799,7 @@ async function consumeCodexTurn(
   }
 
   // A turn cut before `turn.completed` is not booked: Codex sends no usage per message (spec §4.3). Say so in the result line.
+  spend.finish(turnCompleted && !sessionConflict && ok);
   if (!turnCompleted && !sessionConflict) summary = `${summary}${summary ? "\n\n" : ""}${CODEX_CUT_TURN_NOTE}`;
   return { ok: ok && !sessionConflict, sessionId: sessionId || thread.id || "", summary, costUsd: 0, apiError, ...(sessionConflict ? { sessionConflict: true } : {}), ...spend.fields() };
 }

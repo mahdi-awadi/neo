@@ -1015,7 +1015,7 @@ async function main(): Promise<void> {
     if (!def) return;
     try {
       await startScheduledLoop(resolveLoop(def), {
-        chatId: admin.adminId() ?? -1, reply: loopReply, shouldStop: () => meter.shouldThrottleBackground(),
+        chatId: admin.adminId() ?? -1, reply: loopReply, shouldStop: () => meter.shouldThrottleBackground() || cooldown.activeAt(Date.now()),
         cfg, store: ledger, trace, alert: alertOperator, spendBook: spend.book, archive, ...(proposerDeps ? { proposer: proposerDeps } : {}),
       });
     } catch (e) {
@@ -1072,13 +1072,12 @@ async function main(): Promise<void> {
       start: (def) => {
         // The secretary digest routes to the unmuted Decisions channel (falls back to the DM when
         // unset). A quiet queue means a quiet secretary: its `open-decisions` gate runs in the fire
-        // controller (preFire). The full fire-time resolve reads the queue + stamps a reminder on each
-        // open decision (none when the queue is empty) — done ONCE here, never in the pre-resolve.
+        // controller (preFire). The scheduled fire renders the admitted evidence snapshot.
         if (def.secretary) {
-          return startScheduledLoop(resolveSecretaryLoop(def, cfg, ledger), {
+          return startScheduledLoop(def, {
             chatId: cfg.decisionsChatId ?? admin.adminId() ?? -1, // digest → the Decisions channel
             reply: loopReply,
-            shouldStop: () => meter.shouldThrottleBackground(),
+            shouldStop: () => meter.shouldThrottleBackground() || cooldown.activeAt(Date.now()),
             cfg,
             store: ledger,
             trace,
@@ -1090,7 +1089,7 @@ async function main(): Promise<void> {
         return startScheduledLoop(def, {
           chatId: admin.adminId() ?? -1, // resolved at fire time — the TOFU admin may claim later
           reply: loopReply,
-          shouldStop: () => meter.shouldThrottleBackground(),
+          shouldStop: () => meter.shouldThrottleBackground() || cooldown.activeAt(Date.now()),
           cfg,
           store: ledger, // feeds the LEARNED cache-TTL resume gate (Ledger satisfies LoopStore)
           trace,

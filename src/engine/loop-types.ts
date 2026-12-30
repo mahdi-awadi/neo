@@ -1,6 +1,7 @@
 /**
  * Loop domain types (W2, spec 3.1). A pure leaf: type-only imports, no behaviour except constants and `isScriptOnly`.
  */
+import type { DecisionRow } from "./ledger";
 import type { RunTokens } from "./session-runner";
 
 export const BUILTIN_GATES = ["open-decisions", "incident-sweep", "incident-actions", "pr-reactions", "pr-review", "dep-updates", "memory-tidy", "corrections", "docs-audit", "docs-changed", "compat-matrix", "golden-replay", "hermes-race"] as const;
@@ -14,7 +15,11 @@ export type LoopGate =
 
 /** fire: wake the worker (or, script-only, the fire happened). context: the gate's stdout for the prompt or the
  *  report. error: a gate that could not answer (timeout, spawn error, exit >= 2, a built-in fault). */
-export type GateResult = { fire: true; context?: string } | { fire: false; detail: string; error?: true };
+export type GateResult = {
+  fire: true; context?: string;
+  evidence?: { fingerprint: string; policy: unknown };
+  decisions?: DecisionRow[];
+} | { fire: false; detail: string; error?: true };
 
 export type FireHow = "manual" | "scheduled";
 export type FireMode = "worker" | "script" | "builtin";

@@ -38,6 +38,8 @@ export interface ProjectLoopOpts {
    *  so a caller can forward only real worker output (e.g. a scheduled reminder) without the chrome. */
   onMessage?: (text: string) => void;
   shouldStop?: () => boolean;
+  scheduled?: boolean;
+  requireWorkerSuccess?: boolean;
   /** Structured run events (the instruction check's `instruction_files_changed`, ADR-0094); the caller records them. */
   onEvent?: (kind: string, data?: Record<string, unknown>) => void;
   withWindowBatch?: RunHandlers["withWindowBatch"];
@@ -82,6 +84,9 @@ export async function runProjectLoop(
     budgetUsd: opts.bounds.budgetUsd,
     maxTokens: opts.bounds.maxTokens,
     shouldStop: opts.shouldStop,
+    scheduled: opts.scheduled,
+    billableCheck: opts.scheduled && opts.goal.kind === "judge",
+    requireWorkerSuccess: opts.requireWorkerSuccess,
     onProgress: opts.onProgress,
     check,
     gateResume: async (id) => {
@@ -129,6 +134,7 @@ export async function runProjectLoop(
       for (const d of result.permissionDenials ?? []) denials[d.tool] = (denials[d.tool] ?? 0) + 1;
       return {
         sessionId: result.sessionId,
+        ok: result.ok && !result.stopped && !result.apiError,
         summary: result.summary,
         costUsd: result.costUsd,
         ...(result.tokens ? { tokens: result.tokens } : {}),

@@ -17,7 +17,7 @@ export interface LoopSpec {
   iterate: (
     resumeId: string | undefined,
     n: number,
-  ) => Promise<{ sessionId: string; summary: string; costUsd?: number; tokens?: RunTokens; denials?: Record<string, number> }>;
+  ) => Promise<{ sessionId: string; summary: string; ok?: boolean; costUsd?: number; tokens?: RunTokens; denials?: Record<string, number> }>;
   /** Verifiable goal check — deterministic, engine-side. Returns whether it's met + a one-liner,
    *  and what the check itself cost (a judge run), which counts toward `budgetUsd`. */
   check: GoalCheck;
@@ -29,6 +29,11 @@ export interface LoopSpec {
   maxTokens?: number;
   /** Optional kill-switch / throttle checked before each iteration (usage cap, /kill, etc.). */
   shouldStop?: () => boolean;
+  /** A scheduled judge spends the same budget as the worker. */
+  billableCheck?: boolean;
+  scheduled?: boolean;
+  /** Failed delivery/SDK runs must leave changed evidence eligible for retry. */
+  requireWorkerSuccess?: boolean;
   /** Optional progress reporter (one line per iteration). */
   onProgress?: (msg: string) => void;
   /** Engine-side gate on the carried session id before each resume: return the id to keep it,
@@ -61,7 +66,18 @@ export async function runLoop(spec: LoopSpec): Promise<LoopOutcome> {
     ...(Object.keys(denials).length > 0 ? { denials: { ...denials } } : {}),
   });
 
+  const budgetSpent = () => (spec.budgetUsd !== undefined && spentUsd >= spec.budgetUsd) ||
+    (spec.maxTokens !== undefined && totalTokens(tokens) >= spec.maxTokens);
+  const stopped = (iterations: number, detail = lastDetail): LoopOutcome =>
+    ({ met: false, iterations, reason: "stopped", lastDetail: detail, spentUsd, ...extra() });
+  const held = (iterations: number): LoopOutcome =>
+    ({ met: false, iterations, reason: "over-budget", lastDetail, spentUsd, ...extra() });
+
   for (let n = 0; ; n++) {
+    if (spec.billableCheck) {
+      if (budgetSpent()) return held(n);
+      if (spec.shouldStop?.()) return stopped(n, "background work held");
+    }
     const goal = await spec.check();
     spentUsd += goal.costUsd ?? 0;
     tokens = addTokens(tokens, goal.tokens);
@@ -70,19 +86,18 @@ export async function runLoop(spec: LoopSpec): Promise<LoopOutcome> {
     if (goal.unavailable) return { met: false, iterations: n, reason: "stopped", lastDetail, spentUsd, ...extra() };
     if (goal.met) return { met: true, iterations: n, reason: "goal-met", lastDetail, ...(lastOutput !== undefined ? { lastOutput } : {}), spentUsd, ...extra() };
     if (n >= spec.maxIterations) return { met: false, iterations: n, reason: "max-iterations", lastDetail, spentUsd, ...extra() };
-    if (spec.budgetUsd !== undefined && spentUsd >= spec.budgetUsd)
-      return { met: false, iterations: n, reason: "over-budget", lastDetail, spentUsd, ...extra() };
-    if (spec.maxTokens !== undefined && totalTokens(tokens) >= spec.maxTokens)
-      return { met: false, iterations: n, reason: "over-budget", lastDetail, spentUsd, ...extra() };
-    if (spec.shouldStop?.()) return { met: false, iterations: n, reason: "stopped", lastDetail, spentUsd, ...extra() };
+    if (budgetSpent()) return held(n);
+    if (spec.shouldStop?.()) return stopped(n);
 
     spec.onProgress?.(`iteration ${n + 1}: ${goal.detail}`);
     const gated = resumeId && spec.gateResume ? await spec.gateResume(resumeId) : resumeId;
     if (gated && typeof gated === "object") return { met: false, iterations: n, reason: "stopped", lastDetail: gated.reason, spentUsd, ...extra() };
+    if (resumeId && spec.gateResume && spec.scheduled && spec.shouldStop?.()) return stopped(n);
     const r = await spec.iterate(gated, n + 1);
     resumeId = r.sessionId;
     spentUsd += r.costUsd ?? 0;
     tokens = addTokens(tokens, r.tokens);
     for (const [tool, count] of Object.entries(r.denials ?? {})) denials[tool] = (denials[tool] ?? 0) + count;
+    if (spec.requireWorkerSuccess && r.ok === false) return stopped(n + 1, "worker unavailable");
   }
 }

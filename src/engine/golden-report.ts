@@ -6,7 +6,8 @@
 // A harness has full coverage when every golden entry has at least one graded run under it; compare needs it for both.
 import { ltrIsolate } from "./bidi";
 import { comparisonId, goldenFromRow, harnessKey, type GoldenEntry, type HarnessKey } from "./golden";
-import type { Ledger, ReplayRun } from "./ledger";
+import type { Ledger, ReplayRun, ReplaySpendGroup } from "./ledger";
+import { comparableGoldenEfficiency, goldenEfficiency, type GoldenEfficiency } from "./golden-efficiency";
 import { ORDER_SIZES, type OrderSize } from "./order-size";
 
 export interface SizeStats {
@@ -28,12 +29,14 @@ export interface HarnessReport extends SizeStats {
   perEntry: EntryStats[];
   bySize: Partial<Record<OrderSize, SizeStats>>;
   total: SizeStats;
+  efficiency?: GoldenEfficiency;
 }
 export interface GoldenReport { cohort: string; entries: number; harnesses: HarnessReport[] }
 export interface SizeChange { size: OrderSize | "all"; a: SizeStats; b: SizeStats; delta: number | null; tokensDelta: number | null }
 export interface GoldenCompare {
   id: string; cohort: string; a: HarnessReport; b: HarnessReport;
   bySize: SizeChange[]; total: SizeChange & { size: "all" };
+  efficiency?: { tokensDelta: number | null; usdProxyDelta: number | null };
 }
 
 const GRADES = ["pass", "fail", "unavailable"];
@@ -83,21 +86,26 @@ function statsOf(entryIds: number[], byEntry: Map<number, ReplayRun[]>): SizeSta
 const isThree = (runs: ReplayRun[]): boolean => runs.length >= 3 && runs.slice(-3).every((r) => r.grade === "pass");
 
 /** Per entry, per harness, per size. `entries` are the cohort's golden entries; runs of other todos are ignored. */
-export function goldenReport(entries: GoldenEntry[], runs: ReplayRun[]): GoldenReport {
+export function goldenReport(entries: GoldenEntry[], runs: ReplayRun[], spend?: ReadonlyMap<number, ReplaySpendGroup>): GoldenReport {
   const ids = new Set(entries.map((e) => e.todoId));
-  const groups = new Map<HarnessKey, { sha: string; cfg: string; runs: ReplayRun[] }>();
+  const groups = new Map<string, { sha: string; cfg: string; runs: ReplayRun[] }>();
   for (const r of runs) {
-    if (!ids.has(r.todoId) || !isGraded(r)) continue;
-    const k = harnessKey(r.harnessSha, r.harnessCfg);
+    if (!ids.has(r.todoId) || (!spend && !isGraded(r))) continue;
+    const k = JSON.stringify([r.harnessSha, r.harnessCfg]);
     const g = groups.get(k) ?? { sha: r.harnessSha, cfg: r.harnessCfg, runs: [] };
     g.runs.push(r);
     groups.set(k, g);
   }
   const harnesses: HarnessReport[] = [];
-  for (const [key, g] of groups) {
-    const sorted = [...g.runs].sort((x, y) => (x.startedAt ?? 0) - (y.startedAt ?? 0) || x.id - y.id);
+  for (const g of groups.values()) {
+    const key = harnessKey(g.sha, g.cfg);
+    const sorted = g.runs.filter(isGraded).sort((x, y) => (x.startedAt ?? 0) - (y.startedAt ?? 0) || x.id - y.id);
     const byEntry = new Map<number, ReplayRun[]>();
-    for (const r of sorted) byEntry.set(r.todoId, [...(byEntry.get(r.todoId) ?? []), r]);
+    for (const r of sorted) {
+      const current = byEntry.get(r.todoId);
+      if (current) current.push(r);
+      else byEntry.set(r.todoId, [r]);
+    }
     const sorter = [...entries].sort((x, y) => x.todoId - y.todoId);
     const perEntry: EntryStats[] = sorter.filter((e) => byEntry.has(e.todoId)).map((e) => {
       const rs = byEntry.get(e.todoId)!;
@@ -116,9 +124,9 @@ export function goldenReport(entries: GoldenEntry[], runs: ReplayRun[]): GoldenR
     }
     const allIds = sorter.map((e) => e.todoId);
     const total = statsOf(allIds, byEntry);
-    harnesses.push({ ...total, key, harnessSha: g.sha, harnessCfg: g.cfg, covered: allIds.every((i) => byEntry.has(i)), missing: allIds.filter((i) => !byEntry.has(i)), perEntry, bySize, total });
+    harnesses.push({ ...total, key, harnessSha: g.sha, harnessCfg: g.cfg, covered: allIds.every((i) => byEntry.has(i)), missing: allIds.filter((i) => !byEntry.has(i)), perEntry, bySize, total, ...(spend ? { efficiency: goldenEfficiency(entries, g.runs, spend) } : {}) });
   }
-  harnesses.sort((x, y) => x.key.localeCompare(y.key));
+  harnesses.sort((x, y) => x.key.localeCompare(y.key) || x.harnessSha.localeCompare(y.harnessSha) || x.harnessCfg.localeCompare(y.harnessCfg));
   return { cohort: entries[0]?.cohort ?? "", entries: entries.length, harnesses };
 }
 
@@ -126,25 +134,38 @@ const delta = (a: number | null, b: number | null): number | null => (a === null
 
 /** Both harnesses side by side. Refuses an unknown harness or one without a graded run for every entry. */
 export function compareHarnesses(r: GoldenReport, a: HarnessKey, b: HarnessKey): GoldenCompare | { problem: string } {
-  const ha = r.harnesses.find((h) => h.key === a), hb = r.harnesses.find((h) => h.key === b);
+  const aa = r.harnesses.filter((h) => h.key === a), bb = r.harnesses.filter((h) => h.key === b);
+  if (aa.length > 1 || bb.length > 1) return { problem: "the abbreviated harness key identifies multiple full revisions or configs" };
+  const ha = aa[0], hb = bb[0];
   if (!ha) return { problem: `no graded runs for harness ${a} in ${r.cohort}` };
   if (!hb) return { problem: `no graded runs for harness ${b} in ${r.cohort}` };
   for (const h of [ha, hb]) {
     if (!h.covered) return { problem: `harness ${h.key} does not cover every entry; missing ${h.missing.map((i) => `#${i}`).join(", ")}` };
   }
   const change = <S extends OrderSize | "all">(size: S, x: SizeStats, y: SizeStats): SizeChange & { size: S } =>
-    ({ size, a: x, b: y, delta: delta(x.oneRunRate, y.oneRunRate), tokensDelta: delta(x.tokensPerVerified, y.tokensPerVerified) });
+    ({ size, a: x, b: y, delta: delta(x.oneRunRate, y.oneRunRate), tokensDelta: ha.efficiency && hb.efficiency ? null : delta(x.tokensPerVerified, y.tokensPerVerified) });
   const bySize: SizeChange[] = [];
   for (const size of ORDER_SIZES) if (ha.bySize[size] && hb.bySize[size]) bySize.push(change(size, ha.bySize[size]!, hb.bySize[size]!));
-  return { id: comparisonId(r.cohort, a, b), cohort: r.cohort, a: ha, b: hb, bySize, total: change("all", ha.total, hb.total) };
+  let efficiency: GoldenCompare["efficiency"];
+  if (ha.efficiency && hb.efficiency) {
+    const comparable = comparableGoldenEfficiency(ha.efficiency, hb.efficiency);
+    efficiency = {
+      tokensDelta: comparable ? delta(ha.efficiency.tokensPerVerified, hb.efficiency.tokensPerVerified) : null,
+      usdProxyDelta: comparable ? delta(ha.efficiency.usdProxyPerVerified, hb.efficiency.usdProxyPerVerified) : null,
+    };
+  }
+  return { id: comparisonId(r.cohort, a, b), cohort: r.cohort, a: ha, b: hb, bySize, total: change("all", ha.total, hb.total),
+    ...(efficiency ? { efficiency } : {}) };
 }
 
 /** The report for a cohort straight from the ledger; undefined when the cohort has no golden entries. */
-export function goldenReportOf(ledger: Pick<Ledger, "goldenEntries" | "replayRuns">, cohort: string, batch?: string): GoldenReport | undefined {
+export function goldenReportOf(ledger: Pick<Ledger, "goldenEntries" | "replayRuns" | "replaySpendGroups">, cohort: string, batch?: string): GoldenReport | undefined {
   const rows = ledger.goldenEntries(cohort);
   if (rows.length === 0) return undefined;
   const entries = rows.map(goldenFromRow).filter((e): e is GoldenEntry => e !== undefined);
-  return { ...goldenReport(entries, ledger.replayRuns(cohort, batch)), cohort };
+  const runs = ledger.replayRuns(cohort, batch);
+  const spend = new Map(ledger.replaySpendGroups(cohort, batch).map((r) => [r.runId, r]));
+  return { ...goldenReport(entries, runs, spend), cohort };
 }
 
 // ---------------------------------------------------------------------------------------------------------
@@ -170,11 +191,23 @@ export function harnessName(harnessSha: string): string {
   return "Neo";
 }
 
+const usd = (v: number | null): string => v === null ? "n/a" : ltrIsolate(v.toFixed(5));
+
+function efficiencyLines(e: GoldenEfficiency): string[] {
+  return [
+    `  All attempts · ${n(e.attempts)} attempts · ${n(e.successfulAttempts)} verified runs · ${n(e.verifiedTasks)} distinct verified tasks · ${n(e.failed)} failed · ${n(e.unavailable)} unavailable · ${n(e.incomplete)} incomplete`,
+    `  Known tokens ${n(e.knownTokens)} (cache reads ${n(e.knownCacheRead)}) · tokens per verified task ${num(e.tokensPerVerified)} · known USD proxy ${usd(e.knownUsdProxy)} · USD proxy per verified task ${usd(e.usdProxyPerVerified)}`,
+    `  Observed minutes ${one(e.knownMinutes)} (${n(e.minutesMissing)} missing) · interventions ${n(e.knownInterventions)} (${n(e.interventionsMissing)} missing)`,
+    ...(e.tokenGaps.length ? [`  Token coverage unknown · ${e.tokenGaps.join("; ")}`] : []),
+    ...(e.costGaps.length ? [`  USD proxy coverage unknown · ${e.costGaps.join("; ")}`] : []),
+  ];
+}
+
 function renderReport(r: GoldenReport): string {
   if (r.harnesses.length === 0) return `Golden ${r.cohort}: no graded runs.`;
   const out: string[] = [`Golden ${r.cohort}: ${n(r.entries)} ${r.entries === 1 ? "entry" : "entries"}`];
   // The race table (plan v2 B.4): each size, then the total, one line per harness.
-  out.push("Race");
+  out.push(r.harnesses.some((h) => h.efficiency) ? "Historical graded-run race" : "Race");
   const label = (h: HarnessReport): string => `${harnessName(h.harnessSha)} ${ltrIsolate(h.key)}`;
   for (const size of [...ORDER_SIZES, "total"] as const) {
     const rows = r.harnesses.flatMap((h) => {
@@ -185,6 +218,7 @@ function renderReport(r: GoldenReport): string {
   }
   for (const h of r.harnesses) {
     out.push(`Harness ${label(h)}${h.covered ? "" : ` (partial: missing ${h.missing.map((i) => `#${ltrIsolate(i)}`).join(", ")})`}`);
+    if (h.efficiency) out.push(...efficiencyLines(h.efficiency));
     for (const e of h.perEntry) {
       out.push(`  #${ltrIsolate(e.todoId)} ${e.size}: runs ${n(e.runs)} · passes ${n(e.passes)} · one-run ${pct(e.oneRunRate)} · 3 of 3 ${e.threeOfThree ? "yes" : "no"} · median minutes ${num(e.medianMinutes)} · interventions ${one(e.meanInterventions)} · tokens ${n(e.tokens)}`);
     }
@@ -197,6 +231,11 @@ function renderCompare(c: GoldenCompare): string {
   for (const row of [...c.bySize, c.total]) {
     out.push(`  ${row.size}: A one-run ${pct(row.a.oneRunRate)} · B one-run ${pct(row.b.oneRunRate)} (${spct(row.delta)}) · tokens per verified order A ${num(row.a.tokensPerVerified)} · B ${num(row.b.tokensPerVerified)} (${snum(row.tokensDelta)}) · 3 of 3 A ${pct(row.a.threeOfThreeRate)} · B ${pct(row.b.threeOfThreeRate)}`);
   }
+  if (c.efficiency && c.a.efficiency && c.b.efficiency) {
+    out.splice(2, 0, "Historical graded-run comparison");
+    out.push("A", ...efficiencyLines(c.a.efficiency), "B", ...efficiencyLines(c.b.efficiency));
+    out.push(`  All-attempt change per verified task · tokens ${snum(c.efficiency.tokensDelta)} · USD proxy ${usd(c.efficiency.usdProxyDelta)}`);
+  }
   return out.join("\n");
 }
 
@@ -204,7 +243,12 @@ function renderCompare(c: GoldenCompare): string {
  *  report totals. Undefined when nothing was graded. */
 export function raceSummary(r: GoldenReport): string | undefined {
   if (r.harnesses.length === 0) return undefined;
-  return `🏁 race ${r.cohort}: ${r.harnesses.map((h) => `${harnessName(h.harnessSha)} one-run ${pct(h.total.oneRunRate)}, tokens per verified order ${num(h.total.tokensPerVerified)}`).join(" · ")}`;
+  return `🏁 race ${r.cohort}: ${r.harnesses.map((h) => {
+    const historical = `${harnessName(h.harnessSha)} one-run ${pct(h.total.oneRunRate)}`;
+    return h.efficiency
+      ? `${historical}, tokens per verified task ${num(h.efficiency.tokensPerVerified)}`
+      : `${historical}, tokens per verified order ${num(h.total.tokensPerVerified)}`;
+  }).join(" · ")}`;
 }
 
 /** Plain text for a report or a compare; every number is an LTR isolate. */

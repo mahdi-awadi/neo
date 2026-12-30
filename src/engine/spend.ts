@@ -280,3 +280,31 @@ export function createStreamTally(): StreamTally {
     },
   };
 }
+
+/** Completeness for reports. The meter's historical normalization of missing data still applies to
+ * its deltas. A normalized zero is not evidence that the SDK measured zero. */
+function countPresent(v: unknown): v is number {
+  return typeof v === "number" && Number.isSafeInteger(v) && v >= 0;
+}
+function optionalCount(v: unknown): boolean {
+  return v === undefined || countPresent(v);
+}
+export function claudeUsageKnown(usage: unknown): boolean {
+  if (!usage || typeof usage !== "object") return false;
+  const rows = Object.values(usage as Record<string, unknown>);
+  return rows.length > 0 && rows.every((row) => {
+    if (!row || typeof row !== "object") return false;
+    const r = row as Record<string, unknown>;
+    return countPresent(r.inputTokens) && countPresent(r.outputTokens) &&
+      optionalCount(r.cacheReadInputTokens) && optionalCount(r.cacheCreationInputTokens);
+  });
+}
+export function codexUsageKnown(usage: unknown): boolean {
+  if (!usage || typeof usage !== "object") return false;
+  const r = usage as Record<string, unknown>;
+  return countPresent(r.input_tokens) && countPresent(r.output_tokens) && countPresent(r.cached_input_tokens) &&
+    (!CODEX_INPUT_INCLUDES_CACHED || r.cached_input_tokens <= r.input_tokens) && optionalCount(r.cache_write_input_tokens);
+}
+export function usdProxyKnown(value: unknown): boolean {
+  return typeof value === "number" && Number.isFinite(value) && value >= 0;
+}

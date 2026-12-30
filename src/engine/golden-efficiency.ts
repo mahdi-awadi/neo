@@ -1,0 +1,97 @@
+import { goldenAttemptResult } from "./golden-receipt";
+import type { GoldenEntry } from "./golden";
+import type { ReplayRun, ReplaySpendGroup } from "./ledger";
+import type { ReplayUsageReceipt } from "./replay-usage";
+
+export interface GoldenEfficiency {
+  attempts: number;
+  successfulAttempts: number;
+  verifiedTasks: number;
+  failed: number;
+  unavailable: number;
+  incomplete: number;
+  knownTokens: number;
+  knownCacheRead: number;
+  knownUsdProxy: number;
+  tokensPerVerified: number | null;
+  usdProxyPerVerified: number | null;
+  tokenGaps: string[];
+  costGaps: string[];
+  knownMinutes: number;
+  knownInterventions: number;
+  minutesMissing: number;
+  interventionsMissing: number;
+  coverage: Array<{ todoId: number; attempts: number; verified: number }>;
+}
+
+function usageReceipt(run: ReplayRun): ReplayUsageReceipt | undefined {
+  try {
+    const v = JSON.parse(run.usageReceipt ?? "null") as ReplayUsageReceipt | null;
+    return v && Number.isSafeInteger(v.bookings) && v.bookings >= 0 &&
+      Array.isArray(v.tokenGaps) && v.tokenGaps.every((x) => typeof x === "string") &&
+      Array.isArray(v.costGaps) && v.costGaps.every((x) => typeof x === "string") ? v : undefined;
+  } catch { return undefined; }
+}
+
+const measured = (x: number | undefined): x is number => x !== undefined && Number.isFinite(x) && x >= 0;
+
+/** Sum deltas for every attempt. A pass can enter the denominator only once per golden task. */
+export function goldenEfficiency(
+  entries: readonly GoldenEntry[], runs: readonly ReplayRun[], spend: ReadonlyMap<number, ReplaySpendGroup>,
+): GoldenEfficiency {
+  const tokenGaps = new Set<string>();
+  const costGaps = new Set<string>();
+  const both = (why: string) => { tokenGaps.add(why); costGaps.add(why); };
+  const entryMap = new Map(entries.map((e) => [e.todoId, e]));
+  const coverage = entries.map((e) => ({ todoId: e.todoId, attempts: 0, verified: 0 })).sort((a, b) => a.todoId - b.todoId);
+  const covered = new Map(coverage.map((c) => [c.todoId, c]));
+  const outcomes = { verified: 0, failed: 0, unavailable: 0, incomplete: 0 };
+  let knownTokens = 0, knownCacheRead = 0, knownUsdProxy = 0;
+  let knownMinutes = 0, knownInterventions = 0, minutesMissing = 0, interventionsMissing = 0;
+  for (const run of runs) {
+    const row = covered.get(run.todoId)!;
+    row.attempts++;
+    const outcome = goldenAttemptResult(entryMap.get(run.todoId)!, run);
+    outcomes[outcome]++;
+    if (outcome === "verified") row.verified++;
+    if (measured(run.minutes)) knownMinutes += run.minutes;
+    else minutesMissing++;
+    if (Number.isSafeInteger(run.interventions) && measured(run.interventions)) knownInterventions += run.interventions;
+    else interventionsMissing++;
+
+    const totals = spend.get(run.id);
+    knownTokens += totals?.knownTokens ?? 0;
+    knownCacheRead += totals?.knownCacheRead ?? 0;
+    knownUsdProxy += totals?.knownUsdProxy ?? 0;
+    if (totals?.ambiguous) both("conflicting replay/order links");
+    if (totals?.tokenGaps) tokenGaps.add("partial, malformed or uncertain token deltas");
+    if (totals?.costGaps) costGaps.add("partial, malformed or unsupported USD proxy");
+    const receipt = usageReceipt(run);
+    if (!receipt) both("missing usage receipt");
+    else {
+      if (receipt.bookings !== (totals?.bookings ?? 0)) both("usage receipt and journal booking counts differ");
+      for (const why of receipt.tokenGaps) tokenGaps.add(why);
+      for (const why of receipt.costGaps) costGaps.add(why);
+    }
+    if (run.state === "queued" || run.state === "running" || run.endedAt === undefined) both("unfinished attempt");
+  }
+  if (!Number.isSafeInteger(knownTokens) || !Number.isSafeInteger(knownCacheRead)) tokenGaps.add("token subtotal exceeds safe precision");
+  if (!Number.isFinite(knownUsdProxy)) costGaps.add("USD subtotal exceeds safe precision");
+  const verifiedTasks = coverage.filter((c) => c.verified > 0).length;
+  return {
+    attempts: runs.length, successfulAttempts: outcomes.verified, verifiedTasks, failed: outcomes.failed,
+    unavailable: outcomes.unavailable, incomplete: outcomes.incomplete, knownTokens, knownCacheRead, knownUsdProxy,
+    tokensPerVerified: verifiedTasks > 0 && tokenGaps.size === 0 ? knownTokens / verifiedTasks : null,
+    usdProxyPerVerified: verifiedTasks > 0 && costGaps.size === 0 ? knownUsdProxy / verifiedTasks : null,
+    tokenGaps: [...tokenGaps].sort(), costGaps: [...costGaps].sort(),
+    knownMinutes, knownInterventions, minutesMissing, interventionsMissing, coverage,
+  };
+}
+
+export function comparableGoldenEfficiency(a: GoldenEfficiency, b: GoldenEfficiency): boolean {
+  if (a.incomplete || b.incomplete || a.unavailable || b.unavailable || a.coverage.length !== b.coverage.length) return false;
+  return a.coverage.every((l, i) => {
+    const r = b.coverage[i];
+    return !!r && l.todoId === r.todoId && l.attempts > 0 && l.attempts === r.attempts && l.verified <= r.verified;
+  });
+}

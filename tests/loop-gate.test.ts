@@ -82,8 +82,8 @@ test("built-ins through runGate: the call's ledger serves with no configuration"
 
 test("built-ins use the configured ledger; the call's ledger wins", async () => {
   const od = loopOf({ kind: "builtin", name: "open-decisions" });
-  configureLoopBuiltins({ cfg: () => ({}) as never, ledger: { listOpenDecisions: () => [{}] as never } as never, now: () => 0 });
-  expect(await runGate(od, CTX, d)).toEqual({ fire: true });
+  configureLoopBuiltins({ cfg: () => ({}) as never, ledger: { listOpenDecisions: () => [{ folder: od.folder }] as never } as never, now: () => 0 });
+  expect(await runGate(od, CTX, d)).toMatchObject({ fire: true });
   expect((await runGate(od, CTX, { ...d, ledger: { listOpenDecisions: () => [] } })).fire).toBe(false);
 });
 
@@ -131,21 +131,19 @@ test("W4 docs-changed in a plain folder is a gate error that names the folder", 
   }
 });
 
-test("openDecisionsRule onChangeOnly (plan v2 T.2): speaks only when the open set changed since its last fire", () => {
-  const loop = loopOf({ kind: "builtin", name: "open-decisions" });
-  const meta = new Map<string, unknown>();
-  let open = [{ id: "a", createdAt: 0 }, { id: "b", createdAt: 0 }];
-  const l = {
-    listOpenDecisions: () => open as never,
-    getMeta: (k: string) => (meta.has(k) ? { value: meta.get(k), updatedAt: 0 } : undefined),
-    setMeta: (k: string, v: unknown) => void meta.set(k, v),
-  };
-  const opts = { onChangeOnly: true, now: 10 };
-  expect(openDecisionsRule(loop, l, opts)).toEqual({ fire: true });
-  expect(openDecisionsRule(loop, l, opts)).toEqual({ fire: false, detail: "open decisions unchanged since the last digest" });
-  open = [...open, { id: "c", createdAt: 0 }];
-  expect(openDecisionsRule(loop, l, opts)).toEqual({ fire: true });
-  // Off (the default): fires on every non-empty queue, as before.
-  expect(openDecisionsRule(loop, l, { now: 10 })).toEqual({ fire: true });
+test("scheduled onChangeOnly returns stable evidence and excludes other folders and tainted decisions", () => {
+  const loop = loopOf({ kind: "builtin", name: "open-decisions" }, "/fixture");
+  const opts = { onChangeOnly: true, scheduled: true, now: 10 };
+  let open = [
+    { id: "a", folder: "/fixture", question: "which test?", createdAt: 0 },
+    { id: "b", folder: "/fixture", question: "which check?", createdAt: 4 },
+    { id: "c", folder: "/different", question: "private project", createdAt: 0 },
+    { id: "d", folder: "/fixture", tainted: true, question: "tainted", createdAt: 0 },
+  ];
+  const l = { listOpenDecisions: () => open as never };
+  const initial = openDecisionsRule(loop, l, opts);
+  expect(initial).toMatchObject({ fire: true, evidence: { fingerprint: expect.any(String) }, decisions: open.slice(0, 2) });
+  open = [...open].reverse();
+  expect(openDecisionsRule(loop, l, { ...opts, now: 100 })).toMatchObject({ fire: true, evidence: initial.fire && initial.evidence });
   expect(openDecisionsRule(loop, l, { now: 10 })).toEqual({ fire: true });
 });
