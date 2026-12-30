@@ -162,17 +162,19 @@ export function compareHarnesses(r: GoldenReport, a: HarnessKey, b: HarnessKey):
 /** The report for a cohort straight from the ledger; undefined when the cohort has no golden entries. */
 export function goldenReportOf(ledger: Pick<Ledger, "goldenEntries" | "replayRuns" | "replaySpendGroups">, cohort: string, batch?: string): GoldenReport | undefined {
   const rows = ledger.goldenEntries(cohort);
-  if (rows.length === 0) return undefined;
+  const ids = new Set(rows.map((row) => row.todoId));
+  const runs = ledger.replayRuns(cohort, batch).filter((run) => run.kind !== "recorded" &&
+    (ids.has(run.todoId) || run.kind === "golden" || run.grade !== undefined || run.gradeJson !== undefined || run.gradeReceipt !== undefined));
+  if (rows.length === 0 && runs.length === 0) return undefined;
   const entries: GoldenEntry[] = [];
-  const unreadable: number[] = [];
+  const unreadable = new Set(runs.filter((run) => !ids.has(run.todoId)).map((run) => run.todoId));
   for (const row of rows) {
     const entry = goldenFromRow(row);
     if (entry) entries.push(entry);
-    else unreadable.push(row.todoId);
+    else unreadable.add(row.todoId);
   }
-  const runs = ledger.replayRuns(cohort, batch);
   const spend = new Map(ledger.replaySpendGroups(cohort, batch).map((r) => [r.runId, r]));
-  return { ...goldenReport(entries, runs, spend, unreadable), cohort };
+  return { ...goldenReport(entries, runs, spend, [...unreadable]), cohort };
 }
 
 // ---------------------------------------------------------------------------------------------------------
@@ -205,6 +207,7 @@ function efficiencyLines(e: GoldenEfficiency): string[] {
     `  All attempts · ${n(e.attempts)} attempts · ${n(e.successfulAttempts)} verified runs · ${n(e.verifiedTasks)} distinct verified tasks · ${n(e.failed)} failed · ${n(e.unavailable)} unavailable · ${n(e.incomplete)} incomplete`,
     `  Known tokens ${n(e.knownTokens)} (cache reads ${n(e.knownCacheRead)}) · tokens per verified task ${num(e.tokensPerVerified)} · known USD proxy ${usd(e.knownUsdProxy)} · USD proxy per verified task ${usd(e.usdProxyPerVerified)}`,
     `  Observed minutes ${one(e.knownMinutes)} (${n(e.minutesMissing)} missing) · interventions ${n(e.knownInterventions)} (${n(e.interventionsMissing)} missing)`,
+    ...(e.proofGaps.length ? [`  Grading coverage unknown · ${e.proofGaps.join("; ")}`] : []),
     ...(e.tokenGaps.length ? [`  Token coverage unknown · ${e.tokenGaps.join("; ")}`] : []),
     ...(e.costGaps.length ? [`  USD proxy coverage unknown · ${e.costGaps.join("; ")}`] : []),
   ];

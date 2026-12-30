@@ -19,7 +19,7 @@ import { runOrder, startOrder, type RunDeps } from "../src/engine/session-runner
 import { emptyReading } from "../src/engine/spend";
 import { createSpendBook } from "../src/engine/spend-book";
 import { DEFAULT_VERIFY_CFG } from "../src/engine/verify-cfg";
-import type { ResolvedPolicy } from "../src/engine/verify-policy";
+import { policyHash, type ResolvedPolicy } from "../src/engine/verify-policy";
 import { commit, fixtureRepo, gitIn } from "./fixtures/golden/repos";
 
 const testPath = "tests/sum.test.ts";
@@ -54,7 +54,7 @@ test("all replay attempts reconcile real journal deltas and only independent sea
     storeOverlay(overlayRoot, overlay, new Map([[testPath, bytes]]));
     const entry: GoldenEntry = {
       cohort: "matched", label: "bug", todoId: 5, project: "fixture", folder: projectFolder, workKind: "bug", size: "quick", brief: "Fix sum",
-      baseSha: repo.base, headSha: repo.head, policyHash: "fixture-policy", verifyMode: "enforce", orderIds: ["historical"], how: "run_commits", overlay,
+      baseSha: repo.base, headSha: repo.head, policyHash: policyHash(policy), verifyMode: "enforce", orderIds: ["historical"], how: "run_commits", overlay,
     };
     ledger.putGoldenEntry(entryToGoldenRow(entry, 1));
     ledger.putGoldenEntry(entryToGoldenRow({ ...entry, todoId: 6 }, 2));
@@ -64,6 +64,7 @@ test("all replay attempts reconcile real journal deltas and only independent sea
     const sink = createSpendBook({ ledger, limits: () => [], now: () => at });
     let harness = "candidate";
     let useEngineDispatch = false;
+    let gradeTimeout = DEFAULT_VERIFY_CFG.checkTimeoutMs;
     let lateHandoff = false;
     const contextPolicy = loadConfig(dir).contextPolicy;
     let additionalTokens = 0;
@@ -128,7 +129,7 @@ test("all replay attempts reconcile real journal deltas and only independent sea
       harness: () => ({ sha: harness, cfgHash: "cfg" }), now: () => at++, heldByReserve: () => false, holdPollMs: () => 1,
       announce: (line) => announced(line), report: (_component, e) => { throw e; },
       golden: { verifyMode: () => useEngineDispatch ? "off" : "enforce", gradeDeps: () =>
-        realGradeDeps({ policy, verify: { ...DEFAULT_VERIFY_CFG, heldOut: { root: overlayRoot } }, golden: readGoldenCfg({ projectChecks: true }), replayRoot }) },
+        realGradeDeps({ policy, verify: { ...DEFAULT_VERIFY_CFG, checkTimeoutMs: gradeTimeout, heldOut: { root: overlayRoot } }, golden: readGoldenCfg({ projectChecks: true }), replayRoot }) },
     });
     const run = async (only: number[], repeat = 1) => {
       const ended = new Promise<string>((resolve) => { announced = resolve; });
@@ -148,6 +149,14 @@ test("all replay attempts reconcile real journal deltas and only independent sea
     });
     expect(first.harnesses[0]?.efficiency?.usdProxyPerVerified).toBeCloseTo(0.15);
     expect(renderGolden(first)).toContain("USD proxy");
+    const valid = ledger.replayRuns(entry.cohort).find((r) => r.grade === "pass")!;
+    const changed = { ...JSON.parse(valid.gradeReceipt!), contract: "a".repeat(64) };
+    ledger.gradeReplayRun(valid.id, "pass", valid.gradeJson!, JSON.stringify(changed));
+    expect(goldenReportOf(ledger, entry.cohort)?.harnesses[0]?.efficiency).toMatchObject({
+      knownTokens: 150, verifiedTasks: 0, tokensPerVerified: null,
+    });
+    ledger.gradeReplayRun(valid.id, "pass", valid.gradeJson!, valid.gradeReceipt);
+
     ledger.putGoldenEntry(entryToGoldenRow({ ...entry, brief: "Replace sum with product", size: "big" }, 3));
     expect(goldenReportOf(ledger, entry.cohort)?.harnesses[0]?.efficiency).toMatchObject({
       attempts: 3, knownTokens: 150, verifiedTasks: 0, tokensPerVerified: null,
@@ -157,6 +166,19 @@ test("all replay attempts reconcile real journal deltas and only independent sea
     ledger.putGoldenEntry({ ...other, overlay: "malformed" });
     expect(goldenReportOf(ledger, entry.cohort)?.harnesses[0]?.efficiency).toMatchObject({
       attempts: 3, knownTokens: 150, knownUsdProxy: 0.15, verifiedTasks: 1, tokensPerVerified: null, usdProxyPerVerified: null,
+    });
+    ledger.putGoldenEntry(other);
+    ledger.removeReplayEntry(entry.cohort, 6);
+    const ordinary = ledger.startReplayRun({ kind: "recorded", cohort: entry.cohort, todoId: 6, batch: "ordinary", harnessSha: harness, harnessCfg: "cfg", startedAt: at });
+    ledger.endReplayRun(ordinary, { state: "failed", endedAt: at });
+    expect(goldenReportOf(ledger, entry.cohort)?.harnesses[0]?.efficiency).toMatchObject({
+      attempts: 3, knownTokens: 150, tokensPerVerified: null,
+    });
+    ledger.putGoldenEntry(other);
+
+    ledger.putGoldenEntry(entryToGoldenRow({ ...entry, todoId: 6, brief: "A different failed task", size: "big" }, 3));
+    expect(goldenReportOf(ledger, entry.cohort)?.harnesses[0]?.efficiency).toMatchObject({
+      attempts: 3, knownTokens: 150, tokensPerVerified: null,
     });
     ledger.putGoldenEntry(other);
 
@@ -176,6 +198,33 @@ test("all replay attempts reconcile real journal deltas and only independent sea
     expect(compareHarnesses(goldenReportOf(ledger, entry.cohort)!, baselineKey, candidateKey))
       .toMatchObject({ problem: expect.stringContaining("#6") });
     ledger.putGoldenEntry(other);
+
+    harness = "different-command";
+    const originalArgv = policy.checks[0]!.argv;
+    policy.checks[0]!.argv = ["bun", "--revision"];
+    occurrences.clear();
+    await run([5], 2);
+    await run([6]);
+    policy.checks[0]!.argv = originalArgv;
+    const differentCommand = goldenReportOf(ledger, entry.cohort)!;
+    expect(differentCommand.harnesses.find((h) => h.key === harnessKey(harness, "cfg"))?.efficiency).toMatchObject({
+      attempts: 3, knownTokens: 190, verifiedTasks: 0, tokensPerVerified: null,
+    });
+    expect(compareHarnesses(differentCommand, harnessKey(harness, "cfg"), candidateKey))
+      .toMatchObject({ efficiency: { tokensDelta: null, usdProxyDelta: null } });
+
+    harness = "different-timeout";
+    gradeTimeout = DEFAULT_VERIFY_CFG.checkTimeoutMs + 1000;
+    occurrences.clear();
+    await run([5], 2);
+    await run([6]);
+    gradeTimeout = DEFAULT_VERIFY_CFG.checkTimeoutMs;
+    const differentTimeout = goldenReportOf(ledger, entry.cohort)!;
+    expect(differentTimeout.harnesses.find((h) => h.key === harnessKey(harness, "cfg"))?.efficiency).toMatchObject({
+      attempts: 3, knownTokens: 190, verifiedTasks: 1, tokensPerVerified: 190,
+    });
+    expect(compareHarnesses(differentTimeout, harnessKey(harness, "cfg"), candidateKey))
+      .toMatchObject({ efficiency: { tokensDelta: null, usdProxyDelta: null } });
     harness = "candidate";
     additionalTokens = 0;
     const candidate = () => goldenReportOf(ledger, entry.cohort)?.harnesses.find((h) => h.key === candidateKey)?.efficiency;

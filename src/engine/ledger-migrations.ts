@@ -1124,6 +1124,9 @@ export const MIGRATIONS: Migration[] = [
     db.run("ALTER TABLE replay_runs ADD COLUMN usage_receipt TEXT");
     db.run("CREATE INDEX idx_replay_runs_order ON replay_runs (order_id) WHERE order_id IS NOT NULL");
   } },
+  { version: 39, name: "replay attempt provenance", up(db) {
+    db.run("ALTER TABLE replay_runs ADD COLUMN kind TEXT CHECK(kind IN ('recorded', 'golden'))");
+  } },
 ];
 
 /** The newest schema version the code knows: a tool that must not migrate compares a db's `user_version` with it. */

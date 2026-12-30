@@ -31,9 +31,12 @@ reviewer, review votes and tester carry the parent order ID through the shared r
 already account for cache reads and writes. The report includes a separate cache-read subtotal.
 
 Verified success requires a completed replay and a passing hidden overlay grade bound to the committed replay
-result and the complete task definition, including the brief and size. Older receipts issued before full
-definition binding leave strict proof unavailable. Unreadable task rows retain attempt counts and known usage
-and prevent a complete comparison. Neo checks the result HEAD against the dispatch outcome and the grader, requires the frozen project
+result and the complete task definition, including the brief and size. Failed grades carry the same task
+and contract binding. The grader checks the frozen policy hash, including each check's arguments and timeout,
+and records the effective verification mode and grading settings. Older receipts without that binding leave
+strict proof unavailable. Missing or unreadable task rows retain their known golden attempts and spend and
+prevent a complete comparison. New replay rows identify golden or recorded provenance before any work starts.
+Neo checks the result HEAD against the dispatch outcome and the grader, requires the frozen project
 checks to pass, and counts each verified task once in the matched trial. Additional attempts still spend
 tokens. The report shows attempts, successful attempts, distinct verified tasks, failures, unavailable and
 incomplete attempts, and observed minutes and interventions.
@@ -43,7 +46,7 @@ pruning can leave either metric unknown. The report retains known subtotals and 
 usage can supply tokens, with USD unknown. Claude's USD figure is a provider-reported proxy. Historical
 attempts and external harnesses without a complete receipt retain their historical grades. Per-success spend
 is unavailable when there are no verified tasks or the corresponding measurement is incomplete. The new
-comparison deltas also require matched attempt coverage and equivalent or better verified quality per task.
+comparison deltas also require the same task set, attempt counts and grading contract, with equivalent or better verified quality per task.
 
 ## Local verification
 

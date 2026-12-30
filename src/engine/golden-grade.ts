@@ -40,6 +40,8 @@ export interface GradeDeps {
   overlayRoot: string;
   /** The policy frozen at the base (its setup, checks and classifier patterns). */
   policy: ResolvedPolicy | undefined;
+  /** Digest of the effective command environment and setup/check limits. */
+  executionContract?: string;
   bug: VerifyCfg["bug"];
   /** `replay.golden.projectChecks`. */
   projectChecks: boolean;
@@ -158,17 +160,23 @@ export async function gradeRun(e: GoldenEntry, clonePath: string, d: GradeDeps):
 /** The real seams: verify's command env, cap and timeout (`realProofDeps`), the frozen files and setup of `policy`
  *  (as the proof's `prepare` does), grade checkouts under `<replayRoot>/golden-grade`. */
 export function realGradeDeps(o: { policy: ResolvedPolicy | undefined; verify: VerifyCfg; golden: GoldenCfg; replayRoot: string }): GradeDeps {
-  // Only its command runner is used: no project worktree is made here.
-  const { exec } = realProofDeps(o.replayRoot, o.policy, o.verify, o.golden);
+  // Freeze the settings these closures use across worker, setup and grading.
+  const policy = o.policy && structuredClone(o.policy);
+  const verify = { ...o.verify, env: { ...o.verify.env }, policyFiles: [...o.verify.policyFiles],
+    bug: structuredClone(o.verify.bug), heldOut: { ...o.verify.heldOut } };
+  const { exec } = realProofDeps(o.replayRoot, policy, verify, o.golden);
   return {
-    git: (f, args) => git(f, args, o.verify.gitTimeoutMs, o.verify.gitMaxBytes),
+    git: (f, args) => git(f, args, verify.gitTimeoutMs, verify.gitMaxBytes),
     gradeRoot: join(o.replayRoot, "golden-grade"),
-    overlayRoot: o.verify.heldOut.root,
-    policy: o.policy,
-    bug: o.verify.bug,
+    overlayRoot: verify.heldOut.root,
+    policy,
+    bug: verify.bug,
     projectChecks: o.golden.projectChecks,
-    // No base policy: gradeRun grades unavailable before setup is asked.
-    setup: async (dir) => (o.policy ? frozenSetup(dir, o.policy, o.verify.policyFiles, exec) : { ok: false, reason: "no base policy" }),
+    executionContract: sha256(Buffer.from(JSON.stringify([
+      Object.entries(verify.env).sort(([a], [b]) => a.localeCompare(b)),
+      verify.policyFiles, verify.checkTimeoutMs, verify.maxOutputChars, verify.gitTimeoutMs, verify.gitMaxBytes,
+    ]))),
+    setup: async (dir) => (policy ? frozenSetup(dir, policy, verify.policyFiles, exec) : { ok: false, reason: "no base policy" }),
     exec,
   };
 }

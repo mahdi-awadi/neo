@@ -6,7 +6,7 @@
 // base, dispatches there with `replay.sealed` (history clamped to the base time, no codebase-memory), is graded by
 // `gradeRun`, the grade is written with `gradeReplayRun`, and the clone is removed in `finally`.
 import { join } from "node:path";
-import { goldenReceipt } from "./golden-receipt";
+import { goldenReceipt, gradingContract } from "./golden-receipt";
 import { replayUsage } from "./replay-usage";
 import { REPLAY_CHAT } from "./chats";
 import { awaitHandoff } from "./context-policy";
@@ -203,22 +203,31 @@ export function goldenDispatcher(d: ReplayRunnerDeps, g: GoldenRunnerDeps, entri
       const ct = Number((g.git ?? git)(made.path, ["show", "-s", "--format=%ct", e.baseSha])?.trim());
       const historyUntil = Number.isFinite(ct) && ct > 0 ? ct * 1000 : 0;
       const fence = [...new Set([e.folder, ...(g.fence?.(e) ?? [])])];
+      const verifyMode = g.verifyMode(e.project);
+      const dGrade = g.gradeDeps(e);
+      const contract = gradingContract(e, dGrade, verifyMode);
       const o = baseline
         ? await baseline.run(e, { path: made.path, branch: made.branch, fence }, run)
         : await launch(d, { ...stub, project: e.project, brief: e.brief, size: e.size, workKind: e.workKind, baseSha: e.baseSha, policyHash: e.policyHash, acceptance: [] }, run, {
-          dispatchDeps, verifyMode: g.verifyMode(e.project), sealed: { path: made.path, branch: made.branch, fence }, historyUntil,
+          dispatchDeps, verifyMode, sealed: { path: made.path, branch: made.branch, fence }, historyUntil,
         });
       if (o.state === "failed" || o.state === "skipped") return o;
       let grade: GoldenGrade;
       let receipt: string | undefined;
       try {
-        const dGrade = g.gradeDeps(e);
         const resultHead = (g.git ?? git)(made.path, ["rev-parse", "--verify", `refs/heads/${made.branch}^{commit}`])?.trim();
-        grade = await (g.grade ?? gradeRun)(e, made.path, dGrade);
+        grade = dGrade.policy && !contract
+          ? { grade: "unavailable", tests: "unavailable", checks: [], uncommitted: 0, detail: "frozen grading contract does not match" }
+          : await (g.grade ?? gradeRun)(e, made.path, dGrade);
         const after = (g.git ?? git)(made.path, ["rev-parse", "--verify", `refs/heads/${made.branch}^{commit}`])?.trim();
         const orderHead = o.orderId && d.ledger.orderFacts?.(o.orderId).headSha;
-        if (resultHead && resultHead === after && (!o.orderId || resultHead === orderHead)) {
-          receipt = goldenReceipt(e, run.runId, resultHead, grade, JSON.stringify(grade), dGrade);
+        if (contract && contract === gradingContract(e, dGrade, verifyMode) &&
+          resultHead && resultHead === after && (!o.orderId || !orderHead || resultHead === orderHead)) {
+          // A passing Neo order must independently bind its verified HEAD. A failed
+          // sealed run can attest the grader's stable checkout even with no ready verdict.
+          if (grade.grade !== "pass" || !o.orderId || orderHead === resultHead) {
+            receipt = goldenReceipt(e, run.runId, resultHead, grade, JSON.stringify(grade), dGrade, contract);
+          }
         }
       } catch (err) {
         grade = { grade: "unavailable", tests: "unavailable", checks: [], uncommitted: 0, detail: `grading failed: ${err instanceof Error ? err.message : String(err)}` };

@@ -21,7 +21,8 @@ export interface GoldenEfficiency {
   knownInterventions: number;
   minutesMissing: number;
   interventionsMissing: number;
-  coverage: Array<{ todoId: number; attempts: number; verified: number }>;
+  proofGaps: string[];
+  coverage: Array<{ todoId: number; attempts: number; verified: number; contract?: string }>;
 }
 
 function usageReceipt(run: ReplayRun): ReplayUsageReceipt | undefined {
@@ -41,10 +42,11 @@ export function goldenEfficiency(
 ): GoldenEfficiency {
   const tokenGaps = new Set<string>();
   const costGaps = new Set<string>();
+  const proofGaps = new Set<string>();
   const both = (why: string) => { tokenGaps.add(why); costGaps.add(why); };
   const entryMap = new Map(entries.map((e) => [e.todoId, e]));
-  if (unreadable.length) both("unreadable golden task definition");
-  const coverage = [...entries.map((e) => e.todoId), ...unreadable]
+  if (unreadable.length) proofGaps.add("missing or unreadable golden task definition");
+  const coverage: GoldenEfficiency["coverage"] = [...entries.map((e) => e.todoId), ...unreadable]
     .sort((a, b) => a - b).map((todoId) => ({ todoId, attempts: 0, verified: 0 }));
   const covered = new Map(coverage.map((c) => [c.todoId, c]));
   const outcomes = { verified: 0, failed: 0, unavailable: 0, incomplete: 0 };
@@ -54,9 +56,12 @@ export function goldenEfficiency(
     const row = covered.get(run.todoId)!;
     row.attempts++;
     const entry = entryMap.get(run.todoId);
-    const outcome = entry ? goldenAttemptResult(entry, run) : "incomplete";
-    outcomes[outcome]++;
-    if (outcome === "verified") row.verified++;
+    const outcome = entry ? goldenAttemptResult(entry, run) : { kind: "incomplete" as const };
+    outcomes[outcome.kind]++;
+    if (outcome.kind === "verified") row.verified++;
+    if (!outcome.contract) proofGaps.add("attempt has no matching grading receipt");
+    else if (row.contract && row.contract !== outcome.contract) proofGaps.add("grading contract changed between attempts");
+    else row.contract = outcome.contract;
     if (measured(run.minutes)) knownMinutes += run.minutes;
     else minutesMissing++;
     if (Number.isSafeInteger(run.interventions) && measured(run.interventions)) knownInterventions += run.interventions;
@@ -84,17 +89,17 @@ export function goldenEfficiency(
   return {
     attempts: runs.length, successfulAttempts: outcomes.verified, verifiedTasks, failed: outcomes.failed,
     unavailable: outcomes.unavailable, incomplete: outcomes.incomplete, knownTokens, knownCacheRead, knownUsdProxy,
-    tokensPerVerified: verifiedTasks > 0 && outcomes.incomplete === 0 && tokenGaps.size === 0 ? knownTokens / verifiedTasks : null,
-    usdProxyPerVerified: verifiedTasks > 0 && outcomes.incomplete === 0 && costGaps.size === 0 ? knownUsdProxy / verifiedTasks : null,
+    tokensPerVerified: verifiedTasks > 0 && proofGaps.size === 0 && tokenGaps.size === 0 ? knownTokens / verifiedTasks : null,
+    usdProxyPerVerified: verifiedTasks > 0 && proofGaps.size === 0 && costGaps.size === 0 ? knownUsdProxy / verifiedTasks : null,
     tokenGaps: [...tokenGaps].sort(), costGaps: [...costGaps].sort(),
-    knownMinutes, knownInterventions, minutesMissing, interventionsMissing, coverage,
+    knownMinutes, knownInterventions, minutesMissing, interventionsMissing, coverage, proofGaps: [...proofGaps].sort(),
   };
 }
 
 export function comparableGoldenEfficiency(a: GoldenEfficiency, b: GoldenEfficiency): boolean {
-  if (a.incomplete || b.incomplete || a.unavailable || b.unavailable || a.coverage.length !== b.coverage.length) return false;
+  if (a.proofGaps.length || b.proofGaps.length || a.unavailable || b.unavailable || a.coverage.length !== b.coverage.length) return false;
   return a.coverage.every((l, i) => {
     const r = b.coverage[i];
-    return !!r && l.todoId === r.todoId && l.attempts > 0 && l.attempts === r.attempts && l.verified <= r.verified;
+    return !!r && l.todoId === r.todoId && l.attempts > 0 && l.attempts === r.attempts && !!l.contract && l.contract === r.contract && l.verified <= r.verified;
   });
 }

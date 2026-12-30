@@ -193,7 +193,7 @@ export async function runBatch(cohort: string, d: ReplayDeps, opts: { label?: st
 
 async function runOne(row: ReplayRow, batch: string, cohort: string, harness: { sha: string; cfgHash: string }, d: ReplayDeps): Promise<ReplayRunState> {
   const entry = entryFromRow(row);
-  const runId = d.ledger.startReplayRun({ batch, cohort, todoId: row.todoId, label: row.label, harnessSha: harness.sha, harnessCfg: harness.cfgHash, startedAt: d.now() });
+  const runId = d.ledger.startReplayRun({ batch, cohort, todoId: row.todoId, label: row.label, kind: row.kind ?? "recorded", harnessSha: harness.sha, harnessCfg: harness.cfgHash, startedAt: d.now() });
   let end: ReplayRunEnd;
   if (!entry) {
     end = { state: "skipped", detail: "the stored entry is unreadable", endedAt: d.now() };

@@ -673,6 +673,7 @@ export interface ReplayRunStart {
   cohort: string;
   todoId: number;
   label?: string;
+  kind?: "recorded" | "golden";
   harnessSha: string;
   harnessCfg: string;
   startedAt: number;
@@ -2265,6 +2266,7 @@ function replayRunRows(rows: Array<Record<string, string | number | null>>): Rep
         ...(r.grade !== null ? { grade: r.grade as string } : {}),
         ...(r.grade_json !== null ? { gradeJson: r.grade_json as string } : {}),
         ...(r.grade_receipt !== null ? { gradeReceipt: r.grade_receipt as string } : {}),
+        ...(r.kind === "recorded" || r.kind === "golden" ? { kind: r.kind } : {}),
         ...(r.usage_receipt !== null ? { usageReceipt: r.usage_receipt as string } : {}),
   }));
 }
@@ -4965,10 +4967,10 @@ export function openLedger(
       return (
         db
           .query(
-            `INSERT INTO replay_runs (batch, cohort, todo_id, label, harness_sha, harness_cfg, state, started_at)
-             VALUES (?, ?, ?, ?, ?, ?, 'running', ?) RETURNING id`,
+            `INSERT INTO replay_runs (batch, cohort, todo_id, label, harness_sha, harness_cfg, state, started_at, kind)
+             VALUES (?, ?, ?, ?, ?, ?, 'running', ?, ?) RETURNING id`,
           )
-          .get(r.batch, r.cohort, r.todoId, r.label ?? null, r.harnessSha, r.harnessCfg, r.startedAt) as { id: number }
+          .get(r.batch, r.cohort, r.todoId, r.label ?? null, r.harnessSha, r.harnessCfg, r.startedAt, r.kind ?? null) as { id: number }
       ).id;
     },
     endReplayRun(id, r) {
