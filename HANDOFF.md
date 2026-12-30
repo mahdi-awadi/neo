@@ -8,15 +8,16 @@ strength of an old handoff or automatic main-release workflow. Preserve work and
 
 ## Fewer easy orders moved to BIG · 2026-12-29
 
-On `dev`. The 30 Dec 01:27 boot (`8177d777`) runs the first two commits; the later "session" correction is not
-live until the next reload (ADR-0054). No push, no CI/CD. ADR-0174 amends ADR-0072.
+Live: the 30 Dec 07:17 `/reload` booted `2e47cc8`, which includes the "session" correction (`65e3f17c`).
+ADR-0174 amends ADR-0072. No CI/CD.
 - Cause: the size guard matched money/auth/secrets words in any file's name (tests, screens, translations).
 - Fix: `sizes.guard.noWords` (tests, views/styles, translation catalogues) meet rules by path and file name only;
   `infrastructure/` counts as deploy at the root only. A source file with "session" in its name still counts as
   auth (agent-session files too); tests and screens do not. Backend money/auth code, migrations, `.env`,
   compose/CI and prod commands still move to BIG.
 - A prod `ssh` command still moves an order to BIG, even to read. Operator chose "Let read-only checks through"
-  (2026-12-30); two builds failed review and neither is in the code (ADR-0175). Dropped unless asked for again.
+  (2026-12-30); two builds failed review and neither is in the code (ADR-0175). Do not apply the stash. A decision
+  card (drop it, or a read-only server login as its own planned task) goes to the operator.
 
 ## "database is locked" in ledger transactions · 2026-12-25
 
