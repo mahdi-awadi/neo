@@ -16,7 +16,7 @@ live until the next reload (ADR-0054). No push, no CI/CD. ADR-0174 amends ADR-00
   auth (agent-session files too); tests and screens do not. Backend money/auth code, migrations, `.env`,
   compose/CI and prod commands still move to BIG.
 - A prod `ssh` command still moves an order to BIG, even to read. Operator chose "Let read-only checks through"
-  (2026-12-30); two builds failed review and neither is in the code (ADR-0175). Card open: drop it or not.
+  (2026-12-30); two builds failed review and neither is in the code (ADR-0175). Dropped unless asked for again.
 
 ## "database is locked" in ledger transactions · 2026-12-25
 
