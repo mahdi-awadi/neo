@@ -85,7 +85,7 @@ function rig(o: RigOpts = {}): Rig {
             mkdirSync(dir, { recursive: true });
             const to = join(dir, basename(file));
             copyFileSync(file, to);
-            return { ref: to, sha256: createHash("sha256").update(Buffer.from(Bun.file(file).size + "")).digest("hex") };
+            return { ref: to, sha256: createHash("sha256").update(readFileSync(to)).digest("hex") };
           },
         },
       }),

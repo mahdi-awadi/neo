@@ -54,7 +54,7 @@ function fixture(mode: 'enforce' | 'observe' = 'enforce') {
 
 test('complete private bundle runs frozen setup/checks and awaits scratch cleanup, records canonical identity',async()=>{
  const f=fixture();const v=await f.hub.verify(f.input);expect(v.result).toBe('pass');
- expect(f.calls).toEqual(['policy','fingerprint','diff','policy','add','restore','install','unit','remove']);
+ expect(f.calls).toEqual(['policy','diff','policy','add','restore','install','unit','remove']);
  expect(f.ledger.listEvents({kind:'verification_end',orderId:f.input.orderId})[0]?.folder).toBe('/canonical');
  expect(f.ledger.mainWorkspaceForTodo(f.todo.id)?.state).toBe('running');
 });
@@ -153,6 +153,32 @@ test('one selected bundle feeds acceptance, held-out, captures, sided contracts,
  const v=await f.hub.verify(f.input);expect(v.result).toBe('pass');
  for(const call of ['install','unit','acceptance','overlay','apply','heldout','manifest','capture','migration','write-contract','contract','scan','review','remove','inbox-cleanup'])expect(f.calls).toContain(call);
  const capture=v.evidence.find(e=>e.kind==='capture');expect(capture?.ref).toBeDefined();expect(existsSync(capture!.ref!)).toBe(true);expect(readFileSync(capture!.ref!)).toEqual(Buffer.from(bytes));
+});
+
+test("private verification rereads capture bytes and rejects a crossed snapshot on the same head", async () => {
+  const f = fixture();
+  if (f.input.frozen.kind !== "frozen") throw Error("missing frozen fixture");
+  f.input.workKind = "ui";
+  f.input.evidenceInbox = "/private/inbox";
+  f.input.frozen.policy.locales = ["en"];
+  f.bundle.files.captureManifest = async () => ({ text: JSON.stringify({ captures: [
+    { screen: "main", phase: "after", locale: "en", dir: "ltr", file: "screen.png", new: true, consoleErrors: 0, failedRequests: 0 },
+  ] }) });
+  const first = Uint8Array.from([137, 80, 78, 71, 13, 10, 26, 10, 1]);
+  const second = Uint8Array.from([...first.subarray(0, -1), 2]);
+  let current = first;
+  let digest = createHash("sha256").update(current).digest("hex");
+  f.bundle.files.captureFile = async () => ({ bytes: current, sha256: digest });
+  f.bundle.files.removeInbox = async () => {};
+  const initial = await f.hub.verify(f.input);
+  expect(initial.result).toBe("pass");
+  current = second;
+  const crossed = await f.hub.verify(f.input);
+  expect(crossed.id).not.toBe(initial.id);
+  expect(crossed).toMatchObject({ result: "unavailable", reason: expect.stringContaining("snapshot hash mismatch") });
+  digest = createHash("sha256").update(second).digest("hex");
+  const changed = await f.hub.verify(f.input);
+  expect(changed.evidence).toContainEqual(expect.objectContaining({ kind: "capture", sha256: digest }));
 });
 
 test('reproduction prepares base through same bundle and confines every JUnit operation, then removes both trees',async()=>{

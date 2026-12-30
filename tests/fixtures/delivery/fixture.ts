@@ -1,12 +1,12 @@
 import { createHash } from "node:crypto";
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { join, relative } from "node:path";
 import { chromium, type Page } from "playwright-core";
 import type { SdkMcpToolDefinition } from "@anthropic-ai/claude-agent-sdk";
 import type { NeoConfig } from "../../../src/config";
-import { acceptanceDigest, matchesAdmittedAcceptance, mergeProposal, operatorCriteria, type AcceptanceItem } from "../../../src/engine/acceptance";
+import { acceptanceDigest, mergeProposal, operatorCriteria, type AcceptanceItem } from "../../../src/engine/acceptance";
 import { realAppDeps, startApp } from "../../../src/engine/app-under-test";
-import type { Ledger } from "../../../src/engine/ledger";
+import type { Ledger, TodoRow } from "../../../src/engine/ledger";
 import { classifierFor, classifyRun } from "../../../src/engine/reproduce";
 import { reviewChange, reviewToolDef, type Deficiency } from "../../../src/engine/review";
 import { runCommand, runCommandBaseEnv } from "../../../src/engine/run-command";
@@ -16,6 +16,10 @@ import type { Claim } from "../../../src/engine/verdict";
 import { realVerifyGit, type VerifyInput } from "../../../src/engine/verify";
 import { DEFAULT_VERIFY_CFG, type VerifyCfg } from "../../../src/engine/verify-cfg";
 import { createVerifyHub } from "../../../src/engine/verify-hub";
+import { readPortfolio, storedPortfolioAssignment } from "../../../src/engine/workspace-portfolio";
+import { portfolioAdmission } from "../../../src/engine/workspace-portfolio-view";
+import { wizardPlanAdmission, wizardTodoAdmission } from "../../../src/engine/workspace-wizard-admission";
+import { readWizard, storedWizardPlan } from "../../../src/engine/workspace-wizard-store";
 import type { PortfolioTask } from "../../../src/engine/workspace-portfolio-types";
 
 const API = "/api/quote?units=5";
@@ -37,6 +41,7 @@ type Inputs = { root: string; project: string; folder: string; ledger: Ledger };
 type Fixture = Inputs & { base: string; policyHash: string; cfg: VerifyCfg };
 type RepairIdentity = { task: Pick<PortfolioTask, "id" | "workKind" | "criteria">; todoId: number; orderId: string; planId?: number };
 type Observation = { head: string; status: number; boxes: number; page: string; passed: boolean; at: number; captureSha256: string };
+const brokenObservations = new WeakMap<Observation, { project: string; folder: string; path: string; size: number }>();
 type Candidate = {
   todoId: number; orderId: string; base: string; head: string; acceptanceDigest: string; policyHash: string;
   red: { classification: string; exit: number | null; command: string[]; sha256: string; at: number }; dev: Observation;
@@ -56,7 +61,8 @@ export function fixtureGit(folder: string, ...args: string[]): string {
     stdin: "ignore", stdout: "pipe", stderr: "pipe", timeout: 10_000,
   });
   if (!result.success) throw new Error(result.stderr.toString());
-  return result.stdout.toString().trim();
+  const output = result.stdout.toString();
+  return args.includes("-z") ? output : output.trim();
 }
 const git = fixtureGit;
 
@@ -147,10 +153,16 @@ async function observe(f: Fixture, head: string, label: string): Promise<Observa
 }
 
 export async function observeBroken(f: Fixture): Promise<Observation> {
-  if (git(f.folder, "rev-parse", "HEAD") !== f.base || git(f.folder, "status", "--porcelain")) throw new Error("Expected the clean seeded base");
-  const observed = await observe(f, f.base, "broken");
-  if (observed.status !== 200 || observed.boxes !== 1 || observed.page !== "1 box") throw new Error("The original bug was not reproduced in the running app");
-  return observed;
+  const clean = () => git(f.folder, "rev-parse", "HEAD") === f.base && !git(f.folder, "status", "--porcelain");
+  if (!clean()) throw new Error("Expected the clean seeded base");
+  const name = "broken-" + crypto.randomUUID();
+  const observed = await observe(f, f.base, name);
+  if (!clean() || observed.passed || observed.status !== 200 || observed.boxes !== 1 || observed.page !== "1 box") {
+    throw new Error("The original bug was not reproduced in the clean seeded app");
+  }
+  const path = join(f.root, name + ".png");
+  brokenObservations.set(observed, { project: f.project, folder: f.folder, path, size: statSync(path).size });
+  return Object.freeze(observed);
 }
 
 /** A fresh API and browser observation of the exact clean candidate for the operations fixture. */
@@ -229,31 +241,75 @@ function hubFor(f: Fixture, options: ProbeOptions = {}) {
   });
 }
 
+function admittedRepairTask(f: Fixture, todo: TodoRow, planId: number | undefined) {
+  if (planId === undefined) {
+    const assignment = storedPortfolioAssignment(f.ledger, todo.id);
+    if (!assignment || assignment.project !== f.project || assignment.folder !== f.folder ||
+        f.ledger.todoPaused(f.folder) || portfolioAdmission(f.ledger, todo, f.root, Date.now()) !== "current") return;
+    return {
+      task: readPortfolio(f.ledger, assignment).roadmap.tasks.find(item => item.id === assignment.taskId),
+      files: new Set<string>(),
+    };
+  }
+  const plan = f.ledger.planById(planId);
+  const receipt = storedWizardPlan(f.ledger, planId);
+  if (!plan || !receipt || wizardTodoAdmission(f.ledger, todo, f.root) !== "current") return;
+  const admitted = wizardPlanAdmission(f.ledger, plan, f.root);
+  const preview = readWizard(f.ledger, receipt.id)?.preview;
+  if (!admitted || !preview) return;
+  return { task: admitted.task, files: new Set(preview.artifacts.filter(a => a.action !== "keep").map(a => a.path)) };
+}
+
+function currentObservation(f: Fixture, broken: Observation) {
+  const receipt = brokenObservations.get(broken);
+  if (!receipt || receipt.folder !== f.folder || receipt.project !== f.project || broken.head !== f.base) return false;
+  try {
+    return statSync(receipt.path).size === receipt.size && hash(readFileSync(receipt.path)) === broken.captureSha256;
+  } catch { return false; }
+}
+
 export async function repair(f: Fixture, identity: RepairIdentity, broken: Observation): Promise<Candidate> {
   const { task, orderId, todoId, planId } = identity;
-  const todo = f.ledger.todoById(todoId);
-  const plan = planId === undefined ? undefined : f.ledger.planById(planId);
-  if (!todo || todo.project !== f.project || todo.folder !== f.folder || todo.planId !== planId ||
-      (planId !== undefined && (plan?.todoId !== todoId || plan.status !== "executing")) ||
-      todo.workKind !== "bug" || task.workKind !== "bug" || !matchesAdmittedAcceptance(todo.acceptance, operatorCriteria(task.criteria)) ||
-      !task.criteria.includes(DELIVERY_CRITERIA[0]) || broken.passed || broken.head !== f.base ||
-      git(f.folder, "rev-parse", "HEAD") !== f.base) throw new Error("Fixture repair identity or observed base is stale");
-  const linkedOrder = f.ledger.orderById(orderId);
-  if (linkedOrder && (linkedOrder.folder !== f.folder || linkedOrder.source !== "neo" || todo.orderId !== orderId)) {
-    throw new Error("Fixture repair order belongs to another attempt");
-  }
-  if (!linkedOrder) f.ledger.recordOrder({ id: orderId, source: "neo", folder: f.folder, task: todo.brief, chatId: 1, createdAt: Date.now() });
-  f.ledger.setOrderStart(orderId, { todoId, workKind: "bug", baseSha: f.base, policyHash: f.policyHash, verifyMode: "enforce" });
   const additional: AcceptanceItem[] = [
     { id: "", origin: "worker", kind: "required-tester", surface: "ui", visible: true,
       text: "The quote page displays two boxes for five units in both locales." },
     { id: "", origin: "worker", kind: "required-tester", surface: "api", text: "GET /api/quote?units=5 reports two boxes." },
   ];
-  const proposed = mergeProposal(todo.acceptance, additional, { codeEdited: false, maxItems: 10, now: Date.now() });
-  if (!proposed.ok) throw new Error(proposed.problems.join("; "));
-  f.ledger.updateTodo(todoId, { status: "running", orderId, acceptance: proposed.items });
-
   const frozen = frozenFor(f);
+  const proposed = f.ledger.transaction(() => {
+    const stale = () => new Error("Fixture repair identity or observed base is stale");
+    const todo = f.ledger.todoById(todoId);
+    if (!todo || todo.project !== f.project || todo.folder !== f.folder || todo.planId !== planId ||
+        todo.workKind !== "bug" || task.workKind !== "bug" || Object.keys(todo.passes).length > 0 ||
+        !task.criteria.includes(DELIVERY_CRITERIA[0]) || !currentObservation(f, broken) ||
+        f.ledger.acceptedPolicy(f.folder)?.hash !== f.policyHash || git(f.folder, "rev-parse", "HEAD") !== f.base) throw stale();
+    const admitted = admittedRepairTask(f, todo, planId);
+    if (!admitted?.task || admitted.task.id !== task.id || admitted.task.workKind !== task.workKind ||
+        JSON.stringify(admitted.task.criteria) !== JSON.stringify(task.criteria) ||
+        acceptanceDigest(todo.acceptance) !== acceptanceDigest(operatorCriteria(admitted.task.criteria))) throw stale();
+    const changed = [
+      ...git(f.folder, "diff", "--name-only", "-z", "HEAD", "--").split("\0"),
+      ...git(f.folder, "ls-files", "--others", "--exclude-standard", "-z").split("\0"),
+    ];
+    if (changed.some(path => path && !admitted.files.has(path))) throw stale();
+    const linkedOrder = f.ledger.orderById(orderId);
+    if (linkedOrder) {
+      const facts = f.ledger.orderFacts(orderId);
+      if (todo.status !== "running" || todo.orderId !== orderId || linkedOrder.folder !== f.folder ||
+          linkedOrder.source !== "neo" || facts.todoId !== todoId || facts.workKind !== "bug" ||
+          facts.baseSha !== f.base || facts.policyHash !== f.policyHash || facts.verifyMode !== "enforce" ||
+          f.ledger.getOutcome(orderId)) throw stale();
+    } else if (todo.status !== "queued" || todo.orderId !== undefined) throw stale();
+    const items = mergeProposal(todo.acceptance, additional, { codeEdited: false, maxItems: 10, now: Date.now() });
+    if (!items.ok) throw new Error(items.problems.join("; "));
+    if (!linkedOrder) {
+      f.ledger.recordOrder({ id: orderId, source: "neo", folder: f.folder, task: todo.brief, chatId: 1, createdAt: Date.now() });
+      f.ledger.setOrderStart(orderId, { todoId, workKind: "bug", baseSha: f.base, policyHash: f.policyHash, verifyMode: "enforce" });
+    }
+    f.ledger.updateTodo(todoId, { status: "running", orderId, acceptance: items.items });
+    return items;
+  });
+
   const runner = [...command, "./" + TEST];
   writeFileSync(join(f.folder, TEST), template("quote-test.ts.txt"));
   const red = await runCommand(runner, { cwd: f.folder, timeoutMs: 5_000 });

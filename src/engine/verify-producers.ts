@@ -267,6 +267,7 @@ async function storeImage(
   if (privateBytes && !store.putBytes) return { problem: "evidence store putBytes unavailable" };
   const put = store.putBytes ? await store.putBytes(orderId, bytes) : store.put(orderId, f.canonicalPath!);
   if ("error" in put) return { problem: `cannot store ${file}: ${put.error}` };
+  if (put.sha256 !== f.sha256) return { problem: `${file}: stored hash mismatch` };
   return { ref: put.ref, sha256: put.sha256 };
 }
 
@@ -426,7 +427,7 @@ function capturesProducer(d: ProducerDeps & { evidenceStore: EvidenceStore }, ap
         ? await d.evidenceStore.putBytes!(ctx.input.orderId, snapshot.bytes)
         : d.evidenceStore.put(ctx.input.orderId, snapshot.canonicalPath!);
       if ("error" in put) return unavailable(`cannot store capture ${c.file}: ${put.error}`, evidence);
-      if (d.evidenceStore.putBytes && put.sha256 !== snapshot.sha256) return unavailable(`cannot store capture ${c.file}: stored hash mismatch`, evidence);
+      if (put.sha256 !== snapshot.sha256) return unavailable(`cannot store capture ${c.file}: stored hash mismatch`, evidence);
       const ev: Evidence = { kind: "capture", name: `${c.screen} ${c.locale} ${c.phase}`, source: "worker", ok: true, ref: put.ref, sha256: put.sha256, note: `console errors ${c.consoleErrors}, failed requests ${c.failedRequests}` };
       if (c.phase === "after") {
         const before = caps.filter((b) => b.screen === c.screen && b.phase === "before");

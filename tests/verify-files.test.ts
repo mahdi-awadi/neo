@@ -2,20 +2,16 @@ import { expect, test } from "bun:test";
 import { verify, clearVerifyCache, type VerifyDeps, type VerifyInput } from "../src/engine/verify";
 import { DEFAULT_VERIFY_CFG } from "../src/engine/verify-cfg";
 
-test("injected asynchronous file service restores frozen policy before running and fingerprints without host access", async () => {
+test("injected asynchronous file service restores frozen policy before running and reuses a code-only result without reading captures", async () => {
   clearVerifyCache();
   const events: string[] = [];
-  let fingerprint = "v1";
   const policy = { version: 1, setup: [], checks: [{ name: "test", argv: ["test"] }], groups: { migration: [], contract: [] }, paths: { tests: [], docs: [], ui: [], migration: [], contract: [] }, locales: [], heldOut: false, files: [{path: "checks.json", content: "frozen", sha256: "f"}], envProbe: [], programs: ["test"] };
   const input = { orderId: "file-tripwire", project: "p", folder: "/no-host/private", repoFolder: "/no-host/private", evidenceInbox: "/no-host/inbox", workKind: "chore", size: "quick", brief: "change", baseSha: "b".repeat(40), frozen: { kind: "frozen", hash: "f", policy }, acceptance: [], trigger: "settle" } as VerifyInput;
-  const deps = { cfg: DEFAULT_VERIFY_CFG, git: { head: () => "a".repeat(40), diff: () => "diff --git a/a.ts b/a.ts\n--- a/a.ts\n+++ b/a.ts\n@@ -1 +1 @@\n-old\n+new\n", isAncestor: () => true, worktreeAdd: () => ({path: "/no-host/tree"}), worktreeRemove: () => true }, policyAtHead: () => ({ kind: "ok", hash: "f", policy }), files: { captureFingerprint: async () => { events.push("fingerprint"); return fingerprint; }, restoreFrozenFiles: async () => { await Promise.resolve(); events.push("restore"); return ["checks.json"]; } }, run: async () => { expect(events.at(-1)).toBe("restore"); return {exit: 0, stdout: "", stderr: "", durationMs: 1, timedOut: false, truncated: false}; }, slot: async () => () => {}, now: Date.now, record: () => 1 } as unknown as VerifyDeps;
+  const deps = { cfg: DEFAULT_VERIFY_CFG, git: { head: () => "a".repeat(40), diff: () => "diff --git a/a.ts b/a.ts\n--- a/a.ts\n+++ b/a.ts\n@@ -1 +1 @@\n-old\n+new\n", isAncestor: () => true, worktreeAdd: () => ({path: "/no-host/tree"}), worktreeRemove: () => true }, policyAtHead: () => ({ kind: "ok", hash: "f", policy }), files: { captureFingerprint: async () => { throw Error("unexpected inbox scan"); }, restoreFrozenFiles: async () => { await Promise.resolve(); events.push("restore"); return ["checks.json"]; } }, run: async () => { expect(events.at(-1)).toBe("restore"); return {exit: 0, stdout: "", stderr: "", durationMs: 1, timedOut: false, truncated: false}; }, slot: async () => () => {}, now: Date.now, record: () => 1 } as unknown as VerifyDeps;
   expect((await verify(input, deps)).result).toBe("pass");
-  expect(events).toEqual(["fingerprint", "restore"]);
+  expect(events).toEqual(["restore"]);
   expect((await verify(input, deps)).result).toBe("pass");
-  expect(events).toEqual(["fingerprint", "restore", "fingerprint"]);
-  fingerprint = "v2";
-  expect((await verify(input, deps)).result).toBe("pass");
-  expect(events).toEqual(["fingerprint", "restore", "fingerprint", "fingerprint", "restore"]);
+  expect(events).toEqual(["restore"]);
   input.acceptance = [{id: "accept", kind: "required-auto", check: ["accept"]}] as VerifyInput["acceptance"];
   deps.producers = {acceptance: async (ctx) => {
     const prepared = await ctx.prepare(input.baseSha!, "reproduction-tripwire");
@@ -25,7 +21,7 @@ test("injected asynchronous file service restores frozen policy before running a
   }};
   input.trigger = "reverify";
   expect((await verify(input, deps)).result).toBe("pass");
-  expect(events.slice(-3)).toEqual(["fingerprint", "restore", "restore"]);
+  expect(events).toEqual(["restore", "restore", "restore"]);
 });
 
 import { createHash } from "node:crypto";
@@ -77,6 +73,15 @@ test("private captures require byte store, validate snapshots, and await inbox c
   r.files.captureFile = async () => ({bytes: png, sha256: "forged"});
   expect((await makeProducers(r.deps).captures!(r.ctx)).unavailable).toContain("snapshot hash mismatch");
   expect(stored).toBe(1);
+});
+
+test("capture persistence cannot attribute another hash to approved bytes", async () => {
+  const r = producerRig();
+  r.deps.evidenceStore = { put: () => { throw Error("path persistence forbidden"); },
+    putBytes: () => ({ ref: "crossed-receipt", sha256: "wrong" }) };
+  const result = await makeProducers(r.deps).captures!(r.ctx);
+  expect(result.unavailable).toContain("stored hash mismatch");
+  expect(result.evidence).toEqual([]);
 });
 
 test("capture validation retains image, locale, and manifest limits before byte storage", async () => {

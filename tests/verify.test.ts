@@ -464,6 +464,38 @@ describe("verify: producers seam and cache", () => {
     expect((await verify(i, { ...h.deps, freshEvidence: true })).id).not.toBe(first.id);
   });
 
+  test("same-size same-mtime capture changes cannot replay a prior verification", async () => {
+    const { utimesSync } = await import("node:fs");
+    const { createEvidenceStore } = await import("../src/engine/verify-hub");
+    const { makeProducers } = await import("../src/engine/verify-producers");
+    const r = mkRepo([run("ok", "exit 0")]);
+    const h = harness({ captureLocales: ["en"], review: { ...DEFAULT_VERIFY_CFG.review, enabled: false } });
+    const inbox = join(h.root, "inbox");
+    const store = createEvidenceStore(() => join(h.root, "store"));
+    h.deps.producers = makeProducers({ git: h.deps.git, evidenceStore: store });
+    const i = input(r, h, { workKind: "ui", evidenceInbox: inbox });
+    const png = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZsAAAAASUVORK5CYII=", "base64");
+    function load(consoleErrors: number) {
+      mkdirSync(inbox, { recursive: true });
+      const time = new Date("2026-09-01T00:00:00Z");
+      const manifest = { captures: ["before", "after"].map(phase => ({
+        screen: "quote", locale: "en", dir: "ltr", file: "quote.png", phase,
+        consoleErrors: phase === "after" ? consoleErrors : 0, failedRequests: 0,
+      })) };
+      writeFileSync(join(inbox, "captures.json"), JSON.stringify(manifest));
+      writeFileSync(join(inbox, "quote.png"), png);
+      utimesSync(join(inbox, "captures.json"), time, time);
+      utimesSync(join(inbox, "quote.png"), time, time);
+    }
+    load(0);
+    const first = await verify(i, h.deps);
+    expect(first.result).toBe("pass");
+    load(1);
+    const next = await verify(i, h.deps);
+    expect(next.id).not.toBe(first.id);
+    expect(next).toMatchObject({ result: "fail", reason: "the change adds 1 console errors on quote" });
+  });
+
   test("the verification snapshots acceptance before its first asynchronous wait", async () => {
     const r = mkRepo([run("ok", "exit 0")]);
     const h = harness();

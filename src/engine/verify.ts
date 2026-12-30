@@ -303,8 +303,19 @@ function collapsePolicyFindings(f: LintFinding[]): LintFinding[] {
 // Cache (§6.2 step 5)
 
 const CACHE_MAX = 200;
-const cache = new Map<string, Verification>();
-export function clearVerifyCache(): void { cache.clear(); }
+let caches = new WeakMap<VerifyDeps["slot"], Map<string, Verification>>();
+export function clearVerifyCache(): void { caches = new WeakMap(); }
+
+function verificationCache(i: VerifyInput, d: VerifyDeps, s: State): Map<string, Verification> | undefined {
+  // These producers read evidence outside the pinned revision. Always validate their current snapshots,
+  // even when an inbox was recreated at the same path or a private suite changed behind the checkout.
+  if (d.freshEvidence || i.trigger === "reverify" || i.trigger === "compat" || s.probed ||
+      (i.frozen.kind === "frozen" && i.frozen.policy.envProbe.length > 0) ||
+      s.required.some(kind => kind === "captures" || kind === "browse" || kind === "tester" || kind === "heldout")) return;
+  let cache = caches.get(d.slot);
+  if (!cache) { cache = new Map(); caches.set(d.slot, cache); }
+  return cache;
+}
 
 // ---------------------------------------------------------------------------------------------------------
 // verify
@@ -316,7 +327,7 @@ interface State {
   policyHash?: string; envId: string; probed?: true; wt?: string; cached?: Verification;
   /** Extra worktrees made by `prepare`; removed in `verify`'s finally if still there. */
   extraWts: Set<string>;
-  /** The claim and the capture inbox at the start: part of the cache key (a fixed inbox must not replay a block). */
+  /** The claim and order-specific verification settings. */
   inputSig: string; acceptanceDigest?: string; cleanups: Array<() => Awaitable<void>>;
 }
 
@@ -339,7 +350,7 @@ export async function verify(i: VerifyInput, d: VerifyDeps): Promise<VerifyOutco
   try {
     i = { ...i, acceptance: structuredClone(i.acceptance) };
     s.acceptanceDigest = acceptanceDigest(i.acceptance);
-    s.inputSig = inputSigOf(i, await (d.files ?? realVerifyFiles).captureFingerprint(i.evidenceInbox));
+    s.inputSig = inputSigOf(i);
     d.onStep?.("verifying: waiting for a slot");
     release = await d.slot(i.policyFolder ?? i.repoFolder);
     out = await core(i, d, s);
@@ -370,11 +381,12 @@ export async function verify(i: VerifyInput, d: VerifyDeps): Promise<VerifyOutco
   try {
     v.id = d.record(v, { folder: i.policyFolder ?? i.folder, project: i.project, ...(i.todoId !== undefined ? { todoId: i.todoId } : {}) });
   } catch { /* the result stands without a row id */ }
-  // `blocked` is never cached (it depends on worker-supplied evidence that can be fixed at the same head);
-  // a policy with env probes is not cached either (its env id is only known after the probe, AC 1.6.5).
-  if (v.id !== undefined && !d.freshEvidence && out.cacheable && out.result !== "blocked" && !s.probed && i.trigger !== "reverify" && i.trigger !== "compat") {
-    if (cache.size >= CACHE_MAX) cache.delete(cache.keys().next().value!);
-    cache.set(cacheKey(i, s), v);
+  if (v.id !== undefined && out.cacheable && out.result !== "blocked") {
+    const cache = verificationCache(i, d, s);
+    if (cache) {
+      if (cache.size >= CACHE_MAX) cache.delete(cache.keys().next().value!);
+      cache.set(cacheKey(i, s), v);
+    }
   }
   return v;
 }
@@ -387,8 +399,8 @@ const cacheKey = (i: VerifyInput, s: State): string =>
   JSON.stringify([i.orderId, i.todoId, i.project, i.folder, i.repoFolder, i.policyFolder ?? i.folder,
     i.baseSha, s.head, i.size, i.workKind, i.laneKind, i.trigger, s.policyHash, s.envId, s.required, s.acceptanceDigest, s.inputSig]);
 
-/** Hash of the claim (status, migration, evidence refs...) and the capture inbox manifest. */
-function inputSigOf(i: VerifyInput, fingerprint: string): string {
+/** Hash of the claim and order-specific verification settings. */
+function inputSigOf(i: VerifyInput): string {
   // W2: the bug flag and the cause (id and revision) join the signature only when set, so W1 inputs hash as before.
   const bug = i.bug === true ? "\0bug" : "";
   const cause = i.cause ? `\0cause:${i.cause.id}:${i.cause.revision}` : "";
@@ -402,7 +414,7 @@ function inputSigOf(i: VerifyInput, fingerprint: string): string {
   // ADR-0115: the done contract and the tester switch join only when set (items added late can change the count).
   const done = i.doneContract ? `\0done:${i.doneContract.required ? 1 : 0}:${i.doneContract.agreed}${i.doneContract.noTodo ? ":notodo" : ""}` : "";
   const tester = i.tester !== undefined ? `\0tester:${i.tester ? 1 : 0}` : "";
-  return sha256(JSON.stringify(i.claim ?? null) + "\0" + fingerprint + bug + cause + trailers + revision + leg + contract + done + tester).slice(0, 24);
+  return sha256(JSON.stringify(i.claim ?? null) + "\0" + bug + cause + trailers + revision + leg + contract + done + tester).slice(0, 24);
 }
 
 async function core(i: VerifyInput, d: VerifyDeps, s: State): Promise<Outcome> {
@@ -469,11 +481,9 @@ async function core(i: VerifyInput, d: VerifyDeps, s: State): Promise<Outcome> {
     if (s.required.includes("checks") && i.frozen.policy.checks.length === 0) return blocked("no checks declared");
   }
 
-  // 5. Cache (a policy with env probes is never cached: its env id exists only after the probe).
-  if (!d.freshEvidence && i.trigger !== "reverify" && i.trigger !== "compat" && !(policy && policy.envProbe.length > 0)) {
-    const hit = cache.get(cacheKey(i, s));
-    if (hit && hit.result !== "unavailable") { s.cached = hit; return { result: hit.result, reason: hit.reason }; }
-  }
+  // 5. Cache within the verifier owner.
+  const hit = verificationCache(i, d, s)?.get(cacheKey(i, s));
+  if (hit && hit.result !== "unavailable") { s.cached = hit; return { result: hit.result, reason: hit.reason }; }
 
   // 6. Worktree, frozen files, env id.
   const needsWt = s.required.some((k) => k !== "captures");

@@ -40,7 +40,23 @@ check("delivery verifies a reproduced app defect, a local repair, and a fresh ch
       workKind: "bug", size: "standard", acceptance: operatorCriteria(task.criteria) }, at);
     bindPortfolioTodo(ledger, { ...scope, revision: 1, taskId: task.id }, todo, at);
     const orderId = "fixture-order";
-    const candidate = await repair(fixture, { task, todoId: todo.id, orderId }, broken);
+    const identity = { task, todoId: todo.id, orderId };
+    await expect(repair(fixture, { ...identity, task: { ...task, id: "another-task" } }, broken)).rejects.toThrow("stale");
+    await expect(repair(fixture, identity, { ...broken })).rejects.toThrow("stale");
+    ledger.updateTodo(todo.id, { status: "done" });
+    await expect(repair(fixture, identity, broken)).rejects.toThrow("stale");
+    ledger.updateTodo(todo.id, { status: "queued" });
+    ledger.recordOrder({ id: orderId, source: "neo", folder, task: todo.brief, chatId: 1, createdAt: at });
+    ledger.updateTodo(todo.id, { status: "running", orderId });
+    const crossedOrderId = "different-attempt";
+    await expect(repair(fixture, { ...identity, orderId: crossedOrderId }, broken)).rejects.toThrow("stale");
+    await expect(repair(fixture, identity, broken)).rejects.toThrow("stale");
+    expect(ledger.orderById(crossedOrderId)).toBeUndefined();
+    expect(ledger.todoById(todo.id)).toMatchObject({ status: "running", orderId, acceptance: todo.acceptance });
+    expect(fixtureGit(folder, "status", "--porcelain")).toBe("");
+    ledger.setOrderStart(orderId, { todoId: todo.id, workKind: "bug", baseSha: fixture.base,
+      policyHash: fixture.policyHash, verifyMode: "enforce" });
+    const candidate = await repair(fixture, identity, broken);
     expect(candidate.red.exit).toBe(1);
     expect(candidate.red.classification).toBe("assertion_failure");
     expect(candidate.dev).toMatchObject({ head: candidate.head, status: 200, boxes: 2, page: "2 boxes", passed: true });
@@ -115,4 +131,4 @@ check("delivery verifies a reproduced app defect, a local repair, and a fresh ch
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
-}, 55_000);
+}, 100_000);
