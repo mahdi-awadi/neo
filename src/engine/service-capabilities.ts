@@ -9,6 +9,9 @@ interface ServiceCapability {
 }
 
 const catalogue = {
+  githubPr: { task: "ci", mode: "direct", scope: "pull_requests:read" },
+  githubPrChecks: { task: "ci", mode: "direct", scope: "actions:read" },
+  githubPrReviews: { task: "ci", mode: "direct", scope: "pull_requests:read" },
   github: { task: "ci", mode: "direct", scope: "actions:read" },
   cloud: { task: "deployment", mode: "direct", scope: "run.revisions.get" },
   firebase: { task: "release", mode: "direct", scope: "firebaseappdistro.releases.list" },

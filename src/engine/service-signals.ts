@@ -18,20 +18,46 @@ function recent(time: string, at: number) {
 // GitHub returns at most 100 records per API page. Never infer a positive
 // outcome from a truncated page. The operator attests complete review history.
 const repo = z.object({ id, full_name: string });
+export const githubReviews = z.array(z.object({
+  id, state: z.enum(["APPROVED", "CHANGES_REQUESTED", "COMMENTED", "DISMISSED", "PENDING"]),
+  user: z.object({ id }), commit_id: sha, pull_request_url: string, submitted_at: instant.nullable().optional(),
+})).max(100);
+
 const pullTimeline = z.strictObject({
   pull: z.object({ number: id, url: string, state: z.literal("open"), draft: z.boolean(),
     base: z.object({ repo }), head: z.object({ repo, sha }) }),
   reviewsComplete: z.literal(true),
-  reviews: z.array(z.object({
-    id, state: z.enum(["APPROVED", "CHANGES_REQUESTED", "COMMENTED", "DISMISSED", "PENDING"]),
-    user: z.object({ id }), commit_id: sha, pull_request_url: string, submitted_at: instant.nullable(),
-  })).max(100),
+  reviews: githubReviews,
   checks: z.object({ total_count: z.number().int().nonnegative(), check_runs: z.array(z.object({
     id, url: string, head_sha: sha, status: z.enum(["queued", "in_progress", "completed", "pending", "requested", "waiting"]),
     conclusion: z.enum(["success", "failure", "timed_out", "cancelled", "action_required", "neutral", "skipped",
       "stale", "startup_failure"]).nullable(),
   })).max(100) }),
 });
+
+export function reviewDecision(reviews: z.infer<typeof githubReviews>, url: string, head: string, at: number,
+  policy?: { include: (id: number) => boolean; recent: (submitted: number, at: number) => boolean; blockPreviousChanges: boolean }):
+  { review: NonNullable<ServiceSummary["review"]>; decisionAt?: number } {
+  const seen = new Set<number>(), latest = new Map<number, typeof reviews[number]>();
+  for (const review of reviews) {
+    same(review.pull_request_url === url && !seen.has(review.id));
+    seen.add(review.id);
+    if (review.state === "PENDING" || review.state === "COMMENTED") continue;
+    const submitted = Date.parse(review.submitted_at ?? "");
+    same(Number.isFinite(submitted) && submitted <= at);
+    if (policy && !policy.include(review.user.id)) continue;
+    const prior = latest.get(review.user.id);
+    const previous = prior ? Date.parse(prior.submitted_at!) : -1;
+    if (!prior || previous < submitted || (previous === submitted && review.id > prior.id))
+      latest.set(review.user.id, review);
+  }
+  const decisions = [...latest.values()].filter(r => r.state !== "DISMISSED");
+  const requested = decisions.some(r => r.state === "CHANGES_REQUESTED" && (policy?.blockPreviousChanges || r.commit_id === head));
+  if (requested) return { review: "changes" };
+  const approvals = decisions.filter(r => r.state === "APPROVED" && r.commit_id === head);
+  const times = approvals.map(r => Date.parse(r.submitted_at!)).filter(time => !policy || policy.recent(time, at));
+  return times.length ? { review: "approved", decisionAt: Math.max(...times) } : { review: decisions.length ? "stale" : "missing" };
+}
 
 export function joinReviews(plan: ServicePlan, run: unknown, record: unknown, summary: ServiceSummary) {
   const t = plan.target;
@@ -41,24 +67,9 @@ export function joinReviews(plan: ServicePlan, run: unknown, record: unknown, su
   const runRepo = z.object({ repository: repo }).parse(run).repository;
   same(pull.number === t.pull && pull.url === api + "pulls/" + t.pull && pull.head.sha === plan.revision &&
     [pull.base.repo, pull.head.repo].every(r => r.id === runRepo.id && r.full_name === t.repository));
-  const seen = new Set<number>(), latest = new Map<number, typeof reviews[number]>();
-  for (const review of reviews) {
-    same(review.pull_request_url === pull.url && !seen.has(review.id));
-    seen.add(review.id);
-    if (review.state === "PENDING" || review.state === "COMMENTED") continue;
-    const submitted = Date.parse(review.submitted_at ?? "");
-    same(submitted <= summary.observedAt);
-    const prior = latest.get(review.user.id);
-    const previous = prior ? Date.parse(prior.submitted_at!) : -1;
-    if (!prior || previous < submitted || (previous === submitted && review.id > prior.id))
-      latest.set(review.user.id, review);
-  }
-  const decisions = [...latest.values()].filter(r => r.state !== "DISMISSED");
-  const current = decisions.filter(r => r.commit_id === plan.revision);
-  summary.review = current.some(r => r.state === "CHANGES_REQUESTED") ? "changes"
-    : current.some(r => r.state === "APPROVED") ? "approved" : decisions.length ? "stale" : "missing";
+  summary.review = reviewDecision(reviews, pull.url, plan.revision, summary.observedAt).review;
+  const seen = new Set<number>();
   same(checks.total_count === checks.check_runs.length);
-  seen.clear();
   let failed = 0, pending = false, manual = !checks.total_count || pull.draft || summary.review !== "approved";
   for (const check of checks.check_runs) {
     same(!seen.has(check.id) && check.url === api + "check-runs/" + check.id &&

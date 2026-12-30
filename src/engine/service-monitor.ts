@@ -5,6 +5,7 @@ import { schemaHash } from "./connections";
 import { advanceMonitorIncidents, behaviorSubject, readMonitorEpisode, reportMonitorIncidents } from "./incident-monitor";
 import { measuredAt } from "./service-monitor-fact";
 import { openLedger } from "./ledger";
+import { isPrEvidenceTarget } from "./service-pr-evidence";
 import { serviceWebhook } from "./service-adapters";
 import { captureService, hasServicePin, readMonitoredServiceFact, ServiceReadUnavailable } from "./service-evidence";
 import { readPrivateMonitorFile } from "./service-monitor-files";
@@ -46,6 +47,8 @@ export function openServiceMonitor(manifest: string, options: Seams & { readOnly
         scope.settings.incidents.prodTelemetry !== "redacted") return "held";
     if (!scope.eligible(pin.scope)) return "checkout";
     if (!scope.admitted(pin.scope)) return "held";
+    const target = pin.plan.target;
+    if (isPrEvidenceTarget(target) && ledger.acceptedPolicy(pin.scope.root)?.hash !== target.policy) return "pin";
     if (!hasServicePin(directory, pin.plan, pin.grantRevision)) return "pin";
   }
   function exact(pin: MonitorPin, at: number) {

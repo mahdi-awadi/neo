@@ -30,6 +30,7 @@ export interface TaskDelivery {
 export interface ScopedDeliveryGitHub {
   repository: string;
   run: string;
+  account?: string;
   fact: ServiceSummary;
 }
 type DeliveryScope = {project: string; folder: string; environment: Environment};
@@ -44,6 +45,7 @@ export interface DeliveryReads {
   links: PrLink[];
   events(id: number, head: string): PrEvent[];
   github: ScopedDeliveryGitHub[];
+  policy?: string;
   release?: ReleaseRead;
 }
 
@@ -53,43 +55,69 @@ const validTime = (at: number | undefined, now: number): at is number => Number.
 
 function exactReports(reads: DeliveryReads, scope: DeliveryScope, link: PrLink, now: number) {
   const environment = scope.environment === "prod" ? "production" : scope.environment;
-  return reads.github.filter(({fact, repository}) => repository === link.repo && fact.service === "github" &&
+  return reads.github.filter(({fact, repository}) => repository === link.repo && ["github", "githubPr", "githubPrChecks", "githubPrReviews"].includes(fact.service) &&
     fact.environment === environment && fact.revision === link.headSha && fact.issue === "#" + link.number &&
     fact.binding === "reported" && fact.source !== "import" && fact.observedAt >= link.createdAt && validTime(fact.observedAt, now) && freshService(fact.observedAt, now));
 }
 
 function currentAttempts(reports: ScopedDeliveryGitHub[]) {
   // A later observation cannot make an earlier attempt current.
-  const current = new Map<string, ServiceSummary[]>();
-  for (const {run, fact} of reports) {
+  const current = new Map<string, ScopedDeliveryGitHub[]>();
+  for (const report of reports) {
+    const { run, fact } = report;
     if (!Number.isSafeInteger(fact.runAttempt) || !fact.runAttempt || !/^[1-9]\d{0,18}$/.test(run)) continue;
     const previous = current.get(run) ?? [];
-    const attempt = previous[0]?.runAttempt ?? 0;
-    if (fact.runAttempt > attempt) current.set(run, [fact]);
-    else if (fact.runAttempt === attempt) previous.push(fact);
+    const attempt = previous[0]?.fact.runAttempt ?? 0;
+    if (fact.runAttempt > attempt) current.set(run, [report]);
+    else if (fact.runAttempt === attempt) previous.push(report);
   }
   return [...current.values()].map(group => {
-    const newest = Math.max(...group.map(fact => fact.observedAt));
-    return group.filter(fact => fact.observedAt === newest);
+    const newest = Math.max(...group.map(({fact}) => fact.observedAt));
+    return group.filter(({fact}) => fact.observedAt === newest);
   });
 }
 
-function ciStatus(reports: ScopedDeliveryGitHub[], lastFailure?: number) {
-  const groups = currentAttempts(reports);
+function scopedPrEvidence(reports: ScopedDeliveryGitHub[], current: ScopedDeliveryGitHub[], link: PrLink,
+  policy: string | undefined, now: number, lastFailure?: number) {
+  const proofs = reports.filter(({ fact }) => fact.service !== "github" && fact.source === "read" &&
+    fact.prEvidence?.policy === policy && !!policy);
+  const related = proofs.filter(({ fact, run, account }) => !!account && fact.prEvidence?.run === run &&
+    current.some(basic => basic.fact.source === "read" && basic.run === run && basic.account === account &&
+      basic.fact.runAttempt === fact.runAttempt && basic.fact.workflowId === fact.prEvidence?.workflowId));
+  const review = related.some(({ fact }) => fact.service === "githubPrReviews" && fact.review === "changes") ? "changes" : "unknown";
+  const failed = related.some(({ fact }) => fact.service === "githubPrChecks" && fact.state === "failed");
+  const pr = related.find(({fact}) => fact.service === "githubPr");
+  const checks = related.find(({fact}) => fact.service === "githubPrChecks");
+  const approval = related.find(({fact}) => fact.service === "githubPrReviews");
+  if (proofs.length !== 3 || related.length !== 3 || !pr || !checks || !approval || review === "changes" ||
+      !related.every(entry => entry.account === pr.account && entry.run === pr.run && entry.fact.prEvidence?.subject === pr.fact.prEvidence?.subject))
+    return { complete: false, failed, review };
+  const reviewedAt = approval.fact.prEvidence?.decisionAt;
+  const checksAt = checks.fact.prEvidence?.checksAt;
+  const workflow = current.filter(entry => entry.account === pr.account && entry.run === pr.run && entry.fact.runAttempt === pr.fact.runAttempt);
+  const times = [...related, ...workflow].map(({fact}) => fact.observedAt);
+  const complete = (pr.fact.state === "open" || (link.state === "merged" && pr.fact.state === "resolved")) &&
+    checks.fact.state === "healthy" && (checks.fact.checks ?? 0) > 0 && checks.fact.failedChecks === 0 &&
+    approval.fact.state === "healthy" && approval.fact.review === "approved" &&
+    validTime(reviewedAt, approval.fact.observedAt) && reviewedAt >= link.createdAt && freshService(reviewedAt, now) &&
+    validTime(checksAt, checks.fact.observedAt) && freshService(checksAt, now) && checksAt >= link.createdAt &&
+    (lastFailure === undefined || checksAt > lastFailure) && Math.max(...times) - Math.min(...times) < 60_000;
+  return { complete, failed, review: complete ? "approved" : "unknown" };
+}
+
+function ciStatus(reports: ScopedDeliveryGitHub[], link: PrLink, policy: string | undefined, now: number, lastFailure?: number) {
+  const basics = reports.filter(({fact}) => fact.service === "github");
+  const groups = currentAttempts(basics);
   const current = groups.flat();
-  const newest = Math.max(...current.map(fact => fact.observedAt));
-  const checked = current.filter(fact => fact.observedAt === newest && fact.review !== undefined);
-  const review = checked.some(fact => fact.review === "changes") ? "changes" :
-    checked.length && checked.every(fact => fact.review === "approved") ? "approved" : "unknown";
-  const complete = review === "approved" && checked.some(fact => (fact.checks ?? 0) > 0 && fact.failedChecks === 0);
+  const { complete, failed, review } = scopedPrEvidence(reports, current, link, policy, now, lastFailure);
   let ci: TaskDelivery["ci"] = "unknown";
-  if (current.some(fact => fact.state === "failed" || (fact.failedChecks ?? 0) > 0) ||
-      (lastFailure !== undefined && (!complete || lastFailure >= newest))) ci = "failed";
-  else if (groups.length && groups.length === new Set(reports.map(x => x.run)).size &&
-      reports.every(({fact}) => Number.isSafeInteger(fact.runAttempt) && (fact.runAttempt ?? 0) > 0)) {
-    if (current.every(fact => fact.state === "healthy")) ci = complete ? "passed" : "incomplete";
-    else if (current.every(fact => fact.state === "healthy" || fact.state === "pending") &&
-        groups.every(group => group.every(fact => fact.state === group[0]?.state))) ci = "pending";
+  if (failed || current.some(({fact}) => fact.state === "failed" || (fact.failedChecks ?? 0) > 0) ||
+      (lastFailure !== undefined && !complete)) ci = "failed";
+  else if (groups.length && groups.length === new Set(basics.map(x => x.run)).size &&
+      basics.every(({fact}) => Number.isSafeInteger(fact.runAttempt) && (fact.runAttempt ?? 0) > 0)) {
+    if (current.every(({fact}) => fact.state === "healthy")) ci = complete ? "passed" : "incomplete";
+    else if (current.every(({fact}) => fact.state === "healthy" || fact.state === "pending") &&
+        groups.every(group => group.every(({fact}) => fact.state === group[0]?.fact.state))) ci = "pending";
   }
   return {ci, review};
 }
@@ -152,7 +180,7 @@ export function projectTaskDelivery(item: PortfolioItem, scope: DeliveryScope, r
   const link = links[0]!;
   const reports = exactReports(reads, scope, link, now);
   // A scoped GitHub receipt confirms the repo/PR pair independently of the link.
-  if (!reports.length) return result;
+  if (!reports.some(({fact}) => fact.service === "github" || fact.service === "githubPr")) return result;
   result.pull = link.state === "forgotten" ? "unknown" : link.state;
   result.pullNumber = link.number;
   result.next = "ci";
@@ -165,7 +193,7 @@ export function projectTaskDelivery(item: PortfolioItem, scope: DeliveryScope, r
   const lastFailure = failures.length ? Math.max(...failures.map(e => e.seenAt)) : undefined;
   const recentFeedback = exactEvents.some(e => e.kind !== "ci" && freshService(e.seenAt, now) &&
     e.state !== "withheld" && e.state !== "skipped");
-  const {ci, review} = ciStatus(reports, lastFailure);
+  const {ci, review} = ciStatus(reports, link, reads.policy, now, lastFailure);
   result.ci = events.length > eventLimit && ci !== "failed" ? "unknown" : ci;
   result.feedback = (failures.length > 0 && result.ci !== "passed") || review === "changes" ? "failed" :
     recentFeedback || review === "approved" ? "recorded" : "unknown";
@@ -197,7 +225,7 @@ export function attachTaskDelivery(ledger: Ledger, row: PortfolioRow, scope: Del
     ledger.prLinks({ project: scope.project, folder: scope.folder, limit: PAGE_MAX }) : [];
   const deployment = target?.project === scope.project && target.folder === scope.folder && target.env === scope.environment &&
     ledger.deploysFor(scope.project, scope.environment, 1)[0];
-  const policy = deployment ? ledger.acceptedPolicy(scope.folder) : undefined;
+  const policy = ledger.acceptedPolicy(scope.folder);
   let release: ReleaseRead | undefined;
   if (deployment && deployment.project === scope.project && deployment.folder === scope.folder && deployment.env === scope.environment &&
       deployment.host === target?.host && deployment.manifest.project === scope.project && deployment.manifest.env === scope.environment &&
@@ -227,12 +255,14 @@ export function attachTaskDelivery(ledger: Ledger, row: PortfolioRow, scope: Del
     todo: id => ledger.todoById(id),
     localProof: (todo, id, head) => {
       const v = boundTodoVerification(ledger, todo)?.row;
-      // The portfolio verified state already checks the accepted policy and scoped operator pass.
-      return !!(v && v.id === id && v.result === "pass" && v.headSha === head && validTime(v.endedAt, now));
+      // Workspace already checks the scoped operator pass. Recheck the policy used by this join.
+      return !!(v && policy && v.policyHash === policy.hash && v.id === id && v.result === "pass" &&
+        v.headSha === head && validTime(v.endedAt, now));
     },
     links: links.length < PAGE_MAX ? links : [],
     events: (id, head) => ledger.prEvents(id, undefined, {head, limit: eventLimit + 1}),
     github,
+    policy: policy?.hash,
     release,
   };
   for (const item of row.items) {

@@ -5,6 +5,7 @@ import { z } from "zod";
 import { connectionIdentity, connectionSettings, schemaHash, type ConnectionRequest } from "./connections";
 
 import { maximumOperationQuantity, observationHash, observationImage, operationSignal } from "./service-operations-metrics";
+import { isPrEvidenceTarget, prEvidenceRoute, prEvidenceScope, prEvidenceSummary, prEvidenceServices, prEvidenceTarget, projectPrEvidence } from "./service-pr-evidence";
 import { priorityRoute, priorityScope, priorityTarget, projectPriority } from "./service-priority";
 import { commit, digits, ensure, repository, sampledTime, segment } from "./service-shapes";
 
@@ -22,7 +23,7 @@ const link = z.discriminatedUnion("service", [
   z.strictObject({ service: z.literal("linear"), workspace: segment, identifier: reference }),
 ]);
 const target = z.union([
-  priorityTarget,
+  priorityTarget, prEvidenceTarget,
   z.strictObject({ service: z.literal("github"), repository, run: digits, pull: z.number().int().positive().optional(),
     webhook: z.strictObject({ keySha256: digest, installationId: digits }).optional() }),
   z.strictObject({ service: z.literal("cloud"), projectId: segment, region: segment, serviceId: segment, revisionId: segment }),
@@ -53,7 +54,7 @@ function route(t: Target): [string, string, string] {
       "/v1/builds/" + t.build + ("review" in t ? "/betaAppReviewSubmission" : "groups" in t ? "/betaGroups" : ""), "v1"];
     case "meta": return ["graph.facebook.com", `/${t.graph}/${t.app}/subscriptions`, t.graph];
     case "sentry": return ["sentry.io", "/api/0/issues/" + t.issueId + "/", "v0"];
-    default: return priorityRoute(t);
+    default: return isPrEvidenceTarget(t) ? ["api.github.com", prEvidenceRoute(t), "v1"] : priorityRoute(t);
   }
 }
 
@@ -63,7 +64,8 @@ export function servicePlan(raw: unknown) {
   if (!parsed.success) throw Error("invalid service selection");
   const { target, revision, account, scope, credentialRef, ...identity } = parsed.data;
   if (target.service === "firebase" && target.app.split(":")[1] !== target.projectNumber) throw Error("invalid service selection");
-  const minimumScope = priorityScope(target.service);
+  if (target.service === "githubPrReviews" && target.reviewers.includes(target.author)) throw Error("invalid service selection");
+  const minimumScope = isPrEvidenceTarget(target) ? prEvidenceScope(target) : priorityScope(target.service);
   if (minimumScope !== undefined && scope !== minimumScope) throw Error("invalid service selection");
   const [host, path, version] = route(target);
   const request: ConnectionRequest = { ...identity, action: "evidence",
@@ -88,10 +90,11 @@ const buildNumber = z.string().max(32).regex(/^\d{1,12}(?:\.\d{1,12}){0,3}$/);
 const fraction = z.number().min(0).max(1);
 export const summarySchema = z.strictObject({
   service: z.enum(["github", "cloud", "firebase", "play", "apple", "meta", "sentry",
-    "githubIssue", "coolify", "cloudflare", "temporal", "grafana", "tempo", "loki", "docker", "postgres", "clickhouse", "redis", "operations"]),
+    ...prEvidenceServices, "githubIssue", "coolify", "cloudflare", "temporal", "grafana", "tempo", "loki", "docker", "postgres", "clickhouse", "redis", "operations"]),
   environment: connectionIdentity.shape.environment, revision: commit,
   state: z.enum(["failed", "pending", "healthy", "halted", "rejected", "open", "resolved", "manual"]),
   count: z.number().int().positive(), issue: z.union([reference, z.string().regex(/^#[1-9]\d{0,15}$/)]).optional(),
+  prEvidence: prEvidenceSummary.optional(), workflowId: z.number().int().positive().optional(),
   runAttempt: z.number().int().positive().optional(),
   review: z.enum(["approved", "changes", "missing", "stale"]).optional(), checks: bounded.optional(), failedChecks: bounded.optional(),
   events: bounded.optional(), groups: bounded.optional(), errors: bounded.optional(),
@@ -129,7 +132,7 @@ function projectResponse(plan: ServicePlan, raw: unknown, observedAt: number): P
   const { target: t, revision } = plan;
   switch (t.service) {
     case "github": {
-      const run = z.object({ id: z.number().int().positive(), run_attempt: z.number().int().positive().optional(), head_sha: commit, repository: repo, head_repository: repo,
+      const run = z.object({ id: z.number().int().positive(), run_attempt: z.number().int().positive().optional(), head_sha: commit, workflow_id: repoId.optional(), repository: repo, head_repository: repo,
         pull_requests: z.array(z.object({ number: z.number().int(),
           head: z.object({ sha: commit, repo: z.object({ id: repoId }).optional() }) })).max(100),
         status: text, conclusion: text.nullable() }).parse(raw);
@@ -144,7 +147,8 @@ function projectResponse(plan: ServicePlan, raw: unknown, observedAt: number): P
         success: "healthy", failure: "failed", timed_out: "failed", cancelled: "failed", action_required: "manual",
         neutral: "manual", skipped: "manual", stale: "manual", startup_failure: "failed",
       }) : status(run.status, { requested: "pending", queued: "pending", pending: "pending", in_progress: "pending", waiting: "pending" });
-      return { binding: "reported", state, ...(run.run_attempt && { runAttempt: run.run_attempt }), ...(t.pull && { issue: "#" + t.pull }) };
+      return { binding: "reported", state, ...(run.run_attempt && { runAttempt: run.run_attempt }),
+        ...(run.workflow_id && { workflowId: run.workflow_id }), ...(t.pull && { issue: "#" + t.pull }) };
     }
     case "cloud": {
       const r = z.object({ name: text, labels: z.object({ "commit-sha": commit }),
@@ -217,7 +221,7 @@ function projectResponse(plan: ServicePlan, raw: unknown, observedAt: number): P
       return { binding: "reported", issue: t.shortId, count: Number(r.count),
         state: status(r.status, { unresolved: "open", resolved: "resolved", ignored: "manual" }) };
     }
-    default: return projectPriority(plan, t, raw, observedAt);
+    default: return isPrEvidenceTarget(t) ? projectPrEvidence(t, revision, raw, observedAt) : projectPriority(plan, t, raw, observedAt);
   }
 }
 
@@ -234,6 +238,7 @@ export function normalizeService(plan: ServicePlan, raw: unknown, observedAt: nu
   try {
     ensure(!("webhook" in plan.target && plan.target.webhook));
     ensure(source !== "read" || !needsServiceExport(plan.target));
+    ensure(source === "read" || !isPrEvidenceTarget(plan.target));
     return summarySchema.parse({ service: plan.target.service, environment: plan.identity.environment, revision: plan.revision,
       source, observedAt, count: 1, ...projectResponse(plan, raw, observedAt) });
   } catch { throw Error("invalid or mismatched service response"); }

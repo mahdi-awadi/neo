@@ -14,19 +14,28 @@ const todo = { id: 7, project: scope.project, folder: scope.folder, orderId: "mi
 const link: PrLink = { id: 3, project: scope.project, folder: scope.folder, origin: "agent", todoId: 7, orderId: "mine",
   repo: "example/reports", number: 17, state: "open", headSha: head, title: "", url: "https://github.com/example/reports/pull/17",
   headBranch: "fix", baseBranch: "main", rounds: 0, deliveredRound: 0, roundsBase: 0, createdAt: now - 1000, updatedAt: now - 10 };
-const report: DeliveryReads["github"][number] = { repository: link.repo, run: "109", fact: {
+const report: DeliveryReads["github"][number] = { repository: link.repo, run: "109", account: "fixture", fact: {
   service: "github", environment: "dev", revision: head, issue: "#17", source: "read",
-  binding: "reported", observedAt: now - 1, runAttempt: 1, state: "healthy", count: 1,
+  binding: "reported", observedAt: now - 1, runAttempt: 1, workflowId: 70, state: "healthy", count: 1,
 } };
+const policy = "d".repeat(64);
 const reads: DeliveryReads = {
-  todo: () => todo, localProof: () => true, links: [link], events: () => [], github: [report],
+  policy, todo: () => todo, localProof: () => true, links: [link], events: () => [], github: [report],
 };
 
-const complete = {...report, fact: {...report.fact, checks: 3, failedChecks: 0, review: "approved" as const}};
+const legacy = {...report, fact: {...report.fact, checks: 3, failedChecks: 0, review: "approved" as const}};
+const evidence = { policy, run: report.run, workflowId: 70, subject: "b".repeat(64) };
+const pullReport: ScopedDeliveryGitHub = {...report, fact: {...report.fact, service: "githubPr", state: "open", prEvidence: evidence}};
+const checkReport: ScopedDeliveryGitHub = {...report, fact: {...report.fact, service: "githubPrChecks", checks: 3, failedChecks: 0,
+  prEvidence: {...evidence, checksAt: now - 2}}};
+const reviewReport: ScopedDeliveryGitHub = {...report, fact: {...report.fact, service: "githubPrReviews", review: "approved",
+  prEvidence: {...evidence, decisionAt: now - 2}}};
+const complete = [report, pullReport, checkReport, reviewReport];
 
 test("a successful workflow cannot certify all PR checks or advance to merge", () => {
   expect(projectTaskDelivery(item, scope, reads, now)).toMatchObject({ci: "incomplete", next: "ci"});
-  expect(projectTaskDelivery(item, scope, {...reads, github: [complete]}, now)).toMatchObject({ci: "passed", next: "merge"});
+  expect(projectTaskDelivery(item, scope, {...reads, github: [legacy]}, now)).toMatchObject({ci: "incomplete", next: "ci"});
+  expect(projectTaskDelivery(item, scope, {...reads, github: complete}, now)).toMatchObject({ci: "passed", next: "merge"});
 });
 
 test("expiry never turns an unresolved same-head CI failure into a pass", () => {
@@ -38,27 +47,50 @@ test("expiry never turns an unresolved same-head CI failure into a pass", () => 
     expect(projectTaskDelivery(item, scope, {...reads, links: [oldLink], events}, at))
       .toMatchObject({feedback: "failed", ci: "failed", next: "ci"});
   }
-  expect(projectTaskDelivery(item, scope, {...reads, links: [oldLink], events, github: [complete]}, now))
+  expect(projectTaskDelivery(item, scope, {...reads, links: [oldLink], events, github: complete}, now))
     .toMatchObject({feedback: "recorded", ci: "passed", next: "merge"});
 });
 
 test("closed and paused PRs do not advance even with complete checks", () => {
   for (const state of ["closed", "paused"] as const) {
-    expect(projectTaskDelivery(item, scope, {...reads, links: [{...link, state}], github: [complete]}, now))
+    expect(projectTaskDelivery(item, scope, {...reads, links: [{...link, state}], github: complete}, now))
       .toMatchObject({pull: state, ci: "passed", next: "pull"});
   }
 });
 
 test("missing, stale, conflicting and imported review evidence cannot advance an open PR", () => {
   for (const review of ["missing", "stale", "changes"] as const) {
-    const bad = {...complete, fact: {...complete.fact, review}};
-    expect(projectTaskDelivery(item, scope, {...reads, github: [bad]}, now)).toMatchObject({ci: "incomplete", next: "ci"});
+    const bad = {...reviewReport, fact: {...reviewReport.fact, review}};
+    expect(projectTaskDelivery(item, scope, {...reads, github: [report, pullReport, checkReport, bad]}, now)).toMatchObject({ci: "incomplete", next: "ci"});
   }
-  const contrary = {...complete, fact: {...complete.fact, review: "changes" as const}};
-  expect(projectTaskDelivery(item, scope, {...reads, github: [complete, contrary]}, now))
+  const contrary = {...reviewReport, fact: {...reviewReport.fact, review: "changes" as const}};
+  expect(projectTaskDelivery(item, scope, {...reads, github: [...complete, contrary]}, now))
     .toMatchObject({ci: "incomplete", feedback: "failed", next: "ci"});
-  expect(projectTaskDelivery(item, scope, {...reads, github: [{...complete, fact: {...complete.fact, source: "import"}}]}, now))
+  expect(projectTaskDelivery(item, scope, {...reads, github: complete.map(entry => ({...entry, fact: {...entry.fact, source: "import" as const}}))}, now))
     .toMatchObject({ci: "unknown", next: "pull"});
+});
+
+test("matching job names do not clear a different workflow, run, attempt or policy", () => {
+  for (const basic of [{...report, run: "110"}, {...report, fact: {...report.fact, workflowId: 71}},
+    {...report, fact: {...report.fact, runAttempt: 2}}]) {
+    expect(projectTaskDelivery(item, scope, {...reads, github: [basic, pullReport, checkReport, reviewReport]}, now))
+      .toMatchObject({ci: "incomplete", next: "ci"});
+  }
+  expect(projectTaskDelivery(item, scope, {...reads, policy: "a".repeat(64), github: complete}, now))
+    .toMatchObject({ci: "incomplete", next: "ci"});
+  expect(projectTaskDelivery(item, scope, {...reads, github: [report, pullReport, checkReport,
+    {...reviewReport, account: "other"}]}, now)).toMatchObject({ci: "incomplete", next: "ci"});
+});
+
+test("complete reports require one common subject and observation window", () => {
+  const crossed = {...reviewReport, fact: {...reviewReport.fact,
+    prEvidence: {...reviewReport.fact.prEvidence!, subject: "c".repeat(64)}}};
+  const earlier = {...reviewReport, fact: {...reviewReport.fact, observedAt: now - 60_001,
+    prEvidence: {...reviewReport.fact.prEvidence!, decisionAt: now - 60_002}}};
+  for (const review of [crossed, earlier]) {
+    expect(projectTaskDelivery(item, scope, {...reads, links: [{...link, createdAt: now - 120_000}],
+      github: [report, pullReport, checkReport, review]}, now)).toMatchObject({ci: "incomplete", next: "ci"});
+  }
 });
 
 test("delivery preserves verified local evidence and reports exact PR CI without claiming release", () => {
@@ -90,7 +122,7 @@ const merged = "b".repeat(40);
 const mergedLink = {...link, state: "merged" as const, mergeSha: merged, mergedAt: now - 20};
 test("malformed merge receipts cannot advance delivery even with complete checks", () => {
   for (const bad of [{...mergedLink, mergeSha: "unknown"}, {...mergedLink, mergedAt: now + 1}]) {
-    expect(projectTaskDelivery(item, scope, {...reads, links: [bad], github: [complete]}, now))
+    expect(projectTaskDelivery(item, scope, {...reads, links: [bad], github: complete}, now))
       .toMatchObject({pull: "unknown", ci: "passed", mergeProof: "unknown", next: "pull"});
   }
 });
@@ -114,7 +146,7 @@ const release: NonNullable<DeliveryReads["release"]> = {
   row: releaseRow, live: {sha: merged, deployId: 12, at: now - 3, digests: manifest.images}, exactProof: revision => revision === merged,
 };
 const fromRelease = (receipt: NonNullable<DeliveryReads["release"]>, at = now) =>
-  projectTaskDelivery(item, scope, {...reads, links: [mergedLink], github: [complete], release: receipt}, at);
+  projectTaskDelivery(item, scope, {...reads, links: [mergedLink], github: complete, release: receipt}, at);
 
 test("different merge SHA needs its own verification, pinned release and a separate behavior observation", () => {
   expect(fromRelease({...release, exactProof: () => false})).toMatchObject({
@@ -149,7 +181,7 @@ test("the PR journal preserves a failed check until current complete reported ch
   const events: DeliveryReads["events"] = () => [{linkId: 3, key: "ci:fixture", kind: "ci", headSha: head,
     round: 1, state: "queued", seenAt: now - 10}];
   expect(projectTaskDelivery(item, scope, {...reads, events}, now)).toMatchObject({feedback: "failed", ci: "failed", next: "ci"});
-  expect(projectTaskDelivery(item, scope, {...reads, events, github: [complete]}, now)).toMatchObject({feedback: "recorded", ci: "passed"});
+  expect(projectTaskDelivery(item, scope, {...reads, events, github: complete}, now)).toMatchObject({feedback: "recorded", ci: "passed"});
   expect(projectTaskDelivery(item, scope, {...reads, events: () => events(3, head).map(event => ({...event, headSha: merged}))}, now))
     .toMatchObject({feedback: "unknown", ci: "incomplete"});
 });

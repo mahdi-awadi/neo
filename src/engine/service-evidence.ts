@@ -8,6 +8,7 @@ import { needsServiceExport, serviceWebhook, freshService, normalizeService, ser
 import type { readConnection } from "./connection-client";
 import { z } from "zod";
 import { monitorFactFresh, monitorFactSchema, type MonitorFact } from "./service-monitor-fact";
+import { isPrEvidenceTarget } from "./service-pr-evidence";
 import { portfolioScope } from "./workspace-portfolio";
 export type { ServiceSummary } from "./service-adapters";
 
@@ -36,7 +37,7 @@ function summaries(directory: string, readOnly: boolean) {
   } catch (e) { db.close(); throw e; }
 }
 
-export interface GitHubReportScope { repository: string; run: string }
+export interface GitHubReportScope { repository: string; run: string; account?: string }
 export type ObserveGitHubReport = (fact: ServiceSummary, scope: GitHubReportScope) => void;
 
 interface Row { project_key: string; name: string; env: string; version: number; observed: number; stamp: string; summary: string }
@@ -114,6 +115,8 @@ export async function captureService(input: Capture, source: Source, deps: Captu
   const projectKey = key(input.root, project);
   const live = "live" in source && source.live === true;
   let monitor = deps.monitor && monitorFactSchema.parse(deps.monitor);
+  const prEvidence = isPrEvidenceTarget(plan.target);
+  if (prEvidence && (!monitor || !live)) throw Error("PR evidence requires a monitored read");
   if (monitor && (!deps.admitted || (!live && !("webhook" in source)))) throw Error("invalid monitor capture");
   const checkAdmission = () => {
     if (deps.signal?.aborted || (deps.admitted && !deps.admitted())) throw Error("service admission changed");
@@ -135,7 +138,7 @@ export async function captureService(input: Capture, source: Source, deps: Captu
       checkAdmission();
       // Order reads by request start. A slow response must not supersede a newer observation.
       const observedAt = now();
-      const result = await (deps.read ?? client.readConnection)(store, { ...plan.request, revision: input.revision }, { solo: false, admitted, signal: deps.signal });
+      const result = await (deps.read ?? client.readConnection)(store, { ...plan.request, revision: input.revision }, { solo: false, admitted, signal: deps.signal, ...(prEvidence && { unpaginated: true }) });
       if (!result.ok) throw new ServiceReadUnavailable(result.reason);
       fact = normalizeService(plan, result.body, observedAt, "read");
     } else {
@@ -267,7 +270,21 @@ export function readServiceSummary(root: string, project: string, now = Date.now
         fact.service === "github" && entry.connection.endpoint === "https://api.github.com" &&
         action?.method === "GET" && action.scope === "actions:read" ?
         /^\/repos\/([A-Za-z0-9][A-Za-z0-9-]{0,38}\/[A-Za-z0-9][\w.-]{0,99})\/actions\/runs\/([1-9]\d{0,18})$/.exec(action.path) : undefined;
-      if (github) scopedReports.push({fact, scope: {repository: github[1]!, run: github[2]!}});
+      if (github) scopedReports.push({fact, scope: {repository: github[1]!, run: github[2]!,
+        ...(monitor?.grantUntil && {account: entry.connection.account}) }});
+      if (isPrEvidenceTarget(fact)) {
+        if (observeGitHub && checkout && row.project_key === checkoutKey && monitor?.grantUntil && fact.prEvidence &&
+            fact.source === "read" && entry.connection.endpoint === "https://api.github.com" && action?.method === "GET") {
+          const match = /^\/repos\/([A-Za-z0-9][A-Za-z0-9-]{0,38}\/[A-Za-z0-9][\w.-]{0,99})(\/.*)$/.exec(action.path);
+          const subject = fact.service === "githubPrChecks" ? `/actions/runs/${fact.prEvidence.run}/attempts/${fact.runAttempt}/jobs` :
+            `/pulls/${fact.issue?.slice(1)}${fact.service === "githubPrReviews" ? "/reviews" : ""}`;
+          const scope = fact.service === "githubPrChecks" ? "actions:read" : "pull_requests:read";
+          if (match?.[2] === subject && action.scope === scope) scopedReports.push({
+            fact, scope: {repository: match[1]!, run: fact.prEvidence.run, account: entry.connection.account},
+          });
+        }
+        continue; // Private PR joins stay off the generic service surface.
+      }
       if (!visible(fact)) continue;
       const pin = schemaHash([row.name, row.env]);
       if (displayedPins.has(pin)) continue;

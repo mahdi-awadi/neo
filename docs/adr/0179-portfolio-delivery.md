@@ -19,3 +19,7 @@ Attach read-only delivery facts to the linked item in Workspace. Read a bounded 
 ## Consequences
 
 The operator can identify the next evidence check from the existing portfolio details. The delivery read adds no execution or approval control. Reports remain unknown when scope, revision, attempt or evidence cannot be confirmed. Historic unbound local receipts and legacy GitHub exports cannot advance delivery. Generic runtime health can inform operations, while observing the agreed task behavior requires its own revision-bound evidence source.
+
+## PR evidence addendum
+
+Keep PR identity, required Actions jobs and independent reviews as separate monitored receipts. The protected operator manifest pins all required job names within one repository, workflow run and attempt, along with independent reviewer identities. Use the current accepted verification policy digest, exact head, checkout stamp and connection revisions. The shared read client rejects pagination for these receipts. The projection requires current agreement across the four reads and preserves unresolved failure evidence. This establishes coverage of the operator's declared checks. Branch protection and merge authority remain with their current owners. See [pull-request evidence](../pr-delivery-evidence.md).

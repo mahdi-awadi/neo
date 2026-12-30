@@ -30,6 +30,7 @@ export function connectionSolo(dir = process.cwd()) {
 export type ConnectionTransport = (url: string, init: BunFetchRequestInit) => Promise<Response>;
 interface Options {
   solo: boolean;
+  unpaginated?: boolean;
   signal?: AbortSignal;
   /** Worker policy, checkout and issuance must still match before each frame. */
   admitted?: () => boolean;
@@ -193,6 +194,7 @@ export async function readConnection(store: ConnectionStore, input: ConnectionRe
           requireRead(response.status === 202);
           return;
         }
+        requireRead(!options.unpaginated || !response.headers.has("link"));
         const body = await bounded(response);
         requireRead(!grant.echoes(body), "unsafe");
         requireRead(current(), "stale");
