@@ -20,9 +20,13 @@ const OPEN: ReadonlySet<SessionInfo["status"]> = new Set(["running", "idle"]);
 export type FocusMode = "once" | "pinned";
 
 export interface Registry {
-  /** Register a freshly-started session. Returns the created entry (name may be uniquified). A side
-   *  lane (ADR-0057) is named `<project>-side-<kind>` and never counts as the folder's main session. */
-  add(order: Order, now?: number, opts?: { lane?: SessionLane; mainWorkspace?: MainWorkspaceExecution }): SessionInfo;
+  /** One open main session per folder. A fresh task may replace the exact idle entry,
+   *  keeping the project name and chat focus. Side lanes and owned workspaces are separate. */
+  add(order: Order, now?: number, opts?: { lane?: SessionLane; mainWorkspace?: MainWorkspaceExecution; replaceIdle?: SessionInfo }): SessionInfo;
+  /** Only a fully detached, idle operator project is eligible for a fresh conversation. */
+  canReplaceIdle(session: SessionInfo): boolean;
+  /** Proof for queue admission that this exact entry replaced the handle captured by its claim. */
+  replacedIdle(previous: SessionInfo, current: SessionInfo): boolean;
   get(id: string): SessionInfo | undefined;
   list(): SessionInfo[];
   remove(id: string): void;
@@ -131,6 +135,8 @@ export function trackApprovals(registry: Registry, id: string, phase?: (name: "h
 
 export function createRegistry(): Registry {
   const sessions = new Map<string, SessionInfo>();
+  // Key by the retired handle so a current project doesn't retain its earlier conversations.
+  const replacements = new WeakMap<SessionInfo, SessionInfo>();
   const noteTurnActive = (id: string, now = Date.now()) => {
     const s = sessions.get(id);
     if (!s || s.status !== "running") return;
@@ -167,6 +173,19 @@ export function createRegistry(): Registry {
   const pendingStops = new Map<string, RunStop>();
   let defaultId: string | undefined; // the always-on default project (fallback target)
 
+  function remove(id: string): void {
+    sessions.delete(id);
+    controls.delete(id);
+    inputs.delete(id);
+    lastCauses.delete(id);
+  }
+
+  const openMain = (s: SessionInfo, folder: string) =>
+    s.order.folder === folder && !s.lane && !s.mainWorkspace && OPEN.has(s.status);
+  const canReplaceIdle = (s: SessionInfo) =>
+    sessions.get(s.id) === s && s.status === "idle" && !controls.has(s.id) && s.id !== defaultId &&
+    !s.lane && !s.mainWorkspace && s.order.source === "neo" && !s.customerDriven;
+
   function uniqueName(base: string): string {
     const taken = new Set([...sessions.values()].map((s) => s.name));
     if (!taken.has(base)) return base;
@@ -192,9 +211,17 @@ export function createRegistry(): Registry {
       if (workspace && (lane || order.source !== "neo" || order.folder !== workspace.path)) {
         throw new Error("Main workspace sessions cannot be customer or side-lane sessions");
       }
+      const previous = opts?.replaceIdle;
+      if (previous && (lane || workspace || order.source !== "neo" || previous.order.folder !== order.folder ||
+          !canReplaceIdle(previous) || sessions.has(order.id))) {
+        throw new Error("Cannot replace this project session");
+      }
+      if (!lane && !workspace && [...sessions.values()].some(s => s !== previous && openMain(s, order.folder))) {
+        throw new Error("Project already has an open main session");
+      }
       const session: SessionInfo = {
         id: order.id,
-        name: uniqueName(
+        name: previous?.name ?? uniqueName(
           workspace ? `${basename(workspace.projectFolder)}-todo-${workspace.rootTodoId}` : lane?.customer ? customerSessionName(basename(lane.projectFolder)) : lane ? `${basename(lane.projectFolder)}-side-${lane.kind}` : basename(order.folder),
         ),
         ...(workspace ? { mainWorkspace: {
@@ -210,18 +237,20 @@ export function createRegistry(): Registry {
         lastActivityAt: now,
         lastOutputAt: now,
       };
+      if (previous) {
+        remove(previous.id);
+        for (const target of focus.values()) if (target.id === previous.id) target.id = session.id;
+        replacements.set(previous, session);
+      }
       sessions.set(session.id, session);
       pendingStops.delete(session.id);
       return session;
     },
+    canReplaceIdle,
+    replacedIdle: (previous, current) => replacements.get(previous) === current && sessions.get(current.id) === current,
     get: (id) => sessions.get(id),
     list: () => [...sessions.values()],
-    remove: (id) => {
-      sessions.delete(id);
-      controls.delete(id);
-      inputs.delete(id);
-      lastCauses.delete(id);
-    },
+    remove,
     deliver,
     setCause: (id, cause) => deliver(id, cause),
     startTurn(id, n) {
@@ -283,7 +312,7 @@ export function createRegistry(): Registry {
     findByName: (name) => [...sessions.values()].find((s) => s.name === name),
     findByFolder: (folder) =>
       [...sessions.values()]
-        .filter((s) => s.order.folder === folder && !s.lane && !s.mainWorkspace && OPEN.has(s.status))
+        .filter((s) => openMain(s, folder))
         .sort((a, b) => b.lastActivityAt - a.lastActivityAt)[0],
     sideLanes: (projectFolder) => [...sessions.values()].filter((s) => s.lane && OPEN.has(s.status) && (!projectFolder || s.lane.projectFolder === projectFolder)),
     noteTurnActive,

@@ -226,7 +226,14 @@ export async function stopFrontends(
  */
 export function restoreSessions(registry: Registry, ledger: Ledger, now: () => number = Date.now): SessionInfo[] {
   const restored: SessionInfo[] = [];
+  // Older builds saved idle predecessors alongside a fresh task. Restore the newest
+  // row as a unit so its SDK, order and message attribution stay together.
+  const latest = new Map<string, OpenSessionRow>();
   for (const row of ledger.takeOpenSessions()) {
+    const previous = latest.get(row.folder);
+    if (!previous || row.createdAt >= previous.createdAt) latest.set(row.folder, row);
+  }
+  for (const row of latest.values()) {
     const sdkSessionId = row.sdkSessionId || ledger.lastSessionFor(row.folder, row.chatId, row.sdkProvider) || "";
     const existing = registry.findByFolder(row.folder);
     if (existing) {

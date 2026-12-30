@@ -3,6 +3,7 @@
 // wait that is not the queue working as designed raises exactly one alert after the limit, which closes when
 // the todo starts. A queued head todo with no recorded reason alerts too.
 import { expect, test } from "bun:test";
+import { addLegacySibling } from "./helpers/legacy-session";
 import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -214,7 +215,7 @@ test("an older running session hidden by a newer idle session in the same folder
   const { ledger, queue, clock, registry } = rig(60_000);
   const folder = "/nonexistent/p";
   registry.setStatus(registry.add({ id: "old", source: "neo", folder, task: "old", chatId: 1, createdAt: clock.t }, clock.t).id, "running");
-  const idle = registry.add({ id: "new", source: "neo", folder, task: "new", chatId: 1, createdAt: clock.t + 10 }, clock.t + 10);
+  const idle = addLegacySibling(registry, { id: "new", source: "neo", folder, task: "new", chatId: 1, createdAt: clock.t + 10 });
   registry.setStatus(idle.id, "idle");
   expect(registry.findByFolder(folder)?.id).toBe("new"); // the newer idle one hides the running one
   const run = ledger.addTodo({ project: "p", folder, brief: "running", workClass: "interactive", createdBy: "operator" }, clock.t);

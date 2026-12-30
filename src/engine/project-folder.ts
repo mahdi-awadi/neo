@@ -4,7 +4,7 @@
  *
  * Leaf module: it imports only node builtins and the default project.
  */
-import { existsSync, statSync } from "node:fs";
+import { realpathSync, statSync } from "node:fs";
 import { join, resolve, sep } from "node:path";
 import { DEFAULT_PROJECT } from "./default-project";
 
@@ -29,11 +29,18 @@ function containedInAny(folder: string, roots: string[]): boolean {
  */
 export function resolveProject(project: string, root = "/home", desks = DESKS_DIR): string | undefined {
   const candidates = project.startsWith("/") ? [project] : [join(root, project), join(desks, project)];
+  const roots = [root, desks];
+  const resolvedRoots = roots.flatMap(r => {
+    try { return [realpathSync(r)]; }
+    catch { return []; } // the optional desks directory may not exist
+  });
   for (const c of candidates) {
     try {
-      // Must be a real directory AND contained under an allowed root — so the company can only
-      // dispatch into the operator's projects/desks, never an arbitrary absolute path.
-      if (existsSync(c) && statSync(c).isDirectory() && containedInAny(c, [root, desks])) return c;
+      if (!containedInAny(c, [...roots, ...resolvedRoots])) continue;
+      // Match /open's identity before the queue reserves a project. A link may point to
+      // another project inside the configured roots, but cannot take work outside them.
+      const folder = realpathSync(c);
+      if (containedInAny(folder, resolvedRoots) && statSync(folder).isDirectory()) return folder;
     } catch {
       // ignore and try the next candidate
     }

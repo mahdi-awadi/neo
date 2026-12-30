@@ -174,8 +174,9 @@ test("more waiting threads than one page: the oldest are read first and nothing 
 
 test("project names come from the folder, the same for every kind (a session named gold-2 is still gold)", () => {
   const { registry, deps } = setup();
-  session(registry, "/home/gold");
+  session(registry, "/home/other/gold");
   const s2 = session(registry, "/home/gold");
+  expect(s2.name).toBe("gold-2");
   registry.noteBlocked(s2.id, { kind: "approval", label: "Bash", since: T0 });
   expect(engineDrafts(deps, T0 + H).map((d) => d.project)).toEqual(["gold"]);
 });

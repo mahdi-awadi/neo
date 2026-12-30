@@ -67,10 +67,11 @@ for (const kind of ["read-only", "ops", "test"] as const) {
     const row = r.ledger.listTodos({ folder: r.folder, statuses: ["running"] })[0]!;
     expect(row.lane).toBe("side");
     expect(row.laneKind).toBe(kind);
+    expect(r.deps.registry.findByFolder(r.folder)?.sdkSessionId).toBe("big-original");
   });
 }
 
-test("unrelated main and code orders on a dirty tree start fresh while leaving the idle session intact", async () => {
+test("unrelated main and code orders on a dirty tree start fresh and preserve the prior ledger history", async () => {
   for (const extra of [{}, { lane: "queue" }, { lane: "side", kind: "code" }]) {
     const r = rig();
     const out = await submit(r, extra);
@@ -80,6 +81,8 @@ test("unrelated main and code orders on a dirty tree start fresh while leaving t
     expect(r.state.seen[0]?.resume).toBeUndefined();
     expect(r.state.seen[0]?.task).not.toContain("owned progress and next step");
     expect(r.ledger.lastSessionFor(r.folder, SUB_CHAT)).toBe("big-original");
+    const main = r.deps.registry.list().filter(s => !s.lane && s.order.folder === r.folder);
+    expect(main.map(s => s.name)).toEqual(["project"]);
     expect(out).not.toContain("uncommitted changes");
   }
 });

@@ -1,5 +1,7 @@
 import { expect, test } from 'bun:test';
+import { dashboardSnapshot } from '../src/engine/dashboard';
 import { openLedger } from '../src/engine/ledger';
+import { drainAndPersist, restoreSessions } from '../src/engine/reload';
 import { waitForObservation } from './helpers/observe';
 
 test('admission counts pending canonical finalization after todo ended and excludes duplicate running order', () => {
@@ -198,6 +200,7 @@ for (const sameTask of [true, false]) test(`a ${sameTask ? "resumed" : "fresh un
     expect(second!.orderId).not.toBe(first!.orderId);
     expect(second!.resume).toBe(sameTask ? "session-0" : undefined);
     expect(f.registry.findByFolder(join(q.root, "p"))?.id).toBe(sameTask ? first!.orderId : second!.orderId);
+    expect(f.registry.list().map(s => s.name)).toEqual(["p"]);
     expect(f.controller.hostRuns()).toBe(1);
     expect(q.finalized()).toBe(1);
     await submit("q");
@@ -215,6 +218,57 @@ for (const sameTask of [true, false]) test(`a ${sameTask ? "resumed" : "fresh un
     expect(f.controller.hostRuns()).toBe(0);
     expect(f.ledger.listTodos({ statuses: ["done"] })).toHaveLength(4);
     expect(q.runs).toHaveLength(4);
+  } finally { q.cleanup(); }
+});
+
+for (const provider of ["codex", "subscription"] as const) test(`successive unrelated ${provider} todos keep one addressable project and separate SDK conversations`, async () => {
+  const f = controllerFixture();
+  f.slots(1);
+  const q = queueFixture(f);
+  q.deps.providers = { ownWork: provider, customerWork: "gemini" };
+  const folder = join(q.root, "p");
+  try {
+    for (let i = 0; i < 4; i++) {
+      await q.queue.submit({ project: "p", brief: `task ${i}`, workClass: "interactive" }, q.deps, 1);
+      await waitForObservation("queued worker starts", () => q.runs.length > i);
+      const current = q.runs[i]!;
+      expect(current.resume).toBeUndefined();
+      expect(f.registry.list().map(s => s.name)).toEqual(["p"]);
+      const session = f.registry.findByName("p")!;
+      expect(session).toBe(f.registry.findByFolder(folder)!);
+      expect(session.id).toBe(current.orderId);
+      expect(session.sdkSessionId).toBe("");
+      expect(session.status).toBe("running");
+      if (i === 0) {
+        f.registry.setFocus(1, session.id, "pinned");
+        f.registry.setFocus(0, session.id, "once");
+      }
+      expect(f.registry.getFocus(1)).toEqual({ session, mode: "pinned" });
+      expect(f.registry.getFocus(0)).toEqual({ session, mode: "once" });
+      expect(f.registry.getControl(session.id)).toBeDefined();
+      const { projects } = dashboardSnapshot({ registry: f.registry, ledger: f.ledger, chatId: 0, reposRoot: q.root });
+      expect(projects).toHaveLength(1);
+      expect(projects[0]).toMatchObject({
+        name: "p", id: current.orderId, folder, active: true,
+        stop: { kind: "task", todoId: f.ledger.todoByOrder(current.orderId)!.id },
+      });
+      current.done({ ok: true, sessionId: `sdk-${i}`, provider, summary: "done", costUsd: 0 });
+      await waitForObservation("worker finalizes", () => q.finalized() > i);
+      expect(f.registry.list()).toHaveLength(1);
+      expect(session.status).toBe("idle");
+      expect(session.sdkSessionId).toBe(`sdk-${i}`);
+      // The next operator message can still claim the single idle project.
+      const open = f.controller.claimCanonical(folder, { ...clear, hostCap: 1 }, session);
+      if ("wait" in open) throw Error(open.wait);
+      f.controller.releaseCanonical(open);
+    }
+    expect(f.ledger.listTodos({ statuses: ["done"] })).toHaveLength(4);
+    expect(f.controller.hostRuns()).toBe(0);
+    const snapshot = await drainAndPersist({ registry: f.registry, ledger: f.ledger, drainMs: 0 });
+    expect(snapshot.persisted).toBe(1);
+    const restored = restoreSessions(createRegistry(), f.ledger);
+    expect(restored).toHaveLength(1);
+    expect(restored[0]).toMatchObject({ name: "p", id: q.runs[3]!.orderId, sdkSessionId: "sdk-3", sdkProvider: provider });
   } finally { q.cleanup(); }
 });
 
@@ -439,7 +493,7 @@ test('queue canonical adoption validates actual todo association and exact captu
  f.registry.remove(s.id);f.registry.add(old);expect(f.controller.recheckAdopted(c,'new',s.id)).toEqual({wait:'stale_workspace_claim'});
 });
 for (const priorState of ["idle", "active", "replaced"] as const) {
- test(`a fresh canonical todo can adopt only while its captured prior handle is idle and unchanged (${priorState})`,()=>{
+ test(`a fresh canonical todo can adopt only the replacement of its captured idle handle (${priorState})`,()=>{
   const f=controllerFixture();f.slots(1);
   const old={id:'prior',folder:'/p',task:'old',source:'neo' as const,chatId:SUB_CHAT,createdAt:1};
   const idle=f.registry.add(old);f.registry.setStatus(idle.id,'idle');
@@ -452,15 +506,32 @@ for (const priorState of ["idle", "active", "replaced"] as const) {
   const fresh={...old,id:'fresh',task:'different task',createdAt:2};
   f.ledger.recordOrder(fresh);f.ledger.updateTodo(todo.id,{orderId:fresh.id,status:'running'});
   f.controller.launched(claim,{todoId:todo.id,orderId:fresh.id});
-  f.registry.add(fresh);
-  expect(f.controller.adopt(claim,fresh.id,fresh.id)).toBe(priorState==='idle');
-  if(priorState==='idle'){
-   expect(f.registry.get(idle.id)?.status).toBe('idle');
-   expect(f.controller.recheckAdopted(claim,fresh.id,fresh.id)).toBeUndefined();
-   expect(f.controller.hostRuns()).toBe(1);
+  if(priorState!=='idle'){
+   expect(() => f.registry.add(fresh, 2, { replaceIdle: idle })).toThrow();
+   expect(f.controller.adopt(claim,fresh.id,fresh.id)).toBe(false);
+   return;
   }
+  f.registry.add(fresh, 2, { replaceIdle: idle });
+  expect(f.controller.adopt(claim,fresh.id,fresh.id)).toBe(true);
+  expect(f.registry.get(idle.id)).toBeUndefined();
+  expect(f.controller.recheckAdopted(claim,fresh.id,fresh.id)).toBeUndefined();
+  expect(f.controller.hostRuns()).toBe(1);
  });
 }
+test("a fresh order cannot bind a claim after removal and independent reopening of its captured idle project", () => {
+  const f = controllerFixture();
+  f.slots(1);
+  const old = { id: "prior", folder: "/p", task: "old", source: "neo" as const, chatId: SUB_CHAT, createdAt: 1 };
+  const prior = f.registry.add(old);
+  f.registry.setStatus(prior.id, "idle");
+  const todo = f.todo(), claim = f.claim(todo);
+  f.registry.remove(prior.id);
+  const fresh = { ...old, id: "fresh", createdAt: 2 };
+  f.ledger.recordOrder(fresh);
+  f.ledger.updateTodo(todo.id, { orderId: fresh.id, status: "running" });
+  f.registry.add(fresh);
+  expect(f.controller.adopt(claim, fresh.id, fresh.id)).toBe(false);
+});
 test('canonical binding requires persisted exact canonical order/source and rejects arbitrary attempt ids',()=>{
  const f=controllerFixture(),order={id:'stable',folder:'/p',task:'old',source:'neo' as const,chatId:1,createdAt:1};const s=f.registry.add(order);f.registry.setStatus(s.id,'idle');
  const c=f.controller.claimCanonical('/p',{...clear,hostCap:4},s);if('wait'in c)throw Error(c.wait);f.registry.setStatus(s.id,'running');

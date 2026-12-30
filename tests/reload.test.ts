@@ -7,6 +7,7 @@ import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { createLifecycle, drainAndPersist, restoreSessions, shutdownFailsafeMs, stopFrontends, wrapUpFollowUp, STOP_FRONTENDS_TIMEOUT_MS } from "../src/engine/reload";
 import { createRegistry } from "../src/engine/registry";
+import { SUB_CHAT } from "../src/engine/chats";
 import { startOrder } from "../src/engine/session-runner";
 import { openLedger, type OpenSessionRow } from "../src/engine/ledger";
 import { createMeter } from "../src/engine/budget";
@@ -369,6 +370,26 @@ test("restoreSessions attaches the sdk id to an already-registered folder instea
   expect(restored.length).toBe(0); // nothing new registered
   expect(registry.list().length).toBe(1);
   expect(registry.get(company.id)!.sdkSessionId).toBe("sdk-co");
+});
+
+test("a snapshot from a build with duplicated projects restores only the newest conversation", () => {
+  const registry = createRegistry();
+  const ledger = openLedger(":memory:");
+  const old: OpenSessionRow = {
+    id: "first", name: "gold", folder: "/home/gold", chatId: SUB_CHAT, source: "neo", task: "prior task",
+    createdAt: 1, sdkSessionId: "old-sdk", sdkProvider: "subscription", cause: { msgId: 1, threadId: 3 },
+  };
+  const latest = { ...old, id: "last", name: "gold-2", task: "latest task", createdAt: 2,
+    sdkSessionId: "latest-sdk", sdkProvider: "codex" as const, cause: { msgId: 2, threadId: 4 } };
+  ledger.saveOpenSessions([latest, old]);
+  const restored = restoreSessions(registry, ledger);
+  expect(restored).toHaveLength(1);
+  expect(registry.findByName("gold")).toMatchObject({
+    id: latest.id, status: "idle", sdkSessionId: latest.sdkSessionId, sdkProvider: latest.sdkProvider,
+    order: { task: latest.task },
+  });
+  expect(registry.lastCauseOf(latest.id)).toEqual(latest.cause);
+  expect(registry.get(old.id)).toBeUndefined();
 });
 
 test("restoreSessions falls back to lastSessionFor when the snapshot has no sdk id", () => {

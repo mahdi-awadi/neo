@@ -114,6 +114,7 @@ export const WAIT_REASONS: Readonly<Record<string, WaitGuide>> = {
   best_of_n_orphan: g("never: a best-of-N attempt found without its group (after a restart) is cancelled, never run alone (ADR-0120)", "nothing; the original order runs or ran on its own row"),
   work_kind: g("never by itself: a kind beyond code needs kinds.enabled, Neo's verification and a code lane (ADR-0121)", "turn on kinds.enabled, or cancel the todo and add it again as code work"),
   worker_transition: g("the old session is handed off (a worker note, or Neo's own note after the failure limit)"),
+  order_finalization: g("Neo can record the new task in the ledger", "check the ledger if the next retry fails"),
   customer_history: g("you cancel this todo: it does not clear by itself", "cancel it and send it again as a side lane"),
   plan_held: g("you answer the plan card", "approve or drop the plan"),
   tool_approval: g("the current run finishes after its approval request is resolved", "check the original approval request in Neo"),

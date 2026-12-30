@@ -481,9 +481,14 @@ test("an unrelated todo waits through a warm session then starts fresh", async (
   expect(ledger.todoById(1)?.status).toBe("queued");
   registry.setStatus(s.id, "idle");
   await queue.pump();
+  expect(ledger.todoById(1)?.status).toBe("queued"); // the old control is still attached
+  expect(registry.getControl(s.id)).toBeDefined();
+  registry.detachControl(s.id);
+  await queue.pump();
   await waitForObservation("separate queued worker", () => runs.length === 1);
   expect(ledger.todoById(1)?.status).toBe("running");
   expect(ledger.todoById(1)?.orderId).not.toBe(s.id);
+  expect(registry.list().map(s => s.name)).toEqual(["eticket-v3"]);
 });
 
 test("queue receipts identify approval and background waits even between turns", async () => {
@@ -518,6 +523,7 @@ test("queue receipts identify approval and background waits even between turns",
     expect(delivered).toBe(0);
     expect(ledger.todoById(1)?.status).toBe("queued");
     registry.setStatus(s.id, "idle");
+    registry.detachControl(s.id);
     await queue.pump();
     await waitForObservation("fresh worker after session hold", () => runs.length === 1);
   }
@@ -545,6 +551,7 @@ test("a todo behind a big plan waits for the held worker to finish", async () =>
   expect(pushed).toHaveLength(0);
   expect(ledger.todoById(1)?.status).toBe("queued");
   registry.setStatus(s.id, "idle");
+  registry.detachControl(s.id);
   await queue.pump();
   await waitForObservation("fresh worker after plan holder ended", () => runs.length === 1);
 });

@@ -77,7 +77,9 @@ Worker    (Claude Agent SDK by default, or Codex    ← does the actual project 
 - **Budget & usage metering.** A rolling meter reserves interactive headroom and throttles
   background work; `/usage` reports measured subscription token usage and rate-limit status read
   from Claude Code's own transcripts.
-- **Live, concurrent, resumable sessions.** Multiple projects run concurrently in a registry; quiet
+- **Live, concurrent, resumable sessions.** Each [project folder](docs/adr/0185-one-main-session-per-project-folder.md)
+  has one main entry. Unrelated queued tasks start fresh SDK conversations under the same project
+  name and keep your selection. Side lanes and private worktrees can run separately. Quiet
   sessions **idle-close** and persist their SDK id so a later `/open` **resumes** them. A context
   policy measures each session and hands off at safe boundaries before it fills the window.
 - **One-shot project focus.** The default target is always the company; addressing a project is

@@ -3,7 +3,7 @@ import { test, expect } from "bun:test";
 import { waitForObservation } from "./helpers/observe";
 import { sessionEvidence } from "../src/engine/session-status";
 import { neoNotePath, noteStamp } from "../src/engine/context-policy";
-import { mkdtempSync, mkdirSync, writeFileSync } from "node:fs";
+import { mkdtempSync, mkdirSync, symlinkSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { tmpdir } from "node:os";
 import { resolveProject, dispatchToProject, briefWithProjectDocs, codebaseMemoryLine, sendProjectFile, neoMcpServers, STITCH_MCP_URL, SUB_CHAT, CUSTOMER_CHAT, type DispatchDeps } from "../src/engine/dispatch";
@@ -184,6 +184,21 @@ test("resolveProject finds a folder by name under root or by absolute path", () 
   expect(resolveProject("eticket-v3", root)).toBe(join(root, "eticket-v3"));
   expect(resolveProject(join(root, "eticket-v3"), root)).toBe(join(root, "eticket-v3"));
   expect(resolveProject("nope", root)).toBeUndefined();
+});
+
+test("queue and /open use the same project folder for alternate spellings and local links", () => {
+  const root = mkdtempSync(join(tmpdir(), "neo-project-identity-"));
+  const folder = join(root, "project"); mkdirSync(folder);
+  symlinkSync(folder, join(root, "alias"));
+  expect(resolveProject(folder + "/./", root)).toBe(folder);
+  expect(resolveProject("alias", root)).toBe(folder);
+  const outside = mkdtempSync(join(tmpdir(), "neo-outside-"));
+  symlinkSync(outside, join(root, "outside"));
+  expect(resolveProject("outside", root)).toBeUndefined();
+  const linkedRoot = join(outside, "root");
+  symlinkSync(root, linkedRoot);
+  expect(resolveProject("project", linkedRoot)).toBe(folder);
+  expect(resolveProject(folder, linkedRoot)).toBe(folder); // queue releases the stored absolute folder
 });
 
 test("resolveProject resolves a desk name (research, dev, …), projects winning ties", () => {
@@ -3050,6 +3065,44 @@ test("queued dispatch resumes only its durable task and billing owner", async ()
     expect(await seen.promise).toBe(ownsSession ? "old-thread" : undefined);
     if (!ownsSession) expect(ownerReads).toBe(1);
   }
+});
+
+test("a refused queued launch preserves the idle project, its SDK id and focus", async () => {
+  const root = mkdtempSync(join(tmpdir(), "neo-refused-replacement-"));
+  const folder = join(root, "project"); mkdirSync(folder);
+  const { d } = makeDeps();
+  const old = d.registry.add({ id: "old", source: "neo", folder, task: "prior", chatId: 1, createdAt: 1 });
+  d.registry.setStatus(old.id, "idle");
+  d.registry.setSdkSessionId(old.id, "old-sdk", "codex");
+  d.registry.setFocus(1, old.id, "pinned");
+  const todo = d.ledger.addTodo({ project: "project", folder, brief: "unrelated", workClass: "interactive", createdBy: "operator" });
+  d.ledger.requireTodoFinalization = () => false;
+  let refusal: string | undefined;
+  await dispatchToProject("project", todo.brief, d, 1, {
+    root, todoId: todo.id, hooks: { onFinalized: () => {}, onRefused: reason => { refusal = reason; } },
+    start: () => { throw Error("unexpected worker"); },
+  });
+  expect(refusal).toBe("order_finalization");
+  expect(d.registry.list()).toEqual([old]);
+  expect(d.registry.findByChat(1)).toBe(old);
+  expect(old.status).toBe("idle");
+  expect(old.sdkSessionId).toBe("old-sdk");
+  expect(d.ledger.todoById(todo.id)?.status).toBe("queued");
+});
+
+test("a project opened during direct dispatch preparation keeps sole ownership", async () => {
+  const root = mkdtempSync(join(tmpdir(), "neo-opening-race-"));
+  const folder = join(root, "project"); mkdirSync(folder);
+  const { d } = makeDeps();
+  let refusal: string | undefined;
+  const launch = dispatchToProject("project", "work", d, 1, {
+    root, hooks: { onRefused: reason => { refusal = reason; } },
+    start: () => { throw Error("unexpected worker"); },
+  });
+  const opened = d.registry.add({ id: "opened", source: "neo", folder, task: "operator", chatId: 1, createdAt: 1 });
+  await launch;
+  expect(refusal).toBe("worker_transition");
+  expect(d.registry.list()).toEqual([opened]);
 });
 
 test("queued unrelated work never enters a busy project's prompt", async () => {

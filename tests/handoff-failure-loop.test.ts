@@ -3,6 +3,7 @@
 // next attempt at once: another 3-minute handoff on the same fat session, for ever, while every todo read
 // "the project's session is writing its handoff note" with no session shown.
 import { afterAll, afterEach, expect, test } from "bun:test";
+import { addLegacySibling } from "./helpers/legacy-session";
 import { mkdtempSync, mkdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { tmpdir } from "node:os";
@@ -417,7 +418,7 @@ test("ADR-0167: a failed record keeps every old resume id", () => {
 });
 
 function sibling(registry: ReturnType<typeof endedRig>["registry"], folder: string) {
-  const s = registry.add({ id: "sibling", source: "neo", folder, task: "older", chatId: SUB_CHAT, createdAt: 0 }, 0);
+  const s = addLegacySibling(registry, { id: "sibling", source: "neo", folder, task: "older", chatId: SUB_CHAT, createdAt: 0 });
   registry.setStatus(s.id, "idle");
   registry.setSdkSessionId(s.id, "older-id", "subscription");
   return s;
@@ -458,7 +459,9 @@ for (const completed of [true, false]) test(`an independent queued todo starts c
   expect(state.seen[0]?.task).not.toContain("transcript cannot be measured");
   expect(state.seen[0]?.task).not.toContain("earlier big order");
   expect(ledger.lastSessionFor(folder, SUB_CHAT)).toBe("big-original");
-  expect(registry.get("old-big")?.sdkSessionId).toBe("big-original");
+  expect(registry.get("old-big")).toBeUndefined();
+  expect(registry.list()).toHaveLength(1);
+  expect(registry.findByFolder(folder)?.sdkSessionId).toBe("");
   expect(ledger.pendingHandoff(folder)).toBeUndefined();
 });
 
@@ -478,7 +481,7 @@ for (const hold of ["usage record", "no outcome", "customer order", "another cha
       ledger.recordSession("cust", "cust-id", "subscription");
       ledger.recordOutcome("cust", "done", "x");
     }
-    if (hold === "running session") registry.add({ id: "live", source: "neo", folder, task: "now", chatId: 5, createdAt: 3 }, 3);
+    if (hold === "running session") addLegacySibling(registry, { id: "live", source: "neo", folder, task: "now", chatId: 5, createdAt: 3 });
     if (hold === "unreadable git") rmSync(join(folder, ".git"), { recursive: true, force: true });
     expect(hold === "another chat" ? recover(99, undefined) : recover()).toBe(false);
     expect(ledger.lastSessionFor(folder, SUB_CHAT)).toBe("big-original");

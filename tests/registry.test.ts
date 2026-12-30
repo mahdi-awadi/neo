@@ -55,6 +55,49 @@ test("uniquifies names when two sessions share a folder basename", () => {
   expect(second.name).toBe("proj-2");
 });
 
+test("a main session can only replace the exact idle entry for that folder", () => {
+  const reg = createRegistry();
+  const first = reg.add(order(), 1);
+  const next = order();
+  expect(() => reg.add(next, 2)).toThrow();
+  expect(() => reg.add(next, 2, { replaceIdle: first })).toThrow();
+  reg.setStatus(first.id, "idle");
+  expect(() => reg.add(next, 2)).toThrow();
+  reg.attachControl(first.id, { active: () => true, followUp() {}, interrupt: async () => {} });
+  expect(() => reg.add(next, 2, { replaceIdle: first })).toThrow();
+  reg.detachControl(first.id);
+  expect(() => reg.add(next, 2, { replaceIdle: { ...first } })).toThrow();
+  expect(() => reg.add(order({ folder: "/elsewhere/alpha" }), 2, { replaceIdle: first })).toThrow();
+  expect(reg.list()).toEqual([first]);
+  reg.setDefault(first.id);
+  expect(() => reg.add(next, 2, { replaceIdle: first })).toThrow();
+  expect(reg.getDefault()).toBe(first);
+});
+
+test("replacing an idle project keeps its name and leaves side lanes and namesakes alone", () => {
+  const reg = createRegistry();
+  const other = reg.add(order({ folder: "/elsewhere/alpha" }), 1);
+  const first = reg.add(order(), 2);
+  const side = reg.add(order(), 3, { lane: { kind: "read-only", projectFolder: first.order.folder } });
+  reg.setStatus(first.id, "idle");
+  reg.setSdkSessionId(first.id, "prior-thread", "codex");
+  reg.restoreCause(first.id, { threadId: 3, msgId: 4 });
+  reg.setFocus(1, first.id, "pinned");
+  reg.setFocus(2, other.id, "once");
+  const next = reg.add(order(), 4, { replaceIdle: first });
+  expect(reg.get(first.id)).toBeUndefined();
+  expect(reg.findByName("alpha-2")).toBe(next);
+  expect(reg.findByFolder(next.order.folder)).toBe(next);
+  expect(reg.findByChat(1)).toBe(next);
+  expect(reg.findByChat(2)).toBe(other);
+  expect(reg.sideLanes()).toEqual([side]);
+  expect(reg.lastCauseOf(first.id)).toBeUndefined();
+  expect(reg.lastCauseOf(next.id)).toBeUndefined();
+  expect(next.sdkSessionId).toBe("");
+  expect(next.sdkProvider).toBeUndefined();
+  expect(() => reg.add(order(), 5, { replaceIdle: first })).toThrow();
+});
+
 test("findByChat returns ONLY the focused session — no most-recent fallback (default = company)", () => {
   const reg = createRegistry();
   const a = reg.add(order({ folder: "/p/a", chatId: 5 }), 1);

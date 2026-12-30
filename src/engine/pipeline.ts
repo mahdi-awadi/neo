@@ -611,7 +611,8 @@ export async function handleMessage(
   // 6. Register the project and start its live session (control handle for follow-up/kill/idle).
   try { if (realpathSync(parsed.folder) !== parsed.folder) return refuseOpening(); }
   catch { return refuseOpening(); }
-  if (deps.lifecycle?.draining() || admitted && deps.admission!.recheckCanonical(admitted, {
+  // A reply can seed a resumable entry while the context gate is waiting.
+  if (registry.findByFolder(parsed.folder) || deps.lifecycle?.draining() || admitted && deps.admission!.recheckCanonical(admitted, {
     ...interactiveHolds, hostCap: (deps.cfg.lanes ?? DEFAULT_LANES_CFG).maxDispatchesHost,
   })) return refuseOpening();
   const session = registry.add(parsed, now());

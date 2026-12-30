@@ -1112,9 +1112,12 @@ export async function dispatchToProject(
     if (existing && deps.registry.get(existing.id)?.sdkSessionId !== current.sessionId) return;
     return current.sessionId;
   };
-  if (continuity && folderSession?.status === "running" && !existing) {
+  // SDK ownership is task-specific. An unrelated task still targets the same project and
+  // may only take the place of the idle entry we observed before preparation.
+  const replaceIdle = existing ? undefined : folderSession;
+  if (replaceIdle && !deps.registry.canReplaceIdle(replaceIdle)) {
     hooks.onRefused?.("busy");
-    return "Not started: this project's current worker is still running.";
+    return "Not started: this project's current session is busy.";
   }
   const wasRunning = existing?.status === "running";
   // The order's size (ADR-0072). Only a Claude worker can be guarded (the PreToolUse hook), and a team
@@ -1154,10 +1157,11 @@ export async function dispatchToProject(
       hooks.onRefused?.("draining");
       return "Neo is reloading — dispatch refused; retry after the restart (open sessions are preserved).";
     }
-    if (queuedRead || continuity) {
+    if (reservePreparation && !prepared) {
       const owner = openFolderSession();
       // Only a subsequent verified handoff can legitimately clear the old ID.
-      if (owner !== folderSession || (!wasRunning && owner?.status === "running") || owner?.turnStartedAt !== priorTurn ||
+      if (owner !== folderSession || (replaceIdle && !deps.registry.canReplaceIdle(replaceIdle)) ||
+          (!wasRunning && owner?.status === "running") || owner?.turnStartedAt !== priorTurn ||
           ((inventory || owner?.sdkSessionId) && (owner?.sdkSessionId !== priorSdk || owner?.sdkProvider !== priorProvider))) {
         hooks.onRefused?.("worker_transition");
         return "Not started: this project's session changed during preparation.";
@@ -1564,10 +1568,28 @@ export async function dispatchToProject(
   // A project's first sight: trusted by default when `trustNewProjects` is on (the customer path
   // passes denyAllTrust, whose noteProject never trusts).
   noteProjectStart(deps, prepared ? {...order,folder} : order);
+  // Do not retire a resumable project until the new attempt has durable ownership.
+  if (dispatchAttempt && !prepared) {
+    try {
+      deps.ledger.transaction(() => {
+        associateTodo(dispatchAttempt.todoId);
+        if (!deps.ledger.requireTodoFinalization(dispatchAttempt, now())) throw Error("order finalization unavailable");
+      });
+    } catch {
+      hooks.onRefused?.("order_finalization");
+      return "Not started: order finalization could not be recorded.";
+    }
+  }
   let registrationError: unknown;
   let registrationFailed=false;
   const session = existing ?? (() => {
-    try {return deps.registry.add(order,now(),prepared?{mainWorkspace:{...prepared,env:{}}}:sessionLane?{lane:sessionLane}:undefined);}
+    try {
+      return deps.registry.add(order, now(), {
+        mainWorkspace: prepared && { ...prepared, env: {} },
+        lane: sessionLane,
+        replaceIdle,
+      });
+    }
     catch(error) {if(!privateAttempt)throw error;registrationFailed=true;registrationError=error;return {id:order.id,name:`${basename(folder)}-todo-${prepared!.rootTodoId}`,order,status:'running',sdkSessionId:'',startedAt:now(),lastActivityAt:now()} as SessionInfo;}
   })();
   // A customer session is marked customer-driven at birth (registry.add, ADR-0093): the operator's
@@ -1722,10 +1744,6 @@ export async function dispatchToProject(
   // run ends (spec §5), and later briefs delivered into the run bring their own.
   if (cause) deps.registry.setCause(session.id, cause);
   if (forcedWhy) forceBig(forcedWhy, name);
-  if (dispatchAttempt && !prepared) {
-    try {deps.ledger.transaction(()=>{associateTodo(dispatchAttempt.todoId);if(!deps.ledger.requireTodoFinalization(dispatchAttempt,now()))throw Error('order finalization unavailable');});}
-    catch {if(existing)deps.registry.setStatus(existing.id,'idle');else deps.registry.remove(session.id);hooks.onRefused?.('order_finalization');return 'Not started: order finalization could not be recorded.';}
-  }
   let launchHookError: unknown;
   let launchHookFailed=false;
   deps.registry.noteRun(session.id, { orderId: order.id, ...(todoId !== undefined ? { todoId } : {}) });

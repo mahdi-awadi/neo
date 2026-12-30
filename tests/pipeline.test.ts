@@ -2390,6 +2390,26 @@ test('context-policy handoff wait retains early canonical ownership before a ses
  expect(h.admission.claimCanonical(folder,{...admissionClear,hostCap:3})).toHaveProperty('wait');release();const run=await launch;expect(run).not.toBeNull();
  h.f.finish({ok:true,sessionId:'sdk',summary:'done',costUsd:0});await run!.done;await tick();expect(h.admission.hostRuns()).toBe(0);
 });
+test("an idle project seeded by a reply during /open preflight prevents a second entry", async () => {
+  const h = admissionHarness(), folder = scratch();
+  const prior = { id: "prior", folder, task: "x", source: "neo" as const, chatId: 1, createdAt: 1 };
+  h.ledger.recordOrder(prior);
+  h.ledger.recordSession(prior.id, "fat");
+  recordSessionContextLaunch(h.ledger, { sdkSessionId: "fat", ...profileDeps(h.base.cfg, "project") });
+  const run = await handleMessage(`/open ${folder} continue`, 1, {
+    ...h.base,
+    signals: () => ({ occupancy: 0.7, turns: 10, ageMs: 0, idleMs: 0 }),
+    handoff: async () => {
+      h.ledger.clearSessionsFor(folder);
+      const seeded = h.registry.add({ ...prior, id: "seeded" });
+      h.registry.setStatus(seeded.id, "idle");
+    },
+  });
+  expect(run).toBeNull();
+  expect(h.registry.list().map(s => s.id)).toEqual(["seeded"]);
+  expect(h.admission.hostRuns()).toBe(0);
+  expect(h.replies.join(" ")).toContain("admission changed");
+});
 test('a failed idle resume startup restores SDK identity and focus while releasing exact preparation',async()=>{
  const h=admissionHarness(),folder=scratch();const s=h.registry.add({id:'idle-stable',folder,task:'old',source:'neo',chatId:1,createdAt:1});h.registry.setStatus(s.id,'idle');h.registry.setSdkSessionId(s.id,'old-sdk','subscription');recordSessionContextLaunch(h.ledger,{sdkSessionId:'old-sdk',...profileDeps(h.base.cfg,'project')});h.registry.setFocus(1,s.id,'pinned');
  const deps={...h.base,start:()=>{throw Error('SDK startup unavailable');}};

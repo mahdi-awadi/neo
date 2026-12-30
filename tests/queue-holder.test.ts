@@ -35,7 +35,7 @@ const deps = (over: Partial<HolderDeps> = {}): HolderDeps =>
   ({ ledger, registry, thresholds: DEFAULT_LIVENESS_THRESHOLDS, longTurnAlertMs: 20 * MIN, queueHungHolderMs: 60 * MIN, ...over });
 /** A running todo whose order has a running registry session. */
 function run(control: Partial<SessionControl> = {}, progressAt = NOW - 2 * MIN) {
-  const folder = join(root, "app");
+  const folder = join(root, String(registry.list().length), "app");
   const todo = ledger.addTodo({ folder, project: "app", brief: "b", workClass: "interactive", createdBy: "operator" }, NOW - 48 * MIN);
   const o = order(`o-${todo.id}`, folder);
   ledger.recordOrder(o);

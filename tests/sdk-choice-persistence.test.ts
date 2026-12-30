@@ -47,7 +47,7 @@ test('switching never closes customer-driven sessions or re-closes draining sess
   const { createRegistry } = await import('../src/engine/registry');
   const registry = createRegistry();
   const cfg = { providers: { ownWork: 'subscription' as 'subscription' | 'codex' } };
-  const makeSession = (id: string) => registry.add({ id, source: 'neo', folder: '/tmp', task: 'work', chatId: 1, createdAt: 0 });
+  const makeSession = (id: string) => registry.add({ id, source: 'neo', folder: join('/tmp', id), task: 'work', chatId: 1, createdAt: 0 });
   const customer = makeSession('customer'); registry.markCustomerDriven(customer.id);
   const draining = makeSession('draining');
   let closed = 0;

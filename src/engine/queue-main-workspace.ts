@@ -161,6 +161,7 @@ export function createQueueMainWorkspace(deps:QueueMainWorkspaceDeps):QueueMainW
   }
   function recheck(claim:MainClaim) {
     const e=entry(claim);if(!e || ledger.todoById(e.todo.id)?.status!=='queued') return {wait:'stale_workspace_claim'};
+    if (claim.placement === 'canonical' && registry.findByFolder(claim.folder) !== e.resume) return {wait:'stale_resume_session'};
     const f=facts(e.todo,e.holds(),claim), result=decideMainPlacement(f.placement,cfg!);
     if(result.kind!=='wait' && f.placement.activeHostRuns>=f.placement.hostCap)return hostFull(f.all,f.placement.hostCap);
     return result.kind==='wait'?placementWait(result.reason,f):result.kind!==claim.placement?{wait:'workspace_placement_changed'}:undefined;
@@ -204,9 +205,9 @@ export function createQueueMainWorkspace(deps:QueueMainWorkspaceDeps):QueueMainW
       if(!e||e.binding||!b||b.session.lane||b.session.status!=='running'||t?.orderId!==orderId||t.status!=='running'||(claim.placement==='worktree')!==!!b.session.mainWorkspace)return false;
       if (b.session !== e.resume) {
         if (b.session.id !== orderId || b.session.order.id !== orderId) return false;
-        // A canonical claim captures an idle handle for possible reuse. Dispatch may instead
-        // open a cold session for an unrelated task while that exact handle remains idle.
-        if (e.resume && (claim.placement !== 'canonical' || registry.get(e.resume.id) !== e.resume || e.resume.status !== 'idle')) return false;
+        // An unrelated task gets a fresh SDK conversation in place of the captured idle entry.
+        // A removal and independent reopen must never satisfy that claim.
+        if (e.resume && (claim.placement !== 'canonical' || !registry.replacedIdle(e.resume, b.session))) return false;
       }
       if(claim.placement==='worktree') {
         const w=ledger.mainWorkspaceForTodo(claim.todoId),s=b.session.mainWorkspace;
