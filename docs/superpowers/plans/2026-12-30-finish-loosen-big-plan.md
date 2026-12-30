@@ -11,7 +11,7 @@ move: the file is under `tests/`, so its words do not count.
 
 ## Done
 
-- Commits `ba3eb767` and `8177d777` on `dev` (ADR-0174). Not pushed. Not live until a reload.
+- Commits `ba3eb767` and `8177d777` on `dev` (ADR-0174). Not pushed. Live since the 30 Dec 01:27 boot.
 
 ## Left to do after approval
 
@@ -22,4 +22,8 @@ move: the file is under `tests/`, so its words do not count.
   scan.
 - [ ] 3. Report the order.
 
-No product code changes.
+## Added by the final review
+
+- [x] 2a. Restore `sessions?` in the auth words (`src/engine/order-size.ts`): without it, real sign-in files such
+  as `sessionInterceptor.ts` needed no plan. Tests and screens stay free. This is the one product code change
+  after approval; it makes the rule stricter, as it was before.

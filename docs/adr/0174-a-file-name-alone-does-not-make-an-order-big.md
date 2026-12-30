@@ -18,23 +18,22 @@ big/prod 15, big/auth 12, big/deploy 11 and big/secrets 8.
    - test files: `**/*.{test,spec}.*`, `**/*_test.*`, `**/test_*.py`, `**/{test,tests,__tests__,e2e,testdata}/**`
    - views and styles: `**/*.{tsx,jsx,vue,svelte,css,scss,sass,less}`
    - translation catalogues: `**/{i18n,locales}/**/*.json`
-2. **Login sessions.** `sessions?` is removed from the auth words. Two things take its place: the path
-   `**/{session,sessions}/**`, and a `names` regex for login-session files (`session.ts`, `sessionStore`,
-   `session_cookie`, `session_middleware`, `session_manager`, `session.service`, `sessions_controller`,
-   `session.guard`, `session_handler`, with an optional `user`, `web` or `admin` in front, as in
-   `web-session.ts` and `UserSession.ts`). `session-status.ts` and `session-runner.ts` are no longer auth, for
-   the size and for review voting.
+2. **Sessions.** The word `sessions?` STAYS in the auth words. A source file with "session" in its path or name,
+   including an agent-session file such as `session-status.ts` or `session-runner.ts`, still moves up. Tests and
+   screens do not, because `noWords` covers them.
 3. **Infrastructure.** The deploy path `**/infrastructure/**` becomes `infrastructure/**` (the root folder only).
    A code layer called `infrastructure` in a DDD project is not deploy config.
 4. **The chief of staff's guide** (`SIZE_GUIDE`) says that a text, layout or style change on a money or login
    screen is not big.
 
-Unchanged: backend money and auth code, migrations, `.env` and key files, compose, CI and Dockerfiles, and prod
-commands (`ssh`, `scp`) still move an order to big. Review voting (`riskRulesHit`) still matches words on all
-files.
+Unchanged: backend money and auth code (session code too), migrations, `.env` and key files, compose, CI and
+Dockerfiles, and prod commands (`ssh`, `scp`) still move an order to big. Review voting (`riskRulesHit`) still
+matches words on all files.
 
 ## Alternatives rejected
 
+- **Remove `sessions?` from the auth words** and match login-session files by folder and file name only. It let
+  real sign-in code skip the plan and review voting, such as `desk_session_mark.go` and `sessionInterceptor.ts`.
 - **Exempt test files only.** The source screen with the same name trips the guard next.
 - **Add the paths to `guard.ignore`.** It drops them from the limits, and it skips the path rules that are not
   `always`, such as migrations.
@@ -55,5 +54,7 @@ files.
   review. Before, the move to big added one. A `no_change_needed` claim still gets a review.
 - **Not solved (the operator's decision):** a prod `ssh` command moves an order to big, even for a read-only
   check. The rule sees only the first 4 words and cannot tell a read from a write.
-- **Replay of the ledger (2026-12-29):** of 58 past moves to big that a file caused, 33 no longer move on that
+- **Accepted cost:** an easy order on an agent-session source file (such as `session-status.ts`) still moves to
+  big.
+- **Replay of the ledger (2026-12-30):** of 59 past moves to big that a file caused, 33 no longer move on that
   file. An order can still move on a later file. The command-caused moves (mostly prod `ssh`) do not change.

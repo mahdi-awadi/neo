@@ -103,10 +103,7 @@ const DEFAULT_RULES: SizeRule[] = [
                // `psql -c <sql>` (touchOf's head of a psql call): DDL changes the schema by hand.
                "^psql\\s+-c\\s.*\\b(?:(?:alter|create|drop)\\s+(?:table|index|schema|type|view|sequence|database|extension)|truncate)\\b"] },
   { name: "auth", to: "big",
-    // A login session by folder or file name only: "session" as a word also means an agent session.
-    paths: ["**/{session,sessions}/**"],
-    names: ["^(?:(?:user|web|admin)[-_.]?)?sessions?(?:[-_.]?(?:store|cookie|middleware|manager|service|controller|guard|handler))?\\.(?:ts|js|go|py|rs|rb|java|kt|php)$"],
-    words: ["o?auth(?!or(?!i[sz]))\\w*", "jwt\\w*", "login\\w*", "logout", "sign(?:in|up|on|out)",
+    words: ["o?auth(?!or(?!i[sz]))\\w*", "jwt\\w*", "login\\w*", "logout", "sign(?:in|up|on|out)", "sessions?",
             "passwords?", "passwd", "permissions?", "roles?", "rbac", "acl", "otp", "mfa", "2fa", "totp", "identity",
             "credentials?", "csrf", "sso", "saml", "oidc"] },
   // An auth token by word (`refreshToken.ts`, `access-tokens.ts`); a design system's or a parser's tokens are not.

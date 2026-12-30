@@ -343,7 +343,6 @@ test("noWords: easy orders that only carry a sensitive word in a file name stay 
     "frontend/src/pages/Login.jsx",
     "ui/src/components/vault/VaultDeliveryHistory.tsx",
     "services/wasilni-service/priv/i18n/admin/ar/auth.json",
-    "src/engine/session-status.ts",
     "tests/session-runner-config.test.ts",
     "services/internal/catalog/infrastructure/postgres/discovery_repo.go",
   ]) {
@@ -368,14 +367,13 @@ test("noWords: sensitive code, and sensitive paths and names inside test folders
   }
 });
 
-test("a login-session file is auth by name; an agent-session file is not", () => {
-  for (const p of ["src/session.ts", "src/web/sessions.ts", "src/sessionStore.ts", "api/session_middleware.go", "app/session-cookie.py",
-    "src/engine/web-session.ts", "UserSession.ts", "src/admin_session.go", "internal/session/store.go", "pkg/sessions/redis.go", "src/web/session.ts",
-    "src/session.service.ts", "src/sessions.controller.ts", "src/session.guard.ts", "app/controllers/sessions_controller.rb", "api/session_handler.go"]) {
+test("a source file with session in its name is auth; its tests and screens are not", () => {
+  for (const p of ["internal/interceptors/desk_session_mark.go", "src/lib/sessionInterceptor.ts",
+    "lib/app_web/admin_live/session.ex", "src/lib/session-renewal.ts", "src/engine/web-session.ts"]) {
     const j = judgeTouch("standard", EMPTY, onePath(p), RULES);
     expect(j.kind === "up" ? j.up.rule : j.kind, p).toBe("auth");
   }
-  for (const p of ["src/engine/session-status.ts", "src/engine/session-runner.ts", "tests/session-runner-config.test.ts"]) {
+  for (const p of ["tests/session-runner-config.test.ts", "tests/web-session.test.ts", "src/features/sessions/SessionRow.tsx"]) {
     expect(judgeTouch("standard", EMPTY, onePath(p), RULES), p).toEqual({ kind: "ok" });
   }
 });
