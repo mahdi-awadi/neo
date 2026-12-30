@@ -18,6 +18,7 @@ import { mapped, productTarget, type Product } from "./workspace-product";
 import { canDelegatePortfolio } from "./workspace-portfolio";
 import type { PortfolioView } from "./workspace-portfolio-types";
 import { portfolioView } from "./workspace-portfolio-view";
+import { preparedWizardScopes } from "./workspace-wizard-scope";
 
 export interface WorkspaceProject extends MobileProject {
   activity: WorkspaceActivity;
@@ -134,7 +135,7 @@ function deployment(ledger: Ledger, p: WorkspaceProject, folder: string, environ
     ...(verified ? { verificationId: v.id } : {}) };
 }
 
-export type WorkspaceSources = Pick<WorkspaceDeps, "ledger" | "registry" | "sessions" | "list" | "now" | "includePortfolio">;
+export type WorkspaceSources = Pick<WorkspaceDeps, "ledger" | "registry" | "sessions" | "list" | "now" | "includePortfolio" | "workRoot">;
 
 export function workspaceSources(d: WorkspaceSources) {
   const graph = d.registry.graph();
@@ -153,21 +154,30 @@ export function workspaceSources(d: WorkspaceSources) {
   for (const t of work) bind(t.project, t.folder);
   for (const r of d.list.rows) bind(r.name, r.folder);
   for (const n of graph.projects()) bind(n, graph.entry(n)!.folder);
+  const prepared = d.includePortfolio === true ? preparedWizardScopes(d.ledger, d.workRoot) : [];
+  for (const scope of prepared) bind(scope.project, scope.folder);
   // Rank before capping the expensive evidence reads. A busy project near the
   // end of the alphabet must remain visible among hundreds of idle projects.
   const sources: WorkspaceSource[] = [...d.list.rows];
+  const known = new Set(sources.map(p => p.name));
   if (d.includePortfolio !== false) {
-    const known = new Set(sources.map(p => p.name));
     for (const name of graph.projects()) {
-      if (!known.has(name) && !ambiguous.has(name)) sources.push({
-        name, folder: graph.entry(name)!.folder, health: "unknown", needs: 0,
-      });
+      if (!known.has(name) && !ambiguous.has(name)) {
+        sources.push({ name, folder: graph.entry(name)!.folder, health: "unknown", needs: 0 });
+        known.add(name);
+      }
+    }
+  }
+  for (const { project: name, folder } of prepared) {
+    if (!known.has(name) && !ambiguous.has(name)) {
+      sources.push({ name, folder, health: "unknown", needs: 0 });
+      known.add(name);
     }
   }
   const visible = workspaceActivity(sessions, work, sources)
     .filter(({p}) => safeName(p.name) && !ambiguous.has(p.name));
   const selected = visible.sort((a, b) => a.priority - b.priority).slice(0, PAGE_MAX);
-  return { graph, ambiguous, work, selected, total: visible.length };
+  return { graph, ambiguous, byName, work, selected, total: visible.length };
 }
 
 export function workspaceView(d: WorkspaceDeps, environment: Environment = "dev"): WorkspaceView {

@@ -1,3 +1,4 @@
+import { wizardTodoAdmission } from "./workspace-wizard-admission";
 /** Read-only projection. Only stable references and explicitly selected facts leave the engine. */
 import { z } from "zod";
 import { acceptanceState } from "./acceptance";
@@ -279,7 +280,7 @@ export function readyPortfolioTask(ledger: Ledger, assignment: PortfolioAssignme
 
 export function portfolioAdmission(ledger: Ledger, todo: TodoRow, root: string | undefined, at: number): "ordinary" | "current" | "stale" {
   const assignment = storedPortfolioAssignment(ledger, todo.id);
-  if (assignment === undefined) return "ordinary";
+  if (assignment === undefined) return wizardTodoAdmission(ledger, todo, root);
   if (!assignment || !canDelegatePortfolio(assignment, root) ||
       portfolioScope(assignment.project, assignment.folder)?.stamp !== assignment.stamp) return "stale";
   try {

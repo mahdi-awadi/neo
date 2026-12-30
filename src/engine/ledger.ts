@@ -31,6 +31,7 @@ import { decisionText, type SettleFacts } from "./decision-settle";
 import { faults } from "./fault";
 import { reviewedPath } from "./plan-review";
 import { continuePortfolioAssignment } from "./workspace-portfolio";
+import { storedWizardPlan } from "./workspace-wizard-store";
 import { CUSTOMER_CHAT, REPLAY_CHAT } from "./chats";
 import type { TrailerValues } from "./trailers";
 import type { ChangesetKind, ChangesetPlan, ChangesetState, GateRecord, LegRole, LegState, LiveFact } from "./changeset-types";
@@ -888,6 +889,7 @@ export interface Ledger {
   /** Small per-key engine state as JSON (`gh:<project>` → the last scan). */
   getMeta(key: string, opts?: { strict?: boolean }): { value: unknown; updatedAt: number } | undefined;
   hasMetaWithPrefix(prefix: string): boolean;
+  listMetaWithPrefix(prefix: string, limit: number): unknown[];
   setMeta(key: string, value: unknown, at: number): void;
   deleteMeta(key: string): void;
   /** The operator's pins (ADR-0065), newest first. `state` null removes the pin. */
@@ -2533,6 +2535,13 @@ export function openLedger(
           throw new Error("missing todo");
       if (old.folder !== next.folder || old.project !== next.project)
           throw new Error("continuation must preserve project");
+      const wizard = old.planId === undefined ? undefined : storedWizardPlan(ledger, old.planId);
+      if (wizard !== undefined) {
+          if (!wizard || old.createdBy !== next.createdBy || old.workClass !== next.workClass ||
+              old.lane !== (next.lane ?? "main") || old.execution !== next.execution || old.workKind !== next.workKind ||
+              !isDeepStrictEqual(old.acceptance, next.acceptance)) throw new Error("contradictory wizard continuation");
+          next = { ...next, planId: wizard.planId };
+      }
       const ws = ledger.mainWorkspaceForTodo(oldId);
       if (ws && openConsumer(ws.rootTodoId) && (!consumer || consumer.rootTodoId !== ws.rootTodoId || ledger.workspaceConsumerByRoot(ws.rootTodoId)?.id !== consumer.id))
           throw Error("workspace held by consumer");
@@ -2558,6 +2567,11 @@ export function openLedger(
       db.query(`UPDATE project_todos SET continuation_of=? WHERE id=?`).run(oldId, child.id);
       db.query(`UPDATE dispatch_batch_members SET current_todo_id=? WHERE current_todo_id=?`).run(child.id, oldId);
       continuePortfolioAssignment(ledger, old, child, at);
+      if (wizard) {
+          const plan = ledger.planById(wizard.planId);
+          if (!plan || plan.todoId !== old.id || plan.status !== "executing") throw new Error("stale wizard continuation");
+          ledger.upsertPlan({ ...plan, todoId: child.id });
+      }
       if (ws)
           db.query(`UPDATE todo_workspaces SET next_todo_id=?,updated_at=? WHERE root_todo_id=?`).run(child.id, at, ws.rootTodoId);
       return todoById(child.id)!;
@@ -3806,6 +3820,14 @@ export function openLedger(
     },
     hasMetaWithPrefix(prefix) {
       return db.query("SELECT 1 FROM meta WHERE key >= ? AND key < ? LIMIT 1").get(prefix, prefix + "\uffff") !== null;
+    },
+    listMetaWithPrefix(prefix, limit) {
+      const rows = db.query("SELECT value FROM meta WHERE key >= ? AND key < ? ORDER BY key LIMIT ?")
+        .all(prefix, prefix + "\uffff", clampPage(limit)) as Array<{ value: string }>;
+      return rows.flatMap(row => {
+        try { return [JSON.parse(row.value) as unknown]; }
+        catch { return []; }
+      });
     },
     setMeta(key, value, at) {
       db.query(`INSERT INTO meta (key, value, updated_at) VALUES (?, ?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at`).run(key, JSON.stringify(value), at);

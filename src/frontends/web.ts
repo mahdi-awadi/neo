@@ -62,6 +62,7 @@ import { workspaceOperations } from "../engine/workspace-operations";
 import { workspaceSources, workspaceView } from "../engine/workspace";
 import { portfolioScope } from "../engine/workspace-portfolio";
 import { workspacePortfolioRequest } from "../engine/workspace-portfolio-request";
+import { workspaceWizardRequest } from "../engine/workspace-wizard-request";
 import { goalTriggers, loadWorkspaceSettings } from "../engine/workspace-goals";
 import { readServiceSummary, type ServiceSummary } from "../engine/service-evidence";
 import { registryCfgOf } from "../engine/deploy-cfg";
@@ -184,6 +185,7 @@ export function createWebApp(deps: WebAppDeps): WebApp {
   }) : undefined;
   const workspaceInputs = (list = channel.projects("workspace")) => ({
     ledger: deps.engine.ledger, registry: registry!, list, now: now() * 1000, sessions: deps.engine.registry,
+    workRoot: deps.engine.cfg.workRoot,
   });
   const view = (environment: Environment = "dev", includeServices = false, list?: ReturnType<typeof channel.projects>) =>
     deps.engine.ledger.transaction(() => workspaceView({
@@ -485,11 +487,20 @@ export function createWebApp(deps: WebAppDeps): WebApp {
       if (!deps.planner) return new Response(null, {status:404});
       return plannerRequest(req, deps.planner, () => deps.admin.isAdmin(uid0) && deps.sessions.verify(token, now()) === uid0);
     }
+    if (workspace && path === "/api/workspace/wizard") {
+      return workspaceWizardRequest(req, {
+        ledger: deps.engine.ledger, registry: registry!, workRoot: deps.engine.cfg.workRoot,
+        catalogPath: deps.engine.cfg.catalog?.file,
+        now: () => now() * 1000, sources: () => workspaceSources({ ...workspaceInputs(), includePortfolio: true }),
+        access: () => deps.sessions.verify(token, now()) !== uid0 ? 401 : deps.admin.isAdmin(uid0) ? 200 : 403,
+        reservedProject: name => Object.hasOwn(deps.engine.cfg.projects ?? {}, name),
+      });
+    }
     if (workspace && path === "/api/workspace/portfolio") {
       return workspacePortfolioRequest(req, {
         ledger: deps.engine.ledger, todo: deps.engine.todo, now: () => now() * 1000,
         project: name => {
-          const row = workspaceSources(workspaceInputs()).selected.find(({ p }) => p.name === name);
+          const row = workspaceSources({ ...workspaceInputs(), includePortfolio: true }).selected.find(({ p }) => p.name === name);
           return row && portfolioScope(row.p.name, row.p.folder);
         },
         access: () => deps.sessions.verify(token, now()) !== uid0 ? 401 : deps.admin.isAdmin(uid0) ? 200 : 403,

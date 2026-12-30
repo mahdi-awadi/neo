@@ -85,6 +85,19 @@ export class WorkspaceFiles {
     if (maxBytes > this.maxFileBytes) throw new Error('Invalid byte limit');
     return this.readEngineBytes(path,maxBytes,false);
   }
+  /** Inspect one allowlisted directory without traversing its contents. */
+  hasDirectory(path: string): boolean {
+    if (this.capability !== engineAccess) throw new Error('Engine file capability required');
+    try { return this.parent(path + '/placeholder', () => true); }
+    catch (error) { if ((error as NodeJS.ErrnoException).code === 'ENOENT') return false; throw error; }
+  }
+  /** Wizard revision detection reads only HEAD, a validated local ref, and packed refs. */
+  gitMetadata(path: string, maxBytes: number): Buffer {
+    if (this.capability !== engineAccess || !/^(?:HEAD|packed-refs|refs\/heads\/[A-Za-z0-9._/-]+)$/.test(path) ||
+        path.split('/').some(part => !part || part === '.' || part === '..')) throw new Error('Invalid git metadata path');
+    const git = new WorkspaceFiles(join(this.root, ".git"), this.maxFileBytes, engineAccess);
+    return git.readEngineBytes(path, maxBytes, false);
+  }
   /** Immutable guard observations preserve the established bounded-prefix semantics. */
   readPrefix(path:string,maxBytes:number):Buffer { return this.readEngineBytes(path,maxBytes,true); }
   private readEngineBytes(path: string, maxBytes:number, prefix:boolean): Buffer {

@@ -1,4 +1,4 @@
-# Email drafts and the Workspace planner
+# Email drafts and Workspace
 
 These are opt-in features of the development build. Neither is required by Neo Solo. The following settings apply to the daemon after an authorized restart.
 
@@ -22,6 +22,21 @@ Enable `NEO_WORKSPACE=1` and `NEO_WORKSPACE_PLANNER=1`. Sign in as the operator 
 - The badge counts due and overdue entries in the browser's local calendar. The visible Workspace refreshes the badge every minute with the dialog closed. Open the dialog for dates and totals. No messages are sent while the browser is closed.
 - **Mark done** closes the entry locally. No payment is made, and no transaction is verified. For a correction, close the incorrect entry and add the replacement. After an uncertain response refresh the list before entering the item again.
 - The limit is 500 open records. Completed records remain in `data/planner.db`. Keep that file and its SQLite sidecars private and outside worker mounts. Include the planner explicitly in an authorized [SQLite backup](backup.md). The default history backup does not cover it.
+
+## Project lifecycle wizards
+
+Enable `NEO_WORKSPACE=1` and open **Workspace → Project wizards** in Development. The entry is available before the first project exists. Choose New project, Import, Feature, Bug, API, Security, Migration or Release. Existing-project choices come from canonical repositories directly under the configured `workRoot`. Linked worktrees must use their primary checkout. New project names use lowercase letters, digits and hyphens.
+
+1. Save and close to resume the draft later. Import uses scoped catalogue and registry labels, local file inventory, and recognized stack and runner markers. Rescan updates observations and preserves corrections. A Release draft takes its candidate from the checkout's observed Git HEAD. Commit a local candidate through the ordinary project workflow before reviewing a release.
+2. Review exact paths and file contents. **Prepare** creates the listed files locally and registers an approval plan. Generated documents live under `docs/neo/<draft-id>/` and plans under `plans/neo-<draft-id>.md`. For New and Import, the review also includes catalogue and checks proposals. Existing files are kept and proposed changes appear beside the generated documents. The development Compose template needs a locally built image in `NEO_DEV_IMAGE`.
+3. Use **Approve & build** separately. The existing card queues a main-lane order with the agreed work kind and required human criteria. Workspace uses the existing policy, verification and human acceptance evidence before marking a linked task verified.
+4. If the review becomes stale, reopen the draft and rescan before preparation. After preparation, drop the stale plan and choose **Revise** to create a fresh draft. Dropping archives only the exact reviewed plan file when safe. Operator-edited files stay in place.
+
+A prepared draft can be reopened after a lost response. If file publication was interrupted, retry the same review. Exact already-written files can be recovered in place. If the checkout or files diverged, the wizard stops and keeps both its recovery record and any written files. An interruption between directory creation or Git initialization and its identity checkpoint may need manual inspection of the directory before proceeding.
+
+The resume list holds up to 128 current and recent drafts and archives the oldest closed entry when full. Archived drafts remain addressable by ID. If every entry is open, creation returns a capacity conflict. Plan approval authorizes scoped local implementation. Publishing, deployment, production credentials and spending still use their own authorization.
+
+See [ADR 0177](adr/0177-workspace-lifecycle-wizards.md).
 
 ## Local verification
 

@@ -29,6 +29,8 @@ import { todoEndFor, type TodoVerdictEnd, type WorkKind } from "./verdict";
 import { bindCiTask, ciAdmission, type CiTask } from "./ci-admission";
 import { bindPortfolioTodo, PortfolioConflict, type PortfolioAssignment } from "./workspace-portfolio";
 import { portfolioAdmission, readyPortfolioTask } from "./workspace-portfolio-view";
+import { wizardPlanAdmission } from "./workspace-wizard-admission";
+import { storedWizardPlan, wizardDigest } from "./workspace-wizard-store";
 import { normalizeTodoSubmission } from "./todo-admission";
 import { DEFAULT_GOAL_MODE_CFG, goalBrief, goalStep, type GoalModeCfg } from "./goal-mode";
 import { totalTokens } from "./session-runner";
@@ -1078,6 +1080,7 @@ export function createTodoQueue(q: TodoQueueDeps): TodoQueue {
       })(),
       todoId: t.id,
       ...(prepared ? {mainWorkspace:prepared} : {}),
+      approvedWizardPlan: portfolio === "current" && t.planId !== undefined,
       workKind: dispatchWorkKind(t),
       acceptance: t.acceptance,
       hooks: {
@@ -2063,6 +2066,11 @@ export function createTodoQueue(q: TodoQueueDeps): TodoQueue {
       if (p.prLinkId !== undefined && deps.providers?.ownWork === "codex") return `PR round not queued: a round needs the Claude worker's governor, and the worker SDK is Codex.`;
       const normalized = normalizeTodoSubmission(p, { ...deps, workRoot: deps.workRoot ?? q.dispatchOpts?.root, desks: q.dispatchOpts?.desks }, replyChat === CUSTOMER_CHAT);
       const { folder } = normalized;
+      const wizard = p.planId === undefined ? undefined : storedWizardPlan(ledger, p.planId);
+      if (wizard !== undefined && (!wizard || folder !== wizard.scope.folder || replyChat === CUSTOMER_CHAT ||
+          p.workClass !== "interactive" || p.lane === "side" || p.execution !== "exclusive" ||
+          p.operatorMessageId !== undefined || p.portfolio || p.ciTask))
+        return "The wizard plan requires its reviewed operator approval and checkout.";
       if (p.portfolio && (!folder || folder !== p.portfolio.assignment.folder || replyChat === CUSTOMER_CHAT ||
           p.workClass !== "background" || p.lane === "side" || p.planId !== undefined || p.operatorMessageId !== undefined || p.ciTask))
         throw new PortfolioConflict();
@@ -2153,6 +2161,7 @@ export function createTodoQueue(q: TodoQueueDeps): TodoQueue {
       // dispatch itself, and no todo is created — the queue never turns a refusal into a promise.
       if (!mustWait && holdReason(deps, p.workClass, now())) {
         if (p.portfolio) throw new PortfolioConflict();
+        if (wizard) return "The project is held. Review the wizard plan after the hold clears.";
         if (lifted) recordResumedByOrder(folder, project, p.operatorMessageId, undefined, lifted.ahead, p.cause);
         return liftNote + (await dispatchToProject(folder, p.brief, deps, replyChat, { ...q.dispatchOpts, root: deps.workRoot ?? q.dispatchOpts?.root, workClass: p.workClass, ...traced }));
       }
@@ -2164,7 +2173,14 @@ export function createTodoQueue(q: TodoQueueDeps): TodoQueue {
       const after: Array<() => void> = [];
       const portfolio = p.portfolio;
       let receipt: { revision: number; todoId: number } | undefined;
-      const t = portfolio || p.ciTask ? ledger.transaction(() => {
+      const t = portfolio || p.ciTask || wizard ? ledger.transaction(() => {
+        const plan = wizard ? ledger.planById(wizard.planId) : undefined;
+        if (wizard) {
+          const approved = plan && plan.status === "executing" && plan.todoId === undefined &&
+            wizardPlanAdmission(ledger, plan, deps.workRoot ?? q.dispatchOpts?.root);
+          if (!approved || approved.task.workKind !== p.workKind ||
+              wizardDigest(approved.acceptance) !== wizardDigest(p.acceptance)) throw new PortfolioConflict();
+        }
         if (portfolio) {
           const task = readyPortfolioTask(ledger, portfolio.assignment, deps.workRoot ?? q.dispatchOpts?.root, now());
           if (task.workKind !== p.workKind || p.acceptance?.length !== task.criteria.length ||
@@ -2172,6 +2188,7 @@ export function createTodoQueue(q: TodoQueueDeps): TodoQueue {
                 criterion.text === task.criteria[index])) throw new PortfolioConflict();
         }
         const row = enqueue(after);
+        if (plan) ledger.upsertPlan({ ...plan, todoId: row.id });
         if (p.ciTask) bindCiTask(ledger, p.ciTask, row);
         if (portfolio) receipt = { ...bindPortfolioTodo(ledger, portfolio.assignment, row, now()), todoId: row.id };
         return row;

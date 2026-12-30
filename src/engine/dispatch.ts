@@ -778,6 +778,8 @@ export async function dispatchToProject(
   replyChat: number,
   opts: {
     mainWorkspace?: PreparedMainWorkspace;
+    /** A canonical queued wizard has already passed its exact versioned plan approval. */
+    approvedWizardPlan?: boolean;
     start?: typeof startOrder;
     run?: RunFn;
     now?: () => number;
@@ -1172,7 +1174,7 @@ export async function dispatchToProject(
         ...(sideKind ? { side: sideKind } : {}), cfg: sizesCfg,
         planPaths: (deps.plans ?? DEFAULT_PLANS_CFG).paths,
         ...(sharesFolder ? {} : { baseline }), startSha: baseline?.startSha ?? headSha(laneWt?.path ?? folder),
-        planApproved: () => planWatch?.approvedHeld() ?? false,
+        planApproved: () => opts.approvedWizardPlan === true || (planWatch?.approvedHeld() ?? false),
         onUp: (up) => onSizeUp(up), now,
       }), { folder });
       if (!guard && size !== "big") {

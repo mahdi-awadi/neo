@@ -6,6 +6,7 @@ import { z } from "zod";
 import { resolveProject } from "./project-folder";
 import type { Ledger, TodoRow } from "./ledger";
 import { findSecret } from "./secret-patterns";
+import { storedWizardPlan, wizardDeliveryMatches } from "./workspace-wizard-store";
 import { WORK_KINDS } from "./verdict";
 import { PORTFOLIO_LIMITS as limit, type PortfolioRoadmap, type PortfolioTask } from "./workspace-portfolio-types";
 
@@ -154,8 +155,10 @@ export function savePortfolio(ledger: Ledger, scope: PortfolioScope, input: { st
 
 export function portfolioPlan(ledger: Ledger, scope: PortfolioScope, bound: BoundPlan) {
   const p = ledger.planById(bound.id);
-  if (!p || p.project !== scope.project || p.folder !== scope.folder || p.version !== bound.version || p.sha256 !== bound.sha256) return;
-  return p;
+  if (!p || p.project !== scope.project || p.folder !== scope.folder || p.sha256 !== bound.sha256) return;
+  if (p.version === bound.version) return p;
+  const receipt = storedWizardPlan(ledger, p.id);
+  if (receipt && receipt.version === bound.version && receipt.scope.stamp === scope.stamp && wizardDeliveryMatches(receipt, p)) return p;
 }
 
 /** Wizard handoff. Seed just this task and any missing parents, preserving operator edits to the rest. */
