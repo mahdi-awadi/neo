@@ -18,9 +18,9 @@ move: the file is under `tests/`, so its words do not count.
 - [x] 1. `tests/token-diet-searcher.test.ts`: change the two expectations `claude-haiku-5-5` to `haiku`. The
   default changed on 23 December (`488ed991`, `docs/CONFIG.md`), and these two tests were missed. They fail now,
   so Neo's test check cannot pass without this. Test: that file passes (11 of 11).
-- [ ] 2. Run the sizing and review-voting tests and the type check at the last commit. Commit. Run the security
+- [x] 2. Run the sizing and review-voting tests and the type check at the last commit. Commit. Run the security
   scan.
-- [ ] 3. Report the order.
+- [x] 3. Report the order.
 
 ## Added by the final review
 
