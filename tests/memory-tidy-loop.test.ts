@@ -8,12 +8,14 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, 
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { openLedger, type Ledger } from "../src/engine/ledger";
-import { configureLoopBuiltins, runGate } from "../src/engine/loop-gate";
+import { configureLoopBuiltins, memoryTidyBusy, runGate } from "../src/engine/loop-gate";
 import { BUILTIN_GATES, CUSTOM_BUILTIN_GATES } from "../src/engine/loop-types";
+import { tickScheduler } from "../src/engine/scheduler";
+import { singleFlight } from "../src/engine/single-flight";
 import { DEFAULT_LOOPS_CFG } from "../src/engine/loop-cfg";
-import { effectiveLoops, resolveProposerLoop, startScheduledLoop, type LoopDef } from "../src/engine/loops";
+import { effectiveLoops, memoryTidySchedule, memoryTidyTap, resolveProposerLoop, startScheduledLoop, type LoopDef } from "../src/engine/loops";
 import { AUTO_MEMORY_DEFAULTS } from "../src/engine/learn-cfg";
-import { MEMORY_TIDY_REQUEST_KEY } from "../src/engine/producers/engine";
+import { MEMORY_TIDY_REQUEST_KEY, requestMemoryTidy } from "../src/engine/producers/engine";
 import { listOpen } from "../src/engine/attention";
 import { applyAttentionAction, attentionActions, attentionLabel } from "../src/engine/attention-actions";
 import { MEMORY_TIDY_RUN_KEY, applyProposal, isProposalKind, readSnapshot, rejectProposal, type ProposalDeps } from "../src/engine/proposals";
@@ -195,6 +197,7 @@ test("M.10 the request is cleared after the fire (a worker fire), and a failed f
   const boom = async (): Promise<RunResult> => { throw new Error("worker crashed"); };
   await expect(startScheduledLoop({ ...loop, observe: false }, { chatId: 1, reply: () => {}, run: boom as never, check: async () => ({ met: false, detail: "" }), cfg: r.cfg, store: r.ledger, proposer: { proposals: r.deps } })).rejects.toThrow("worker crashed");
   expect(r.ledger.getMeta(MEMORY_TIDY_REQUEST_KEY)).toBeUndefined();
+  expect(memoryTidyBusy(r.ledger)).toBe(false);
 });
 
 test("a tidy request survives a reserve hold between the gate and the worker", async () => {
@@ -237,6 +240,158 @@ test("finishing a tidy leaves a replacement request even if its clock is earlier
   expect(r.ledger.getMeta(MEMORY_TIDY_REQUEST_KEY)?.value).toEqual(replacement);
   expect(r.ledger.getMeta(MEMORY_TIDY_RUN_KEY)).toBeUndefined();
 });
+
+test("a due tidy tick cannot replace the run marker of an operator-started worker", async () => {
+  const r = rig();
+  configure(r);
+  const loop: LoopDef = { ...resolveProposerLoop(gateLoop, r.cfg), trigger: { kind: "cron", expr: "* * * * *" } };
+  r.ledger.setEnabled(loop.name, true);
+  let starts = 0;
+  let entered!: () => void;
+  let release!: () => void;
+  const inWorker = new Promise<void>((resolve) => { entered = resolve; });
+  const held = new Promise<void>((resolve) => { release = resolve; });
+  const deps = {
+    chatId: 1, reply: () => {}, cfg: r.cfg, store: r.ledger, now: () => T0,
+    proposer: { proposals: r.deps }, check: async () => ({ met: false, detail: "" }),
+    run: async (): Promise<RunResult> => {
+      starts++;
+      if (starts === 1) { entered(); await held; }
+      return { ok: true, sessionId: String(starts), summary: "", costUsd: 0 };
+    },
+  };
+  let active: ReturnType<typeof startScheduledLoop> | undefined;
+  let scheduled: ReturnType<typeof startScheduledLoop> | undefined;
+  const tap = singleFlight(() => { active = startScheduledLoop(loop, deps); return active; });
+  try {
+    expect(await requestMemoryTidy(r.ledger, "gold", T0, tap)).toBe("started");
+    await inWorker;
+    const marker = r.ledger.getMeta(MEMORY_TIDY_RUN_KEY);
+    tickScheduler({
+      loops: [loop], store: r.ledger, isFolderBusy: () => false, throttled: () => false, now: T0,
+      start: (def) => { scheduled = startScheduledLoop(def, deps); return scheduled; },
+    });
+    await scheduled;
+    expect(starts).toBe(1);
+    expect(r.ledger.getMeta(MEMORY_TIDY_RUN_KEY)).toEqual(marker);
+  } finally { release(); await Promise.all([active, scheduled]); }
+});
+
+test("a tap during a cron tidy queues exactly one worker on the next due tick", async () => {
+  const r = rig({ maxLines: 4 });
+  r.deps.targets = () => [
+    { project: "gold", folder: "/fixture/gold", memoryDir: r.dir },
+    { project: "silver", folder: "/fixture/silver", memoryDir: r.dir },
+  ];
+  configure(r);
+  const loop: LoopDef = { ...resolveProposerLoop(gateLoop, r.cfg), trigger: { kind: "cron", expr: "* * * * *" } };
+  r.ledger.setEnabled(loop.name, true);
+  let entered!: () => void;
+  let release!: () => void;
+  const running = new Promise<void>((resolve) => { entered = resolve; });
+  const held = new Promise<void>((resolve) => { release = resolve; });
+  const seen: Array<{ project: string; tools: string[] }> = [];
+  const deps = {
+    chatId: 1, reply: () => {}, cfg: r.cfg, store: r.ledger, now: () => T0,
+    proposer: { proposals: r.deps }, check: async () => ({ met: false, detail: "" }),
+    run: async (_order: unknown, _handlers: unknown, d?: { mcpServers?: Record<string, unknown> }): Promise<RunResult> => {
+      const marker = r.ledger.getMeta(MEMORY_TIDY_RUN_KEY)?.value as { project: string };
+      const tools = Object.values(d?.mcpServers ?? {}).flatMap((server) => [...(registeredCodexMcpTools(server as never) ?? [])]);
+      seen.push({ project: marker.project, tools });
+      if (seen.length === 1) { entered(); await held; }
+      return { ok: true, sessionId: String(seen.length), summary: "", costUsd: 0 };
+    },
+  };
+  const scheduled: Array<ReturnType<typeof startScheduledLoop>> = [];
+  let tapStarts = 0;
+  const tap = memoryTidyTap(r.ledger, () => { tapStarts++; return startScheduledLoop(loop, deps); });
+  const dueOverride = memoryTidySchedule(r.ledger);
+  const tick = (now: number) => tickScheduler({
+    loops: [loop], store: r.ledger, isFolderBusy: () => false, throttled: () => false, now, dueOverride,
+    start: (def) => { const fire = startScheduledLoop(def, deps); scheduled.push(fire); return fire; },
+  });
+  try {
+    tick(T0);
+    await running;
+    expect(tap.busy?.()).toBe(true);
+    expect(await requestMemoryTidy(r.ledger, "silver", T0 + 1, tap)).toBe("running");
+    expect(tapStarts).toBe(0);
+    expect(seen).toEqual([{ project: "gold", tools: [] }]);
+    expect(r.ledger.getMeta(MEMORY_TIDY_REQUEST_KEY)?.value).toMatchObject({ project: "silver" });
+    release();
+    await scheduled[0];
+    expect(tap.busy?.()).toBe(false);
+    expect(r.ledger.getMeta(MEMORY_TIDY_REQUEST_KEY)?.value).toMatchObject({ project: "silver" });
+    tick(T0 + 60_000);
+    tick(T0 + 60_000);
+    await scheduled[1];
+    expect(scheduled).toHaveLength(2);
+    expect(seen).toEqual([{ project: "gold", tools: [] }, { project: "silver", tools: ["propose_memory_edit"] }]);
+    expect(r.ledger.getMeta(MEMORY_TIDY_REQUEST_KEY)).toBeUndefined();
+  } finally { release(); await Promise.all(scheduled); }
+});
+
+test.each(["unchanged", "replacement", "disabled", "rescheduled"] as const)(
+  "a deferred tidy slot respects its pending request and schedule (%s)", async (variant) => {
+    const r = rig();
+    r.deps.targets = () => [
+      { project: "gold", folder: "/fixture/gold", memoryDir: r.dir },
+      { project: "silver", folder: "/fixture/silver", memoryDir: r.dir },
+    ];
+    configure(r);
+    const minute = new Date(T0).getMinutes();
+    const loop: LoopDef = { ...resolveProposerLoop(gateLoop, r.cfg), trigger: { kind: "cron", expr: `${minute} * * * *` } };
+    r.ledger.setEnabled(loop.name, true);
+    const seen: string[] = [];
+    let started!: () => void;
+    let release!: () => void;
+    const running = new Promise<void>((resolve) => { started = resolve; });
+    const pause = new Promise<void>((resolve) => { release = resolve; });
+    const deps = {
+      chatId: 1, reply: () => {}, cfg: r.cfg, store: r.ledger, now: () => T0,
+      proposer: { proposals: r.deps }, check: async () => ({ met: false, detail: "" }),
+      run: async (): Promise<RunResult> => {
+        const marker = r.ledger.getMeta(MEMORY_TIDY_RUN_KEY)?.value as { project: string };
+        seen.push(marker.project);
+        if (seen.length === 1) { started(); await pause; }
+        return { ok: true, sessionId: String(seen.length), summary: "", costUsd: 0 };
+      },
+    };
+    let requested: ReturnType<typeof startScheduledLoop> | undefined;
+    let scheduled: ReturnType<typeof startScheduledLoop> | undefined;
+    const tap = singleFlight(() => { requested = startScheduledLoop(loop, deps); return requested; });
+    const dueOverride = memoryTidySchedule(r.ledger);
+    const tick = (now: number, throttled = false) => tickScheduler({
+      loops: [loop], store: r.ledger, isFolderBusy: () => false, throttled: () => throttled, now, dueOverride,
+      start: (def) => { scheduled = startScheduledLoop(def, deps); return scheduled; },
+    });
+    try {
+      expect(await requestMemoryTidy(r.ledger, "gold", T0, tap)).toBe("started");
+      await running;
+      tick(T0);
+      expect(r.ledger.getLastRun(loop.name)).toBeUndefined();
+      expect(scheduled).toBeUndefined();
+      if (variant !== "unchanged") {
+        expect(await requestMemoryTidy(r.ledger, "silver", T0 + 1, tap)).toBe("running");
+      }
+      release();
+      await requested;
+      if (variant === "disabled") r.ledger.setEnabled(loop.name, false);
+      if (variant === "rescheduled") loop.trigger = { kind: "cron", expr: `${(minute + 10) % 60} * * * *` };
+      tick(T0 + 60_000, true);
+      expect(scheduled).toBeUndefined();
+      if (variant === "disabled") r.ledger.setEnabled(loop.name, true);
+      tick(T0 + 120_000);
+      await scheduled;
+      expect(seen).toEqual(variant === "replacement" ? ["gold", "silver"] : ["gold"]);
+      if (variant === "disabled" || variant === "rescheduled") {
+        expect(r.ledger.getMeta(MEMORY_TIDY_REQUEST_KEY)?.value).toMatchObject({ project: "silver" });
+      } else {
+        expect(r.ledger.getMeta(MEMORY_TIDY_REQUEST_KEY)).toBeUndefined();
+      }
+    } finally { release(); await Promise.all([requested, scheduled]); }
+  },
+);
 
 test("the tidy worker is read-only and its only MCP tool is the proposal tool; observe withholds even that", async () => {
   const r = rig({ maxLines: 4 }); // 4 index lines of 4: near the limit, so a scheduled fire with no request picks gold

@@ -14,7 +14,7 @@ import type { Trigger } from "./trigger";
 import { isScriptOnly, type LoopGate } from "./loop-types";
 import { DEFAULT_LOOPS_CFG } from "./loop-cfg";
 import { asFireStore, asLedger, dailyTokenCap, dayStart, effectiveObserve, failFire, finishFire, overCap, preFire, READONLY_DENY, setLoopObserve, type FireDeps } from "./loop-fire";
-import { boundedEvidenceContext, openDecisionsRule } from "./loop-gate";
+import { boundedEvidenceContext, memoryTidyBusy, openDecisionsRule } from "./loop-gate";
 import { briefKeepsDecision } from "./daily-brief";
 import { DEFAULT_PR_CFG, type PrCfg } from "./pr-cfg";
 import { readGoldenCfg, readHermesCfg, type ReplayCfg } from "./efficiency-cfg";
@@ -22,7 +22,7 @@ import { briefWithProjectDocs, neoMcpServers, raiseOperatorDecision, type Dispat
 import { heldByReserve, type Meter, type WorkClass } from "./budget";
 import { orderBody, sizedBrief } from "./brief-sections";
 import { compacted, gcAllowed, preCompact, type ArchiveCtx, type ArchiveDeps } from "./transcript-archive";
-import type { SchedulableLoop, LoopStateStore } from "./scheduler";
+import type { SchedulableLoop, LoopStateStore, TickDeps } from "./scheduler";
 import type { LoopOutcome, ResumeGateResult } from "./loop-runner";
 import { runOrder, type RunDeps, type RunHandlers } from "./session-runner";
 import { LOOP_PUSH_RULE, PUSH_RULE, loopBrief, loopRulesBlock, standingRulesBlock, type RuleOpts } from "./standing-rules";
@@ -46,6 +46,8 @@ import type { SpendLabels } from "./spend-sink";
 import type { TaskHistory } from "./history/index";
 import { proposeMemoryEditTool, proposeRuleTool } from "./proposal-tools";
 import { CORRECTIONS_REVIEW_RUN_KEY, MEMORY_TIDY_RUN_KEY, readReviewRun, type ProposalDeps } from "./proposals";
+import { MEMORY_TIDY_REQUEST_KEY, type MemoryTidyFire } from "./producers/engine";
+import { singleFlight } from "./single-flight";
 import { judgeUnknownTool, unknownToolEscalation } from "./unknown-tool-judge";
 
 /** Persistence of operator-authored (custom) loop defs — opaque JSON keyed by name. */
@@ -713,6 +715,41 @@ export function resolveProposerLoop(loop: LoopDef, cfg?: NeoConfig): LoopDef {
     folder: cfg.companyFolder,
     trigger: tidy?.cron ? { kind: "cron", expr: tidy.cron } : { kind: "manual" },
     bounds: { ...loop.bounds, ...(tidy && tidy.maxTokens > 0 ? { maxTokens: tidy.maxTokens } : {}) },
+  };
+}
+
+/** The tap acknowledges immediately while sharing admission with cron and manual fires. */
+export function memoryTidyTap(ledger: object, start: () => Promise<unknown> | void): MemoryTidyFire {
+  const flight = singleFlight(start);
+  return {
+    busy: () => memoryTidyBusy(ledger) || flight.busy(),
+    fire: () => memoryTidyBusy(ledger) ? Promise.resolve("running") : flight.fire(),
+  };
+}
+
+/** A due cron slot overlapping a tidy can serve a replacement after the owner has finished. */
+export function memoryTidySchedule(ledger: Pick<Ledger, "getLastRun" | "setLastRun" | "getMeta">): NonNullable<TickDeps<LoopDef>["dueOverride"]> {
+  let deferred: { folder: string; cron: string; at: number } | undefined;
+  return (loop, { enabled, due, now }) => {
+    if (loop.proposer !== "memory-tidy") return;
+    if (!enabled || loop.trigger.kind !== "cron") {
+      deferred = undefined;
+      return;
+    }
+    const last = ledger.getLastRun(loop.name);
+    if (deferred && (deferred.folder !== loop.folder || deferred.cron !== loop.trigger.expr ||
+      (last !== undefined && last >= deferred.at))) deferred = undefined;
+    if (memoryTidyBusy(ledger)) {
+      if (due) deferred ??= { folder: loop.folder, cron: loop.trigger.expr, at: now };
+      return false;
+    }
+    if (!deferred) return;
+    const request = ledger.getMeta(MEMORY_TIDY_REQUEST_KEY)?.value as { project?: unknown } | undefined;
+    if (typeof request?.project === "string") return true;
+    // The running tidy served this slot. Avoid an immediate automatic repeat.
+    ledger.setLastRun(loop.name, deferred.at);
+    deferred = undefined;
+    return false;
   };
 }
 

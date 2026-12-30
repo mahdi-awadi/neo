@@ -135,6 +135,12 @@ const ratioOf = (h: MemoryHealth): number => {
 };
 const day = (at: number | undefined): string => (at ? new Date(at).toISOString().slice(0, 10) : "?");
 
+const activeTidies = new WeakMap<object, string>();
+
+export function memoryTidyBusy(ledger: object): boolean {
+  return activeTidies.has(ledger);
+}
+
 /** The `memory-tidy` gate (W7 §9.7, M.10). A requested project (ledger meta `memory-tidy:request`, written by
  *  `/memory tidy` or the `tidy` tap) wins; else the project with the highest index ratio at or above `nearRatio`;
  *  none -> a quiet skip. On a fire it records the project of the run (`memory-tidy:run`, read by the proposal tool)
@@ -144,6 +150,7 @@ export function memoryTidyGate(_loop: LoopDef, _ctx: GateCtx, d: BuiltinGateArgs
   const ledger = d.ledger;
   if (!cfg || !d.memory) return unavailable("memory-tidy (no auto-memory config or targets)");
   if (!ledger?.getMeta || !ledger.setMeta || !ledger.deleteMeta) return unavailable("memory-tidy (no ledger)");
+  if (memoryTidyBusy(ledger)) return { fire: false, detail: "memory tidy already running" };
   const fs = d.memory.fs ?? nodeNoteFs;
   const limits = { maxLines: cfg.indexMaxLines, maxBytes: cfg.indexMaxBytes, nearRatio: cfg.nearRatio };
   const now = (d.now ?? Date.now)();
@@ -179,17 +186,23 @@ export function memoryTidyGate(_loop: LoopDef, _ctx: GateCtx, d: BuiltinGateArgs
   const keep = cfg.tidy.keepTypes.join(", ") || "none";
   const runId = crypto.randomUUID();
   ledger.setMeta(MEMORY_TIDY_RUN_KEY, { project: target.project, at: now, runId }, now);
+  activeTidies.set(ledger, runId);
   const requested = asked === undefined ? undefined : JSON.stringify(request);
   const i = health.index;
   return {
     fire: true,
     finishTidy(workerStarted) {
-      const current = ledger.getMeta!(MEMORY_TIDY_RUN_KEY)?.value as { runId?: string } | undefined;
-      if (current?.runId !== runId) return;
-      if (workerStarted && requested && requested === JSON.stringify(ledger.getMeta!(MEMORY_TIDY_REQUEST_KEY))) {
-        ledger.deleteMeta!(MEMORY_TIDY_REQUEST_KEY);
+      if (activeTidies.get(ledger) !== runId) return;
+      try {
+        const current = ledger.getMeta!(MEMORY_TIDY_RUN_KEY)?.value as { runId?: string } | undefined;
+        if (current?.runId !== runId) return;
+        if (workerStarted && requested && requested === JSON.stringify(ledger.getMeta!(MEMORY_TIDY_REQUEST_KEY))) {
+          ledger.deleteMeta!(MEMORY_TIDY_REQUEST_KEY);
+        }
+        ledger.deleteMeta!(MEMORY_TIDY_RUN_KEY);
+      } finally {
+        activeTidies.delete(ledger);
       }
-      ledger.deleteMeta!(MEMORY_TIDY_RUN_KEY);
     },
     context: [
       `project: ${target.project}`,

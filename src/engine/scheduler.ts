@@ -26,6 +26,8 @@ export interface TickDeps<T extends SchedulableLoop> {
   throttled: () => boolean;
   now: number;
   start: (def: T) => unknown;
+  /** A loop-specific admission decision. Undefined keeps the standard trigger result. */
+  dueOverride?: (def: T, state: { enabled: boolean; due: boolean; now: number }) => boolean | undefined;
   /** Failure sink: called when a loop's `start` throws synchronously OR returns a rejecting promise.
    *  Without this, a single loop crashing (e.g. its folder was deleted → Bun.spawn ENOENT) would
    *  propagate an uncaught rejection and take down the whole daemon (2026-07-24). One loop failing
@@ -75,8 +77,9 @@ function starveAfterMs(t: Trigger): number {
 export function tickScheduler<T extends SchedulableLoop>(deps: TickDeps<T>): void {
   for (const def of deps.loops) {
     const enabled = deps.store.isEnabled(def.name) ?? def.enabledByDefault ?? false;
-    if (!enabled) continue;
-    if (!isDue(def.trigger, deps.store.getLastRun(def.name), deps.now)) continue;
+    const due = enabled && isDue(def.trigger, deps.store.getLastRun(def.name), deps.now);
+    const ready = deps.dueOverride?.(def, { enabled, due, now: deps.now }) ?? due;
+    if (!enabled || !ready) continue;
     if (deps.opensFolder?.(def) ?? true) {
       // A busy skip is NOT a run (lastRun stays), so the loop is retried at the next tick.
       if ((deps.conflictsWithSession?.(def) ?? true) && deps.isFolderBusy(def.folder)) {

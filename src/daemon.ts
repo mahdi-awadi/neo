@@ -108,8 +108,7 @@ import { retiredMemoryAlert } from "./engine/learn-cfg";
 import { pruneProposals, type TidyCard } from "./engine/proposals";
 import { memoryViewDepsOf, projectDeps, projectSummaries } from "./engine/project-view";
 import { requireWithoutVerify } from "./engine/trailers";
-import { effectiveLoops, isScriptOnly, startScheduledLoop, resolveLoopCfg, resolveSecretaryLoop, resolveProposerLoop, prLoopFor, goldenLoopFor, type LoopDef, type ProposerDeps } from "./engine/loops";
-import { singleFlight } from "./engine/single-flight";
+import { memoryTidySchedule, memoryTidyTap, effectiveLoops, isScriptOnly, startScheduledLoop, resolveLoopCfg, resolveSecretaryLoop, resolveProposerLoop, prLoopFor, goldenLoopFor, type LoopDef, type ProposerDeps } from "./engine/loops";
 import { configureLoopBuiltins } from "./engine/loop-gate";
 import { registerEngineHandler, type EngineDecisionDeps } from "./engine/engine-decisions";
 import { depsHandler } from "./engine/deps-loop";
@@ -1019,7 +1018,7 @@ async function main(): Promise<void> {
   // The `tidy` tap fires the loop now, in the background (a tap never waits for a worker run); the request it wrote
   // picks the project. A fault is reported, never thrown at the tap.
   // Single-flight (review #9): a second request while a fire runs starts nothing; its request stays written.
-  const memoryTidyFire = singleFlight(async (): Promise<void> => {
+  const memoryTidyFire = memoryTidyTap(ledger, async (): Promise<void> => {
     const def = effectiveLoops(ledger).find((l) => l.name === "memory-tidy");
     if (!def) return;
     try {
@@ -1052,6 +1051,7 @@ async function main(): Promise<void> {
       patience: cfg.governor ?? DEFAULT_GOVERNOR_CFG, say: (text) => alertOperator(text), ...(signal ? { signal } : {}),
     });
   };
+  const tidyDue = memoryTidySchedule(ledger);
   const loopBusySince = new Map<string, number>(); // loop → first busy skip of the current streak
   const tickLoops = (): void => {
     tickScheduler({
@@ -1069,6 +1069,7 @@ async function main(): Promise<void> {
       // A read-only (observe) fire cannot conflict with a live session, so it never waits for one.
       conflictsWithSession: (d) => !effectiveObserve(d, ledger),
       busySince: loopBusySince,
+      dueOverride: tidyDue,
       onStarved: (def, ms) => {
         ledger.recordEvent("loop_starved", { folder: def.folder, data: { loop: def.name, busyForMs: ms } });
         alertOperator(`⚠️ loop "${def.name}" has been skipped for ${Math.round(ms / 60_000)} min: a session in ${def.folder} stays mid-turn`);

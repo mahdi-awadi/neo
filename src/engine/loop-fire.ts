@@ -313,6 +313,7 @@ async function plan(loop: LoopDef, how: FireHow, d: FireDeps): Promise<FirePlan>
 
   // script or built-in
   if (g.fire) {
+    g.finishTidy?.(false);
     endRow(d, runId, { outcome: "done", gate: "fire", output: !!g.context });
     return { kind: "done", outcome: { ...stopped("done"), met: true }, ...(g.context ? { report: g.context } : {}), ...withId };
   }
