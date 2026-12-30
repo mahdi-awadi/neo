@@ -77,6 +77,10 @@ export function supportDeliveryIdentity(channel: string, from: string, to: strin
   return upstream ? supportHash(JSON.stringify(["gateway", channel, from.trim(), to.trim(), upstream])) : null;
 }
 
+export function supportDeliveryDigest(item: z.output<typeof envelope>, attachments: ReadonlyArray<{ mime: string; digest: string }> = []) {
+  return supportHash(JSON.stringify([item, attachments.map(({ mime, digest }) => [mime, digest])]));
+}
+
 export function prepareSupportIngress(input: SupportIngress) {
   const { media = [], ...fields } = input;
   const parsed = envelope.safeParse(fields);
@@ -86,6 +90,6 @@ export function prepareSupportIngress(input: SupportIngress) {
   // Preserve address case, upstream ID spelling and attachment order. Distinct
   // raw identifiers must survive as distinct receipts until an operator groups them.
   const key = supportDeliveryIdentity(item.channel, item.from, item.to, item.messageId);
-  const digest = supportHash(JSON.stringify([item, attachments.map(({ mime, digest }) => [mime, digest])]));
+  const digest = supportDeliveryDigest(item, attachments);
   return { item, key, digest, attachments };
 }

@@ -1,7 +1,7 @@
 import type { Database } from "bun:sqlite";
 import { z } from "zod";
 import { SupportError } from "./support-errors";
-import { prepareSupportIngress, supportDeliveryIdentity } from "./support-intake";
+import { prepareSupportIngress, supportDeliveryDigest, supportDeliveryIdentity } from "./support-intake";
 import { prepareSupportMedia, SUPPORT_MEDIA_BYTES, SUPPORT_MEDIA_COUNT, supportHash } from "./support-media";
 import { decodePrivate, sameSupportScope, supportDigest, supportId, supportReads, supportScope, type RequestRow } from "./support-read";
 import { suggestSupportKind, supportEnvironment, supportTriage } from "./support-triage";
@@ -21,6 +21,11 @@ type AuditAction = SupportMutation["action"] | "intake" | "conflict" | "adopt" |
 type LegacyRow = { status: string; draft: string; draft_version: number; legacy_send_pending: number; legacy_touched: number;
   id: string; channel: string; from_addr: string; from_name: string; to_addr: string; subject: string; body_text: string;
   body_html: string; message_id: string; received_at: number };
+function legacyDelivery(row: LegacyRow, channel: "email" | "whatsapp") {
+  const item = { channel, from: row.from_addr.trim(), fromName: row.from_name, to: row.to_addr.trim(),
+    subject: row.subject, text: row.body_text, html: row.body_html, messageId: row.message_id.trim() };
+  return { key: supportDeliveryIdentity(channel, item.from, item.to, item.messageId), digest: supportDeliveryDigest(item) };
+}
 const gateway = { role: "gateway", id: "gateway" } as const;
 const safeId = z.string().regex(/^[A-Za-z0-9_.:-]{1,128}$/);
 const parse = <T>(schema: z.ZodType<T>, value: unknown): T => {
@@ -64,6 +69,9 @@ type PrivateSupportStore = SupportStore & {
 export function openSupportStore(db: Database, writeInbox: (input: Partial<InboxItem> & { from: string }, now: number) => InboxItem): PrivateSupportStore {
   const reads = supportReads(db);
   const request = db.query<RequestRow, [string, string]>("SELECT * FROM support_request WHERE id = ? AND case_id = ?");
+  const legacyInboxRow = db.query<LegacyRow, [string]>("SELECT * FROM inbox WHERE id = ?");
+  const findLegacyKey = db.query<RequestRow, [string]>(
+    "SELECT * FROM support_request WHERE legacy_key = ? AND delivery_key IS NULL LIMIT 2");
   const findAdopted = db.query<RequestRow, [string]>("SELECT * FROM support_request WHERE inbox_id = ?");
   const findDelivery = db.query<RequestRow, [string, string]>("SELECT * FROM support_request WHERE delivery_key = ? AND digest = ?");
   const findOriginal = db.query<RequestRow, [string]>("SELECT * FROM support_request WHERE delivery_key = ? AND conflict_of IS NULL");
@@ -108,11 +116,26 @@ export function openSupportStore(db: Database, writeInbox: (input: Partial<Inbox
     return id;
   }
   function addRequest(id: string, caseId: string, channel: SupportChannel, at: number, digest: string,
-    key: string | null, inboxId: string | null, options: { conflictOf?: string; issue?: SupportIssueRef; legacyKey?: string | null } = {}) {
-    db.run(`INSERT INTO support_request(id, case_id, inbox_id, channel, received_at, delivery_key, digest, conflict_of, legacy_key, issue)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`, [id, caseId, inboxId, channel, at, key, digest, options.conflictOf ?? null,
-      options.legacyKey ?? null, options.issue ? JSON.stringify(options.issue) : null]);
+    key: string | null, inboxId: string | null, options: { conflictOf?: string; issue?: SupportIssueRef } = {}) {
+    db.run(`INSERT INTO support_request(id, case_id, inbox_id, channel, received_at, delivery_key, digest, conflict_of, issue)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`, [id, caseId, inboxId, channel, at, key, digest, options.conflictOf ?? null,
+      options.issue ? JSON.stringify(options.issue) : null]);
   }
+  // Older adoptions stored a lookup key without the canonical delivery receipt.
+  // Upgrade on the first matching gateway delivery and preserve all case state.
+  function reconcileAdoptedDelivery(key: string) {
+    const adopted = findLegacyKey.all(key);
+    if (!adopted.length) return;
+    if (adopted.length !== 1 || findOriginal.get(key)) throw new SupportError("held");
+    const previous = adopted[0]!;
+    const row = previous.inbox_id && legacyInboxRow.get(previous.inbox_id);
+    if (!row || row.channel !== previous.channel || (row.channel !== "email" && row.channel !== "whatsapp"))
+      throw new SupportError("held");
+    const canonical = legacyDelivery(row, row.channel);
+    if (canonical.key !== key) throw new SupportError("held");
+    db.run("UPDATE support_request SET delivery_key = ?, digest = ? WHERE id = ?", [key, canonical.digest, previous.id]);
+  }
+
   function replay(row: RequestRow): SupportReceipt {
     return { status: row.conflict_of ? "conflict" : "replay", requestId: row.id, caseId: row.case_id };
   }
@@ -123,6 +146,7 @@ export function openSupportStore(db: Database, writeInbox: (input: Partial<Inbox
       if (route !== "gateway") throw new SupportError("scope");
       const { item, key, digest, attachments } = prepareSupportIngress(incoming);
       return db.transaction((): SupportReceipt => {
+        if (key) reconcileAdoptedDelivery(key);
         const previous = key ? findDelivery.get(key, digest) : null;
         if (previous) return replay(previous);
         const original = key ? findOriginal.get(key) : null;
@@ -148,20 +172,18 @@ export function openSupportStore(db: Database, writeInbox: (input: Partial<Inbox
       return db.transaction((): SupportReceipt => {
         const previous = findAdopted.get(inboxId);
         if (previous) return replay(previous);
-        const row = db.query<LegacyRow, [string]>("SELECT * FROM inbox WHERE id = ?").get(inboxId);
+        const row = legacyInboxRow.get(inboxId);
         if (!row) throw new SupportError("not-found");
         if (row.legacy_send_pending || row.status === "with-agent") throw new SupportError("busy");
         if (row.status !== "new" || row.draft || row.draft_version || row.legacy_touched) throw new SupportError("held");
         const channel = parse(z.enum(["email", "whatsapp"]), row.channel);
+        const { key, digest } = legacyDelivery(row, channel);
+        if (key && (findOriginal.get(key) || findLegacyKey.get(key))) throw new SupportError("held");
         const now = Date.now();
         const caseId = addCase(row.received_at, suggestSupportKind(row.subject, row.body_text));
         db.run("UPDATE support_case SET updated_at = ? WHERE id = ?", [now, caseId]);
-        const digest = supportHash(JSON.stringify([row.channel, row.from_addr, row.from_name, row.to_addr,
-          row.subject, row.body_text, row.body_html, row.message_id]));
         const requestId = supportId.safeParse(row.id).success ? row.id : crypto.randomUUID();
-        addRequest(requestId, caseId, channel, row.received_at, digest, null, row.id, {
-          legacyKey: supportDeliveryIdentity(channel, row.from_addr, row.to_addr, row.message_id),
-        });
+        addRequest(requestId, caseId, channel, row.received_at, digest, key, row.id);
         audit(actor, "adopt", caseId, 1, now);
         return { status: "new", requestId, caseId };
       }).immediate();
@@ -214,6 +236,8 @@ export function openSupportStore(db: Database, writeInbox: (input: Partial<Inbox
         const duplicate = current(duplicateId, duplicateRevision);
         if (id === duplicateId || !record.scope?.customerId || !sameSupportScope(duplicate.scope, record.scope)) throw new SupportError("scope");
         if (!record.triage || record.triage.kind !== duplicate.triage?.kind ||
+          (record.triage.kind === "incident" && (!record.triage.environment ||
+            record.triage.environment !== duplicate.triage.environment)) ||
           (duplicate.link && !sameEngineeringLink(record.link, duplicate.link))) throw new SupportError("held");
         const now = Date.now();
         db.run("UPDATE support_request SET case_id = ? WHERE case_id = ?", [id, duplicateId]);
