@@ -144,9 +144,9 @@ const turn=()=>new Promise<void>(r=>setTimeout(r,5));
 function queueFixture(f:ReturnType<typeof controllerFixture>,reply:DispatchDeps['reply']=()=>{},extra:Partial<import('../src/engine/todo-queue').TodoQueueDeps>={}){
  const root=mkdtempSync('/tmp/neo-queue-workspace-');mkdirSync(join(root,'p'));
  const deps:DispatchDeps={ledger:f.ledger,registry:f.registry,meter:createMeter({windowBudgetUsd:100,reservePct:.2}),trust:openTrustStore(':memory:'),reply,askApproval:async()=> 'deny',workRoot:root};
- const runs:Array<{done:(value:RunResult)=>void;orderId:string}>=[];
+ const runs:Array<{done:(value:RunResult)=>void;orderId:string;resume?:string}>=[];
  const queue=createTodoQueue({ledger:f.ledger,registry:f.registry,onFailure:()=> 'continue',mainWorkspace:f.controller,uncommitted:()=>[],dispatchOpts:{start:((order:any,handlers:any,deps:any)=>{
-  let done!:(r:RunResult)=>void;let active=true;const promise=new Promise<RunResult>(r=>done=value=>{active=false;if(value.sessionId)handlers.onEvent?.('worker_context_launch',{sdkSessionId:value.sessionId,provider:deps.provider??'subscription',model:deps.model,effort:deps.effort,orderSize:deps.orderSize,contextTokens:deps.contextTokens});r(value);});runs.push({done,orderId:order.id});return {followUp(){},queued:()=>0,active:()=>active,closed:()=>false,close(){},interrupt:async()=>{},done:promise};
+  let done!:(r:RunResult)=>void;let active=true;const promise=new Promise<RunResult>(r=>done=value=>{active=false;if(value.sessionId)handlers.onEvent?.('worker_context_launch',{sdkSessionId:value.sessionId,provider:deps.provider??'subscription',claudeBilling:deps.claudeAuth?.mode,model:deps.model,effort:deps.effort,orderSize:deps.orderSize,contextTokens:deps.contextTokens});r(value);});runs.push({done,orderId:order.id,resume:deps.resume});return {followUp(){},queued:()=>0,active:()=>active,closed:()=>false,close(){},interrupt:async()=>{},done:promise};
  }) as never},onFinalized:async()=>{finalized++;},...extra});
  let finalized=0;queue.setLauncher(()=>({deps,replyChat:1}));
  return {root,deps,queue,runs,finalized:()=>finalized,cleanup:()=>rmSync(root,{recursive:true,force:true})};
@@ -175,22 +175,31 @@ test('real queue canonical lifecycle holds its next row until onEnd returns and 
  }finally{gate.resolve();q.cleanup();}
 });
 
-test("a resumed main run leaves the other slot available and completion opens it for the next project", async () => {
+for (const sameTask of [true, false]) test(`a ${sameTask ? "resumed" : "fresh unrelated"} main run leaves the other host slot available`, async () => {
   const f = controllerFixture();
   f.slots(1);
   f.hostCap(2);
   const q = queueFixture(f);
   const submit = (project: string) => q.queue.submit({ project, brief: "work", workClass: "background" }, q.deps, 1);
-  const finish = (i: number) => q.runs[i]!.done({ ok: true, sessionId: `session-${i}`, summary: "done", costUsd: 0 });
+  const finish = (i: number) => q.runs[i]!.done({ ok: true, sessionId: `session-${i}`, provider: "subscription", summary: "done", costUsd: 0 });
   try {
     for (const project of ["q", "r"]) mkdirSync(join(q.root, project));
     await submit("p");
-    await submit("p");
+    const running = f.ledger.todoByOrder(q.runs[0]!.orderId)!;
+    if (sameTask) {
+      f.ledger.continueTodo(running.id, {
+        project: "p", folder: running.folder, brief: "continue work", workClass: "background", createdBy: "company", size: running.size,
+      }, Date.now());
+    } else await submit("p");
     expect(q.runs).toHaveLength(1);
     finish(0);
-    await waitForObservation("second order on the p session", () => q.runs.length >= 2);
-    expect(f.registry.findByFolder(join(q.root, "p"))?.id).toBe(q.runs[0]!.orderId);
-    expect(q.runs[1]!.orderId).not.toBe(q.runs[0]!.orderId);
+    await waitForObservation("second p order starts", () => q.runs.length >= 2);
+    const [first, second] = q.runs;
+    expect(second!.orderId).not.toBe(first!.orderId);
+    expect(second!.resume).toBe(sameTask ? "session-0" : undefined);
+    expect(f.registry.findByFolder(join(q.root, "p"))?.id).toBe(sameTask ? first!.orderId : second!.orderId);
+    expect(f.controller.hostRuns()).toBe(1);
+    expect(q.finalized()).toBe(1);
     await submit("q");
     expect(q.runs).toHaveLength(3);
     await submit("r");
@@ -408,7 +417,7 @@ test('canonical resume rechecks exact captured session after an await and stale 
  f.controller.releaseCanonical(a);const b=f.controller.claimCanonical('/p',{...clear,hostCap:4},replacement);if('wait'in b)throw Error(b.wait);
  expect(f.controller.releaseCanonical(a)).toBe(false);expect(f.controller.hostRuns()).toBe(1);
 });
-import {REPLAY_CHAT} from '../src/engine/chats';
+import {REPLAY_CHAT,SUB_CHAT} from '../src/engine/chats';
 test('trusted isolated replay binds actual replay provenance and occupies host without main-slot exclusivity',()=>{
  const f=controllerFixture(),a=f.controller.claimHost('/p',{hostCap:4,lane:'replay'});if('wait'in a)throw Error(a.wait);
  const bad=f.registry.add({id:'wrong',folder:'/isolated',task:'x',source:'neo',chatId:1,createdAt:1});
@@ -429,6 +438,29 @@ test('queue canonical adoption validates actual todo association and exact captu
  f.holds({draining:true});expect(f.controller.recheckAdopted(c,'new',s.id)).toEqual({wait:'engine_draining'});
  f.registry.remove(s.id);f.registry.add(old);expect(f.controller.recheckAdopted(c,'new',s.id)).toEqual({wait:'stale_workspace_claim'});
 });
+for (const priorState of ["idle", "active", "replaced"] as const) {
+ test(`a fresh canonical todo can adopt only while its captured prior handle is idle and unchanged (${priorState})`,()=>{
+  const f=controllerFixture();f.slots(1);
+  const old={id:'prior',folder:'/p',task:'old',source:'neo' as const,chatId:SUB_CHAT,createdAt:1};
+  const idle=f.registry.add(old);f.registry.setStatus(idle.id,'idle');
+  const todo=f.todo(),claim=f.claim(todo);
+  if(priorState==='active')f.registry.setStatus(idle.id,'running');
+  if(priorState==='replaced'){
+   f.registry.remove(idle.id);
+   f.registry.setStatus(f.registry.add(old).id,'idle');
+  }
+  const fresh={...old,id:'fresh',task:'different task',createdAt:2};
+  f.ledger.recordOrder(fresh);f.ledger.updateTodo(todo.id,{orderId:fresh.id,status:'running'});
+  f.controller.launched(claim,{todoId:todo.id,orderId:fresh.id});
+  f.registry.add(fresh);
+  expect(f.controller.adopt(claim,fresh.id,fresh.id)).toBe(priorState==='idle');
+  if(priorState==='idle'){
+   expect(f.registry.get(idle.id)?.status).toBe('idle');
+   expect(f.controller.recheckAdopted(claim,fresh.id,fresh.id)).toBeUndefined();
+   expect(f.controller.hostRuns()).toBe(1);
+  }
+ });
+}
 test('canonical binding requires persisted exact canonical order/source and rejects arbitrary attempt ids',()=>{
  const f=controllerFixture(),order={id:'stable',folder:'/p',task:'old',source:'neo' as const,chatId:1,createdAt:1};const s=f.registry.add(order);f.registry.setStatus(s.id,'idle');
  const c=f.controller.claimCanonical('/p',{...clear,hostCap:4},s);if('wait'in c)throw Error(c.wait);f.registry.setStatus(s.id,'running');

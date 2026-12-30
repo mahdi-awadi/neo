@@ -201,7 +201,13 @@ export function createQueueMainWorkspace(deps:QueueMainWorkspaceDeps):QueueMainW
     releaseHost(claim) {const e=claims.get(claim.token);if(e?.kind!=='host'||e.claim!==claim)return false;claims.delete(claim.token);return true;},
     adopt(claim,orderId,sessionId) {
       const e=entry(claim),b=binding(orderId,sessionId,claim.folder),t=ledger.todoById(claim.todoId);
-      if(!e||e.binding||!b||b.session.lane||b.session.status!=='running'||(e.resume?b.session!==e.resume:b.session.order.id!==orderId)||t?.orderId!==orderId||t.status!=='running'||(claim.placement==='worktree')!==!!b.session.mainWorkspace)return false;
+      if(!e||e.binding||!b||b.session.lane||b.session.status!=='running'||t?.orderId!==orderId||t.status!=='running'||(claim.placement==='worktree')!==!!b.session.mainWorkspace)return false;
+      if (b.session !== e.resume) {
+        if (b.session.id !== orderId || b.session.order.id !== orderId) return false;
+        // A canonical claim captures an idle handle for possible reuse. Dispatch may instead
+        // open a cold session for an unrelated task while that exact handle remains idle.
+        if (e.resume && (claim.placement !== 'canonical' || registry.get(e.resume.id) !== e.resume || e.resume.status !== 'idle')) return false;
+      }
       if(claim.placement==='worktree') {
         const w=ledger.mainWorkspaceForTodo(claim.todoId),s=b.session.mainWorkspace;
         if(!e.prepared||!w||!s||w.rootTodoId!==claim.rootTodoId||w.currentTodoId!==claim.todoId||w.orderId!==orderId||w.state!=='running'||w.generation!==e.prepared.generation||s.rootTodoId!==w.rootTodoId||s.generation!==w.generation||s.path!==w.path)return false;
