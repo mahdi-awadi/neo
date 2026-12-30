@@ -16,6 +16,8 @@ export async function recordCodexWorkerArgs(config: CodexOptions["config"], thre
   const exe = join(dir, "record-codex");
   writeFileSync(exe, `#!/bin/sh
 set -eu
+# Like the real CLI, the SDK's "exec --help" probe (stdin left open) exits without reading it.
+case " $* " in *" --help "*) exit 0 ;; esac
 printf '%s\\n' "$@" > "$0.argv"
 cat >/dev/null
 printf '%s\\n' '{"type":"thread.started","thread_id":"fixture"}' '{"type":"turn.completed","usage":{"input_tokens":0,"cached_input_tokens":0,"output_tokens":0}}'
