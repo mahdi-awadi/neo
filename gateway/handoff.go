@@ -10,11 +10,12 @@ import (
 
 // handoffMsg is a conversation summary the Gemini front-desk hands to the operator.
 type handoffMsg struct {
-	Channel  string // "whatsapp" (later "voice")
-	From     string // customer phone
-	FromName string // WhatsApp profile name, if any
-	Intent   string // "quote" | "support" | "other"
-	Summary  string // the AI's summary of what the customer wants / their issue
+	Channel   string // "whatsapp" (later "voice")
+	From      string // customer phone
+	FromName  string // WhatsApp profile name, if any
+	Intent    string // "quote" | "support" | "other"
+	MessageID string // optional signed WhatsApp message ID
+	Summary   string // the AI's summary of what the customer wants / their issue
 }
 
 // handoffFunc posts a conversation summary to Neo's inbox for the operator to follow up. PLAIN
@@ -48,10 +49,14 @@ func neoHandoff(url, secret string, hc *http.Client) handoffFunc {
 		if channel == "" {
 			channel = "whatsapp"
 		}
-		raw, err := json.Marshal(map[string]string{
+		payload := map[string]string{
 			"channel": channel, "from": h.From, "fromName": h.FromName,
 			"subject": handoffSubject(channel, h.Intent), "text": h.Summary,
-		})
+		}
+		if channel == "whatsapp" && h.MessageID != "" {
+			payload["messageId"] = h.MessageID
+		}
+		raw, err := json.Marshal(payload)
 		if err != nil {
 			return err
 		}

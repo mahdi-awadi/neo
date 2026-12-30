@@ -70,7 +70,7 @@ func newWAGateway(token string, sender *fakeWASender) (*gateway, string) {
 		waSender:        sender,
 		twilioAuthToken: token,
 		publicURL:       "https://gw.example",
-		waReplyFn: func(_ context.Context, sender, name string, history []conversationMessage, userText string) (string, error) {
+		waReplyFn: func(_ context.Context, sender, name, _ string, history []conversationMessage, userText string) (string, error) {
 			// echo-with-context so the test can assert sender/name/history reach the front-desk
 			return "reply to " + name + "(" + sender + "): " + userText + " (hist=" + itoa(len(history)) + ")", nil
 		},

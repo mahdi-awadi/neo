@@ -54,7 +54,7 @@ func (g *gateway) handleInboundWhatsApp(w http.ResponseWriter, r *http.Request) 
 	// The Gemini front-desk: discusses to understand intent, hands a summary to the operator
 	// (handoff_to_operator → Neo inbox), and answers/dispatches as needed. Reply = what the
 	// customer sees; the handoff is a side-effect posted to the inbox.
-	reply, err := g.waReplyFn(r.Context(), sender, name, history, body)
+	reply, err := g.waReplyFn(r.Context(), sender, name, strings.TrimSpace(r.PostForm.Get("MessageSid")), history, body)
 	if err != nil {
 		log.Printf("whatsapp: reply failed for %s: %v", maskPhone(sender), err)
 		http.Error(w, "reply failed", http.StatusBadGateway)

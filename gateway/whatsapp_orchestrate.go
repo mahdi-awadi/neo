@@ -42,8 +42,8 @@ Never promise prices, deadlines, or actions you haven't confirmed. Keep every re
 sentences, and stop once you've handed off.`
 
 // whatsappDispatcher routes Gemini's tool calls: dispatch_to_company → Neo ingress (real work),
-// handoff_to_operator → post a summary to the Neo inbox for this customer (closure over phone/name).
-func whatsappDispatcher(ingress ingressFunc, handoff handoffFunc, sender, name string) orchestrator.ToolDispatcher {
+// handoff_to_operator → post a summary to the Neo inbox for this customer (closure over signed inbound metadata).
+func whatsappDispatcher(ingress ingressFunc, handoff handoffFunc, sender, name, messageID string) orchestrator.ToolDispatcher {
 	return func(ctx context.Context, call llm.ToolCall) (any, error) {
 		switch call.Name {
 		case companyTool.Name:
@@ -58,7 +58,7 @@ func whatsappDispatcher(ingress ingressFunc, handoff handoffFunc, sender, name s
 				return nil, fmt.Errorf("handoff_to_operator: empty summary")
 			}
 			intent, _ := call.Args["intent"].(string)
-			if err := handoff(ctx, handoffMsg{Channel: "whatsapp", From: sender, FromName: name, Intent: intent, Summary: summary}); err != nil {
+			if err := handoff(ctx, handoffMsg{Channel: "whatsapp", From: sender, FromName: name, Intent: intent, Summary: summary, MessageID: messageID}); err != nil {
 				return nil, err
 			}
 			return "Logged for the operator. Tell the customer the team will follow up.", nil
@@ -70,13 +70,13 @@ func whatsappDispatcher(ingress ingressFunc, handoff handoffFunc, sender, name s
 
 // replyForWhatsApp runs one Gemini front-desk pass over an inbound WhatsApp message and returns the
 // customer-facing reply. Any handoff/dispatch happens as a side-effect via the dispatcher.
-func replyForWhatsApp(ctx context.Context, reg *llm.Registry, ingress ingressFunc, handoff handoffFunc, sender, name string, history []conversationMessage, userText string) (string, error) {
+func replyForWhatsApp(ctx context.Context, reg *llm.Registry, ingress ingressFunc, handoff handoffFunc, sender, name, messageID string, history []conversationMessage, userText string) (string, error) {
 	res, err := orchestrator.Process(ctx, reg, orchestrator.Config{
 		SystemPrompt: whatsappSystemPrompt,
 		Tools:        []llm.ToolDecl{companyTool, handoffTool},
 		History:      toConvHistory(history),
 		MaxToolHops:  5,
-		Dispatcher:   whatsappDispatcher(ingress, handoff, sender, name),
+		Dispatcher:   whatsappDispatcher(ingress, handoff, sender, name, messageID),
 	}, userText)
 	if err != nil {
 		return "", err

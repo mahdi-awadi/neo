@@ -51,8 +51,8 @@ func main() {
 			AuthToken:  cfg.TwilioAuthToken,
 			From:       cfg.TwilioWhatsAppFrom,
 		}, nil)
-		gw.waReplyFn = func(ctx context.Context, sender, name string, history []conversationMessage, userText string) (string, error) {
-			return replyForWhatsApp(ctx, reg, ingress, handoff, sender, name, history, userText)
+		gw.waReplyFn = func(ctx context.Context, sender, name, messageID string, history []conversationMessage, userText string) (string, error) {
+			return replyForWhatsApp(ctx, reg, ingress, handoff, sender, name, messageID, history, userText)
 		}
 		log.Printf("neo-gateway: WhatsApp front-desk enabled (Gemini triage → operator handoff, from=%s)", cfg.TwilioWhatsAppFrom)
 	}

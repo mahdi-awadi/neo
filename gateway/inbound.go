@@ -40,8 +40,8 @@ type gateway struct {
 	twilioAuthToken string // validates inbound Twilio webhook signatures
 	publicURL       string // gateway's externally-visible base URL (for signature validation)
 	// waReplyFn runs the Gemini front-desk for one inbound WhatsApp message: it carries the
-	// sender's phone/name so the handoff_to_operator tool can post a summary for that customer.
-	waReplyFn func(ctx context.Context, sender, name string, history []conversationMessage, userText string) (string, error)
+	// sender's phone, name and optional Twilio message ID for the operator handoff.
+	waReplyFn func(ctx context.Context, sender, name, messageID string, history []conversationMessage, userText string) (string, error)
 
 	// Voice (Gemini Live front-desk over Twilio Media Streams). Shares twilioAuthToken + publicURL.
 	geminiAPIKey  string      // dials the Gemini Live WS

@@ -123,14 +123,30 @@ test("staff scope loss and revocation during request body read prevent any propo
 test("configured ingress accepts trusted WhatsApp handoffs and keeps legacy voice in its original path", async () => {
   const f = supportFixture();
   try {
-    const ingress = (channel: string, text = "first") => f.post("/inbox", {
-      channel, from: "synthetic@example.invalid", to: "team@example.invalid", text, messageId: "upstream",
+    const ingress = (channel: string, text = "fixture summary", messageId?: string) => f.post("/inbox", {
+      channel, from: "+15555550199", fromName: "Fixture", subject: channel === "voice" ?
+        "Voice call · Support issue" : "WhatsApp · Support issue", text, messageId,
     }, { authorization: "Bearer inbox-fixture" });
-    const wa = await (await ingress("whatsapp")).json();
+    const first = await ingress("whatsapp", "fixture summary", "SM-fixture-A");
+    expect(first.status).toBe(200);
+    const wa = await first.json();
     expect(wa.status).toBe("new");
-    const changed = await ingress("whatsapp", "changed");
+    const retry = await (await ingress("whatsapp", "fixture summary", "SM-fixture-A")).json();
+    expect(retry).toMatchObject({ status: "replay", id: wa.id, caseId: wa.caseId });
+    const changed = await ingress("whatsapp", "other fixture summary", "SM-fixture-A");
     expect(changed.status).toBe(409);
-    expect(await changed.json()).toMatchObject({ ok: false, status: "conflict" });
+    const conflict = await changed.json();
+    expect(conflict).toMatchObject({ ok: false, status: "conflict" });
+    expect(conflict.id).not.toBe(wa.id);
+    expect(f.inbox.support.get(conflict.caseId)?.scope).toBeNull();
+    const different = await (await ingress("whatsapp", "fixture summary", "SM-fixture-B")).json();
+    expect(different.status).toBe("new");
+    expect(different.id).not.toBe(wa.id);
+    const missing = await (await ingress("whatsapp")).json();
+    const missingAgain = await (await ingress("whatsapp")).json();
+    expect(missing.status).toBe("new");
+    expect(missingAgain.status).toBe("new");
+    expect(missingAgain.id).not.toBe(missing.id);
     expect((await ingress("made-up")).status).toBe(400);
     const voice = await (await ingress("voice")).json();
     expect(f.inbox.get(voice.id)?.channel).toBe("voice");
