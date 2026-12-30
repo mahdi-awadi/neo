@@ -141,7 +141,8 @@ export function createRunCommitsRecorder(
   const capture = (sample?: HeadObservation) => observe(() =>
     !env.source && sample?.folder === run.folder ? sample.sha : source.head(run.folder));
   const startHead = capture(run.observed);
-  const repoKey = observe(() => source.repoKey(run.folder));
+  const repoKey = observe(() => !env.source && run.observed?.folder === run.folder && run.observed.mainWorktree
+    ? run.observed.mainWorktree : source.repoKey(run.folder));
   let since = env.now() - env.cfg.clockSkewMs;
   let last = startHead;
   let pending = Promise.all([startHead, repoKey]).then(([head]) => {

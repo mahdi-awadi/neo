@@ -1,10 +1,11 @@
 // ADR-0097 spec §4.1 (F.7): every order in a git folder records its start and end HEAD.
-import { test, expect, describe } from "bun:test";
+import { test, expect, describe, spyOn } from "bun:test";
 import { waitForObservation } from "./helpers/observe";
 import { mkdtempSync, mkdirSync, writeFileSync, existsSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { spawnSync } from "node:child_process";
+import * as childProcess from "node:child_process";
 import { recordFinishedOrder, recordRunHeads, recordStartedOrder } from "../src/engine/run-heads";
 import { dispatchToProject, SUB_CHAT, type DispatchDeps } from "../src/engine/dispatch";
 import { handleMessage } from "../src/engine/pipeline";
@@ -121,6 +122,73 @@ function drivenStart() {
   };
   return { ctl, start };
 }
+
+test("start HEAD and commit attribution share one current Git observation after queue admission", async () => {
+  const { root, dir, head } = project();
+  const deps = makeDeps();
+  const { ctl, start } = drivenStart();
+  const finished = Promise.withResolvers<void>();
+  const commands: string[][] = [];
+  let freshHead: string | undefined;
+  const run = childProcess.spawnSync;
+  const observed = spyOn(childProcess, "spawnSync").mockImplementation(((file: string, args?: readonly string[], options?: childProcess.SpawnSyncOptions) => {
+    if (file === "git" && args?.[0] === "-C" && args[1] === dir) commands.push(args.slice(2));
+    return run(file, args ?? [], options);
+  }) as typeof run);
+  try {
+    await dispatchToProject("proj", "make a change", deps, 1, {
+      start: start as never, root, size: "standard",
+      hooks: { recheckLaunch: () => { freshHead ??= commit(dir); return undefined; }, onEnd: () => finished.resolve() },
+    });
+    await waitForObservation("start on the current HEAD", () => ctl.resolve !== undefined);
+    expect(freshHead).not.toBe(head);
+    expect(deps.ledger.orderFacts(ctl.order!.id).baseSha).toBe(freshHead);
+    const launchQueries = commands.filter(args => args[0] === "worktree" || args.join(" ") === "rev-parse HEAD");
+    expect(launchQueries).toEqual([["worktree", "list", "--porcelain", "-z"]]);
+    const endHead = commit(dir, "a.txt", "worker change\n");
+    ctl.resolve!(good);
+    await finished.promise;
+    await waitForObservation("attribution from the same observation", () => deps.ledger.runCommitsForOrder(ctl.order!.id).length > 0);
+    expect(deps.ledger.runCommitsForOrder(ctl.order!.id).map(row => [row.folder, row.sha])).toEqual([[dir, endHead]]);
+  } finally {
+    observed.mockRestore();
+    ctl.resolve?.(good);
+  }
+});
+
+test("the launch observation distinguishes a linked checkout's HEAD from its main history folder", () => {
+  const { dir, root, head } = project();
+  const linked = join(root, "linked checkout");
+  sh(dir, "worktree", "add", "-qb", "linked", linked);
+  const linkedHead = commit(linked);
+  expect(linkedHead).not.toBe(head);
+  const store = openLedger(":memory:");
+  const order: Order = { id: "linked", source: "neo", folder: linked, task: "t", chatId: 7, createdAt: 1 };
+  expect(recordStartedOrder(store, order, undefined, undefined, true)).toEqual({ folder: linked, sha: linkedHead, mainWorktree: dir });
+  expect(store.orderFacts(order.id).baseSha).toBe(linkedHead);
+  const nested = join(linked, "subdirectory");
+  mkdirSync(nested);
+  expect(recordStartedOrder(store, { ...order, folder: nested, id: "nested" }, undefined, undefined, true))
+    .toEqual({ folder: nested, sha: linkedHead, mainWorktree: dir });
+});
+
+test("an explicitly routed Git launch retains the separate HEAD authority", () => {
+  const { dir, head } = project();
+  const routed = project().dir;
+  const routedHead = commit(routed);
+  expect(routedHead).not.toBe(head);
+  const old = process.env.GIT_DIR;
+  try {
+    process.env.GIT_DIR = join(routed, ".git");
+    const store = openLedger(":memory:");
+    const order: Order = { id: "routed", source: "neo", folder: dir, task: "t", chatId: 7, createdAt: 1 };
+    expect(recordStartedOrder(store, order, undefined, undefined, true)).toEqual({ folder: dir, sha: routedHead });
+    expect(store.orderFacts(order.id).baseSha).toBe(routedHead);
+  } finally {
+    if (old === undefined) delete process.env.GIT_DIR;
+    else process.env.GIT_DIR = old;
+  }
+});
 /** A hub that verifies whatever HEAD is at verify time (so the verification head is real). */
 function hub(mode: VerifyMode, dir: string): VerifyHub {
   const frozen = { kind: "frozen", hash: "h1", policy: { setup: [], checks: [{ name: "test" }], heldOut: false, programs: [], locales: [], paths: { tests: [], docs: [], ui: [], migration: [], contract: [] } } };

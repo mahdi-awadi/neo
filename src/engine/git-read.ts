@@ -283,6 +283,27 @@ export function parseWorktrees(porcelain: string): WorktreeEntry[] {
     });
 }
 
+/** A fresh launch observation. A linked checkout's HEAD belongs to its own
+ * entry, while commit history belongs to the first (main) worktree. */
+export function launchWorktreeFacts(folder: string): { mainWorktree: string; head?: string } | undefined {
+  // An explicit Git routing override can make HEAD differ from the worktree
+  // listing even when a listed path matches. Let the individual reads handle it.
+  if (Object.keys(process.env).some(k => k.startsWith("GIT_") && !CHECKOUT_LIMITS.has(k) &&
+      k !== "GIT_TERMINAL_PROMPT" && k !== "GIT_OPTIONAL_LOCKS")) return;
+  if (unversionedFolder(folder)) return;
+  const result = gitRun(folder, ["worktree", "list", "--porcelain", "-z"]);
+  const text = result.stdout;
+  if (result.status !== 0 || !text.startsWith("worktree ") || !text.endsWith("\0\0") || /[\r\n]/.test(text)) return;
+  const entries = parseWorktrees(text.replaceAll("\0", "\n"));
+  const mainWorktree = entries[0]?.path;
+  if (!mainWorktree) return;
+  const resolved = realpathSync.native(folder);
+  const matches = entries.filter(entry => entry.path === resolved);
+  const checkout = matches.length === 1 ? matches[0] : undefined;
+  const head = !checkout?.bare && !checkout?.prunable ? checkout?.head : undefined;
+  return { mainWorktree, ...(head && /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(head) && /[1-9a-f]/.test(head) ? { head } : {}) };
+}
+
 /** The handoff note is written FOR a reset, so it never counts as uncommitted work (ADR-0021). */
 const HANDOFF_NOTE = "HANDOFF.md";
 

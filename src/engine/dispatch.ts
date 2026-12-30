@@ -1105,8 +1105,10 @@ export async function dispatchToProject(
     !folderSession.customerDriven && (folderSession.currentRun?.orderId ?? folderSession.order.id) === acceptedOwner.orderId)
     ? folderSession : undefined;
   const ownedResume = () => {
+    // Rechecking can only confirm the owner accepted before preparation.
+    if (!acceptedOwner) return;
     const current = continuity?.owner();
-    if (!current || acceptedOwner?.orderId !== current.orderId || acceptedOwner.sessionId !== current.sessionId) return;
+    if (!current || acceptedOwner.orderId !== current.orderId || acceptedOwner.sessionId !== current.sessionId) return;
     if (existing && deps.registry.get(existing.id)?.sdkSessionId !== current.sessionId) return;
     return current.sessionId;
   };
@@ -1510,7 +1512,8 @@ export async function dispatchToProject(
     }
   }
   const dispatchAttempt: TodoAttempt | undefined = privateAttempt ?? (!wasRunning && !replay && todoId !== undefined && hooks.onFinalized ? {todoId,orderId:order.id} : undefined);
-  const startObservation = prepared ? undefined : recordStartedOrder(deps.ledger, order, { cause, parentOrderId: opts.parentOrderId }, todoId);
+  const sampleMainWorktree = !prepared && !customer && !replay && (deps.historyCfg?.runCommits ?? RUN_COMMITS_DEFAULTS).enabled;
+  const startObservation = prepared ? undefined : recordStartedOrder(deps.ledger, order, { cause, parentOrderId: opts.parentOrderId }, todoId, sampleMainWorktree);
   // A failed private launch may have no runtime yet. It still cannot use the host checkout.
   const readPrivateHead = prepared ? () => privateRuntime?.commitFinishGit.head(order.folder) : undefined;
   // Run commits (W7 spec §8.1): contained inside; marked at the run's end below. Customer lanes keep out of the operator's history.

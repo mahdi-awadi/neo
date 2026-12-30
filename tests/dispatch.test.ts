@@ -3030,6 +3030,12 @@ test("queued dispatch resumes only its durable task and billing owner", async ()
     saved.setMeta("worker-context-launch:old-thread", { provider: recorded, contextTokens: 200000, orderSize: "ordinary", model: "opus", claudeBilling: previousBilling ?? "subscription" }, 0);
     saved.close?.();
     d.ledger = openLedger(path);
+    let ownerReads = 0;
+    const readOwner = d.ledger.lastDispatchSessionOwner;
+    d.ledger.lastDispatchSessionOwner = (folder, chat) => {
+      ownerReads++;
+      return readOwner(folder, chat);
+    };
     const seen = Promise.withResolvers<string | undefined>();
     const message = await dispatchToProject("project", "work", d, 1, {
       root, todoId:queued.id, signals:() => ({occupancy:0,turns:1,ageMs:0,idleMs:0}),
@@ -3040,7 +3046,9 @@ test("queued dispatch resumes only its durable task and billing owner", async ()
       }) as never,
     });
     expect(message).toContain("dispatched");
-    expect(await seen.promise).toBe(related && provider === recorded && previousBilling !== "api" ? "old-thread" : undefined);
+    const ownsSession = related && provider === recorded && previousBilling !== "api";
+    expect(await seen.promise).toBe(ownsSession ? "old-thread" : undefined);
+    if (!ownsSession) expect(ownerReads).toBe(1);
   }
 });
 

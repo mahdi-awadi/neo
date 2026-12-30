@@ -62,3 +62,15 @@ and optional locks off. Use the existing reader when other Git variables
 may select a different checkout, configuration or index. Private executors keep their
 own inventory. The measure of benefit is response time for other commands
 while Git runs. An individual status check can take longer.
+
+## Shared launch observation · 30 December 2026
+
+When dispatch records run commits, the initial order HEAD and the repository's
+main worktree can come from one bounded `git worktree list --porcelain -z` at
+the order's launch boundary. A linked checkout uses the HEAD from its own exact
+entry and attributes commits to the first worktree. This observation follows
+launch rechecks and is separate from the earlier size baseline and the end HEAD.
+
+A nested checkout, prunable match or unborn HEAD needs an independent HEAD
+read. Explicit Git routing and ambiguous worktree listings use the separate
+reads. A private executor keeps authority over its own provenance.

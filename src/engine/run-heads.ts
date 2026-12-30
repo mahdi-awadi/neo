@@ -7,7 +7,7 @@
  * reach the caller. For a lane the folder is its worktree. Generic by design: any lane kind, including
  * the later `pr` lane (T12/T18), gets run heads from the same two call sites in dispatch with no change here.
  */
-import { headOf } from "./git-read";
+import { headOf, launchWorktreeFacts } from "./git-read";
 import { faults } from "./fault";
 import type { Cause, Ledger, OrderEndFacts } from "./ledger";
 import type { Order, Provider } from "../types";
@@ -15,7 +15,7 @@ import type { Order, Provider } from "../types";
 type HeadsLedger = Pick<Ledger, "orderFacts" | "setOrderStart" | "setOrderEnd">;
 
 /** Shared only between synchronous observers of one launch or completion. */
-export interface HeadObservation { folder: string; sha: string | undefined }
+export interface HeadObservation { folder: string; sha: string | undefined; mainWorktree?: string }
 
 /** Sample before taking the write lock. In a private workspace the only allowed
  * source is the supplied reader, even if it fails or has no HEAD. */
@@ -26,8 +26,12 @@ function observe(order: Order, read?: () => string | undefined): HeadObservation
 
 /** Persist a canonical launch and its initial facts in a single SQLite commit.
  * A private launch already has its own binding transaction and Git authority. */
-export function recordStartedOrder(ledger: Ledger, order: Order, links?: { cause?: Cause; parentOrderId?: string }, todoId?: number): HeadObservation {
-  const sampled = observe(order);
+export function recordStartedOrder(ledger: Ledger, order: Order, links?: { cause?: Cause; parentOrderId?: string }, todoId?: number, sampleMainWorktree = false): HeadObservation {
+  const worktrees = sampleMainWorktree
+    ? faults.guard("runHeads.worktrees", () => launchWorktreeFacts(order.folder), { orderId: order.id, folder: order.folder })
+    : undefined;
+  const sampled = observe(order, worktrees?.head ? () => worktrees.head : undefined);
+  if (worktrees) sampled.mainWorktree = worktrees.mainWorktree;
   ledger.transaction(() => {
     ledger.recordOrder(order, links);
     recordRunHeads.start(ledger, order.id, order.folder, sampled);
