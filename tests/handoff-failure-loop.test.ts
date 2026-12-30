@@ -2,7 +2,7 @@
 // note (timeout, error) left the old session untouched and recorded nothing. The queue then started the
 // next attempt at once: another 3-minute handoff on the same fat session, for ever, while every todo read
 // "the project's session is writing its handoff note" with no session shown.
-import { afterAll, afterEach, expect, setSystemTime, test } from "bun:test";
+import { afterAll, afterEach, expect, test } from "bun:test";
 import { mkdtempSync, mkdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { tmpdir } from "node:os";
@@ -16,7 +16,7 @@ import { openLedger } from "../src/engine/ledger";
 import { createRegistry } from "../src/engine/registry";
 import { createMeter } from "../src/engine/budget";
 import { openTrustStore } from "../src/engine/trust";
-import { SUB_CHAT, type DispatchDeps } from "../src/engine/dispatch";
+import { dispatchToProject, SUB_CHAT, type DispatchDeps } from "../src/engine/dispatch";
 import type { RunDeps, SessionRun } from "../src/engine/session-runner";
 
 const note = HANDOFF_SECTIONS.map((section) => `## ${section}\nowned progress and next step`).join("\n\n");
@@ -95,14 +95,16 @@ function rig(ok: { value: boolean }, during?: { hook?: () => void }, legacy = fa
   const prior = { id: "old-big", source: "neo" as const, folder, task: "earlier big order", chatId: SUB_CHAT, createdAt: 1 };
   const s = registry.add(prior, 1); registry.setStatus(s.id, "idle"); registry.setSdkSessionId(s.id, "big-original", "subscription");
   ledger.recordOrder(prior); ledger.recordSession(prior.id, "big-original", "subscription");
-  if (!legacy) recordSessionContextLaunch(ledger, { sdkSessionId: "big-original", ...profileDeps(cfg, "dispatch", { orderSize: "big" }) });
+  if (!legacy) recordSessionContextLaunch(ledger, { sdkSessionId: "big-original", claudeBilling: "subscription", ...profileDeps(cfg, "dispatch", { orderSize: "big" }) });
   const todo = ledger.addTodo({ project: "project", folder, brief: "next request", workClass: "interactive", createdBy: "operator", size: "standard" }, 2);
-  const state = { started: 0, handoffs: 0, now: Date.now() };
-  const queue = createTodoQueue({ ledger, registry, now: () => Date.now(), waitAlertMs: () => 10 * 60_000, onFailure: () => "continue", dispatchOpts: {
+  if (!legacy) ledger.setOrderStart(prior.id, { todoId: todo.id });
+  const state = { started: 0, handoffs: 0, now: Date.now(), seen: [] as Array<{ task: string; resume?: string }> };
+  const dispatchOpts: NonNullable<Parameters<typeof dispatchToProject>[4]> = {
     root,
     signals: (_folder, id) => legacy ? { occupancy: 0, turns: 0, idleMs: 0, ageMs: 0 } : ({ occupancy: id === "big-original" ? .25 : 0, contextTokens: id === "big-original" ? 250000 : 0, turns: 1, ageMs: 0, idleMs: 0 }),
-    start: (_order, _handlers, _selected: RunDeps = {}) => {
+    start: (order, _handlers, selected: RunDeps = {}) => {
       state.started++;
+      state.seen.push({ task: order.task, resume: selected.resume });
       return { followUp() {}, queued: () => 0, active: () => true, closed: () => false, close() {}, interrupt: async () => {}, done: new Promise(() => {}) } as SessionRun;
     },
     handoff: async (session, policy, handoffDeps) => {
@@ -110,9 +112,18 @@ function rig(ok: { value: boolean }, during?: { hook?: () => void }, legacy = fa
       during?.hook?.();
       await runHandoff(session, policy, { ...handoffDeps, run: async () => ok.value ? ({ ok: true, sessionId: "big-original", summary: note, costUsd: 0 }) : ({ ok: false, sessionId: "big-original", summary: "timed out, no note", costUsd: 0 }) });
     },
-  } });
+  };
+  const queue = createTodoQueue({ ledger, registry, now: () => Date.now(), waitAlertMs: () => 10 * 60_000,
+    onFailure: () => "continue", dispatchOpts });
   queue.setLauncher(() => ({ deps, replyChat: 1 }));
-  return { folder, ledger, registry, queue, todo, state, policy: cfg.contextPolicy };
+  const followUp = async (onRefused?: (reason: string) => void) => {
+    const status = await dispatchToProject("project", "explicitly continue my earlier work", deps, 1, {
+      ...dispatchOpts, workClass: "interactive", hooks: { onRefused },
+    });
+    await tick();
+    return status;
+  };
+  return { folder, ledger, registry, queue, todo, state, followUp, policy: cfg.contextPolicy };
 }
 
 test("a required handoff never directs a worker to read or write a redirected note", async () => {
@@ -272,14 +283,13 @@ function legacyRig() {
   return { ...rig({ value: false }, undefined, true), config };
 }
 
-test("an expired completed session gets a durable engine note before the next queued launch", async () => {
-  const { folder, ledger, registry, queue, state } = legacyRig();
+test("an explicit interactive continuation of an expired completed session gets a durable engine note", async () => {
+  const { folder, ledger, registry, followUp, state } = legacyRig();
   ledger.recordOutcome("old-big", "done", "completed earlier work");
   const other = { id: "other", source: "neo" as const, folder, task: "unrelated", chatId: 99, createdAt: 2 };
   ledger.recordOrder(other);
   ledger.recordSession(other.id, "different", "codex");
-  await queue.pump();
-  await tick();
+  await followUp();
   expect(state.started).toBe(1);
   expect(state.handoffs).toBe(0);
   expect(ledger.lastSessionFor(folder, SUB_CHAT)).toBeUndefined();
@@ -295,30 +305,24 @@ test("an expired completed session gets a durable engine note before the next qu
 });
 
 test("ADR-0167: a customer order in the history keeps the hold and the wait text gives the side-lane way out", async () => {
-  const { folder, ledger, todo, queue, state } = legacyRig();
+  const { folder, ledger, followUp, state } = legacyRig();
   ledger.recordOutcome("old-big", "done", "completed earlier work");
   ledger.recordOrder({ id: "cust", source: "customer", folder, task: "customer mail", chatId: SUB_CHAT, createdAt: 0 });
   ledger.recordSession("cust", "customer-id", "subscription");
   ledger.recordOutcome("cust", "done", "answered");
-  await queue.pump();
-  await tick();
+  let reason: string | undefined;
+  const text = await followUp((refused) => { reason = refused; });
   expect(state.started).toBe(0);
-  const text = readTodoWait(ledger, todo.id)!.text;
   expect(text).toContain("a customer order is in its history");
   expect(text).toContain("cancel the todo and send it again as a side lane");
   expect(text).not.toContain("tries again");
-  expect(readTodoWait(ledger, todo.id)!.reason).toBe("customer_history");
-  setSystemTime(new Date(Date.now() + 11 * 60_000));
-  try { await queue.pump(); await tick(); } finally { setSystemTime(); }
-  const card = ledger.attentionRows("project", "verify").find((a) => a.kind === "todo_wait" && a.key === `todo:${todo.id}`)!;
-  expect(card.detail).toContain("send it again as a side lane");
-  expect(card.detail).not.toContain("handed off (a worker note");
+  expect(reason).toBe("customer_history");
+  expect(text).not.toContain("handed off (a worker note");
 });
 
 test("no context evidence without a completed order never authorizes a fresh launch", async () => {
-  const { folder, ledger, queue, state } = legacyRig();
-  await queue.pump();
-  await tick();
+  const { folder, ledger, followUp, state } = legacyRig();
+  await followUp();
   expect(state.started).toBe(0);
   expect(ledger.lastSessionFor(folder, SUB_CHAT)).toBe("big-original");
   expect(ledger.pendingHandoff(folder)).toBeUndefined();
@@ -326,7 +330,7 @@ test("no context evidence without a completed order never authorizes a fresh lau
 
 for (const obstacle of ["unreadable-store", "partial-session", "failed-record"] as const) {
   test("expired resume preserves the old id on " + obstacle, async () => {
-    const { folder, ledger, queue, state, config } = legacyRig();
+    const { folder, ledger, followUp, state, config } = legacyRig();
     ledger.recordOutcome("old-big", "done", "completed earlier work");
     if (obstacle === "unreadable-store") process.env.CLAUDE_CONFIG_DIR = join(config, "absent");
     if (obstacle === "partial-session") {
@@ -334,8 +338,7 @@ for (const obstacle of ["unreadable-store", "partial-session", "failed-record"] 
       ledger.recordSession("partial", "big-original", "subscription");
     }
     if (obstacle === "failed-record") ledger.recordContextEvent = () => { throw new Error("storage failed"); };
-    await queue.pump();
-    await tick();
+    await followUp();
     expect(state.started).toBe(0);
     expect(ledger.lastSessionFor(folder, SUB_CHAT)).toBe("big-original");
     expect(ledger.pendingHandoff(folder)).toBeUndefined();
@@ -436,13 +439,27 @@ test("ADR-0167: a blocked sibling session keeps the folder held", () => {
   expect(ledger.lastSessionFor(folder, SUB_CHAT)).toBe("big-original");
 });
 
-test("ADR-0167: the queue starts a fresh worker when the finished transcript is unreadable", async () => {
-  const { folder, ledger, queue, state } = endedRig("malformed");
+test("ADR-0167: an interactive continuation starts fresh when its finished transcript is unreadable", async () => {
+  const { folder, ledger, followUp, state } = endedRig("malformed");
+  await followUp();
+  expect(state.started).toBe(1);
+  expect(state.handoffs).toBe(0);
+  expect(ledger.lastSessionFor(folder, SUB_CHAT)).toBeUndefined();
+  expect(state.seen[0]?.task).toContain("transcript cannot be measured");
+});
+
+for (const completed of [true, false]) test(`an independent queued todo starts cold with ${completed ? "completed" : "unfinished"} legacy work`, async () => {
+  const { folder, ledger, registry, queue, state } = endedRig("malformed", completed ? "done" : null);
   await queue.pump();
   await tick();
   expect(state.started).toBe(1);
   expect(state.handoffs).toBe(0);
-  expect(ledger.lastSessionFor(folder, SUB_CHAT)).toBeUndefined();
+  expect(state.seen[0]?.resume).toBeUndefined();
+  expect(state.seen[0]?.task).not.toContain("transcript cannot be measured");
+  expect(state.seen[0]?.task).not.toContain("earlier big order");
+  expect(ledger.lastSessionFor(folder, SUB_CHAT)).toBe("big-original");
+  expect(registry.get("old-big")?.sdkSessionId).toBe("big-original");
+  expect(ledger.pendingHandoff(folder)).toBeUndefined();
 });
 
 test("ADR-0167: a symlinked transcript's target never reaches the engine note", () => {

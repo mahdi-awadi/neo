@@ -62,11 +62,11 @@ import { openTrustStore } from "../src/engine/trust";
 import { briefForSize, briefWithProjectDocs, dispatchToProject, type DispatchDeps } from "../src/engine/dispatch";
 import type { RunHandlers, RunResult } from "../src/engine/session-runner";
 import { createTodoQueue } from "../src/engine/todo-queue";
-import { continuationBrief, neoNotePath } from "../src/engine/context-policy";
+import { continuationBrief, HANDOFF_SECTIONS, neoNotePath, runHandoff } from "../src/engine/context-policy";
 import { retryBrief } from "../src/engine/todo-retry";
 import { listOpen } from "../src/engine/attention";
 import { DEFAULT_LANES_CFG } from "../src/engine/lanes";
-import { CUSTOMER_CHAT } from "../src/engine/chats";
+import { CUSTOMER_CHAT, SUB_CHAT } from "../src/engine/chats";
 import type { OrderSize } from "../src/engine/order-size";
 
 const settle = (ms = 30) => new Promise((r) => setTimeout(r, ms));
@@ -328,17 +328,32 @@ test("the transition line names the next todo with its tag", async () => {
   expect(s.replies).toContain("eticket-v3: done #1, starting #2 [standard] 'add a filter'");
 });
 
-test("(b) a quick todo delivered into a live session is recorded big, by Neo, and the reply says why", async () => {
+test("a same-task quick continuation delivered into a live session is recorded big with its reason", async () => {
   const s = queueSetup();
-  const live = s.registry.add({ id: "d1", source: "neo", folder: s.folder, task: "x", chatId: -2, createdAt: 0 }, 0);
-  s.registry.setStatus(live.id, "running");
+  const work = { project: "eticket-v3", folder: s.folder, brief: "fix the picker",
+    workClass: "interactive", createdBy: "operator", size: "quick" } as const;
+  const previous = s.ledger.addTodo(work, 1);
+  const order = { id: "d1", source: "neo", folder: s.folder, task: work.brief, chatId: SUB_CHAT, createdAt: 2 } as const;
+  s.ledger.recordOrder(order);
+  s.ledger.setOrderStart(order.id, { todoId: previous.id });
+  s.ledger.recordSession(order.id, "same-task-session", "subscription");
+  s.ledger.setMeta("worker-context-launch:same-task-session", {
+    provider: "subscription", claudeBilling: "subscription", model: "sonnet", orderSize: "ordinary", contextTokens: 200000,
+  }, 2);
+  s.ledger.updateTodo(previous.id, { status: "done", orderId: order.id });
+  const continuation = s.ledger.continueTodo(previous.id, work, 3);
+
+  const live = s.registry.add(order, 2);
+  s.registry.setSdkSessionId(live.id, "same-task-session", "subscription");
   const followUps: string[] = [];
   s.registry.attachControl(live.id, { followUp: (t: string) => void followUps.push(t), queued: () => 0, active: () => false, interrupt: async () => {} });
-  const out = await s.submit("fix the picker", { size: "quick" });
+  await s.queue.pump();
   expect(followUps).toEqual([briefWithProjectDocs("fix the picker")]);
-  expect(s.ledger.todoById(1)).toMatchObject({ status: "done", size: "big", sizeBy: "engine" });
-  expect(s.ledger.listEvents({ kind: "todo_size_forced" })[0]!.data).toMatchObject({ id: 1, from: "quick", to: "big" });
-  expect(out).toContain("— size big (delivered into a live session: no size guard there)");
+  expect(s.runs).toHaveLength(0);
+  expect(s.ledger.todoById(continuation.id)).toMatchObject({ status: "done", size: "big", sizeBy: "engine" });
+  expect(s.ledger.listEvents({ kind: "todo_size_forced" })[0]!.data).toMatchObject({
+    id: continuation.id, from: "quick", to: "big", why: "delivered into a live session, where no size guard can attach",
+  });
 });
 
 // ADR-0072 (spec §9, AC 22): engine-made todos get their size by rule.
@@ -525,19 +540,24 @@ test("concurrent queue pumps reserve one head while its required warm transition
   let handoffCalls = 0;
   const s = queueSetup({ git: true, deps: { contextPolicy: { sweetSpotPct: .4, checkpointPct: .6, emergencyPct: .9, handoffNoteMaxChars: 20000, handoffOrientationMaxSteps: 70, maxTurns: 200, maxAgeMs: 1e12, handoffTimeoutMs: 1000, staleResumePct: .35, cacheTtlFallbackMs: 3600000, cacheTtlMinObservations: 5 } }, dispatchOpts: {
     signals: () => ({ occupancy: .1, contextTokens: 10000, turns: 1, ageMs: 1, idleMs: 0 }),
-    handoff: async (target) => {
+    handoff: async (target, policy, handoffDeps) => {
       handoffCalls++;
       await new Promise<void>((resolve) => { release = resolve; });
-      s.registry.setSdkSessionId(target.id, "");
-      s.ledger.clearSessionsFor(s.folder);
-      s.ledger.recordContextEvent(s.folder, "handoff", .1, 1000, { boundary: "resume", reason: "model-change" });
+      const note = HANDOFF_SECTIONS.map(section => `## ${section}\nfinish the first todo`).join("\n\n");
+      await runHandoff(target, policy, { ...handoffDeps, run: async () => done(note) });
     },
   } });
-  const prior = s.registry.add({ id: "prior", source: "neo", folder: s.folder, task: "prior", chatId: 1, createdAt: 0 }, 0);
+  const firstTodo = s.ledger.addTodo({
+    project: "eticket-v3", folder: s.folder, brief: "first", workClass: "interactive", createdBy: "operator", size: "big",
+  }, 1);
+  const prior = s.registry.add({ id: "prior", source: "neo", folder: s.folder, task: "prior", chatId: SUB_CHAT, createdAt: 0 }, 0);
   s.registry.setStatus(prior.id, "idle");
-  s.registry.setSdkSessionId(prior.id, "old-sonnet");
-  s.ledger.setMeta("worker-context-launch:old-sonnet", { provider: "subscription", model: "sonnet", effort: "high", contextTokens: 200000, orderSize: "ordinary" }, 0);
-  const first = s.submit("first", { size: "big" });
+  s.registry.setSdkSessionId(prior.id, "old-sonnet", "subscription");
+  s.ledger.recordOrder(prior.order);
+  s.ledger.setOrderStart(prior.id, { todoId: firstTodo.id });
+  s.ledger.recordSession(prior.id, "old-sonnet", "subscription");
+  s.ledger.setMeta("worker-context-launch:old-sonnet", { provider: "subscription", claudeBilling: "subscription", model: "sonnet", effort: "high", contextTokens: 200000, orderSize: "ordinary" }, 0);
+  const first = s.queue.pump();
   await waitForObservation("warm transition before concurrent pumps", () => handoffCalls > 0);
   expect(handoffCalls).toBe(1);
   expect(s.runs).toHaveLength(0);
@@ -549,11 +569,14 @@ test("concurrent queue pumps reserve one head while its required warm transition
   await first;
   expect(handoffCalls).toBe(1);
   expect(s.runs).toHaveLength(1);
+  expect(s.runs[0]?.task).toContain("finish the first todo");
   expect(s.ledger.todoById(1)?.status).toBe("running");
   expect(s.ledger.todoById(2)?.status).toBe("queued");
   s.runs[0]!.finish(done());
   await waitForObservation("next worker on the reserved queue", () => s.runs.length >= 2);
   expect(s.runs).toHaveLength(2);
+  expect(s.runs[1]?.deps.resume).toBeUndefined();
+  expect(s.runs[1]?.task).not.toContain("finish the first todo");
   s.runs[1]!.finish(done());
   await waitForObservation("reserved queue drained", () => s.ledger.todoById(2)?.status === "done");
 });

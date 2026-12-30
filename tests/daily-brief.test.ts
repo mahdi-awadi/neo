@@ -7,7 +7,7 @@ import { raise, type AttentionDraft } from "../src/engine/attention";
 import { runDigest } from "../src/engine/attention-actions";
 import { DEFAULT_BRIEF_CFG, readBriefCfg, briefSections, gatherBrief, briefKeepsDecision, type BriefCfg } from "../src/engine/daily-brief";
 import { raceSummary, type GoldenReport } from "../src/engine/golden-report";
-import { resolveSecretaryLoop } from "../src/engine/loops";
+import { resolveSecretaryLoop, SECRETARY } from "../src/engine/loops";
 import { openDecisionsRule } from "../src/engine/loop-gate";
 
 const H = 3_600_000, DAY = 24 * H;
@@ -103,7 +103,7 @@ test("brief on: the secretary leaves decisions older than the age to the brief (
   const now = Date.now();
   seed(l, now);
   const cfg = { brief: on(), companyFolder: "/c", secretaryCron: "0 * * * *", secretaryStaleHours: 24 } as never;
-  const loop = { name: "secretary", secretary: true, folder: "", prompt: "Queue:\n{{OPEN_DECISIONS}}", trigger: { kind: "manual" }, goal: {}, bounds: {} } as never;
+  const loop = resolveSecretaryLoop(SECRETARY, cfg);
   const r = resolveSecretaryLoop(loop, cfg, l, now);
   expect(r.prompt).toContain("new one?");
   expect(r.prompt).not.toContain("old one?");
@@ -111,10 +111,18 @@ test("brief on: the secretary leaves decisions older than the age to the brief (
   expect(reminded).toEqual([["old one?", 0], ["new one?", 1]]);
   expect(briefKeepsDecision(on(), { createdAt: now - 72 * H }, now)).toBe(true);
   expect(briefKeepsDecision(DEFAULT_BRIEF_CFG, { createdAt: now - 72 * H }, now)).toBe(false);
-  // The gate: only old decisions open → quiet.
-  const onlyOld = { listOpenDecisions: () => [{ id: "x", createdAt: now - 72 * H }] as never };
-  expect(openDecisionsRule({} as never, onlyOld, { now, brief: on() }).fire).toBe(false);
-  expect(openDecisionsRule({} as never, onlyOld, { now }).fire).toBe(true);
+  const onlyOld = openLedger(":memory:");
+  onlyOld.openDecision({ kind: "decision", project: "gold", folder: "/fixture/gold", question: "old one?" }, now - 72 * H);
+  onlyOld.openDecision({
+    kind: "decision", project: "gold", folder: "/fixture/gold", question: "tainted", tainted: true,
+  }, now - H);
+  const scheduled = { now, scheduled: true };
+  expect(openDecisionsRule(loop, onlyOld, { ...scheduled, brief: on() }).fire).toBe(false);
+  const fire = openDecisionsRule(loop, onlyOld, scheduled);
+  expect(fire.fire).toBe(true);
+  expect(fire).toMatchObject({ decisions: [{ question: "old one?" }] });
+  const unrelated = { ...loop, secretary: false, folder: "/fixture/another-project" };
+  expect(openDecisionsRule(unrelated, onlyOld, scheduled).fire).toBe(false);
 });
 
 test("raceSummary: one line per harness from the report totals", () => {

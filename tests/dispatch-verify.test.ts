@@ -387,26 +387,54 @@ test("no verdict and no report finish: a Codex read-only lane (1.3.6); a deliver
   expect(d.ledger.orderFacts(ctl.order!.id).verdict).toBeUndefined();
 });
 
-test("a brief delivered into a live session gets no sections (1.13.2)", async () => {
-  const { root, head } = project();
+test("an explicit interactive brief delivered into a live session gets no sections (1.13.2)", async () => {
+  const { root, dir, head } = project();
   const rig = fakeHub("enforce", head);
   const { d } = makeDeps({ verify: rig.hub, verbatimOrder: { enabled: true, maxChars: 4000 } });
-  const { ctl, start } = drivenStart();
-  const live = { ...start };
-  void live;
-  const followUps: string[] = [];
-  const run = (o: Order, h: RunHandlers, rd?: Record<string, unknown>) => {
-    const r = start(o, h, rd);
-    return { ...r, followUp: (t: string) => void followUps.push(t), active: () => false };
+  const trace = createTrace({ ledger: d.ledger, registry: d.registry, now: () => 1000, settleCfg: () => DEFAULT_DECISION_SETTLE });
+  const { ctl, start, started } = drivenStart();
+  const enqueue = (brief: string) => d.ledger.addTodo({
+    project: "proj", folder: dir, brief, workClass: "interactive", createdBy: "operator",
+  });
+  const first = enqueue("first");
+  const unrelated = enqueue("independent task");
+  let starts = 0;
+  const run = (order: Order, handlers: RunHandlers, deps?: RunDeps) => {
+    starts++;
+    return start(order, handlers, deps);
   };
-  await dispatchToProject("proj", "first", d, 1, { start: run as never, root, todoId: 7 });
-  await wait();
-  await dispatchToProject("proj", "second brief", d, 1, { start: run as never, root, todoId: 8 });
-  expect(followUps.some((t) => t.includes("second brief"))).toBe(true);
-  expect(followUps.join("\n")).not.toContain(VERIFICATION_START);
-  expect(followUps.join("\n")).not.toContain(VERBATIM_START);
-  ctl.resolve!(good);
-  await wait();
+  await dispatchToProject("proj", first.brief, d, 1, {
+    start: run as never, root, todoId: first.id, workClass: "interactive",
+    cause: trace.inbound({ chatId: 1, text: "start the first task", surface: "telegram" }),
+  });
+  await started;
+  try {
+    expect(ctl.order?.task).toContain(VERIFICATION_START);
+    expect(ctl.order?.task).toContain(VERBATIM_START);
+    let refused: string | undefined;
+    await dispatchToProject("proj", unrelated.brief, d, 1, {
+      start: run as never, root, todoId: unrelated.id, workClass: "interactive",
+      hooks: { onRefused: reason => { refused = reason; } },
+    });
+    expect(refused).toBe("busy");
+    expect(d.ledger.todoById(unrelated.id)).toEqual(unrelated);
+    expect(ctl.followUps).toHaveLength(0);
+
+    let delivered: string | undefined;
+    await dispatchToProject("proj", "second brief", d, 1, {
+      start: run as never, root, workClass: "interactive",
+      cause: trace.inbound({ chatId: 1, text: "clarify my first task", surface: "telegram" }),
+      hooks: { onLaunched: (_order, mode) => { delivered = mode; } },
+    });
+    expect(delivered).toBe("delivered");
+    expect(starts).toBe(1);
+    expect(ctl.followUps.some((text) => text.includes("second brief"))).toBe(true);
+    expect(ctl.followUps.join("\n")).not.toContain(VERIFICATION_START);
+    expect(ctl.followUps.join("\n")).not.toContain(VERBATIM_START);
+  } finally {
+    ctl.resolve!(good);
+    await wait();
+  }
 });
 
 test("Stop hook: enforce + Claude + stopHook only; its timeout is ceil(total/1000)+60; Codex gets one stop_hook_unavailable (1.6.1, 1.6.6)", async () => {

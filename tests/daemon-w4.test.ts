@@ -264,7 +264,15 @@ describe("the replay runner", () => {
       ledger: { orderTokens: () => undefined } as never, dispatchDeps: () => ({ ledger: {} }) as never, cfg: () => readReplayCfg({ enabled: true, worktreeRoot: "/r" }), harness: () => ({ sha: "", cfgHash: "" }),
       now: () => T0, heldByReserve: () => false, holdPollMs: () => 1, announce: () => {}, report: () => {}, dispatch,
     })!({ project: "p", brief: "b", size: "standard", workKind: "bug", acceptance: [], todoId: 1, baseSha: "a", policyHash: "p", verifyMode: "enforce" } as never, { runId: 1, batch: "b" });
-    expect(out).toEqual({ state: "failed", detail: "not started: replay_worktree" });
+    expect(out).toEqual({
+      state: "failed",
+      detail: "not started: replay_worktree",
+      usageReceipt: JSON.stringify({
+        bookings: 0,
+        tokenGaps: ["no provider usage receipt"],
+        costGaps: ["no provider usage receipt"],
+      }),
+    });
   });
 });
 

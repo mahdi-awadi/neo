@@ -28,16 +28,17 @@ for (const fault of ["note-persistence", "git-unavailable"] as const) test(`abso
   const prior = { id: "absolute-owned", source: "neo" as const, folder, task: "unfinished owned task", chatId: SUB_CHAT, createdAt: 1 };
   const s = registry.add(prior, 1); registry.setStatus(s.id, "idle"); registry.setSdkSessionId(s.id, "big-original", "subscription");
   ledger.recordOrder(prior); ledger.recordSession(prior.id, "big-original", "subscription");
-  recordSessionContextLaunch(ledger, { sdkSessionId: "big-original", ...profileDeps(cfg, "dispatch", { orderSize: "big" }) });
+  recordSessionContextLaunch(ledger, { sdkSessionId: "big-original", claudeBilling: "subscription", ...profileDeps(cfg, "dispatch", { orderSize: "big" }) });
   const cause = { msgId: 81, threadId: 82 };
   const todo = ledger.addTodo({ project: "project", folder, brief: "finish the same request", workClass: "interactive", createdBy: "operator", size: "big", cause }, 2);
+  ledger.setOrderStart(prior.id, { todoId: todo.id });
   ledger.recordEvent("todo_size_set", { folder, data: { id: todo.id, override: "big" }, cause });
   let started = 0; let handoffs = 0;
   const queue = createTodoQueue({ ledger, registry, onFailure: () => "continue", dispatchOpts: {
     root,
     signals: (_folder, id) => ({ occupancy: id === "big-original" ? .25 : 0, contextTokens: id === "big-original" ? 250000 : 0, turns: 1, ageMs: 0, idleMs: 0 }),
-    start: (_order, _handlers, selected: RunDeps = {}) => {
-      started++; expect(selected.resume).toBeUndefined(); expect(selected.contextTokens).toBe(1000000);
+    start: (order, _handlers, selected: RunDeps = {}) => {
+      started++; expect(order.task).toContain("owned progress and next step"); expect(selected.resume).toBeUndefined(); expect(selected.contextTokens).toBe(1000000);
       return { followUp() {}, queued: () => 0, active: () => true, closed: () => false, close() {}, interrupt: async () => {}, done: new Promise(() => {}) } as SessionRun;
     },
     handoff: async (session, policy, handoffDeps) => {
@@ -78,15 +79,16 @@ test("absolute resume checkpoint on a dirty tree hands off the idle session once
   const prior = { id: "absolute-dirty", source: "neo" as const, folder, task: "earlier task", chatId: SUB_CHAT, createdAt: 1 };
   const s = registry.add(prior, 1); registry.setStatus(s.id, "idle"); registry.setSdkSessionId(s.id, "big-original", "subscription");
   ledger.recordOrder(prior); ledger.recordSession(prior.id, "big-original", "subscription");
-  recordSessionContextLaunch(ledger, { sdkSessionId: "big-original", ...profileDeps(cfg, "dispatch", { orderSize: "big" }) });
+  recordSessionContextLaunch(ledger, { sdkSessionId: "big-original", claudeBilling: "subscription", ...profileDeps(cfg, "dispatch", { orderSize: "big" }) });
   const todo = ledger.addTodo({ project: "project", folder, brief: "next big request", workClass: "interactive", createdBy: "operator", size: "big" }, 2);
+  ledger.setOrderStart(prior.id, { todoId: todo.id });
   ledger.recordEvent("todo_size_set", { folder, data: { id: todo.id, override: "big" } });
   let started = 0; let handoffs = 0;
   const queue = createTodoQueue({ ledger, registry, onFailure: () => "continue", dispatchOpts: {
     root,
     signals: (_folder, id) => ({ occupancy: id === "big-original" ? .25 : 0, contextTokens: id === "big-original" ? 250000 : 0, turns: 1, ageMs: 0, idleMs: 0 }),
-    start: (_order, _handlers, selected: RunDeps = {}) => {
-      started++; expect(selected.resume).toBeUndefined();
+    start: (order, _handlers, selected: RunDeps = {}) => {
+      started++; expect(order.task).toContain("owned progress and next step"); expect(selected.resume).toBeUndefined();
       return { followUp() {}, queued: () => 0, active: () => true, closed: () => false, close() {}, interrupt: async () => {}, done: new Promise(() => {}) } as SessionRun;
     },
     handoff: async (session, policy, handoffDeps) => {
