@@ -23,9 +23,9 @@ ADR-0174 amends ADR-0072. No CI/CD.
   `infrastructure/` counts as deploy at the root only. A source file with "session" in its name still counts as
   auth (agent-session files too); tests and screens do not. Backend money/auth code, migrations, `.env`,
   compose/CI and prod commands still move to BIG.
-- A prod `ssh` command still moves an order to BIG, even to read. Operator chose "Let read-only checks through"
-  (2026-12-30); two builds failed review and neither is in the code (ADR-0175). Do not apply the stash. A decision
-  card (drop it, or a read-only server login as its own planned task) goes to the operator.
+- A prod `ssh` command moves an order to BIG, even to read. This is decided: after two builds failed review, the
+  operator chose "Keep asking for approval" (2026-12-30, card `388b791f`; ADR-0175). No work is open on it. Do not
+  apply the stash.
 
 ## "database is locked" in ledger transactions · 2026-12-25
 
