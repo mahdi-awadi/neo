@@ -41,6 +41,7 @@
         "merged": "Merged",
         "recorded": "Recorded",
         "passed": "Passed",
+        "incomplete": "Reported workflows passed. Full checks unconfirmed.",
         "pending": "Pending",
         "rolledBack": "Rolled back",
         "superseded": "Superseded",
@@ -49,7 +50,7 @@
       "check": {
         "local": "Verify the exact local revision",
         "pull": "Check the scoped pull request",
-        "ci": "Check current CI and review feedback",
+        "ci": "Check required PR checks and review",
         "merge": "Check the merge revision",
         "mergeProof": "Verify the exact merge revision",
         "release": "Check the release receipt and artifact",

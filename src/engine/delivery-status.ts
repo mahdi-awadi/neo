@@ -16,7 +16,7 @@ export interface TaskDelivery {
   pull: "unknown" | "open" | "paused" | "closed" | "merged";
   pullNumber?: number;
   feedback: "unknown" | "recorded" | "failed";
-  ci: "unknown" | "passed" | "failed" | "pending";
+  ci: "unknown" | "passed" | "failed" | "pending" | "incomplete";
   mergeSha?: string;
   mergeProof: "unknown" | "verified";
   release: "unknown" | "recorded" | "failed" | "rolledBack" | "superseded";
@@ -55,12 +55,11 @@ function exactReports(reads: DeliveryReads, scope: DeliveryScope, link: PrLink, 
   const environment = scope.environment === "prod" ? "production" : scope.environment;
   return reads.github.filter(({fact, repository}) => repository === link.repo && fact.service === "github" &&
     fact.environment === environment && fact.revision === link.headSha && fact.issue === "#" + link.number &&
-    fact.binding === "reported" && fact.observedAt >= link.createdAt && validTime(fact.observedAt, now) && freshService(fact.observedAt, now));
+    fact.binding === "reported" && fact.source !== "import" && fact.observedAt >= link.createdAt && validTime(fact.observedAt, now) && freshService(fact.observedAt, now));
 }
 
-function ciStatus(reports: ScopedDeliveryGitHub[], lastFailure?: number): TaskDelivery["ci"] {
-  // Select the latest attempt per run. A success from an older attempt or another
-  // workflow cannot cover a newer failure or pending attempt.
+function currentAttempts(reports: ScopedDeliveryGitHub[]) {
+  // A later observation cannot make an earlier attempt current.
   const current = new Map<string, ServiceSummary[]>();
   for (const {run, fact} of reports) {
     if (!Number.isSafeInteger(fact.runAttempt) || !fact.runAttempt || !/^[1-9]\d{0,18}$/.test(run)) continue;
@@ -69,22 +68,30 @@ function ciStatus(reports: ScopedDeliveryGitHub[], lastFailure?: number): TaskDe
     if (fact.runAttempt > attempt) current.set(run, [fact]);
     else if (fact.runAttempt === attempt) previous.push(fact);
   }
-  const groups = [...current.values()];
-  if (!groups.length) return "unknown";
-  const states = groups.map(group => {
+  return [...current.values()].map(group => {
     const newest = Math.max(...group.map(fact => fact.observedAt));
-    const facts = group.filter(fact => fact.observedAt === newest);
-    if (facts.some(fact => fact.state === "failed" || (fact.failedChecks ?? 0) > 0)) return "failed";
-    if (lastFailure !== undefined && (lastFailure >= newest ||
-        !facts.some(fact => (fact.checks ?? 0) > 0 && fact.failedChecks === 0))) return "failed";
-    if (facts.every(fact => fact.state === "healthy")) return "passed";
-    if (facts.every(fact => fact.state === "pending")) return "pending";
-    return "unknown";
+    return group.filter(fact => fact.observedAt === newest);
   });
-  if (states.includes("failed")) return "failed";
-  if (reports.some(({fact}) => !Number.isSafeInteger(fact.runAttempt) || !fact.runAttempt)) return "unknown";
-  if (states.every(state => state === "passed") && current.size === new Set(reports.map(x => x.run)).size) return "passed";
-  return states.includes("unknown") ? "unknown" : "pending";
+}
+
+function ciStatus(reports: ScopedDeliveryGitHub[], lastFailure?: number) {
+  const groups = currentAttempts(reports);
+  const current = groups.flat();
+  const newest = Math.max(...current.map(fact => fact.observedAt));
+  const checked = current.filter(fact => fact.observedAt === newest && fact.review !== undefined);
+  const review = checked.some(fact => fact.review === "changes") ? "changes" :
+    checked.length && checked.every(fact => fact.review === "approved") ? "approved" : "unknown";
+  const complete = review === "approved" && checked.some(fact => (fact.checks ?? 0) > 0 && fact.failedChecks === 0);
+  let ci: TaskDelivery["ci"] = "unknown";
+  if (current.some(fact => fact.state === "failed" || (fact.failedChecks ?? 0) > 0) ||
+      (lastFailure !== undefined && (!complete || lastFailure >= newest))) ci = "failed";
+  else if (groups.length && groups.length === new Set(reports.map(x => x.run)).size &&
+      reports.every(({fact}) => Number.isSafeInteger(fact.runAttempt) && (fact.runAttempt ?? 0) > 0)) {
+    if (current.every(fact => fact.state === "healthy")) ci = complete ? "passed" : "incomplete";
+    else if (current.every(fact => fact.state === "healthy" || fact.state === "pending") &&
+        groups.every(group => group.every(fact => fact.state === group[0]?.state))) ci = "pending";
+  }
+  return {ci, review};
 }
 
 function releaseStatus(result: TaskDelivery, release: ReleaseRead, mergeSha: string, mergedAt: number, now: number) {
@@ -142,19 +149,31 @@ export function projectTaskDelivery(item: PortfolioItem, scope: DeliveryScope, r
   result.pullNumber = link.number;
   result.next = "ci";
   const events = reads.events(link.id, head);
-  const recent = events.filter(e => e.linkId === link.id && e.headSha === head && e.seenAt >= link.createdAt &&
-    validTime(e.seenAt, now) && freshService(e.seenAt, now) && e.state !== "withheld" && e.state !== "skipped");
-  const failures = recent.filter(e => e.kind === "ci");
+  const exactEvents = events.filter(e => e.linkId === link.id && e.headSha === head && e.seenAt >= link.createdAt &&
+    validTime(e.seenAt, now));
+  // CI events record a failed check of this head, even when the reaction was skipped.
+  // Expiry only governs display of other feedback and current reports.
+  const failures = exactEvents.filter(e => e.kind === "ci");
   const lastFailure = failures.length ? Math.max(...failures.map(e => e.seenAt)) : undefined;
-  const review = reports.filter(({fact}) => fact.review !== undefined).sort((a, b) => b.fact.observedAt - a.fact.observedAt)[0]?.fact.review;
-  result.ci = events.length > eventLimit ? "unknown" : ciStatus(reports, lastFailure);
+  const recentFeedback = exactEvents.some(e => e.kind !== "ci" && freshService(e.seenAt, now) &&
+    e.state !== "withheld" && e.state !== "skipped");
+  const {ci, review} = ciStatus(reports, lastFailure);
+  result.ci = events.length > eventLimit && ci !== "failed" ? "unknown" : ci;
   result.feedback = (failures.length > 0 && result.ci !== "passed") || review === "changes" ? "failed" :
-    recent.length || review === "approved" ? "recorded" : "unknown";
-  if (result.ci === "passed" && result.feedback !== "failed") result.next = "merge";
-  if (link.state !== "merged" || !link.mergeSha || !sha.test(link.mergeSha) ||
-      !validTime(link.mergedAt, now) || link.mergedAt < link.createdAt || link.mergedAt > link.updatedAt) return result;
-  result.mergeSha = link.mergeSha;
+    recentFeedback || review === "approved" ? "recorded" : "unknown";
+  if (link.state === "closed" || link.state === "paused") { result.next = "pull"; return result; }
   const ciClear = result.ci === "passed" && result.feedback !== "failed";
+  if (link.state === "open") {
+    if (ciClear) result.next = "merge";
+    return result;
+  }
+  if (link.state !== "merged" || !link.mergeSha || !sha.test(link.mergeSha) ||
+      !validTime(link.mergedAt, now) || link.mergedAt < link.createdAt || link.mergedAt > link.updatedAt) {
+    result.pull = "unknown";
+    result.next = "pull";
+    return result;
+  }
+  result.mergeSha = link.mergeSha;
   if (ciClear) result.next = "mergeProof";
   if (head !== link.mergeSha && !reads.release?.exactProof(link.mergeSha)) return result;
   result.mergeProof = "verified";

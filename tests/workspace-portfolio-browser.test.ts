@@ -88,9 +88,9 @@ function syntheticPortfolio(lang: "en" | "ar"): PortfolioView {
       { taskId: "ready", state: "ready", action: "delegate", owner: "specialist", due: "2027-01-03", risk: "soon", canDelegate: true },
       { taskId: "verified", state: "verified", action: "none", owner: "none", risk: "none", canDelegate: false,
         planId: 7, planState: "done", todoId: 8, verificationId: 4, checkedRevision: "a".repeat(40),
-        delivery: { local: "verified", pull: "merged", pullNumber: 17, feedback: "recorded", ci: "passed",
+        delivery: { local: "verified", pull: "merged", pullNumber: 17, feedback: "recorded", ci: "incomplete",
           mergeSha: "b".repeat(40), mergeProof: "verified", release: "recorded", releaseSha: "b".repeat(40),
-          digests: ["sha256:" + "f".repeat(64)], health: "observed", behavior: "unknown", next: "observe" } },
+          digests: ["sha256:" + "f".repeat(64)], health: "observed", behavior: "unknown", next: "ci" } },
     ],
     next: { taskId: "setup", action: "unblock", owner: "assignee", reason: "blocker", due: "2026-12-29", risk: "overdue" },
   };
@@ -159,7 +159,8 @@ for (const lang of ["en", "ar"] as const) {
       expect(await delivery.getByText(labels.delivery.release, {exact: true}).count()).toBe(1);
       expect(await delivery.getByText(labels.delivery.behavior, {exact: true}).count()).toBe(1);
       expect(await delivery.getByText(labels.delivery.state.unknown, {exact: true}).count()).toBe(1);
-      expect(await delivery.getByText(labels.delivery.check.observe, {exact: true}).count()).toBe(1);
+      expect(await delivery.getByText(labels.delivery.state.incomplete, {exact: true}).count()).toBe(1);
+      expect(await delivery.getByText(labels.delivery.check.ci, {exact: true}).count()).toBe(1);
       expect(await verified.getByRole("button", { name: labels.editTask }).count()).toBe(0);
       expect(await verified.getByRole("link", { name: labels.reviewConsole }).getAttribute("href")).toBe("/#project-review=shop-api");
       expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);

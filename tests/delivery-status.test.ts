@@ -22,9 +22,48 @@ const reads: DeliveryReads = {
   todo: () => todo, localProof: () => true, links: [link], events: () => [], github: [report],
 };
 
+const complete = {...report, fact: {...report.fact, checks: 3, failedChecks: 0, review: "approved" as const}};
+
+test("a successful workflow cannot certify all PR checks or advance to merge", () => {
+  expect(projectTaskDelivery(item, scope, reads, now)).toMatchObject({ci: "incomplete", next: "ci"});
+  expect(projectTaskDelivery(item, scope, {...reads, github: [complete]}, now)).toMatchObject({ci: "passed", next: "merge"});
+});
+
+test("expiry never turns an unresolved same-head CI failure into a pass", () => {
+  const ageBoundary = now - 86_400_000;
+  const oldLink = {...link, createdAt: ageBoundary - 60_000, updatedAt: now - 10};
+  const events: DeliveryReads["events"] = () => [{linkId: 3, key: "ci:older", kind: "ci", headSha: head,
+    round: 1, state: "queued", seenAt: ageBoundary}];
+  for (const at of [now - 1, now, now + 1]) {
+    expect(projectTaskDelivery(item, scope, {...reads, links: [oldLink], events}, at))
+      .toMatchObject({feedback: "failed", ci: "failed", next: "ci"});
+  }
+  expect(projectTaskDelivery(item, scope, {...reads, links: [oldLink], events, github: [complete]}, now))
+    .toMatchObject({feedback: "recorded", ci: "passed", next: "merge"});
+});
+
+test("closed and paused PRs do not advance even with complete checks", () => {
+  for (const state of ["closed", "paused"] as const) {
+    expect(projectTaskDelivery(item, scope, {...reads, links: [{...link, state}], github: [complete]}, now))
+      .toMatchObject({pull: state, ci: "passed", next: "pull"});
+  }
+});
+
+test("missing, stale, conflicting and imported review evidence cannot advance an open PR", () => {
+  for (const review of ["missing", "stale", "changes"] as const) {
+    const bad = {...complete, fact: {...complete.fact, review}};
+    expect(projectTaskDelivery(item, scope, {...reads, github: [bad]}, now)).toMatchObject({ci: "incomplete", next: "ci"});
+  }
+  const contrary = {...complete, fact: {...complete.fact, review: "changes" as const}};
+  expect(projectTaskDelivery(item, scope, {...reads, github: [complete, contrary]}, now))
+    .toMatchObject({ci: "incomplete", feedback: "failed", next: "ci"});
+  expect(projectTaskDelivery(item, scope, {...reads, github: [{...complete, fact: {...complete.fact, source: "import"}}]}, now))
+    .toMatchObject({ci: "unknown", next: "pull"});
+});
+
 test("delivery preserves verified local evidence and reports exact PR CI without claiming release", () => {
   expect(projectTaskDelivery(item, scope, reads, now)).toMatchObject({
-    local: "verified", pull: "open", ci: "passed", release: "unknown", behavior: "unknown", next: "merge",
+    local: "verified", pull: "open", ci: "incomplete", release: "unknown", behavior: "unknown", next: "ci",
   });
 });
 
@@ -49,6 +88,13 @@ test("a later CI failure wins, an earlier attempt never supersedes it and lost f
 
 const merged = "b".repeat(40);
 const mergedLink = {...link, state: "merged" as const, mergeSha: merged, mergedAt: now - 20};
+test("malformed merge receipts cannot advance delivery even with complete checks", () => {
+  for (const bad of [{...mergedLink, mergeSha: "unknown"}, {...mergedLink, mergedAt: now + 1}]) {
+    expect(projectTaskDelivery(item, scope, {...reads, links: [bad], github: [complete]}, now))
+      .toMatchObject({pull: "unknown", ci: "passed", mergeProof: "unknown", next: "pull"});
+  }
+});
+
 const image = "example/reports@sha256:" + "d".repeat(64);
 const manifest: DeployManifest = {
   v: 1, kind: "deploy", project: scope.project, env: scope.environment, host: "dev",
@@ -68,7 +114,7 @@ const release: NonNullable<DeliveryReads["release"]> = {
   row: releaseRow, live: {sha: merged, deployId: 12, at: now - 3, digests: manifest.images}, exactProof: revision => revision === merged,
 };
 const fromRelease = (receipt: NonNullable<DeliveryReads["release"]>, at = now) =>
-  projectTaskDelivery(item, scope, {...reads, links: [mergedLink], release: receipt}, at);
+  projectTaskDelivery(item, scope, {...reads, links: [mergedLink], github: [complete], release: receipt}, at);
 
 test("different merge SHA needs its own verification, pinned release and a separate behavior observation", () => {
   expect(fromRelease({...release, exactProof: () => false})).toMatchObject({
@@ -103,10 +149,9 @@ test("the PR journal preserves a failed check until current complete reported ch
   const events: DeliveryReads["events"] = () => [{linkId: 3, key: "ci:fixture", kind: "ci", headSha: head,
     round: 1, state: "queued", seenAt: now - 10}];
   expect(projectTaskDelivery(item, scope, {...reads, events}, now)).toMatchObject({feedback: "failed", ci: "failed", next: "ci"});
-  const complete = {...report, fact: {...report.fact, checks: 3, failedChecks: 0}};
   expect(projectTaskDelivery(item, scope, {...reads, events, github: [complete]}, now)).toMatchObject({feedback: "recorded", ci: "passed"});
   expect(projectTaskDelivery(item, scope, {...reads, events: () => events(3, head).map(event => ({...event, headSha: merged}))}, now))
-    .toMatchObject({feedback: "unknown", ci: "passed"});
+    .toMatchObject({feedback: "unknown", ci: "incomplete"});
 });
 
 test("the connected store supplies scoped identity only to an internal observer and stops after revocation", async () => {
@@ -150,7 +195,7 @@ test("the connected store supplies scoped identity only to an internal observer 
     expect(summaries).toHaveLength(1);
     expect(JSON.stringify(summaries)).not.toContain(link.repo);
     expect(github).toMatchObject([{repository: link.repo, run: report.run, fact: {runAttempt: 1, revision: head}}]);
-    expect(projectTaskDelivery(item, scope, {...reads, github}, now)).toMatchObject({ci: "passed", pull: "open"});
+    expect(projectTaskDelivery(item, scope, {...reads, github}, now)).toMatchObject({ci: "incomplete", pull: "open", next: "ci"});
     github.length = 0;
     readServiceSummary(root, scope.project, now + 60_000, directory, () => true, checkout, observer);
     expect(github).toEqual([]);
