@@ -961,6 +961,11 @@ Read by `src/engine/deploy-cfg.ts`, key by key: a value of the right type and ra
 default and logs one line at boot. Everything is off by default. All keys are restart-gated. Example hosts and domains
 in the spec are documentation values only.
 
+`/audit` counts unique and ambiguous domain bindings across dev, staging and production. It checks each normalized
+configured domain and uses one representative subdomain for each wildcard. Multiple matches within one project and
+environment count as one binding. The report contains counts only. This check uses configuration and makes no DNS
+requests.
+
 | Key | Default | Meaning |
 |---|---|---|
 | `hosts.<name>` | none | A named host: `env` (`dev`/`staging`/`prod`), `local` (at most one), `ssh` `{ address, port 22, user "neo-deploy", key, hostKey }`, `addresses`, `aliases`, `dockerContexts`, `kubeContexts`, `platform "linux/amd64"`. The reader keeps the values; the registry applies the cross-entry rules. **`ssh.key` must be a full path:** `~`, `..` or a relative path is refused, and so is a link that leads out of a `.ssh` folder. A refused key drops that host with one log line. |

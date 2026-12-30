@@ -142,6 +142,32 @@ describe("environment rules", () => {
 });
 
 describe("queries (AC F.5)", () => {
+  test("domain lookup resolves normalized bindings and rejects ambiguity in either configuration order", () => {
+    const hosts = { here: local(), p: remote("prod"), s: remote("staging") };
+    const projects = {
+      shop: { environments: {
+        dev: environment("here", { domains: ["DEV.Synthetic.Example.", "dev.synthetic.example"] }),
+        prod: environment("p", { domains: ["shared.synthetic.example", "*.shop.synthetic.example"] }),
+      } },
+      other: { environments: {
+        staging: environment("s", { domains: ["SHARED.synthetic.example.", "api.shop.synthetic.example", "*.edge.shop.synthetic.example"] }),
+      } },
+    };
+    for (const entries of [Object.entries(projects), Object.entries(projects).reverse()]) {
+      const registry = make({ hosts, projects: Object.fromEntries(entries) });
+      expect(registry.resolveDomain(" DEV.SYNTHETIC.EXAMPLE. ")).toEqual({ kind: "unique", project: "shop", env: "dev" });
+      expect(registry.resolveDomain("store.shop.synthetic.example")).toEqual({ kind: "unique", project: "shop", env: "prod" });
+      for (const domain of ["shared.synthetic.example", "api.shop.synthetic.example", "app.edge.shop.synthetic.example"]) {
+        expect(registry.resolveDomain(domain)).toEqual({ kind: "ambiguous" });
+      }
+      for (const domain of ["shop.synthetic.example", "*.shop.synthetic.example", "https://dev.synthetic.example"]) {
+        expect(registry.resolveDomain(domain)).toEqual({ kind: "unknown" });
+      }
+      expect(registry.endpoints().names.get("shared.synthetic.example")?.env).toBe("prod");
+      expect(registry.endpoints().names.has("dev.synthetic.example")).toBe(false);
+    }
+  });
+
   test("localEnv is dev without a local host, else the local host's env", () => {
     expect(make({ hosts: { p: remote("prod") }, projects: {} }).localEnv()).toBe("dev");
     expect(make({ hosts: { l: local("staging") }, projects: {} }).localEnv()).toBe("staging");

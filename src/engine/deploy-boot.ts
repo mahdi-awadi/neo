@@ -217,7 +217,7 @@ export function auditOf(d: { cfg: DeployBootConfig; ledger: Ledger; registry: Pr
     const frozen = frozenRaw && typeof frozenRaw === "object" ? (frozenRaw as { on?: unknown }).on === true : frozenRaw === true;
     const projects = Object.keys(d.cfg.projects ?? {});
     const targets = projects.flatMap((p) => d.registry.targets(p));
-    return runAudit({
+    const checks = runAudit({
       uid: d.uid ?? process.getuid?.() ?? -1,
       hosts: d.registry.hosts(),
       localEnv: d.registry.localEnv(),
@@ -232,6 +232,19 @@ export function auditOf(d: { cfg: DeployBootConfig; ledger: Ledger; registry: Pr
       projectFolders: [...new Set(targets.map((t) => t.folder))],
       endpoints: { names: [...ep.names.keys()], suffixes: ep.suffixes.map((s) => s.suffix) },
     });
+    const domainProbes = new Set(targets.flatMap(target => target.domains.map(domain =>
+      domain.startsWith("*.") ? "neo-audit" + domain.slice(1) : domain)));
+    if (domainProbes.size > 0) {
+      const bindings = [...domainProbes].map(name => d.registry.resolveDomain(name));
+      const unique = bindings.filter(binding => binding.kind === "unique").length;
+      const ambiguous = bindings.filter(binding => binding.kind === "ambiguous").length;
+      checks.push({
+        id: "domain-bindings", status: ambiguous ? "warn" : "info",
+        detail: `${unique} unique domain probes, ${ambiguous} ambiguous.`,
+        ...(ambiguous ? { fix: "Review overlapping domains in the project environment configuration." } : {}),
+      });
+    }
+    return checks;
   };
 }
 

@@ -295,6 +295,18 @@ describe("what the surfaces get", () => {
     expect(checks.length).toBeGreaterThan(3);
     expect(JSON.stringify(checks)).not.toContain(HK);
   });
+  test("/audit reports domain ambiguity without printing the configured names", () => {
+    const ledger = openLedger(":memory:");
+    const cfg = cfgOf({ projects: {
+      shop: { environments: { prod: { ...rawEnv, domains: ["*.sensitive.example", "unique.example"] } } },
+      another: { environments: { prod: { ...rawEnv, domains: ["crossed.sensitive.example"] } } },
+    } });
+    const registry = bootRegistry({ cfg, ledger, now: () => NOW, log: () => {} });
+    const check = auditOf({ cfg, ledger, registry, neoFolder: work, home: work, uid: 0 })()
+      .find(row => row.id === "domain-bindings");
+    expect(check).toMatchObject({ status: "warn", detail: "2 unique domain probes, 1 ambiguous." });
+    expect(JSON.stringify(check)).not.toMatch(/sensitive\.example|unique\.example|prod-1/);
+  });
 });
 
 describe("daemon.ts wires it", () => {

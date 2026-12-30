@@ -19,6 +19,10 @@ export interface EndpointSet {
   dockerContexts: Map<string, Environment>;
   kubeContexts: Map<string, Environment>;
 }
+export type DomainResolution =
+  | { kind: "unique"; project: string; env: Environment }
+  | { kind: "ambiguous" | "unknown" };
+
 export interface ProjectRegistry {
   localEnv(): "dev" | "staging";
   hosts(): readonly HostEntry[];
@@ -26,6 +30,8 @@ export interface ProjectRegistry {
   targets(project: string): readonly DeployTarget[];
   target(project: string, env: Environment): DeployTarget | undefined;
   primaryEnv(project: string): Environment | undefined;
+  /** Resolve a configured domain across all environments, including dev. */
+  resolveDomain(name: string): DomainResolution;
   endpoints(): EndpointSet;
   /** Config entries that were dropped, in plain words. */
   problems(): readonly string[];
@@ -170,6 +176,19 @@ export function createProjectRegistry(
         imageTag: e.imageTag, identity: e.identity, prodConfigGlobs: [...e.prodConfigGlobs],
       }));
   };
+  const domainBindings = [...envs].flatMap(([project, environments]) =>
+    [...environments].map(([env, config]) => ({ project, env, domains: config.domains })));
+  function resolveDomain(raw: string): DomainResolution {
+    const name = normalizeHostName(raw);
+    if (!isHostName(name)) return { kind: "unknown" };
+    let result: DomainResolution = { kind: "unknown" };
+    for (const { project, env, domains } of domainBindings) {
+      if (!domains.some(domain => domain === name || (domain.startsWith("*.") && name.endsWith(domain.slice(1))))) continue;
+      if (result.kind === "unique") return { kind: "ambiguous" };
+      result = { kind: "unique", project, env };
+    }
+    return result;
+  }
 
   const endpoints: EndpointSet = { names: new Map(), suffixes: [], dockerContexts: new Map(), kubeContexts: new Map() };
   const addName = (n: string, v: { env: Environment; host?: string; project?: string }): void => {
@@ -247,6 +266,7 @@ export function createProjectRegistry(
     targets: (project: string) => Object.freeze(targetsOf(project).map(freezeTarget)),
     target: (project: string, env: Environment) => { const t = targetsOf(project).find((x) => x.env === env); return t ? freezeTarget(t) : undefined; },
     primaryEnv: primaryOf,
+    resolveDomain,
     endpoints: endpointsCopy,
     problems: () => frozenProblems,
   });
