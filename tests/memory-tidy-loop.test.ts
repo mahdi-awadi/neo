@@ -197,6 +197,47 @@ test("M.10 the request is cleared after the fire (a worker fire), and a failed f
   expect(r.ledger.getMeta(MEMORY_TIDY_REQUEST_KEY)).toBeUndefined();
 });
 
+test("a tidy request survives a reserve hold between the gate and the worker", async () => {
+  const r = rig();
+  configure(r);
+  const request = { project: "gold", at: T0 };
+  r.ledger.setMeta(MEMORY_TIDY_REQUEST_KEY, request, T0);
+  let held = false;
+  let starts = 0;
+  const out = await startScheduledLoop(resolveProposerLoop(gateLoop, r.cfg), {
+    chatId: 1, reply: () => {}, cfg: r.cfg, store: r.ledger, now: () => T0,
+    proposer: { proposals: r.deps },
+    shouldStop: () => held,
+    check: async () => { held = true; return { met: false, detail: "still needed" }; },
+    run: async () => {
+      starts++;
+      return { ok: true, sessionId: "unused", summary: "", costUsd: 0 };
+    },
+  });
+  expect(out.reason).toBe("stopped");
+  expect(starts).toBe(0);
+  expect(r.ledger.getMeta(MEMORY_TIDY_REQUEST_KEY)?.value).toEqual(request);
+  expect(r.ledger.getMeta(MEMORY_TIDY_RUN_KEY)).toBeUndefined();
+});
+
+test("finishing a tidy leaves a replacement request even if its clock is earlier", async () => {
+  const r = rig();
+  configure(r);
+  r.ledger.setMeta(MEMORY_TIDY_REQUEST_KEY, { project: "gold", at: T0 }, T0);
+  const replacement = { project: "nomem", at: T0 - 1 };
+  await startScheduledLoop(resolveProposerLoop(gateLoop, r.cfg), {
+    chatId: 1, reply: () => {}, cfg: r.cfg, store: r.ledger, now: () => T0,
+    proposer: { proposals: r.deps },
+    check: async () => ({ met: false, detail: "" }),
+    run: async () => {
+      r.ledger.setMeta(MEMORY_TIDY_REQUEST_KEY, replacement, replacement.at);
+      return { ok: true, sessionId: "tidy", summary: "", costUsd: 0 };
+    },
+  });
+  expect(r.ledger.getMeta(MEMORY_TIDY_REQUEST_KEY)?.value).toEqual(replacement);
+  expect(r.ledger.getMeta(MEMORY_TIDY_RUN_KEY)).toBeUndefined();
+});
+
 test("the tidy worker is read-only and its only MCP tool is the proposal tool; observe withholds even that", async () => {
   const r = rig({ maxLines: 4 }); // 4 index lines of 4: near the limit, so a scheduled fire with no request picks gold
   configure(r);

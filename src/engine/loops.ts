@@ -24,7 +24,7 @@ import { orderBody, sizedBrief } from "./brief-sections";
 import { compacted, gcAllowed, preCompact, type ArchiveCtx, type ArchiveDeps } from "./transcript-archive";
 import type { SchedulableLoop, LoopStateStore } from "./scheduler";
 import type { LoopOutcome, ResumeGateResult } from "./loop-runner";
-import type { runOrder, RunDeps, RunHandlers } from "./session-runner";
+import { runOrder, type RunDeps, type RunHandlers } from "./session-runner";
 import { LOOP_PUSH_RULE, PUSH_RULE, loopBrief, loopRulesBlock, standingRulesBlock, type RuleOpts } from "./standing-rules";
 import { validateLoopInput, type LoopInput } from "./loop-validate";
 import { profileDeps, searcherOn } from "./worker-profile";
@@ -46,7 +46,6 @@ import type { SpendLabels } from "./spend-sink";
 import type { TaskHistory } from "./history/index";
 import { proposeMemoryEditTool, proposeRuleTool } from "./proposal-tools";
 import { CORRECTIONS_REVIEW_RUN_KEY, MEMORY_TIDY_RUN_KEY, readReviewRun, type ProposalDeps } from "./proposals";
-import { MEMORY_TIDY_REQUEST_KEY } from "./producers/engine";
 import { judgeUnknownTool, unknownToolEscalation } from "./unknown-tool-judge";
 
 /** Persistence of operator-authored (custom) loop defs — opaque JSON keyed by name. */
@@ -717,20 +716,23 @@ export function resolveProposerLoop(loop: LoopDef, cfg?: NeoConfig): LoopDef {
   };
 }
 
-/** The proposer fire is over (finished or failed): the request it served is cleared, unless the operator asked again
- *  while it ran (a newer request waits for the next fire). The run marker always goes. */
-function clearProposerFire(loop: LoopDef, ledger: Pick<Ledger, "getMeta" | "deleteMeta"> | undefined): void {
-  if (!loop.proposer || !ledger) return;
-  if (loop.proposer === "corrections") {
-    faults.guard("loop.proposerClear", () => ledger.deleteMeta(CORRECTIONS_REVIEW_RUN_KEY), { loop: loop.name });
-    return;
-  }
-  faults.guard("loop.proposerClear", () => {
-    const run = ledger.getMeta(MEMORY_TIDY_RUN_KEY)?.value as { at?: number } | undefined;
-    const req = ledger.getMeta(MEMORY_TIDY_REQUEST_KEY)?.value as { at?: number } | undefined;
-    if (req && (typeof run?.at !== "number" || typeof req.at !== "number" || req.at <= run.at)) ledger.deleteMeta(MEMORY_TIDY_REQUEST_KEY);
-    ledger.deleteMeta(MEMORY_TIDY_RUN_KEY);
-  }, { loop: loop.name });
+/** Tie cleanup to this gate and distinguish a refused launch from an attempted worker. */
+function proposerFire(
+  plan: Extract<Awaited<ReturnType<typeof preFire>>, { kind: "worker" }>,
+  deps: { run?: typeof runOrder; proposer?: ProposerDeps; store?: LoopStore },
+): { run: typeof runOrder | undefined; finish(): void } {
+  let workerStarted = false;
+  const tidy = plan.finishTidy;
+  return {
+    run: tidy ? (...args) => { workerStarted = true; return (deps.run ?? runOrder)(...args); } : deps.run,
+    finish() {
+      if (plan.loop.proposer === "corrections") {
+        const ledger = deps.proposer?.proposals.ledger ?? asLedger(deps.store);
+        faults.guard("loop.proposerClear", () => ledger?.deleteMeta(CORRECTIONS_REVIEW_RUN_KEY), { loop: plan.loop.name });
+      }
+      if (tidy) faults.guard("loop.proposerClear", () => tidy(workerStarted), { loop: plan.loop.name });
+    },
+  };
 }
 
 /** A `corrections-review` fire ended normally: every row the gate listed is marked reviewed (with the fire's run id).
@@ -1070,11 +1072,12 @@ export async function startLoop(loopIn: LoopDef, chatId: number, deps: LoopDeps)
   }
   const loop = plan.loop;
   const { line, cause } = loopThread(deps.trace, loop, chatId, deps.cfg);
-  await deps.reply(chatId, `🔁 ${loop.name}: starting on ${loop.folder}…`);
-  const { check, answers, spendLabels, systemRules, ...extras } = loopRunExtras(loop, deps, plan.readOnly, chatId, plan.runId);
-  const planStart = deps.plans ? headSha(loop.folder) : undefined;
+  const proposer = proposerFire(plan, deps);
   let out: LoopOutcome;
   try {
+    await deps.reply(chatId, `🔁 ${loop.name}: starting on ${loop.folder}…`);
+    const { check, answers, spendLabels, systemRules, ...extras } = loopRunExtras(loop, deps, plan.readOnly, chatId, plan.runId);
+    const planStart = deps.plans ? headSha(loop.folder) : undefined;
     out = await runProjectLoop(
       {
         folder: loop.folder,
@@ -1093,14 +1096,14 @@ export async function startLoop(loopIn: LoopDef, chatId: number, deps: LoopDeps)
         ...(systemRules ? { systemRules } : {}),
         ...extras,
       },
-      { run: deps.run, check },
+      { run: proposer.run, check },
     ).finally(() => loopPlans(deps.plans, loop, chatId, planStart, cause));
     finishCorrectionsFire(loop, deps.proposer?.proposals.ledger ?? asLedger(deps.store), plan, (deps.now ?? Date.now)());
   } catch (e) {
     failFire(loop, plan, e, fd);
     throw e;
   } finally {
-    clearProposerFire(loop, deps.proposer?.proposals.ledger ?? asLedger(deps.store));
+    proposer.finish();
   }
   const outcome = `🔁 ${loop.name}: ${out.met ? "✅ goal met" : `⚠️ ${out.reason}`} after ${out.iterations} iteration(s) — ${out.lastDetail}`;
   await deps.reply(chatId, outcome + line(outcome, "result"));
@@ -1216,20 +1219,22 @@ export async function startScheduledLoop(loopIn: LoopDef, deps: ScheduledLoopDep
     if (plan.alert) await alertTo(plan.alert);
     return plan.outcome;
   }
+  const proposer = proposerFire(plan, deps);
   try {
-    return await runScheduledWorker(plan, deps, fd, project, alertTo);
+    return await runScheduledWorker(plan, deps, fd, project, alertTo, proposer.run);
   } catch (e) {
     failFire(plan.loop, plan, e, fd);
     throw e;
   } finally {
     plan.evidence?.release();
-    clearProposerFire(plan.loop, deps.proposer?.proposals.ledger ?? asLedger(deps.store));
+    proposer.finish();
   }
 }
 
 async function runScheduledWorker(
   plan: Extract<Awaited<ReturnType<typeof preFire>>, { kind: "worker" }>,
   deps: ScheduledLoopDeps, fd: FireDeps, project: string, alertTo: (text: string) => void | Promise<void>,
+  run: typeof runOrder | undefined,
 ): Promise<LoopOutcome> {
   const loop = { ...plan.loop };
   let reminded: string[] | undefined;
@@ -1288,7 +1293,7 @@ async function runScheduledWorker(
       ...(systemRules ? { systemRules } : {}),
       ...extras,
     },
-    { run: deps.run, check },
+    { run, check },
   ).finally(() => loopPlans(deps.plans, loop, deps.chatId, planStart, cause));
   finishCorrectionsFire(loop, deps.proposer?.proposals.ledger ?? asLedger(deps.store), plan, fd.now());
   // A goal-report loop's one message is its goal's output (deterministic), sent once, and only when

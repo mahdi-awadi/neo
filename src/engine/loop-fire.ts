@@ -57,7 +57,7 @@ export interface FireDeps {
 export type FirePlan =
   | { kind: "skip"; outcome: LoopOutcome; notice?: string; runId?: number }
   | { kind: "done"; outcome: LoopOutcome; report?: string; alert?: string; runId?: number }
-  | { kind: "worker"; loop: LoopDef; observe: boolean; readOnly: boolean; runId?: number; decisions?: DecisionRow[]; evidence?: PendingEvidence };
+  | { kind: "worker"; loop: LoopDef; observe: boolean; readOnly: boolean; runId?: number; decisions?: DecisionRow[]; evidence?: PendingEvidence; finishTidy?: (workerStarted: boolean) => void };
 
 export interface FireEnd { outcome: LoopOutcome; delivered: boolean; deliveryFailed?: boolean; reminded?: string[] }
 
@@ -227,7 +227,9 @@ async function plan(loop: LoopDef, how: FireHow, d: FireDeps): Promise<FirePlan>
   const store = d.store;
   // An operator-requested tidy (the tap, the console button, `/memory tidy`) runs live even while the loop is in observe:
   // an observe worker has no propose tool and would do nothing. A scheduled fire with no request keeps observe.
-  const requested = loop.proposer === "memory-tidy" && d.ledger?.getMeta(MEMORY_TIDY_REQUEST_KEY) !== undefined;
+  const request = loop.proposer === "memory-tidy"
+    ? d.ledger?.getMeta(MEMORY_TIDY_REQUEST_KEY)?.value as { project?: unknown } | undefined : undefined;
+  const requested = typeof request?.project === "string";
   const observe = effectiveObserve(loop, store) && !requested;
   const mode = modeOf(loop);
 
@@ -296,7 +298,8 @@ async function plan(loop: LoopDef, how: FireHow, d: FireDeps): Promise<FirePlan>
       }
       endRow(d, runId, { outcome: "error", gate: "fire" }); // provisional; finishFire/failFire overwrite
       return { kind: "worker", loop: worker, observe, readOnly: observe, ...withId,
-        ...(evidence ? { evidence } : {}), ...(g.decisions ? { decisions: evidence?.decisions ?? g.decisions } : {}) };
+        ...(evidence ? { evidence } : {}), ...(g.decisions ? { decisions: evidence?.decisions ?? g.decisions } : {}),
+        ...(g.finishTidy ? { finishTidy: g.finishTidy } : {}) };
 
     }
     if (g.error) {

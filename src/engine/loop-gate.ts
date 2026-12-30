@@ -138,7 +138,7 @@ const day = (at: number | undefined): string => (at ? new Date(at).toISOString()
 /** The `memory-tidy` gate (W7 §9.7, M.10). A requested project (ledger meta `memory-tidy:request`, written by
  *  `/memory tidy` or the `tidy` tap) wins; else the project with the highest index ratio at or above `nearRatio`;
  *  none -> a quiet skip. On a fire it records the project of the run (`memory-tidy:run`, read by the proposal tool)
- *  and returns the facts the worker needs. The request is cleared when the fire ends (loops.ts). */
+ *  and returns the facts the worker needs. Cleanup consumes only the request served by an attempted worker. */
 export function memoryTidyGate(_loop: LoopDef, _ctx: GateCtx, d: BuiltinGateArgs): GateResult {
   const cfg = d.cfg?.autoMemory;
   const ledger = d.ledger;
@@ -149,7 +149,8 @@ export function memoryTidyGate(_loop: LoopDef, _ctx: GateCtx, d: BuiltinGateArgs
   const now = (d.now ?? Date.now)();
   const targets = d.memory.targets().filter((t) => t.memoryDir);
 
-  const req = ledger.getMeta(MEMORY_TIDY_REQUEST_KEY)?.value as { project?: unknown } | undefined;
+  const request = ledger.getMeta(MEMORY_TIDY_REQUEST_KEY);
+  const req = request?.value as { project?: unknown } | undefined;
   const asked = typeof req?.project === "string" ? req.project : undefined;
   let chosen: { target: RepoTarget; health: MemoryHealth } | undefined;
   if (asked !== undefined) {
@@ -176,10 +177,20 @@ export function memoryTidyGate(_loop: LoopDef, _ctx: GateCtx, d: BuiltinGateArgs
   const unlinked = new Set(health.unlinked);
   const rows = notes.map((n) => `- ${n.file} · ${types.get(n.file) ?? n.type} · ${n.bytes} bytes · ${day(n.modified)} · ${unlinked.has(n.file) ? "not linked" : "linked"}`);
   const keep = cfg.tidy.keepTypes.join(", ") || "none";
-  ledger.setMeta(MEMORY_TIDY_RUN_KEY, { project: target.project, at: now }, now);
+  const runId = crypto.randomUUID();
+  ledger.setMeta(MEMORY_TIDY_RUN_KEY, { project: target.project, at: now, runId }, now);
+  const requested = asked === undefined ? undefined : JSON.stringify(request);
   const i = health.index;
   return {
     fire: true,
+    finishTidy(workerStarted) {
+      const current = ledger.getMeta!(MEMORY_TIDY_RUN_KEY)?.value as { runId?: string } | undefined;
+      if (current?.runId !== runId) return;
+      if (workerStarted && requested && requested === JSON.stringify(ledger.getMeta!(MEMORY_TIDY_REQUEST_KEY))) {
+        ledger.deleteMeta!(MEMORY_TIDY_REQUEST_KEY);
+      }
+      ledger.deleteMeta!(MEMORY_TIDY_RUN_KEY);
+    },
     context: [
       `project: ${target.project}`,
       `folder: ${target.memoryDir}`,

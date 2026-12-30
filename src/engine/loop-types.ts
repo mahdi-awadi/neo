@@ -19,6 +19,7 @@ export type GateResult = {
   fire: true; context?: string;
   evidence?: { fingerprint: string; policy: unknown };
   decisions?: DecisionRow[];
+  finishTidy?: (workerStarted: boolean) => void;
 } | { fire: false; detail: string; error?: true };
 
 export type FireHow = "manual" | "scheduled";
