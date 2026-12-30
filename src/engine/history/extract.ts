@@ -106,9 +106,9 @@ const ENGINE_BLOCKS: Array<{ builder: string; re: RegExp }> = [
     builder: "handoffPreamble",
     re: /This session continues earlier work: Neo handed the previous session off[\s\S]*?--- end of handoff note ---(?:\n\nThe project also has its own HANDOFF\.md\.[^\n]*)?/g,
   },
-  // dispatch.ts codebaseMemoryLine, both forms.
+  // dispatch.ts codebaseMemoryLine, including historical briefs.
   { builder: "codebaseMemoryLine", re: /^REQUIRED — use the `codebase-memory` MCP FIRST\.[^\n]*$/gm },
-  { builder: "codebaseMemoryLine", re: /^codebase-memory: no index is available for this project[^\n]*$/gm },
+  { builder: "codebaseMemoryLine", re: /^codebase-memory: (?:no index is available for this project|(?:navigation|unverified) map indexed as )[^\n]*$/gm },
   // dispatch.ts briefForSize, quick and standard (ADR-0072): the brief follows "The order:". Before the big
   // rule, whose opening sentence the standard preamble shares.
   { builder: "briefForSize:quick", re: /QUICK order — Neo's rules for a small fix:[\s\S]*?\nThe order:\n/g },

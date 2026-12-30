@@ -1211,7 +1211,7 @@ async function consumeStream(queryObj: QueryObject, handlers: RunHandlers, deps:
       if (sessionId && !launchReported) {
         launchReported = true;
         const big = deps.orderSize === "big" && deps.contextTokens === 1000000;
-        handlers.onEvent?.("worker_context_launch", { sdkSessionId: sessionId, provider: deps.provider ?? "subscription", model: deps.model, effort: deps.effort, orderSize: big ? "big" : "ordinary", contextTokens: big ? 1000000 : 200000 });
+        handlers.onEvent?.("worker_context_launch", { sdkSessionId: sessionId, provider: deps.provider ?? "subscription", claudeBilling: deps.claudeAuth?.mode, model: deps.model, effort: deps.effort, orderSize: big ? "big" : "ordinary", contextTokens: big ? 1000000 : 200000 });
       }
 
       if (msg.type === "system" && msg.subtype === "init" && deps.claudeAuth && typeof msg.apiKeySource === "string") {

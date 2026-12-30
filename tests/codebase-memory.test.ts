@@ -101,9 +101,9 @@ test("no freshness signal (not a git repo): indexed only when missing", async ()
   const { client, calls } = mockClient([{ name: "home-x", root_path: d }]);
   const ix = makeIndexer(client, { store: memStore(), fingerprint: () => undefined });
   const index = await ix.ensureIndexed(d);
-  expect(index).toEqual({ project: "home-x" });
-  expect(codebaseMemoryLine(index)).not.toContain("fresh at HEAD");
-  expect(codebaseMemoryLine(index)).toContain("Confirm findings in the current files");
+  expect(index).toEqual({ project: "home-x", unverified: true });
+  expect(codebaseMemoryLine(index)).toContain("unverified");
+  expect(codebaseMemoryLine(index).toLowerCase()).toContain("current source");
   expect(calls.index).toEqual([]);
 });
 
@@ -162,7 +162,7 @@ test("a failed rebuild releases the next project which rechecks for an external 
   projects.push({name:"external", root_path:second});
   gate.resolve();
   expect(await one).toEqual({});
-  expect(await two).toEqual({project:"external"});
+  expect(await two).toEqual({project:"external", unverified:true});
   expect((await three).project).toBeTruthy();
   expect(starts).toEqual([first,third]);
   expect(notices).toEqual([third]);
@@ -330,7 +330,7 @@ test("a rebuild ignoring TERM cannot occupy the shared slot forever or save a la
     await Promise.all([a, b]);
     await expectServerGone(root);
     expect(store.get(next)).toBe("fresh");
-    expect(store.get(root)).toBe("previous");
+    expect(store.get(root)).not.toBe("previous");
     expect(notices.some(m => m.includes("timed out"))).toBe(true);
     expect(existsSync(join(root, "replied"))).toBe(false);
   } finally {
@@ -398,24 +398,23 @@ test("indexRepository failure: resolves with no project, records nothing, retrie
   expect(store.data.size).toBe(0);
 });
 
-test("a failed refresh of an existing index still hands out the name (stale beats nothing)", async () => {
+test("a failed refresh downgrades the existing index and invalidates its old confirmation", async () => {
   const d = dir();
   const { client } = mockClient([{ name: "home-x", root_path: d }], { failIndex: true });
   const store = memStore();
   store.set(d, "old");
   const ix = makeIndexer(client, { store, fingerprint: () => "new" });
   const index = await ix.ensureIndexed(d);
-  expect(index).toEqual({ project: "home-x" });
-  expect(codebaseMemoryLine(index)).not.toContain("fresh at HEAD");
-  expect(codebaseMemoryLine(index)).toContain("Confirm findings in the current files");
-  expect(store.data.get(d)).toBe("old");
+  expect(index).toEqual({ project: "home-x", unverified: true });
+  expect(codebaseMemoryLine(index)).toContain("unverified");
+  expect(store.get(d)).not.toBe("old");
 });
 
 test("matching is trailing-slash insensitive", async () => {
   const d = dir();
   const { client, calls } = mockClient([{ name: "p", root_path: d + "/" }]);
   const ix = makeIndexer(client, { store: memStore(), fingerprint: () => undefined });
-  expect(await ix.ensureIndexed(d)).toEqual({ project: "p" });
+  expect(await ix.ensureIndexed(d)).toEqual({ project: "p", unverified: true });
   expect(calls.index).toEqual([]);
 });
 
@@ -471,4 +470,22 @@ test("the normal launch budget never waits for a slow rebuild, which stays share
   } finally { gate.resolve(); }
   expect((await ix.ensureIndexed(d)).project).toBeDefined();
   expect(calls.index).toEqual([d]);
+});
+
+test("an index built across a HEAD change is only navigation until a stable rebuild", async () => {
+  const d = dir();
+  const {client, calls} = mockClient([{name:"sample", root_path:d}]);
+  let head = "before";
+  const build = client.indexRepository;
+  client.indexRepository = async path => {
+    await build(path);
+    head = "after";
+  };
+  const store = memStore();
+  const indexer = makeIndexer(client, {store, fingerprint:() => head, waitMs:0});
+  expect(await indexer.ensureIndexed(d)).toEqual({project:"sample", unverified:true});
+  expect(store.get(d)).toBeUndefined();
+  expect(await indexer.ensureIndexed(d)).toEqual({project:"sample"});
+  expect(store.get(d)).toBe("after");
+  expect(calls.index).toEqual([d,d]);
 });

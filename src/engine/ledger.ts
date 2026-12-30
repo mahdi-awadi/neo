@@ -781,6 +781,8 @@ export interface Ledger {
   /** The same latest SDK session for a folder/chat, with the SDK that minted it (undefined = not
    *  recorded). For a fork, which must know the SDK (ADR-0050): an unknown owner is never forked. */
   lastSessionRow(folder: string, chatId: number): { sessionId: string; provider?: Provider } | undefined;
+  /** Latest exact folder/chat owner, including unknown provider or todo on legacy rows. */
+  lastDispatchSessionOwner(folder: string, chatId: number): { orderId: string; sessionId: string; todoId?: number; provider?: Provider } | undefined;
   listRecent(limit?: number): Order[];
   /** Exact persisted order identity, independent of the recent-history page. */
   orderById(id:string):Order|undefined;
@@ -3374,6 +3376,14 @@ export function openLedger(
         )
         .get(folder, chatId) as { sdk_session_id: string; sdk_provider: string | null } | null;
       return row ? { sessionId: row.sdk_session_id, ...(row.sdk_provider ? { provider: row.sdk_provider as Provider } : {}) } : undefined;
+    },
+    lastDispatchSessionOwner(folder, chatId) {
+      const row = db.query(`SELECT id, sdk_session_id, sdk_provider, todo_id FROM orders
+        WHERE folder = ? AND chat_id = ? AND sdk_session_id IS NOT NULL AND sdk_session_id != ''
+        ORDER BY created_at DESC, rowid DESC LIMIT 1`).get(folder, chatId) as
+        { id: string; sdk_session_id: string; sdk_provider: Provider | null; todo_id: number | null } | null;
+      return row ? { orderId: row.id, sessionId: row.sdk_session_id,
+        todoId: row.todo_id ?? undefined, provider: row.sdk_provider ?? undefined } : undefined;
     },
     lastOrderAt(folder) {
       return (db.query(`SELECT max(created_at) AS at FROM orders WHERE folder = ?`).get(folder) as { at: number | null }).at ?? undefined;

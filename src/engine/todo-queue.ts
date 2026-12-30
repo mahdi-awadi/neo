@@ -2254,7 +2254,7 @@ export function createTodoQueue(q: TodoQueueDeps): TodoQueue {
       const r = await launch(t, { deps, replyChat }, false);
       if (r.kind === "refused") {
         if (r.reason === "goal_stale" || r.reason === "portfolio_stale") return r.text;
-        if (r.reason === "ci_session_open" || r.reason === "portfolio_session_open" || q.mainWorkspace) {
+        if (r.reason === "busy" || r.reason === "ci_session_open" || r.reason === "portfolio_session_open" || q.mainWorkspace) {
           p.onMainAccepted?.(t.id);
           const w = readTodoWait(ledger, t.id);
           return `queued as #${t.id} for ${project} — ${w ? waitLine(w, holderView(), now(), "worker") : waitWords(r.reason)}`;

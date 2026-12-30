@@ -1,3 +1,5 @@
+import { currentClaudeAuth } from "./claude-auth";
+import { taskContinuity } from "./dispatch-continuity";
 import { portfolioGuardSizes } from "./delivery-profile";
 import { storedPortfolioAssignment } from "./workspace-portfolio";
 import { unaskedOperatorQuestion, unaskedQuestionBrief } from "./unasked-question";
@@ -581,9 +583,9 @@ export function operatorTurnMessage(ledger: Pick<Ledger, "messageById">, live: C
 
 /** The latest end for this project, including a verdict completed after its dispatch_end event.
  *  Read once per fresh brief; no previous text or identifiers are copied into the prompt. */
-function previousRecovery(ledger: Pick<Ledger, "eventsInWindow" | "orderFacts">, folder: string, at: number): string | undefined {
+function previousRecovery(ledger: Pick<Ledger, "eventsInWindow" | "orderFacts">, folder: string, at: number, ownsOrder?: (id: string | undefined) => boolean): string | undefined {
   const previous = ledger.eventsInWindow({ kinds: ["dispatch_end"], folder, since: 0, until: at + 1, limit: 1, newestFirst: true })[0];
-  if (!previous) return undefined;
+  if (!previous || (ownsOrder && !ownsOrder(previous.orderId))) return undefined;
   const data = previous.data ?? {};
   const rawVerdict = (previous.orderId ? ledger.orderFacts(previous.orderId).verdict : undefined) ?? data.verdict;
   const verdict = typeof rawVerdict === "string" && (ORDER_VERDICTS as readonly string[]).includes(rawVerdict) ? rawVerdict as OrderVerdict : undefined;
@@ -597,8 +599,7 @@ function previousRecovery(ledger: Pick<Ledger, "eventsInWindow" | "orderFacts">,
 /** Only CLAUDE.md auto-loads into a worker (verified 2026-07-08) — AGENTS.md, DESIGN.md and the
  *  rest of a project's rule/docs .md files never reach it unless the brief says so. Every
  *  dispatched brief gets this preamble so the worker (1) reads its own rules, (2) uses the
- *  codebase-memory MCP FIRST for a structural map — REQUIRED, not optional — reading source files
- *  directly only for what the map doesn't cover (that line, codebaseMemoryLine, is prepended after
+ *  codebase-memory MCP for navigation, verifying against current source (that line, codebaseMemoryLine, is prepended after
  *  the engine indexed the folder, so it carries the exact project name — ADR-0028), (3) works in two phases — DESIGN (sharpen the
  *  domain model with domain-modeling/codebase-design into a CONTEXT.md glossary + ADRs, then a
  *  spec) then BUILD (superpowers TDD → verify → code-review); the mattpocock design skills adopted
@@ -619,15 +620,12 @@ function previousRecovery(ledger: Pick<Ledger, "eventsInWindow" | "orderFacts">,
 /** The codebase-memory instruction, built once the engine has indexed the folder (ADR-0028): the
  *  EXACT project name, so the worker never lists, checks or indexes. No name → the engine could not
  *  make an index; the worker reads files and does not try to index it itself. */
-export function codebaseMemoryLine(index: { project?: string }): string {
+export function codebaseMemoryLine(index: IndexResult): string {
   if (!index.project) {
     return "codebase-memory: no index is available for this project right now — read the files directly; do not try to index it yourself.";
   }
-  return (
-    `REQUIRED — use the \`codebase-memory\` MCP FIRST. This project is indexed as \`${index.project}\`: ` +
-    "pass it as `project` to get_architecture, then search_code / query_graph; never call `list_projects`, `index_status` or `index_repository`. " +
-    "Confirm findings in the current files (a worktree shares the index)."
-  );
+  const map = index.unverified ? "unverified map" : "navigation map";
+  return `codebase-memory: ${map} indexed as \`${index.project}\`. Use for navigation only. Current source governs edits, uncommitted changes and disagreements. Never call \`list_projects\`, \`index_status\` or \`index_repository\`.`;
 }
 
 /** The notice tail for a run that ended on a plan card (ADR-0029): its Execute tap queues the work. */
@@ -865,11 +863,12 @@ export async function dispatchToProject(
     workerShell: deps.workerShell,
   };
   const providerCfg: Pick<NeoConfig, "workers" | "workerEnv"> &
-    Partial<Pick<NeoConfig, "workerContext" | "workerToolOutput" | "providers" | "models" | "governor" | "workerShell" | "workRoot" | "handoffNotesDir" | "planner" | "implementer" | "subagents" | "briefs" | "leads" | "codebaseMemoryBin">> = {
+    Partial<Pick<NeoConfig, "workerContext" | "workerToolOutput" | "providers" | "claudeAuth" | "models" | "governor" | "workerShell" | "workRoot" | "handoffNotesDir" | "planner" | "implementer" | "subagents" | "briefs" | "leads" | "codebaseMemoryBin">> = {
     ...workerCfg,
     workerContext: deps.workerContext,
     workerToolOutput: deps.workerToolOutput,
     providers: deps.providers ? { ...deps.providers } : undefined,
+    claudeAuth: currentClaudeAuth(),
     models: deps.models,
     governor: deps.governor,
     // The project fence (ADR-0031) and the helper agents' settings reach a dispatched worker exactly as they reach a project session.
@@ -1089,10 +1088,32 @@ export async function dispatchToProject(
   }
   if (reservePreparation) preparing.add(preparationKey);
   try {
-  // Reuse an already-open session for this folder (resume it) instead of duplicating it as
-  // "<name>-2"; only register a fresh entry when nothing is open for the folder.
-  // A side lane never reuses the main session: it is a fresh, single-brief session of its own.
-  const existing = prepared || sideKind || replay ? undefined : deps.registry.findByFolder(folder);
+  const todoId = replay ? undefined : opts.todoId ?? opts.lane?.todoId;
+  const continuity = !customer && !prepared && !sideKind && todoId !== undefined
+    ? taskContinuity(deps.ledger, folder, todoId, selectedOwnWork, providerCfg.claudeAuth!.mode)
+    : undefined;
+  const openFolderSession = () => {
+    if (prepared || sideKind || replay) return;
+    const running = continuity && deps.registry.list().find(s =>
+      s.order.folder === folder && !s.lane && !s.mainWorkspace && s.status === "running");
+    return running || deps.registry.findByFolder(folder);
+  };
+  const folderSession = openFolderSession();
+  const acceptedOwner = continuity?.owner();
+  const existing = !continuity || (folderSession?.sdkSessionId && folderSession.sdkSessionId === acceptedOwner?.sessionId &&
+    folderSession.sdkProvider === acceptedOwner.provider && folderSession.order.chatId === SUB_CHAT &&
+    !folderSession.customerDriven && (folderSession.currentRun?.orderId ?? folderSession.order.id) === acceptedOwner.orderId)
+    ? folderSession : undefined;
+  const ownedResume = () => {
+    const current = continuity?.owner();
+    if (!current || acceptedOwner?.orderId !== current.orderId || acceptedOwner.sessionId !== current.sessionId) return;
+    if (existing && deps.registry.get(existing.id)?.sdkSessionId !== current.sessionId) return;
+    return current.sessionId;
+  };
+  if (continuity && folderSession?.status === "running" && !existing) {
+    hooks.onRefused?.("busy");
+    return "Not started: this project's current worker is still running.";
+  }
   const wasRunning = existing?.status === "running";
   // The order's size (ADR-0072). Only a Claude worker can be guarded (the PreToolUse hook), and a team
   // order is big by rule: those, and sizes turned off, run big with no guard — today's flow. A brief for a
@@ -1104,7 +1125,6 @@ export async function dispatchToProject(
   const asked: OrderSize = opts.size ?? "big";
   const codexWorker = ownWork === "codex";
   let size: OrderSize = !sizesCfg.enabled || codexWorker || teamAgents || wasRunning ? "big" : asked;
-  const todoId = replay ? undefined : opts.todoId ?? opts.lane?.todoId;
   const verifyHub = deps.verify;
   const verifyProject = basename(folder);
   // A change-set leg (W6 §9.3): the todo carries a leg, and its verification is always `enforce`, whatever the project's mode.
@@ -1125,17 +1145,17 @@ export async function dispatchToProject(
   // Only yield a canonical checkout while a queue claim can be revalidated.
   // Registry entries are mutable. Remember the turn and SDK identity by value.
   const queuedRead = !prepared && reservePreparation && needsBaseline && !!hooks.recheckLaunch;
-  const priorTurn = existing?.turnStartedAt, priorSdk = existing?.sdkSessionId, priorProvider = existing?.sdkProvider;
+  const priorTurn = folderSession?.turnStartedAt, priorSdk = folderSession?.sdkSessionId, priorProvider = folderSession?.sdkProvider;
   const recheckLaunch = (inventory = false): string | undefined => {
     if (deps.lifecycle?.draining()) {
       event("dispatch_refused", { data: { project, workClass, reason: "draining" } });
       hooks.onRefused?.("draining");
       return "Neo is reloading — dispatch refused; retry after the restart (open sessions are preserved).";
     }
-    if (queuedRead) {
-      const owner = deps.registry.findByFolder(folder);
+    if (queuedRead || continuity) {
+      const owner = openFolderSession();
       // Only a subsequent verified handoff can legitimately clear the old ID.
-      if (owner !== existing || owner?.status === "running" || owner?.turnStartedAt !== priorTurn ||
+      if (owner !== folderSession || (!wasRunning && owner?.status === "running") || owner?.turnStartedAt !== priorTurn ||
           ((inventory || owner?.sdkSessionId) && (owner?.sdkSessionId !== priorSdk || owner?.sdkProvider !== priorProvider))) {
         hooks.onRefused?.("worker_transition");
         return "Not started: this project's session changed during preparation.";
@@ -1226,7 +1246,7 @@ export async function dispatchToProject(
         if (hold) return hold;
       }
       const resumeEntry = existing ? deps.registry.get(existing.id) : undefined;
-      transitionResume = (canResumeWith(resumeEntry?.sdkProvider, ownWork) ? resumeEntry?.sdkSessionId : undefined) || deps.ledger.lastSessionFor(folder, SUB_CHAT, ownWork) || undefined;
+      transitionResume = continuity ? ownedResume() : (canResumeWith(resumeEntry?.sdkProvider, ownWork) ? resumeEntry?.sdkSessionId : undefined) || deps.ledger.lastSessionFor(folder, SUB_CHAT, ownWork) || undefined;
       if (transitionResume) {
         const sig = measureContext(folder, transitionResume, {
           windowTokensByModel: contextWindows(deps.ledger, deps.contextPolicy?.windowTokensByModel, transitionResume),
@@ -1275,10 +1295,13 @@ export async function dispatchToProject(
         if (transition.kind === "handoff" || absolute) {
           if (hooks.onPreparingHandoff) faults.guard("dispatch.handoffWait", hooks.onPreparingHandoff);
           const transferStart = performance.now();
-          const target: SessionInfo = existing ?? { id: "", name: basename(folder), sdkSessionId: transitionResume,
-            status: "idle", startedAt: now(), lastActivityAt: now(), order: { id: "", source: "neo", folder, task: "", chatId: replyChat, createdAt: now() } };
+          const previousOrder = continuity && acceptedOwner ? deps.ledger.orderById(acceptedOwner.orderId) : undefined;
+          const target: SessionInfo = existing ? { ...existing, ...(previousOrder ? {order:previousOrder} : {}), sdkSessionId: transitionResume }
+            : { id: "", name: basename(folder), sdkSessionId: transitionResume, status: "idle", startedAt: now(), lastActivityAt: now(),
+              order: previousOrder ?? { id: "", source: "neo", folder, task: "", chatId: replyChat, createdAt: now() } };
           const handoffDeps = {
             registry: deps.registry, ledger: deps.ledger, requireContinuity: true, allowUncommitted: true,
+            dispatchOrderId: continuity ? acceptedOwner?.orderId : undefined,
             decision: transition.kind === "handoff" ? { verdict: "handoff" as const, band: "healthy" as const, reason: transition.reason } : checkpointDecision,
             // Labelled like every other handoff; the order is not recorded yet, so no orderId.
             runDeps: profileDeps(providerCfg, "handoff", { ...handoffGuardBase(workClass, customer, providerCfg), spend: { labels: { source: customer ? "ingress" : "handoff", workClass, folder, project, ...(todoId !== undefined ? { todoId } : {}) } } }), boundary: "resume" as const,
@@ -1305,8 +1328,9 @@ export async function dispatchToProject(
             return "Not started: the previous worker handoff is still pending.";
           }
           transitionHandoffMs = elapsedMs(transferStart);
-          const remains = existing ? deps.registry.get(existing.id)?.sdkSessionId : deps.ledger.lastSessionFor(folder, SUB_CHAT, ownWork);
-          if (remains || !deps.ledger.pendingHandoff(folder)) {
+          const remains = continuity ? ownedResume() : existing ? deps.registry.get(existing.id)?.sdkSessionId : deps.ledger.lastSessionFor(folder, SUB_CHAT, ownWork);
+          const pending = deps.ledger.pendingHandoff(folder);
+          if (remains || !pending || (continuity && !continuity.ownsHandoff(pending))) {
             hooks.onRefused?.("worker_transition");
             return "Not started: worker transition has not obtained a verified continuity note.";
           }
@@ -1402,7 +1426,7 @@ export async function dispatchToProject(
   /** The parts of the brief. The size is the order's; `runBig` swaps it (and so only the workflow part) if the guard cannot be made (fail closed). */
   const parts: BriefParts = { size, task: workerTask };
   if (!customer && !replay && !wasRunning) {
-    const recovery = faults.guard("dispatch.recovery", () => previousRecovery(deps.ledger, folder, now()), { folder });
+    const recovery = faults.guard("dispatch.recovery", () => previousRecovery(deps.ledger, folder, now(), continuity?.ownsOrder), { folder });
     if (recovery) parts.recovery = recovery;
   }
   let systemAppend: string | undefined;
@@ -1713,7 +1737,7 @@ export async function dispatchToProject(
   const forkResume = sideKind === "pr" && opts.forkFrom && canResumeWith(opts.forkFrom.provider, worker) ? opts.forkFrom.sessionId : undefined;
   const resume = prepared ? undefined : sideKind || replay
     ? forkResume // any other side lane always starts fresh — never the main session's context
-    : (canResumeWith(existing?.sdkProvider, worker) ? existing?.sdkSessionId : undefined) ||
+    : continuity ? ownedResume() : (canResumeWith(existing?.sdkProvider, worker) ? existing?.sdkSessionId : undefined) ||
       deps.ledger.lastSessionFor(folder, SUB_CHAT, worker) ||
       undefined;
   /** What this order's runs are booked as (spec §4.5): a dispatch, team, side lane or company-dispatch run, and the handoff run it starts. */
@@ -1778,10 +1802,10 @@ export async function dispatchToProject(
       indexingPrefix = codebaseMemoryLine(index);
     }
     const gateStart = performance.now();
-    if (gatedResume && policy) {
+    if (gatedResume && (policy || continuity)) {
       // A handoff that outlived its hold may still own the session: start fresh, touch nothing.
       const waited = await awaitHandoff(folder);
-      const current =
+      const current = continuity ? ownedResume() :
         (canResumeWith(session.sdkProvider, worker) ? deps.registry.get(session.id)?.sdkSessionId : undefined) ||
         deps.ledger.lastSessionFor(folder, SUB_CHAT, worker) ||
         undefined;
@@ -1804,10 +1828,11 @@ export async function dispatchToProject(
           gatedResume = undefined;
         } else if (decision.verdict === "handoff") {
           const handoff = opts.handoff ?? runHandoff;
-          const target: SessionInfo = { ...session, sdkSessionId: session.sdkSessionId || gatedResume };
+          const target: SessionInfo = { ...session, sdkSessionId: gatedResume };
           await handoff(target, policy, {
             registry: deps.registry,
             ledger: deps.ledger,
+            dispatchOrderId: continuity ? acceptedOwner?.orderId : undefined,
             runDeps: profileDeps(providerCfg, "handoff", { ...handoffGuardBase(workClass, customer, providerCfg), spend: { labels: spendLabels("handoff") } }),
             decision,
             boundary: "resume",
@@ -1819,6 +1844,10 @@ export async function dispatchToProject(
       } catch {
         // Historical ratio observations retain their fail-open contract; absolute preflight already accepted this selection.
       }
+    }
+    // A cold SDK launch in an already registered same-task slot must expose no earlier SDK ID.
+    if (!gatedResume && continuity && existing && deps.registry.get(existing.id)?.currentRun?.orderId === order.id) {
+      deps.registry.setSdkSessionId(existing.id, "");
     }
     contextGateMs = elapsedMs(gateStart);
 
@@ -1882,7 +1911,7 @@ export async function dispatchToProject(
     // measures how quickly it got going.
     let probe: ResumeProbe | undefined;
     if (gatedResume === undefined && policy) {
-      const pre = handoffPreamble(folder, deps.ledger, policy, now());
+      const pre = handoffPreamble(folder, deps.ledger, policy, now(), continuity?.ownsHandoff);
       if (pre) {
         parts.handoff = pre.text;
         probe = createResumeProbe((r) => deps.ledger.updateContextEventDetail(pre.eventId, { ...r, success: r.steps <= policy.handoffOrientationMaxSteps }));
@@ -3186,7 +3215,7 @@ export async function dispatchToProject(
         const entry = deps.registry.get(session.id);
         const sid = result.sessionId || lastSessionId;
         const handoff = opts.handoff ?? runHandoff;
-        const handoffDeps = { registry: deps.registry, ledger: deps.ledger, runDeps: profileDeps(providerCfg, "handoff", { ...handoffGuardBase(workClass, customer, providerCfg), spend: { labels: spendLabels("handoff") } }), notify };
+        const handoffDeps = { registry: deps.registry, ledger: deps.ledger, dispatchOrderId: continuity ? order.id : undefined, runDeps: profileDeps(providerCfg, "handoff", { ...handoffGuardBase(workClass, customer, providerCfg), spend: { labels: spendLabels("handoff") } }), notify };
         let work: Promise<unknown> | undefined;
         if (atCheckpoint && armed) {
           const target: SessionInfo = { ...(entry ?? session), sdkSessionId: sid };

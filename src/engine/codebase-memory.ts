@@ -31,6 +31,8 @@ export interface CodebaseMemoryClient {
  *  when no index could be made (the worker then reads files). */
 export interface IndexResult {
   project?: string;
+  /** The listed map could not be confirmed against a stable HEAD. */
+  unverified?: true;
 }
 
 /** Best-effort indexing before dispatch. Returning a project name confirms index availability. */
@@ -94,6 +96,7 @@ export function makeIndexer(
   const memory = new Map<string, string>();
   const store: IndexStore = opts.store ?? { get: (f) => memory.get(f), set: (f, v) => void memory.set(f, v) };
   const fingerprint = opts.fingerprint ?? gitHead;
+  const readHead = (path: string) => Promise.resolve().then(() => fingerprint(path)).catch(() => undefined);
   const inFlight = new Map<string, Promise<IndexResult>>();
   const nameOf = (projects: CmProject[], path: string) => projects.find((p) => canonical(p.root_path) === path)?.name;
   // Share an overlapping read, never a completed result. Confirmation after a
@@ -104,7 +107,7 @@ export function makeIndexer(
       (listing ??= client.listProjects().finally(() => { listing = undefined; }));
     const [projects, head] = await Promise.all([
       read,
-      Promise.resolve().then(() => fingerprint(path)).catch(() => undefined),
+      readHead(path),
     ]);
     return { name: nameOf(projects, path), head };
   };
@@ -131,12 +134,14 @@ export function makeIndexer(
       let head: string | undefined;
       const fresh = async (afterWait = false) => {
         ({name, head} = await inspect(path, afterWait));
-        return name && (head === undefined || store.get(path) === head);
+        return name && head !== undefined && store.get(path) === head;
       };
       if (await fresh()) return { project: name };
+      if (name && head === undefined) return { project: name, unverified: true };
       return await rebuild(async waited => {
         // A checkout or an external index may have changed while waiting.
         if (waited && await fresh(true)) return { project: name };
+        if (name && head === undefined) return { project: name, unverified: true };
         if (!name && onFirstIndex) {
           // A lost chat receipt must never keep the rebuild slot or this
           // folder's in-flight entry forever.
@@ -145,19 +150,21 @@ export function makeIndexer(
             () => log("codebase-memory: proceeding while the first-index notice is pending"));
         }
         log(`codebase-memory: ${name ? "refreshing" : "indexing"} ${path}${head ? ` at ${head.slice(0, 12)}` : ""}`);
+        // A failed or partial rebuild can replace the prior map even if HEAD later returns.
+        if (store.get(path)) store.set(path, "");
         await client.indexRepository(path);
         const after = nameOf(await client.listProjects(), path);
         if (!after) throw new Error("index_repository finished but the project is not listed");
-        if (head) store.set(path, head);
+        if (!head || await readHead(path) !== head) return { project: after, unverified: true };
+        store.set(path, head);
         log(`codebase-memory: indexed ${path} as ${after}`);
         return { project: after };
       });
     } catch (e) {
-      // Best-effort: indexing must never block a dispatch. Nothing is recorded, so the next dispatch
-      // retries. A failed REFRESH still hands out the existing (stale) index — better than none.
+      // Only a confirmed build is cached. Later dispatches retry when HEAD is known.
       const msg = e instanceof Error ? e.message : String(e);
-      log(`codebase-memory: ensureIndexed(${path}) failed${name ? " — using the existing index" : " — proceeding without index"}: ${msg}`);
-      return name ? { project: name } : {};
+      log(`codebase-memory: ensureIndexed(${path}) failed${name ? " — existing map unverified" : " — proceeding without index"}: ${msg}`);
+      return name ? { project: name, unverified: true } : {};
     }
   };
 

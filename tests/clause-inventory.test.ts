@@ -169,5 +169,5 @@ test("history extract strips an OLD-form brief and the new one to the operator's
 test("big keeps the plan hold anchor the history extract and the plan gate rely on", () => {
   expect(briefWithProjectDocs("")).toContain("Approve & build resumes you.");
   expect(sizedBrief("big", "", LEAN)).toContain("Approve & build resumes you.");
-  expect(codebaseMemoryLine({ project: "p" }).startsWith("REQUIRED — use the `codebase-memory` MCP FIRST.")).toBe(true);
+  expect(codebaseMemoryLine({ project: "p" }).startsWith("codebase-memory:")).toBe(true);
 });

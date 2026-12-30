@@ -143,7 +143,7 @@ test("system mode, Claude: the block is the append, the prompt holds the parts i
   expect(out.systemAppend).toBe(standingRulesBlock());
   const at = [
     out.prompt.indexOf("First read this project's rule"),
-    out.prompt.indexOf("REQUIRED — use the `codebase-memory`"),
+    out.prompt.indexOf("codebase-memory:"),
     out.prompt.indexOf("## Operator's order (verbatim)"),
     out.prompt.indexOf("HANDOFF NOTE"),
     out.prompt.indexOf("[PROJECT NOTES]"),

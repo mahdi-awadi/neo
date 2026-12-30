@@ -102,6 +102,7 @@ export function recordSessionContextLaunch(ledger: Pick<Ledger, "setMeta">, data
   ledger.setMeta(`worker-context-launch:${data.sdkSessionId}`, {
     orderSize: big ? "big" : "ordinary", contextTokens: big ? 1000000 : 200000,
     provider: data.provider ?? "subscription", model: data.model, effort: data.effort,
+    ...(data.claudeBilling === "api" || data.claudeBilling === "subscription" ? { claudeBilling: data.claudeBilling } : {}),
   }, Date.now());
 }
 
@@ -740,10 +741,11 @@ export function handoffPreamble(
   ledger: Pick<Ledger, "pendingHandoff" | "recordContextEvent">,
   cfg: Pick<ContextPolicyCfg, "handoffNoteMaxChars">,
   now: number,
+  owns?: (event: NonNullable<ReturnType<Ledger["pendingHandoff"]>>) => boolean,
 ): { text: string; eventId: number } | undefined {
   try {
     const pending = ledger.pendingHandoff(folder);
-    if (!pending) return undefined;
+    if (!pending || (owns && !owns(pending))) return undefined;
     const path = neoNotePath(folder);
     let note = inspectNote(path) ? readNoteFile(path).trim() : "(the handoff note is missing — check the git log)";
     if (note.length > cfg.handoffNoteMaxChars) note = `${note.slice(0, cfg.handoffNoteMaxChars)}\n\n(note truncated — read ${path} for the rest)`;
@@ -1024,6 +1026,8 @@ export function writeIdleStateNote(session: SessionInfo, opts: WriteNoteOpts = {
 }
 
 export interface HandoffDeps {
+  /** Durable owner of a queued dispatch note, checked again before it is read. */
+  dispatchOrderId?: string;
   /** Required policy changes preserve the old ID unless a complete worker note was obtained. */
   requireContinuity?: boolean;
   /** The old session is idle at a todo start: no later boundary will come, so a dirty tree must not defer
@@ -1237,7 +1241,7 @@ export function engineWrittenHandoff(
   session: SessionInfo, cfg: ContextPolicyCfg, deps: HandoffDeps, failures: number, cause: EngineNoteCause = "write-failed",
 ): boolean {
   const folder = session.order.folder;
-  const saved = nodeNoteFs.read(neoNotePath(folder));
+  const saved = deps.dispatchOrderId ? undefined : nodeNoteFs.read(neoNotePath(folder));
   const reply = engineHandoffNote(folder, session.sdkSessionId, { task: session.order.task, failures, saved, cause });
   return completeHandoff(session, cfg, { ...deps, requireContinuity: true }, { before: noteStamp(folder), occupancy: 0, reply, writtenBy: "engine" });
 }
@@ -1282,7 +1286,7 @@ async function handoffTurn(session: SessionInfo, cfg: ContextPolicyCfg, deps: Ha
   const now = deps.now ?? (() => Date.now());
   const sig = measureContext(session.order.folder, session.sdkSessionId, { facts: journalFacts(deps.ledger), windowTokensByModel: contextWindows(deps.ledger, cfg.windowTokensByModel, session.sdkSessionId), now });
   const before = noteStamp(session.order.folder);
-  const prevLine = prevNote
+  const prevLine = prevNote && !deps.dispatchOrderId
     ? `\n\nYour previous note is at ${prevNote}; read it if it helps. Write the file again in full even if nothing changed: Neo accepts only a note written in this turn.`
     : "";
   const directReply = deps.requireContinuity && deps.boundary === "resume";
@@ -1360,7 +1364,7 @@ async function handoffTurn(session: SessionInfo, cfg: ContextPolicyCfg, deps: Ha
 export function completeHandoff(
   session: SessionInfo,
   cfg: ContextPolicyCfg,
-  deps: Pick<HandoffDeps, "registry" | "ledger" | "now" | "decision" | "boundary" | "notify" | "facts" | "next" | "requireContinuity">,
+  deps: Pick<HandoffDeps, "registry" | "ledger" | "now" | "decision" | "boundary" | "notify" | "facts" | "next" | "requireContinuity" | "dispatchOrderId" | "runDeps">,
   opts: { before: string | undefined; occupancy: number; reply?: string; writtenBy?: "engine" },
 ): boolean {
   const now = deps.now ?? (() => Date.now());
@@ -1400,6 +1404,12 @@ export function completeHandoff(
   } catch {
     if (strict) return false;
     // Ordinary historical handoffs keep their best-effort reset contract.
+  }
+  if (deps.dispatchOrderId && noteText) {
+    detail.dispatchOrderId = deps.dispatchOrderId;
+    detail.provider = deps.runDeps?.provider ?? "subscription";
+    detail.claudeBilling = deps.runDeps?.claudeAuth?.mode;
+    detail.noteStamp = noteStamp(folder);
   }
   const record = () => deps.ledger.recordContextEvent(folder, "handoff", opts.occupancy, now(), { reason, boundary, sessionId, detail });
   if (reason === "expired-session") {

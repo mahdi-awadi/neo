@@ -2,9 +2,9 @@ import { requestStop } from "../src/engine/run-stop";
 import { test, expect } from "bun:test";
 import { waitForObservation } from "./helpers/observe";
 import { sessionEvidence } from "../src/engine/session-status";
-import { neoNotePath } from "../src/engine/context-policy";
+import { neoNotePath, noteStamp } from "../src/engine/context-policy";
 import { mkdtempSync, mkdirSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { tmpdir } from "node:os";
 import { resolveProject, dispatchToProject, briefWithProjectDocs, codebaseMemoryLine, sendProjectFile, neoMcpServers, STITCH_MCP_URL, SUB_CHAT, CUSTOMER_CHAT, type DispatchDeps } from "../src/engine/dispatch";
 import { createRegistry } from "../src/engine/registry";
@@ -1478,7 +1478,7 @@ test("briefWithProjectDocs preamble requires superpowers and the rest, then the 
   // ADR-0028: the codebase-memory instruction is its own line, built once the engine indexed the
   // folder — REQUIRED, the map FIRST, the EXACT name handed over (no list_projects, no guessing).
   const cm = codebaseMemoryLine({ project: "home-p" });
-  expect(cm).toContain("REQUIRED");
+  expect(cm).toContain("navigation");
   expect(cm.toLowerCase()).toContain("codebase-memory");
   expect(cm).toContain("indexed as `home-p`");
   expect(out.toLowerCase()).not.toContain("list_projects"); // the old "list, then guess" step is gone
@@ -1558,8 +1558,8 @@ test("the preamble names project_notes ask and tools_for for a missing fact, too
 test("the codebase-memory line names the exact project and forbids listing, checking or indexing", () => {
   const line = codebaseMemoryLine({ project: "home-eticket-v3" });
   expect(line).toContain("`home-eticket-v3`");
-  expect(line).toContain("never call `list_projects`, `index_status` or `index_repository`");
-  expect(line.toLowerCase()).toContain("worktree");
+  expect(line.toLowerCase()).toContain("never call `list_projects`, `index_status` or `index_repository`");
+  expect(line.toLowerCase()).toContain("current source");
   const none = codebaseMemoryLine({});
   expect(none).toContain("no index");
   expect(none).not.toContain("list_projects");
@@ -2831,7 +2831,7 @@ test('Codex codebase-memory dispatch prepares the exact index across operator pr
     expect(indexedFolders).toEqual([folder]);
     expect(bin).toBe('/tools/memory'); // accepted launch configuration survives a later config edit
     expect(task).toContain(`indexed as \`actual-${project}\``);
-    expect(task).toContain('REQUIRED — use the `codebase-memory` MCP FIRST');
+    expect(task.toLowerCase()).toContain("current source");
   }
 });
 
@@ -3004,4 +3004,140 @@ test("a stop on a reused idle session lands on the new run's order", async () =>
   await waitForObservation("the second run to start", () => !!d.registry.getControl(d.registry.list()[0]!.id));
   await requestStop({ ledger: d.ledger, registry: d.registry, now: () => 5 }, d.registry.list()[0]!.id, { by: { kind: "operator", surface: "web" }, code: "operator_stop" });
   expect(d.ledger.listEvents({ kind: "run_stop_requested" })[0]?.orderId).toBe(orders[1]!);
+});
+
+test("queued dispatch resumes only its durable task and billing owner", async () => {
+  for (const [provider, recorded, related, previousBilling] of [
+    ["subscription", "subscription", false],
+    ["subscription", undefined, true],
+    ["subscription", "subscription", true, "api"],
+    ["subscription", "subscription", true],
+    ["codex", "codex", false],
+    ["codex", "codex", true],
+  ] as const) {
+    const root = mkdtempSync(join(tmpdir(), "neo-task-context-"));
+    const folder = join(root, "project"); mkdirSync(folder);
+    const { d } = makeDeps();
+    d.providers = {ownWork: provider, customerWork:"gemini"};
+    const path = join(root, "ledger.sqlite");
+    const saved = openLedger(path);
+    const next = {project:"project", folder, brief:"work", workClass:"interactive", createdBy:"operator"} as const;
+    const queued = saved.addTodo(next, 1);
+    const owner = related ? queued : saved.addTodo(next, 2);
+    saved.recordOrder({id:"older-order", source:"neo", folder, task:"old", chatId:SUB_CHAT, createdAt:3});
+    saved.setOrderStart("older-order", {todoId:owner.id});
+    saved.recordSession("older-order", "old-thread", recorded);
+    saved.setMeta("worker-context-launch:old-thread", { provider: recorded, contextTokens: 200000, orderSize: "ordinary", model: "opus", claudeBilling: previousBilling ?? "subscription" }, 0);
+    saved.close?.();
+    d.ledger = openLedger(path);
+    const seen = Promise.withResolvers<string | undefined>();
+    const message = await dispatchToProject("project", "work", d, 1, {
+      root, todoId:queued.id, signals:() => ({occupancy:0,turns:1,ageMs:0,idleMs:0}),
+      start: ((_order: Order, _handlers: RunHandlers, deps: import("../src/engine/session-runner").RunDeps) => {
+        seen.resolve(deps.resume);
+        return {followUp() {}, queued:() => 0, interrupt:async () => {}, close() {},
+          done:Promise.resolve({ok:true,sessionId:"new-thread",summary:"done",costUsd:0})};
+      }) as never,
+    });
+    expect(message).toContain("dispatched");
+    expect(await seen.promise).toBe(related && provider === recorded && previousBilling !== "api" ? "old-thread" : undefined);
+  }
+});
+
+test("queued unrelated work never enters a busy project's prompt", async () => {
+  const root = mkdtempSync(join(tmpdir(), "neo-busy-context-"));
+  const folder = join(root, "project"); mkdirSync(folder);
+  const { d } = makeDeps();
+  const next = {project:"project", folder, brief:"work", workClass:"interactive", createdBy:"operator"} as const;
+  const first = d.ledger.addTodo(next, 1);
+  const second = d.ledger.addTodo(next, 2);
+  const { start, ctl } = drivenStart();
+  await dispatchToProject("project", "current task", d, 1, {
+    root, todoId:first.id, start:start as never,
+  });
+  await waitForObservation("current project worker before second task", () => !!ctl.h);
+  let launched = 0, reason: string | undefined;
+  await dispatchToProject("project", "separate task", d, 1, {
+    root, todoId:second.id, hooks:{onRefused:r => { reason = r; }},
+    start: (() => { launched++; throw Error("unexpected worker"); }) as never,
+  });
+  ctl.resolve!({ok:true,sessionId:"current-sdk",summary:"done",costUsd:0});
+  expect(ctl.followUps).toHaveLength(0);
+  expect(launched).toBe(0);
+  expect(reason).toBe("busy");
+});
+
+test("queued resume rechecks its frozen owner after waiting on indexing", async () => {
+  const root = mkdtempSync(join(tmpdir(), "neo-index-context-"));
+  const folder = join(root, "project"); mkdirSync(folder);
+  const { d } = makeDeps();
+  const next = {project:"project", folder, brief:"work", workClass:"interactive", createdBy:"operator"} as const;
+  const own = d.ledger.addTodo(next, 1);
+  const other = d.ledger.addTodo(next, 2);
+  const remember = (orderId: string, todoId: number, at: number) => {
+    d.ledger.recordOrder({id:orderId, source:"neo", folder, task:"earlier work", chatId:SUB_CHAT, createdAt:at});
+    d.ledger.setOrderStart(orderId,{todoId});
+    d.ledger.recordSession(orderId, orderId + "-sdk", "subscription");
+    d.ledger.setMeta("worker-context-launch:" + orderId + "-sdk",
+      {provider:"subscription", claudeBilling:"subscription", model:"opus", orderSize:"ordinary", contextTokens:200000}, at);
+  };
+  remember("older", own.id, 3);
+  const stale = d.registry.add(d.ledger.orderById("older")!, 3);
+  d.registry.setStatus(stale.id, "idle", 3);
+  d.registry.setSdkSessionId(stale.id, "older-sdk", "subscription");
+  d.codebaseMemory = { ensureIndexed: async () => {
+    remember("replacement", other.id, 5);
+    d.registry.setSdkSessionId(stale.id, "unowned-sdk", "subscription");
+    return {project:"actual-map", unverified:true};
+  } };
+  const observations: {resume?: string; task?: string; registryId?: string} = {};
+  const message = await dispatchToProject("project", "work", d, 1, {
+    root, todoId:own.id, now:() => 4,
+    start: ((order: Order, _handlers: RunHandlers, deps: import("../src/engine/session-runner").RunDeps) => {
+      Object.assign(observations, {task:order.task,resume:deps.resume,registryId:d.registry.get(stale.id)?.sdkSessionId});
+      return {followUp() {}, queued:() => 0, interrupt:async () => {}, close() {},
+        done:Promise.resolve({ok:true,sessionId:"new-thread",summary:"done",costUsd:0})};
+    }) as never,
+  });
+  expect(message).toContain("dispatched");
+  await waitForObservation("queued SDK start after index", () => observations.task !== undefined);
+  expect(observations.resume).toBeUndefined();
+  expect(observations.registryId).toBe("");
+  expect(observations.task).toContain("unverified map indexed as `actual-map`");
+  expect(observations.task).not.toContain("replacement-sdk");
+});
+
+test("queued fresh starts only read a current handoff note for their task lineage", async () => {
+  for (const related of [false, true]) {
+    const root = mkdtempSync(join(tmpdir(), "neo-note-context-"));
+    const folder = join(root, "project"); mkdirSync(folder);
+    const { d } = makeDeps();
+    d.contextPolicy = { ...TEST_CONTEXT_POLICY, handoffNoteMaxChars: 42 };
+    const next = {project:"project", folder, brief:"work", workClass:"interactive", createdBy:"operator"} as const;
+    const owner = d.ledger.addTodo(next, 1);
+    const queued = related ? d.ledger.continueTodo(owner.id, next, 2) : d.ledger.addTodo(next, 2);
+    const old: Order = {id:"old-order", source:"neo", folder, task:"work", chatId:SUB_CHAT, createdAt:3};
+    d.ledger.recordOrder(old);
+    d.ledger.setOrderStart(old.id, {todoId:owner.id});
+    const note = neoNotePath(folder); mkdirSync(dirname(note), {recursive:true});
+    writeFileSync(note, "Earlier task detail. " + "extra ".repeat(20) + "beyond-limit-canary");
+    d.ledger.recordContextEvent(folder, "handoff", 0.8, 4, {
+      detail:{dispatchOrderId:old.id, provider:"subscription", claudeBilling:"subscription", noteStamp:noteStamp(folder)},
+    });
+    let seen: string | undefined;
+    const message = await dispatchToProject("project", "work", d, 1, {
+      root, now:() => 5, todoId:queued.id,
+      start: ((order: Order) => {
+        seen = order.task;
+        return {followUp() {}, queued:() => 0, interrupt:async () => {}, close() {},
+          done:Promise.resolve({ok:true,sessionId:"new-thread",summary:"done",costUsd:0})};
+      }) as never,
+    });
+    expect(message).toContain("dispatched");
+    await waitForObservation("queued SDK start after handoff", () => seen !== undefined);
+    expect(seen?.includes("Earlier task detail.")).toBe(related);
+    expect(seen?.includes("note truncated")).toBe(related);
+    expect(seen).not.toContain("beyond-limit-canary");
+    expect(Boolean(d.ledger.pendingHandoff(folder))).toBe(!related);
+  }
 });

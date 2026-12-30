@@ -11,7 +11,7 @@ import { createMeter } from "../src/engine/budget";
 import { openTrustStore } from "../src/engine/trust";
 import { createApiCooldown } from "../src/engine/api-retry";
 import { createApiWaits } from "../src/engine/api-wait";
-import type { DispatchDeps } from "../src/engine/dispatch";
+import { dispatchToProject, SUB_CHAT, type DispatchDeps } from "../src/engine/dispatch";
 import type { RunHandlers, RunResult } from "../src/engine/session-runner";
 import { continuationBrief } from "../src/engine/context-policy";
 import { createTodoQueue, projectBusy, todoTitle } from "../src/engine/todo-queue";
@@ -462,8 +462,8 @@ test("a queued todo whose folder vanished fails at release and the next one star
 
 // --- busy detection -----------------------------------------------------------------------------
 
-test("an operator-opened session mid-turn is busy; once between turns the queue delivers into it", async () => {
-  const { queue, ledger, registry, deps } = setup();
+test("an unrelated todo waits through a warm session then starts fresh", async () => {
+  const { queue, ledger, registry, deps, runs } = setup();
   const folder = join(deps.workRoot!, "eticket-v3");
   const s = registry.add({ id: "op", source: "neo", folder, task: "op work", chatId: 1, createdAt: 0 }, 0);
   let active = true;
@@ -477,14 +477,18 @@ test("an operator-opened session mid-turn is busy; once between turns the queue 
 
   active = false;
   await queue.pump();
-  expect(pushed).toHaveLength(1);
-  expect(ledger.todoById(1)?.status).toBe("done");
-  expect(ledger.todoById(1)?.result).toContain("operator");
+  expect(pushed).toHaveLength(0);
+  expect(ledger.todoById(1)?.status).toBe("queued");
+  registry.setStatus(s.id, "idle");
+  await queue.pump();
+  await waitForObservation("separate queued worker", () => runs.length === 1);
+  expect(ledger.todoById(1)?.status).toBe("running");
+  expect(ledger.todoById(1)?.orderId).not.toBe(s.id);
 });
 
 test("queue receipts identify approval and background waits even between turns", async () => {
   for (const approval of [true, false]) {
-    const { queue, ledger, registry, deps, replies } = setup();
+    const { queue, ledger, registry, deps, replies, runs } = setup();
     const folder = join(deps.workRoot!, "eticket-v3");
     const s = registry.add({ id: "op", source: "neo", folder, task: "op work", chatId: 1, createdAt: 0 }, 0);
     registry.setStatus(s.id, "running");
@@ -511,12 +515,16 @@ test("queue receipts identify approval and background waits even between turns",
     registry.noteBlocked(s.id, undefined);
     active = false;
     await queue.pump();
-    expect(delivered).toBe(1);
+    expect(delivered).toBe(0);
+    expect(ledger.todoById(1)?.status).toBe("queued");
+    registry.setStatus(s.id, "idle");
+    await queue.pump();
+    await waitForObservation("fresh worker after session hold", () => runs.length === 1);
   }
 });
 
-test("a session held at a big plan is busy: the todo waits queued (never `done`) and runs once the hold lifts", async () => {
-  const { queue, ledger, registry, deps } = setup();
+test("a todo behind a big plan waits for the held worker to finish", async () => {
+  const { queue, ledger, registry, deps, runs } = setup();
   const folder = join(deps.workRoot!, "eticket-v3");
   const s = registry.add({ id: "op", source: "neo", folder, task: "op work", chatId: 1, createdAt: 0 }, 0);
   registry.setStatus(s.id, "running");
@@ -532,9 +540,13 @@ test("a session held at a big plan is busy: the todo waits queued (never `done`)
   expect(pushed).toHaveLength(0);
   expect(ledger.todoById(1)?.status).toBe("queued");
 
-  held = undefined; // Approve & build or Drop: the plan is no longer awaiting
+  held = undefined;
   await queue.pump();
-  expect(pushed).toHaveLength(1);
+  expect(pushed).toHaveLength(0);
+  expect(ledger.todoById(1)?.status).toBe("queued");
+  registry.setStatus(s.id, "idle");
+  await queue.pump();
+  await waitForObservation("fresh worker after plan holder ended", () => runs.length === 1);
 });
 
 // --- AC5: control --------------------------------------------------------------------------------
@@ -964,7 +976,7 @@ test("T24: a fingerprint with an open todo is skipped, a waiting one counts, a f
   expect(ledger.todosForIncident(a.id)).toHaveLength(2);
 });
 
-test("a background todo waits while the operator's session is open (never delivered unguarded); an operator todo is still delivered", async () => {
+test("a background todo waits while the operator's session is open", async () => {
   const { queue, ledger, registry, deps } = setup();
   const folder = join(deps.workRoot!, "eticket-v3");
   const s = registry.add({ id: "op", source: "neo", folder, task: "op work", chatId: 1, createdAt: 0 }, 0);
@@ -980,24 +992,28 @@ test("a background todo waits while the operator's session is open (never delive
   expect(ledger.todoById(1)?.status).toBe("queued");
 });
 
-test("an operator todo is delivered into the operator's open session (the operator guard is none)", async () => {
-  const { queue, registry, deps } = setup();
+test("an explicit interactive follow-up still enters the operator's open session", async () => {
+  const { registry, deps } = setup();
   const folder = join(deps.workRoot!, "eticket-v3");
   const s = registry.add({ id: "op", source: "neo", folder, task: "op work", chatId: 1, createdAt: 0 }, 0);
   const pushed: string[] = [];
   registry.attachControl(s.id, { followUp: (t: string) => void pushed.push(t), interrupt: async () => {}, queued: () => 0, active: () => false, closed: () => false });
-  await queue.submit({ project: "eticket-v3", brief: "operator ask", workClass: "interactive" }, deps, 1);
+  await dispatchToProject("eticket-v3", "operator ask", deps, 1, { root:deps.workRoot, workClass:"interactive" });
   expect(pushed).toHaveLength(1);
+  expect(pushed[0]).toContain("operator ask");
 });
 
 test("required worker transition leaves the identical queued todo unstarted", async () => {
   const { root, ledger, registry, deps, queue, runs } = setup();
   const folder = join(root, "eticket-v3");
-  const old = registry.add({ id: "old", source: "neo", folder, task: "old", chatId: 1, createdAt: 0 }, 0);
-  registry.setSdkSessionId(old.id, "old-big");
+  const old = registry.add({ id: "old", source: "neo", folder, task: "old", chatId: SUB_CHAT, createdAt: 0 }, 0);
+  registry.setSdkSessionId(old.id, "old-big", "subscription");
   registry.setStatus(old.id, "idle");
-  ledger.setMeta("worker-context-launch:old-big", { provider: "subscription", model: "claude-opus-4-6", effort: "high", orderSize: "big", contextTokens: 1000000 }, 0);
+  ledger.setMeta("worker-context-launch:old-big", { provider: "subscription", claudeBilling:"subscription", model: "claude-opus-4-6", effort: "high", orderSize: "big", contextTokens: 1000000 }, 0);
   const todo = ledger.addTodo({ project: "eticket-v3", folder, brief: "small", workClass: "interactive", createdBy: "operator", size: "quick" }, 10);
+  ledger.recordOrder(old.order);
+  ledger.setOrderStart(old.id, {todoId:todo.id});
+  ledger.recordSession(old.id, "old-big", "subscription");
   await queue._launchForTest(todo.id, { deps, replyChat: 1 });
   expect(ledger.todoById(todo.id)).toEqual(todo);
   expect(runs).toHaveLength(0);
