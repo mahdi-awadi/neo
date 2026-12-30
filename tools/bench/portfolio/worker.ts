@@ -18,7 +18,7 @@ export async function exercise(input: ReturnType<typeof fixture>, mode = fixture
   const root = mkdtempSync(join(tmpdir(), "portfolio-"));
   try {
     const ledger = openLedger(probe?.onDisk ? join(root, "fixture.db") : ":memory:"), registry = createRegistry();
-    const events = new Map<number, Event & { result?: string }>(), pending: Array<{ rank: number; finish(): void }> = [];
+    const events = new Map<number, Event & { result?: string }>(), pending: Array<{ id: number; rank: number; finish(): void }> = [];
     const held = "fixture-decision";
     const folders = new Set(input.map(j => join(root, j.project)));
     const heads = new Map<string, string>();
@@ -28,7 +28,22 @@ export async function exercise(input: ReturnType<typeof fixture>, mode = fixture
       ledger.setTodoPaused(folder, "fixture-preload");
     }
     let completed = 0, peakWorkers = 0;
-    let onStart: (() => void) | undefined;
+    let onProgress: (() => void) | undefined;
+    const waitForProgress = async (reached: () => boolean, fail: () => string): Promise<void> => {
+      if (reached()) return;
+      await new Promise<void>((resolve, reject) => {
+        const timer = setTimeout(() => {
+          onProgress = undefined;
+          reject(Error(fail()));
+        }, 120_000);
+        onProgress = () => {
+          if (!reached()) return;
+          clearTimeout(timer);
+          onProgress = undefined;
+          resolve();
+        };
+      });
+    };
     let t0 = 0;
     const elapsed = () => performance.now() - t0;
     const queue = createTodoQueue({
@@ -41,7 +56,7 @@ export async function exercise(input: ReturnType<typeof fixture>, mode = fixture
           row.starts.push(at);
           const { promise, resolve } = Promise.withResolvers<string>();
           const sessionId = "fake-" + id;
-          pending.push({ rank: input[id - 1]!.rank, finish() {
+          pending.push({ id, rank: input[id - 1]!.rank, finish() {
             handlers.onEvent?.("worker_context_launch", {
               sdkSessionId: sessionId, provider: deps?.provider ?? "subscription", model: deps?.model,
               effort: deps?.effort, orderSize: deps?.orderSize, contextTokens: deps?.contextTokens,
@@ -49,7 +64,7 @@ export async function exercise(input: ReturnType<typeof fixture>, mode = fixture
             resolve(probe?.script(id, row.project, input[id - 1]!.rank) ?? "fixture completed");
           } });
           peakWorkers = Math.max(peakWorkers, pending.length);
-          onStart?.();
+          onProgress?.();
           return {
             done: promise.then(summary => ({ ok: true, sessionId, summary, costUsd: 0 })),
             followUp() {}, interrupt: async () => {}, close() {}, active: () => true, closed: () => false, queued: () => 0,
@@ -61,6 +76,7 @@ export async function exercise(input: ReturnType<typeof fixture>, mode = fixture
         row.done = elapsed();
         if (probe && todo.status === "done" && todo.project === row.project) row.result = todo.result;
         completed++;
+        onProgress?.();
       },
     });
     const deps = {
@@ -99,23 +115,17 @@ export async function exercise(input: ReturnType<typeof fixture>, mode = fixture
       const eligible = new Set([...events.values()]
         .filter(row => row.done === undefined && (row !== approval || row.released > 0))
         .map(row => row.project)).size;
-      if (pending.length < eligible) {
-        await new Promise<void>((resolve, reject) => {
-          const timer = setTimeout(() => {
-            onStart = undefined;
-            reject(Error(`only ${pending.length} of ${eligible} eligible workers started`));
-          }, 120_000);
-          onStart = () => {
-            if (pending.length < eligible) return;
-            clearTimeout(timer);
-            onStart = undefined;
-            resolve();
-          };
-        });
-      }
+      if (pending.length < eligible) await waitForProgress(() => pending.length >= eligible,
+        () => `only ${pending.length} of ${eligible} eligible workers started`);
       if (!pending.length) break;
-      for (const job of pending.splice(0).sort((a, b) => a.rank - b.rank)) job.finish();
+      const current = pending.splice(0).sort((a, b) => a.rank - b.rank);
+      for (const job of current) job.finish();
       await new Promise<void>(resolve => setImmediate(resolve));
+      // The port may still be recording a worker's result when its SDK promise settles.
+      // Before counting the next wave, wait for the real completion of these exact jobs.
+      const unsettled = () => current.filter(job => events.get(job.id)!.done === undefined);
+      if (unsettled().length) await waitForProgress(() => unsettled().length === 0,
+        () => `workers did not durably complete: ${unsettled().map(job => job.id).join(", ")}`);
     }
     const elapsedMs = elapsed(), usage = process.cpuUsage(cpu);
     const cpuMs = (usage.user + usage.system) / 1000;
