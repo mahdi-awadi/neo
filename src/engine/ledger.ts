@@ -751,6 +751,8 @@ const TODO_ORDER = `CASE status WHEN 'running' THEN 0 WHEN 'queued' THEN 1 ELSE 
   CASE WHEN status = 'queued' THEN position END ASC, COALESCE(ended_at, created_at) DESC, id DESC`;
 
 export interface Ledger {
+  /** Release a file handle owned by a short-lived caller. */
+  close?(): void;
   projectListFacts(): ProjectListFacts;
   workspaceTasks(): WorkspaceTaskFact[];
   /** One result per requested project in input order. No task text or customer revision. */
@@ -2577,6 +2579,7 @@ export function openLedger(
       return todoById(child.id)!;
   };
    const ledger: Ledger = {
+    close() { db.close(); },
     completeWorkspaceConsumerReverify(input) {
       return writeTx(() => {
         const { token, pinnedRevision, expectedTodo, expectedOrder, mode, by, verificationId, verdict, at } = input;

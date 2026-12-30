@@ -3,9 +3,12 @@ import { Database } from "bun:sqlite";
 import { closeSync, lstatSync, openSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { connectionDirectory, openConnectionStore, type ConnectionStore } from "./connection-store";
-import { inspectConnection, schemaHash, type Connection } from "./connections";
+import { connectionIdentity, inspectConnection, schemaHash, type Connection } from "./connections";
 import { needsServiceExport, serviceWebhook, freshService, normalizeService, serviceExport, servicePlan, summarySchema, type ServicePlan, type ServiceSummary } from "./service-adapters";
 import type { readConnection } from "./connection-client";
+import { z } from "zod";
+import { monitorFactFresh, monitorFactSchema, type MonitorFact } from "./service-monitor-fact";
+import { portfolioScope } from "./workspace-portfolio";
 export type { ServiceSummary } from "./service-adapters";
 
 // Open only after openConnectionStore validates the directory and each of its parents.
@@ -33,29 +36,67 @@ function summaries(directory: string, readOnly: boolean) {
   } catch (e) { db.close(); throw e; }
 }
 
-interface Row { name: string; env: string; version: number; observed: number; stamp: string; summary: string }
+interface Row { project_key: string; name: string; env: string; version: number; observed: number; stamp: string; summary: string }
 const key = (root: string, project: string) => schemaHash([resolve(root), project]);
-const stamp = (projectKey: string, version: number, connection: Connection, fact: ServiceSummary) =>
+const stamp = (projectKey: string, version: number, connection: Connection, fact: unknown) =>
   schemaHash({ projectKey, version, connection, fact });
+
+const monitoredSummary = z.strictObject({ fact: summarySchema, monitor: monitorFactSchema });
+const storedSummary = z.union([summarySchema, monitoredSummary]);
+const maxFactLength = 1536;
+
+function decodeSummary(row: Row) {
+  try {
+    const payload = storedSummary.parse(JSON.parse(row.summary));
+    return "monitor" in payload ? { fact: payload.fact, monitor: payload.monitor, payload } : { fact: payload, monitor: undefined, payload };
+  } catch { return undefined; }
+}
 
 function requirePin(store: ConnectionStore, plan: ServicePlan, revision: number) {
   const current = store.get(plan.identity);
   if (!current || current.revision !== revision || schemaHash(current.connection) !== schemaHash(plan.connection)
     || !inspectConnection(current.connection, plan.request).ok) throw Error("service pin changed or disabled");
+  return current;
+}
+
+export function hasServicePin(directory: string, plan: ServicePlan, revision: number) {
+  try {
+    const store = openConnectionStore(directory, { readOnly: true });
+    try { return !!requirePin(store, plan, revision); }
+    finally { store.close(); }
+  } catch { return false; }
+}
+
+export class ServiceReadUnavailable extends Error {
+  constructor(public readonly reason: string) { super("service read unavailable"); }
 }
 
 interface Capture { root: string; selection: unknown; revision: number; directory?: string }
 type Source = { receipt: unknown; response: unknown; issue?: unknown } | { live: true } | { webhook: unknown; secret: string };
 
-/** The only path to a provider is an explicit operator read. An import never opens a credential file. */
-export async function captureService(input: Capture, source: Source, deps: { now?: () => number; read?: typeof readConnection } = {}) {
+interface CaptureDeps {
+  now?: () => number;
+  read?: typeof readConnection;
+  admitted?: () => boolean;
+  signal?: AbortSignal;
+  monitor?: MonitorFact;
+}
+
+/** All provider reads go through the shared client. Imports never open a credential file. */
+export async function captureService(input: Capture, source: Source, deps: CaptureDeps = {}) {
   const now = deps.now ?? Date.now;
   const plan = servicePlan(input.selection);
   const directory = input.directory ?? connectionDirectory();
   const { project, name, environment } = plan.identity;
   const projectKey = key(input.root, project);
   const live = "live" in source && source.live === true;
-  const store = openConnectionStore(directory, { readOnly: !live });
+  const monitor = deps.monitor && monitorFactSchema.parse(deps.monitor);
+  if (monitor && (!deps.admitted || (!live && !("webhook" in source)))) throw Error("invalid monitor capture");
+  const checkAdmission = () => {
+    if (deps.signal?.aborted || (deps.admitted && !deps.admitted())) throw Error("service admission changed");
+  };
+  checkAdmission();
+  const store = openConnectionStore(directory, { readOnly: !live, existing: !!monitor });
   try {
     requirePin(store, plan, input.revision);
     let fact: ServiceSummary;
@@ -66,32 +107,40 @@ export async function captureService(input: Capture, source: Source, deps: { now
       if (needsServiceExport(plan.target))
         throw Error("selection requires local evidence");
       const client = await import("./connection-client");
-      admitted = () => !client.connectionSolo(input.root);
-      if (!admitted()) throw Error("Solo disables connected reads");
+      admitted = () => !client.connectionSolo(input.root) && !deps.signal?.aborted && (!deps.admitted || deps.admitted());
+      if (client.connectionSolo(input.root)) throw Error("Solo disables connected reads");
+      checkAdmission();
       // Order reads by request start. A slow response must not supersede a newer observation.
       const observedAt = now();
-      const result = await (deps.read ?? client.readConnection)(store, { ...plan.request, revision: input.revision }, { solo: false, admitted });
-      if (!result.ok) throw Error("service read unavailable");
+      const result = await (deps.read ?? client.readConnection)(store, { ...plan.request, revision: input.revision }, { solo: false, admitted, signal: deps.signal });
+      if (!result.ok) throw new ServiceReadUnavailable(result.reason);
       fact = normalizeService(plan, result.body, observedAt, "read");
     } else {
       if (!("receipt" in source)) throw Error("invalid service receipt");
       fact = serviceExport(plan, source.receipt, source.response, now(), source.issue);
     }
+    checkAdmission();
+    if (admitted && !admitted()) throw Error("Solo disables connected reads");
+    if (monitor && (portfolioScope(project, input.root)?.stamp !== monitor.checkout ||
+      (!!monitor.delivery !== (fact.source === "webhook")))) throw Error("stale service checkout");
+    const payload = monitor ? { fact, monitor } : fact;
     const db = summaries(directory, false);
     try {
       db.transaction(() => {
         requirePin(store, plan, input.revision);
+        checkAdmission();
         if (admitted && !admitted()) throw Error("Solo disables connected reads");
         const at = now();
-        if (!freshService(fact.observedAt, at)) throw Error("stale service evidence");
+        if (!freshService(fact.observedAt, at) || (monitor && !monitorFactFresh(fact, monitor, at))) throw Error("stale service evidence");
         db.run("DELETE FROM facts WHERE observed <= ?", [at - 86_400_000]);
         const prior = db.query<Row, [string, string, string]>(
           "SELECT * FROM facts WHERE project_key=? AND name=? AND env=?").get(projectKey, name, environment);
-        const digest = stamp(projectKey, input.revision, plan.connection, fact);
+        const digest = stamp(projectKey, input.revision, plan.connection, payload);
         if (prior && prior.version === input.revision) {
           // A later timestamp cannot make a superseded GitHub attempt current.
           if (fact.service === "github") {
-            const previous = summarySchema.parse(JSON.parse(prior.summary));
+            const previous = decodeSummary(prior)?.fact;
+            if (!previous) throw Error("conflicting service evidence");
             if ((previous.runAttempt ?? 0) > (fact.runAttempt ?? 0)) throw Error("older service evidence");
             // Signed deliveries are final. Reads and imports may follow an attempt from queued to completed.
             if (fact.source === "webhook" && previous.runAttempt === fact.runAttempt && prior.stamp !== digest)
@@ -105,26 +154,61 @@ export async function captureService(input: Capture, source: Source, deps: { now
         }
         if (!prior && db.query<{ n: number }, []>("SELECT count(*) AS n FROM facts").get()!.n >= 2048) throw Error("service storage limit");
         db.run("INSERT OR REPLACE INTO facts(project_key,name,env,version,observed,stamp,summary) VALUES(?,?,?,?,?,?,?)",
-          [projectKey, name, environment, input.revision, fact.observedAt, digest, JSON.stringify(fact)]);
+          [projectKey, name, environment, input.revision, fact.observedAt, digest, JSON.stringify(payload)]);
       }).immediate();
     } finally { db.close(); }
     return fact;
   } finally { store.close(); }
 }
 
+function readFactRow(row: Row, projectKey: string, root: string, project: string, now: number, connection?: Connection) {
+  const record = decodeSummary(row);
+  if (!record) return;
+  const { fact, monitor, payload } = record;
+  if (!monitor && row.summary.length > 1024) return;
+  if (fact.observedAt !== row.observed || fact.environment !== row.env || !freshService(row.observed, now)) return;
+  if (monitor && (portfolioScope(project, root)?.stamp !== monitor.checkout || !monitorFactFresh(fact, monitor, now))) return;
+  if (!connection || connection.provider !== fact.service || stamp(projectKey, row.version, connection, payload) !== row.stamp) return;
+  return record;
+}
+
+/** Exact named row before Workspace alias folding. Only an authenticated monitored capture can qualify. */
+export function readMonitoredServiceFact(root: string, directory: string, plan: ServicePlan, revision: number, ref: string, now: number) {
+  let store: ConnectionStore | undefined;
+  let db: Database | undefined;
+  try {
+    const { project, name, environment } = plan.identity;
+    const projectKey = key(root, project);
+    store = openConnectionStore(directory, { readOnly: true });
+    const current = requirePin(store, plan, revision);
+    db = summaries(directory, true);
+    const row = db.query<Row, [string, string, string, number, number]>(
+      "SELECT * FROM facts WHERE project_key=? AND name=? AND env=? AND version=? AND length(summary)<=?").get(
+      projectKey, name, environment, revision, maxFactLength);
+    if (!row) return;
+    const record = readFactRow(row, projectKey, root, project, now, current.connection);
+    if (!record?.monitor || record.monitor.ref !== ref || record.fact.revision !== plan.revision) return;
+    return { fact: record.fact, monitor: record.monitor, digest: row.stamp };
+  } catch { return undefined; }
+  finally { db?.close(); store?.close(); }
+}
+
 /** No network, credential lookup or database creation. Rotation and revocation hide old evidence immediately. */
 export function readServiceSummary(root: string, project: string, now = Date.now(), directory = connectionDirectory(),
-  visible: (fact: ServiceSummary) => boolean = () => true): ServiceSummary[] {
+  visible: (fact: ServiceSummary) => boolean = () => true, checkout?: string): ServiceSummary[] {
   let store: ConnectionStore | undefined;
   let db: Database | undefined;
   try {
     const projectKey = key(root, project);
     store = openConnectionStore(directory, { readOnly: true });
     db = summaries(directory, true);
-    const rows = db.query<Row, [string]>(
-      "SELECT * FROM facts WHERE project_key=? AND length(summary)<=1024 ORDER BY observed DESC, name, env LIMIT 2048").iterate(projectKey);
+    const checkoutKey = checkout ? key(checkout, project) : projectKey;
+    const rows = db.query<Row, [string, string, number]>(
+      "SELECT * FROM facts WHERE project_key IN (?,?) AND length(summary)<=? ORDER BY observed DESC, name, env LIMIT 2048"
+    ).iterate(projectKey, checkoutKey, maxFactLength);
     const result: ServiceSummary[] = [];
     const graphDates = new Set<string>();
+    const displayedPins = new Set<string>();
     const aliases = new Map<string, { attempt: number; basic?: ServiceSummary; review?: ServiceSummary }>();
     const urgency = (fact: ServiceSummary) => {
       switch (fact.state) {
@@ -136,13 +220,17 @@ export function readServiceSummary(root: string, project: string, now = Date.now
       }
     };
     for (const row of rows) {
-      let raw: unknown;
-      try { raw = JSON.parse(row.summary); } catch { continue; }
-      const fact = summarySchema.safeParse(raw).data;
-      if (!fact || fact.observedAt !== row.observed || fact.environment !== row.env || !freshService(row.observed, now) || !visible(fact)) continue;
-      const entry = store.get({ project, environment: fact.environment, name: row.name });
-      if (!entry || entry.revision !== row.version || entry.connection.provider !== fact.service ||
-        stamp(projectKey, row.version, entry.connection, fact) !== row.stamp) continue;
+      const identity = connectionIdentity.safeParse({ project, environment: row.env, name: row.name }).data;
+      if (!identity) continue;
+      const entry = store.get(identity);
+      if (!entry || entry.revision !== row.version) continue;
+      const inLegacyScope = row.project_key === projectKey;
+      const record = readFactRow(row, row.project_key, inLegacyScope ? root : checkout!, project, now, entry.connection);
+      if (!record || (!inLegacyScope && !record.monitor) || !visible(record.fact)) continue;
+      const { fact } = record;
+      const pin = schemaHash([row.name, row.env]);
+      if (displayedPins.has(pin)) continue;
+      displayedPins.add(pin);
       if (fact.service === "meta" && fact.renewAt !== undefined) {
         // Several subscriptions can share one app version deadline. Adjust only
         // this display copy after validation so revoking a pin restores the next date.

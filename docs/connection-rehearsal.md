@@ -1,7 +1,8 @@
 # Project connections
 
 An operator can configure a read-only HTTPS API or an HTTPS or isolated stdio MCP server and issue
-an explicit read. There is no background polling. Run the CLI from Neo's
+an explicit read. The separate [scoped monitor](service-evidence.md#scoped-monitor-replay-and-status)
+is disabled and requires operator isolation before any activation. Run the one-shot CLI from Neo's
 configuration directory. A missing `config.json` uses the usual Solo default of
 off. Malformed configuration blocks reads. With `solo.enabled` set to `true`,
 the client stops before DNS, container launch or credential access. Offline imports remain available.

@@ -1,0 +1,156 @@
+// One operator-side pass or one authenticated receiver delivery. Scheduling belongs to Neo's existing loop engine.
+import { z } from "zod";
+import { readConnection } from "./connection-client";
+import { schemaHash } from "./connections";
+import { openLedger } from "./ledger";
+import { serviceWebhook } from "./service-adapters";
+import { captureService, hasServicePin, readMonitoredServiceFact, ServiceReadUnavailable } from "./service-evidence";
+import { readPrivateMonitorFile } from "./service-monitor-files";
+import { serviceIncidentGraph } from "./service-monitor-graph";
+import { loadMonitorScope, type MonitorPin } from "./service-monitor-scope";
+import { monitorCircuit, serviceMonitorState, type MonitorFailure, type MonitorRecord } from "./service-monitor-state";
+
+type Seams = Pick<Parameters<typeof readConnection>[2], "resolve" | "transport">;
+type Outcome = "changed" | "refreshed" | "unavailable" | "held" | "replayed" | "superseded";
+type Result = { ref: string; outcome: Outcome; reason?: MonitorFailure | "pin" | "checkout" | "held" };
+const passMs = 45_000;
+const leaseGraceMs = 10_000;
+const receiverDelivery = z.strictObject({
+  body: z.string().min(1).max(32_768),
+  signature: z.string().regex(/^sha256=[a-f0-9]{64}$/),
+});
+
+function captureFailure(error: unknown): MonitorFailure {
+  if (error instanceof ServiceReadUnavailable) {
+    switch (error.reason) {
+      case "backoff": case "rate": case "credential": return error.reason;
+      default: return "response";
+    }
+  }
+  if (error instanceof Error && (error.message === "invalid or mismatched service response" || error.message === "stale service evidence"))
+    return "response";
+  return "storage";
+}
+
+export function openServiceMonitor(manifest: string, options: Seams & { readOnly?: boolean } = {}) {
+  if (!!options.resolve !== !!options.transport) throw Error("incomplete service monitor transport");
+  const scope = loadMonitorScope(manifest);
+  const { directory, ledger: path, maxPerPass } = scope.settings;
+  const ledger = openLedger(path, { noMigrate: true, readonly: options.readOnly, busyTimeoutMs: 2000 });
+  const state = serviceMonitorState(ledger, scope.id, new Set(scope.pins.map(pin => pin.ref)));
+  const now = () => Date.now();
+  function refusal(pin: MonitorPin) {
+    if (!scope.eligible(pin.scope)) return "checkout";
+    if (!scope.admitted(pin.scope)) return "held";
+    if (!hasServicePin(directory, pin.plan, pin.grantRevision)) return "pin";
+  }
+  function exact(pin: MonitorPin, at: number) {
+    return readMonitoredServiceFact(pin.scope.root, directory, pin.plan, pin.grantRevision, pin.ref, at);
+  }
+  function status() {
+    if (!scope.current()) throw Error("service monitor scope changed");
+    const at = now();
+    const snapshot = state.read();
+    const groups = scope.groups.map(group => {
+      const evidence = new Map<string, MonitorRecord>();
+      const pins = group.pins.map(pin => {
+        const row = state.get(snapshot, pin.ref);
+        const reason = refusal(pin) ?? row.reason;
+        const old = row.success;
+        const stale = !!old && at - old.measuredAt >= pin.scope.freshMs;
+        const record = reason || stale || !old ? undefined : exact(pin, at);
+        const fresh = !!record && old?.digest === record.digest;
+        if (fresh) evidence.set(pin.ref, record);
+        const freshness = reason ? "unavailable" : stale ? "stale" : fresh ? "fresh" : "unavailable";
+        return { ref: pin.ref, task: pin.task, mode: pin.mode, freshness, reason,
+          circuit: monitorCircuit(row, at), checking: !!row.lease && row.lease.until > at,
+          nextDue: pin.mode === "event" ? undefined : row.nextDue,
+          observedAt: old?.observedAt, sampledAt: fresh ? record.fact.sampledAt : undefined, changedAt: old?.changedAt };
+      });
+      return { ref: group.ref, environment: group.scope.environment, revision: group.scope.revision, pins,
+        incident: group.scope.correlate ? serviceIncidentGraph(group.pins, evidence) : undefined };
+    });
+    return { enabled: scope.settings.enabled, groups };
+  }
+  function reconcile(pin: MonitorPin, at: number): Result | undefined {
+    const row = state.get(state.read(), pin.ref);
+    if (!row.lease || row.lease.until > at || refusal(pin)) return;
+    const record = exact(pin, at);
+    const recovered = record && record.monitor.lease === row.lease.id;
+    const result = recovered ? { record } : { reason: "interrupted" as const };
+    return { ref: pin.ref, outcome: state.finish(pin, row.lease.id, at, result, () => !refusal(pin)),
+      reason: recovered ? undefined : "interrupted" };
+  }
+  async function observe(pin: MonitorPin, source: Parameters<typeof captureService>[1], until: number,
+    signal: AbortSignal, signed?: { id: string; current: () => boolean }): Promise<Result> {
+    const reason = refusal(pin);
+    if (reason || signal.aborted) return { ref: pin.ref, outcome: "held", reason };
+    const eligible = () => !signal.aborted && now() < until - leaseGraceMs &&
+      !refusal(pin) && (!signed || signed.current());
+    const id = state.reserve(pin, now(), until, eligible);
+    if (!id) return { ref: pin.ref, outcome: "held" };
+    const admitted = () => {
+      if (!eligible()) return false;
+      const row = state.get(state.read(), pin.ref);
+      return row.lease?.id === id && row.lease.until > now();
+    };
+    let result: { record: MonitorRecord } | { reason: MonitorFailure };
+    try {
+      await captureService({ root: pin.scope.root, directory, selection: pin.selection, revision: pin.grantRevision }, source, {
+        signal, admitted, monitor: { ref: pin.ref, lease: id, checkout: pin.scope.checkout, freshMs: pin.scope.freshMs,
+          delivery: signed?.id },
+        read: (store, input, flags) => readConnection(store, input, { ...flags, resolve: options.resolve, transport: options.transport }),
+      });
+      const record = exact(pin, now());
+      result = record?.monitor.lease === id ? { record } : { reason: "storage" };
+    } catch (error) {
+      result = { reason: captureFailure(error) };
+    }
+    // A changed scope, expired lease or interrupted pass cannot advance the checkpoint.
+    if (!admitted()) return { ref: pin.ref, outcome: "held" };
+    return { ref: pin.ref, outcome: state.finish(pin, id, now(), result, eligible),
+      reason: "reason" in result ? result.reason : undefined };
+  }
+  async function tick() {
+    if (options.readOnly) throw Error("service monitor is read only");
+    const results: Result[] = [];
+    if (!scope.admitted()) return { results };
+    const at = now();
+    const signal = AbortSignal.timeout(passMs);
+    const snapshot = state.read();
+    const due = scope.pins.flatMap(pin => {
+      const row = state.get(snapshot, pin.ref);
+      if (pin.mode === "event" || (row.lease && row.lease.until > at) || (!row.lease && row.nextDue > at)) return [];
+      return [{ pin, dueAt: row.lease?.until ?? row.nextDue }];
+    }).sort((a, b) => a.dueAt - b.dueAt || a.pin.ref.localeCompare(b.pin.ref));
+    for (const { pin } of due) {
+      if (results.length >= maxPerPass || now() >= at + passMs || signal.aborted || !scope.admitted()) break;
+      if (refusal(pin)) continue;
+      results.push(reconcile(pin, now()) ?? await observe(pin, { live: true }, at + passMs + leaseGraceMs, signal));
+    }
+    return { results };
+  }
+  async function event(alias: string, input: unknown): Promise<Result> {
+    if (options.readOnly) throw Error("service monitor is read only");
+    const pin = scope.pins.find(p => p.mode === "event" && p.plan.identity.name === alias);
+    if (!pin?.secretFile) throw Error("service event pin unavailable");
+    const reason = refusal(pin);
+    if (reason) return { ref: pin.ref, outcome: "held", reason };
+    const delivery = receiverDelivery.safeParse(input).data;
+    if (!delivery) return { ref: pin.ref, outcome: "unavailable" };
+    const keyFile = pin.secretFile;
+    const at = now();
+    let key: ReturnType<typeof readPrivateMonitorFile>;
+    try {
+      key = readPrivateMonitorFile(keyFile, 257);
+      serviceWebhook(pin.plan, delivery, key.text.trimEnd(), at);
+    } catch { return { ref: pin.ref, outcome: "unavailable" }; }
+    const signed = { id: schemaHash(delivery), current: () => {
+      try { return readPrivateMonitorFile(keyFile, 257).identity === key.identity; } catch { return false; }
+    } };
+    reconcile(pin, at);
+    if (state.get(state.read(), pin.ref).success?.delivery === signed.id) return { ref: pin.ref, outcome: "replayed" };
+    return observe(pin, { webhook: delivery, secret: key.text.trimEnd() }, at + passMs + leaseGraceMs, AbortSignal.timeout(passMs), signed);
+  }
+  return { tick, status, event, close: () => ledger.close?.() };
+}

@@ -31,9 +31,10 @@ parentPort!.on("message", (query: WorkspaceQuery | null) => {
         ledger, registry, projects:options.probes, neoFolder, probeStaleMs, keepPatterns,
         deployTargets:project => map.targets(project),
       }, now, Number.MAX_SAFE_INTEGER, sessions);
+      const checkouts = new Map(list.rows.map(row => [row.name, row.folder]));
       return workspaceView({
         ledger, registry:map, sessions, list, companion, now, workRoot, composeFolders, includePortfolio: true, ...options.settings,
-        services:(project, visible) => readServiceSummary(neoFolder, project, now, options.serviceDirectory, visible),
+        services:(project, visible) => readServiceSummary(neoFolder, project, now, options.serviceDirectory, visible, checkouts.get(project)),
       }, environment);
     });
     parentPort!.postMessage({view});

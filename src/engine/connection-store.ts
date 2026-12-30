@@ -76,8 +76,8 @@ function grantMatches(c: Connection, token: z.infer<typeof grant>) {
     && c.scopes.every(s => token.scopes.includes(s));
 }
 
-export function openConnectionStore(dir = connectionDirectory(), { readOnly = false } = {}) {
-  const path = databasePath(dir, readOnly);
+export function openConnectionStore(dir = connectionDirectory(), { readOnly = false, existing = false } = {}) {
+  const path = databasePath(dir, readOnly || existing);
   const original = lstatSync(path);
   const db = new Database(path, { readonly: readOnly, create: false, strict: true });
   // A persistent handle may outlive a permission change or a store replacement.
@@ -121,7 +121,7 @@ export function openConnectionStore(dir = connectionDirectory(), { readOnly = fa
   try {
     db.exec("PRAGMA trusted_schema=OFF; PRAGMA busy_timeout=3000;");
     const version = () => (db.query("PRAGMA user_version").get() as { user_version: number }).user_version;
-    if (!readOnly) db.transaction(() => {
+    if (!readOnly && !existing) db.transaction(() => {
       if (version() === 0) db.exec(
         "CREATE TABLE slots (k TEXT PRIMARY KEY, revision INTEGER NOT NULL, config TEXT, ref TEXT UNIQUE, file TEXT, retry_at INTEGER NOT NULL DEFAULT 0);" +
         "CREATE TABLE activity (id INTEGER PRIMARY KEY, k TEXT NOT NULL, revision INTEGER NOT NULL, at INTEGER NOT NULL, outcome TEXT NOT NULL);" +

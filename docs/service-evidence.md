@@ -187,7 +187,7 @@ On rotation, revoke the old connection and configure a new pin. Archive or remov
 
 ## Connected reads and removal
 
-Outside Solo, `bun --no-env-file tools/services/index.ts read selection.json 2` explicitly requests one GET through the shared client. It requires the current settings revision and a matching unexpired grant installed through the [connection CLI](connection-rehearsal.md). There is no poller, redirect, automatic retry or provider write. A zero local budget cannot guarantee zero provider charges. Check provider terms first.
+Outside Solo, `bun --no-env-file tools/services/index.ts read selection.json 2` explicitly requests one GET through the shared client. It requires the current settings revision and a matching unexpired grant installed through the [connection CLI](connection-rehearsal.md). The one-shot command performs one request with redirects disabled. The optional scoped monitor below uses the same read path. A zero local budget cannot guarantee zero provider charges. Check provider terms first.
 
 The workspace shows up to 64 current facts per project in the selected environment. Neo filters out invalid, revoked and stale records before applying the limit. GitHub evidence must match the current revision. Connections for the same account, environment, revision, workflow run and selected pull request share one row. Include the provider's `run_attempt` when available. A higher numbered attempt takes precedence over delayed reports of an earlier attempt. Once a connection has recorded a numbered attempt, an unnumbered report cannot replace it. A new attempt starts without the earlier attempt's review evidence. Among separate connections on the same attempt, a plain workflow success cannot clear failed pull request checks. Simultaneous conflicting results favor the blocking state.
 
@@ -207,3 +207,70 @@ Run the following from the Neo root to save synthetic reports for duplicate impo
 export NEO_REHEARSAL_DIR="$(mktemp -d)"
 bun --no-env-file test --timeout 30000 ./tests/service-evidence*.test.ts
 ```
+
+## Scoped monitor replay and status
+
+The monitor adds an optional one-pass command and a signed GitHub receiver handoff to the same connection and evidence stores. Use the existing manual commands when the operator and workers share an account. [Connection rehearsal](connection-rehearsal.md) describes the one-shot tools. [Priority services](service-priority.md) lists the read targets and the expected metrics and logs gateway shapes.
+
+The monitor starts disabled. Before considering activation, verify separation of the operator and every worker at the account, filesystem and mount boundaries. An account with a host-equivalent Docker socket, host mounts or root access requires host separation. Keep the Bun executable, source, operator config, manifest, current-schema ledger, connection store and signing-key files under operator control. Standard shared-UID Neo deployments do not qualify. Only the operator can review and grant the exact connection descriptor. The monitor checks the reviewed worker UIDs against its effective UID, but runtime mount and host separation must be independently verified.
+
+Use an absolute manifest path in a private operator-owned directory (mode 0700, with a 0600 regular file and one link). The manifest contains references, never bearer tokens or signing keys. The declared operator config root supplies the Solo check. Its parent paths, the named ledger and the connection store are checked before use. They sit outside the declared project work root. Keep the normal project configuration and Solo controls in effect.
+
+Replace the illustrative paths and identities with the exact reviewed values. The checkout stamp is the stamp returned by `portfolioScope(project, root)` for that canonical registered Git folder. Set the numeric `grantRevision` to the current revision returned by the connection CLI. For a live read configure and rotate the matching descriptor using the existing operator path. Each group has one explicit environment and one 40-character revision.
+
+```json
+{
+  "version": 1,
+  "enabled": false,
+  "workerUids": [1201],
+  "workRoot": "/srv/neo-projects",
+  "operatorRoot": "/var/lib/neo-monitor",
+  "directory": "/var/lib/neo-monitor/connections",
+  "ledger": "/var/lib/neo-monitor/ledger.sqlite",
+  "maxPerPass": 5,
+  "groups": [{
+    "root": "/srv/neo-projects/canary",
+    "project": "canary",
+    "checkout": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+    "environment": "dev",
+    "revision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "freshMs": 90000,
+    "windowMs": 60000,
+    "correlate": false,
+    "pins": [{
+      "task": "issue",
+      "grantRevision": 2,
+      "intervalMs": 60000,
+      "selection": {
+        "project": "canary",
+        "environment": "dev",
+        "name": "issue",
+        "account": "issue-fixture",
+        "credentialRef": "ISSUE_READ",
+        "scope": "issues:read",
+        "revision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "target": { "service": "githubIssue", "repository": "demo/canary", "number": 42 }
+      }
+    }]
+  }]
+}
+```
+
+The manifest permits up to 32 uniquely named pins over at most eight groups. Use `status` to read current checkpoints, freshness, hold and circuit state without looking up credentials or creating a ledger or evidence database. SQLite may initialize the existing ledger's own WAL and shared-memory sidecars during a read-only open. `tick` makes at most the configured number of due attempts, with a minimum interval of one minute per pin and a 45-second pass deadline. It uses the connection store's independent request budget and backoff. Two consecutive failures open the circuit until the next due time. Only one attempt can hold a per-pin lease. A checked-in [loop recipe](loops/service-monitor.example.json) is disabled and requires separate operator approval to adapt and install. The quiet gate emits no output to a worker or outbound channel.
+
+```sh
+bun --no-env-file /opt/neo-monitor/neo/tools/services/monitor.ts status /var/lib/neo-monitor/monitor.json
+bun --no-env-file /opt/neo-monitor/neo/tools/services/monitor.ts tick /var/lib/neo-monitor/monitor.json
+```
+
+For the receiver handoff, configure one dedicated signed GitHub Actions selection as described above, with task `ci` and an exact settings revision. Use `secretFile` instead of `intervalMs`. The secret file name is `webhook-<label>.key` inside the private connection directory, mode 0600, with one link. Its content is the signing key with an optional trailing newline. A trusted receiver may pipe one `{"body":"…","signature":"sha256=…"}` envelope into `bun --no-env-file /opt/neo-monitor/neo/tools/services/monitor.ts event /var/lib/neo-monitor/monitor.json <connection-name>`. Preserve the exact signed UTF-8 body bytes. The command verifies the pinned installation, repository, workflow run and revision, records a normalized observation, and reports a sanitized outcome. It deduplicates replay without advancing the signed time. The existing captured delivery command still supports GitHub and Meta.
+
+For correlation, set `correlate` to true and select one workflow, API, database, deployment and issue role in the same group. Use the five-member selections in [priority services](service-priority.md). Status links the Loki HTTP 5xx run, issue and revision labels to the selected overdue Temporal activity, currently open GitHub issue and finished Coolify job. Database connection count and threshold are separately measured. The graph requires current pinned reads within the configured observation window. It shows matching identifiers, sources and measured states. Serving revision and causation require independent evidence. Workspace rows show current normalized captures and expire on the configured horizon or a checkout replacement.
+
+Local verification with disposable Git checkouts, private SQLite files, synthetic grants and injected DNS and transport:
+
+```sh
+bun --no-env-file test ./tests/service-monitor.test.ts ./tests/service-priority.test.ts ./tests/service-priority-capabilities.test.ts
+```
+
+Activation, real provider credentials, a protected HTTPS gateway, source telemetry, an installed signed receiver, cost measurement and deployed verification require separately approved operator work.
