@@ -16,7 +16,8 @@ SDK adapters, with Codex claims and delivery state persisted in the ledger.
 
 ## Design checkpoint
 
-Neo classifies this plan as large. Build awaits **Approve & build**. Focused
+Neo classifies this plan as large. Build requires **Approve & build** on this
+revision and its matching spec. The v1 card cannot authorize this build. Focused
 reproduction showed that the company selects Codex and that a company-folder
 alias can be queued as engineering work. The separate `neo` project queued
 successfully. These results establish the starting behavior for Step 1.
@@ -30,7 +31,14 @@ before reusing them.
 
 ## Global constraints
 
-- Start from local `cd7b99e9` and preserve task #2379. Keep verification policy unchanged.
+- Preserve task #2379 and its revision `cd7b99e9`. Before any #2380 edits
+  that overlap #2379, require independent review and a passing full serial
+  verification from a clean checkout of the #2379 baseline, including any
+  follow-up fix. Keep the frozen checks unchanged. The run on `cd7b99e9`
+  passed install and typecheck, with 11,158 tests passed, 55 skipped and
+  15 failed. Independent review found a legacy plan approval without an
+  exact-version receipt. Overlapping edits remain held until #2379 is
+  resolved and independently verified.
 - Work in the Neo development checkout. Publication, CI launches, daemon restarts
   and deployment require separate operator approval.
 - Reuse existing roles, queue admission, session ownership, localization and
@@ -46,7 +54,7 @@ before reusing them.
 - A correction during active concurrent tools waits until all relevant items finish.
 - A process exit around SDK acceptance preserves the input and stops blind replay.
 
-## Step 1 — Prove and enforce company authority
+## Step 1 — Prove and enforce company authority for both selectable SDKs
 
 Own the company-policy changes in `src/engine/codex-own-work.ts`,
 `src/engine/worker-network.ts`, `src/engine/worker-profile.ts`,
@@ -67,11 +75,14 @@ files before Step 3 or Step 4 changes them.
   is insufficient. Verify refusal even if an edit tool remains exposed.
   Until this executable proof passes, keep the company Codex path held.
 - [ ] In `tests/pipeline.test.ts` and the nearest dispatch test, cover plain
-  company selection, the real named `neo` dispatch, the company-directory alias
-  denial and both selected providers across launch, resume and automatic wake.
+  company selection and both selected providers across launch, resume and
+  automatic wake. For each provider, exercise the real named `neo` dispatch
+  and assert that the company itself cannot execute code. Cover denial of
+  canonical company-directory aliases.
   Check provider/account/thread compatibility, unchanged billing and Solo
-  restrictions. With Codex selected and Claude rate-limited, assert zero Claude
-  launches. Assert a specific cause and safe remediation with no fallback when
+  restrictions. With a usable Codex manager selected and Claude rate-limited,
+  assert successful Codex admission, zero Claude launches, and no Claude
+  rate-limit warning or hold. Assert a specific cause and safe remediation when
   restrictions are unavailable or provider policy rejects the selection.
 - [ ] Wire company restrictions through provider selection, run configuration
   and the tool governor. Use the role-specific Codex exception only after the

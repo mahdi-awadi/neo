@@ -1,7 +1,10 @@
 # Company authority and operator corrections
 
 Design checkpoint for Neo engineering todo #2380, awaiting **Approve & build**.
-Development only. Task #2379 has ended with `cd7b99e9` preserved. Proposed
+Development only. This revision supersedes v1. Before editing files that
+overlap task #2379, require independent clean-checkout review and passing
+full serial verification for `cd7b99e9` and any follow-up fix. The initial
+review and suite found failures, so overlapping edits remain held. Proposed
 decisions are recorded in
 [ADR 0186](../../adr/0186-company-authority.md) and
 [ADR 0187](../../adr/0187-codex-corrections.md).
@@ -55,15 +58,17 @@ an operator-visible hold rather than guessing whether to replay it.
 
 1. A plain message reaches the company, and its real dispatch tool sends the
    named project an order with the original cause and work class.
-2. Dispatch to `neo` reaches its engineering worker. Canonical aliases of the
-   company folder cannot obtain engineering authority.
+2. Both selectable company SDKs can dispatch to the named `neo` engineering
+   worker. The company cannot execute project code, and canonical aliases of
+   the company folder cannot obtain engineering authority.
 3. Company launch, resume and wake retain the selected Claude or Codex account
    and billing mode and deny shell, edits, writes, helpers and ambient or
    foreign tools. Both Claude hooks deny before project trust. The installed
    Codex launcher must prove equivalent denial with working dispatch before
    the company-only exception is enabled. Unsupported-capability holds report
    the specific cause and a safe remediation.
-   With Codex selected, a rate-limited Claude account sees zero launches.
+   When a usable Codex manager is selected, Claude rate limits cause zero
+   Claude launches and no warning or hold on the Codex manager.
 4. An authenticated operator can opt into urgency for one addressed message
    through web and `POST /msg`, or eligible Telegram input. Ordinary sends on
    both SDKs, including omitted API timing, use after-turn delivery. Only
