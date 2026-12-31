@@ -794,6 +794,34 @@ for(const change of ['private checkout bytes','canonical approval during sibling
  });
 }
 
+test('Q.4: a refused sibling cannot win when the root exceeds the group wait',async()=>{
+ const f=controllerFixture(),q=queueFixture(f,()=>{},{
+  bestOfN:()=>({cfg:{...DEFAULT_BEST_OF_N,enabled:true,siblingWaitMs:40},facts:riskyBig()}),
+ });
+ try{
+  installFixtureRuntime(f,q);
+  const land=landingCheckout(f);
+  const plan=await approveFixturePlan(f,q,'Review the exact plan',{
+   checkoutText:(text,todoId)=>f.ledger.todoById(todoId)?.bestOf===undefined?text:text+'\nUnreviewed sibling bytes.\n',
+  });
+  await waitForObservation('best of N picks after the root times out',()=>f.ledger.listEvents({kind:'todo_best_of_n_picked',limit:1}).length===1);
+  expect(q.runs).toHaveLength(1);
+  const root=f.ledger.todoByOrder(q.runs[0]!.orderId)!;
+  const picked=f.ledger.listEvents({kind:'todo_best_of_n_picked',limit:1})[0]!;
+  expect(picked.data).toMatchObject({winner:root.id,attempt:1,facts:[
+   expect.objectContaining({attempt:1,ended:'aborted'}),
+   expect.objectContaining({attempt:2,ended:'crashed'}),
+  ]});
+  q.runs[0]!.done({ok:false,sessionId:'root',summary:'root stopped after the group wait',costUsd:0});
+  await settled(q,2);
+  const replacement=f.ledger.planById(plan.id);
+  expect(replacement).toMatchObject({status:'draft',source:'external'});
+  expect(replacement?.version).toBeGreaterThan(plan.version);
+  expect(replacement?.todoId).toBeUndefined();
+  expect(land.imports).toEqual([]);
+ }finally{q.cleanup();}
+});
+
 test('a todo that first ran as a side lane (order in a neo-lanes worktree) and was moved to the main lane is not unsupported', () => {
   const l = openLedger(':memory:');
   const t = l.addTodo({project:'p',folder:'/p',brief:'x',workClass:'background',createdBy:'company'},1);

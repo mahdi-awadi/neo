@@ -851,7 +851,11 @@ export function createTodoQueue(q: TodoQueueDeps): TodoQueue {
   // (`bestOf`) with its own W8 worktree. Each attempt runs and is verified as usual, but its end and its workspace
   // finalization wait for the pick: only the kept attempt is finished (one set of todo effects) and may import; every
   // other attempt is cancelled and its worktree removed through W8's discard. Off: `forkBestOfN` returns at once.
-  interface GroupMember { ended(end: TodoEnd): void; finalized(captured: TodoAttempt, result: FinalizationResult): void }
+  interface GroupMember {
+    refusedApproval(): void;
+    ended(end: TodoEnd): void;
+    finalized(captured: TodoAttempt, result: FinalizationResult): void;
+  }
   interface GroupApproval { receipt: BuildReceipt; live(): boolean }
   interface GroupAttempt { claim: MainClaim; prepared: PreparedMainWorkspace; member?: GroupMember; approval?: GroupApproval }
   interface Sibling { t: TodoRow; claim: MainClaim; prepared?: PreparedMainWorkspace }
@@ -916,7 +920,7 @@ export function createTodoQueue(q: TodoQueueDeps): TodoQueue {
    *  launch outcome at once; the pick happens in the background when the attempts end. */
   const runGroup = async (t: TodoRow, l: TodoLauncher, quiet: boolean, first: GroupAttempt, fork: Fork, receipt: BuildReceipt): Promise<LaunchOutcome> => {
     type Slot = { i: number; t: TodoRow; claim: MainClaim; prepared: PreparedMainWorkspace; end?: TodoEnd;
-      fin?: { captured: TodoAttempt; result: FinalizationResult }; role?: "keep" | "discard"; settled?: boolean; aborted?: boolean;
+      fin?: { captured: TodoAttempt; result: FinalizationResult }; role?: "keep" | "discard"; settled?: boolean; aborted?: boolean; approvalRefused?: boolean;
       resolve(f: AttemptFacts): void; reject(e: unknown): void; done: Promise<AttemptFacts> };
     const slot = (i: number, row: TodoRow, claim: MainClaim, prepared: PreparedMainWorkspace): Slot => {
       const s = { i, t: row, claim, prepared } as Slot;
@@ -924,30 +928,48 @@ export function createTodoQueue(q: TodoQueueDeps): TodoQueue {
       return s;
     };
     const slots = [slot(1, t, first.claim, first.prepared), ...fork.siblings.map((x, k) => slot(k + 2, x.t, x.claim, x.prepared!))];
+    const resetRootReview = () => {
+      ledger.transaction(() => {
+        cancelSibling(t, "Best of N ended without a usable attempt. Review the current plan before building again.");
+        takeBackPlan(t, l.deps, receipt);
+      });
+      refresh(l.deps, t.cause);
+    };
     const settle = async (s: Slot): Promise<void> => {
       if (s.settled || !s.fin || !s.role) return;
       s.settled = true;
       const { captured, result } = s.fin, end = s.end;
+      const usable = (slot: Slot) => !slot.aborted && !slot.approvalRefused && slot.end?.ok === true;
       if (s.role === "keep") {
         // The kept attempt's end gets today's full effects, once (finish reads its own row by the order id).
-        if (end) await finish(end, l, s.i === 1 ? receipt : undefined);
+        const renewed = s.i === 1 && !usable(s) && slots.some(member => member.approvalRefused);
+        if (renewed) {
+          live.delete(captured.orderId);
+          resetRootReview();
+        } else if (end) await finish(end, l, s.i === 1 ? receipt : undefined);
         else if (ledger.todoById(s.t.id)?.status === "running") closeUnrun(s.t.id, "failed", "best of N: no attempt reported an end");
         // A crash before settlement must still recover this row as a sibling.
         if (s.i > 1 && ledger.todoById(s.t.id)?.status === "done") ledger.updateTodo(s.t.id, { bestOf: null });
-        await q.mainWorkspace!.finalized(captured, result, { success: end?.ok === true,
+        await q.mainWorkspace!.finalized(captured, result, { success: !renewed && end?.ok === true,
           verified: ledger.todoById(captured.todoId)?.status === "done" && ["ready", "no_change_needed"].includes(end?.verdict?.verdict ?? ledger.orderFacts(captured.orderId).verdict ?? ""), headSha: end?.workspace?.headSha });
       } else {
         live.delete(captured.orderId);
+        if (s.i === 1 && s.approvalRefused && !slots.some(member => member.role === "keep" && usable(member))) resetRootReview();
         await q.mainWorkspace!.finalized(captured, result, { success: false, verified: false, discard: true });
       }
       await q.onFinalized?.();
       await pumpAll();
     };
     const member = (s: Slot): GroupMember => ({
+      refusedApproval: () => { s.approvalRefused = true; },
       ended: (end) => { s.end = end; },
       finalized: (captured, result) => {
         s.fin = { captured, result };
         if (s.role) { void settle(s).catch((e) => faults.report("todo.bestOfNSettle", e, { todo: s.t.id })); return; }
+        if (s.approvalRefused) {
+          s.resolve(attemptFactsFor(ledger, s.i, undefined, undefined));
+          return;
+        }
         // The changed lines are read now, while the worktree still exists (a discard removes it). A failed read is
         // reported and leaves the measure absent; it never holds the pick (`runBestOfN`'s sibling wait still bounds it).
         const measure = fork.changedLines
@@ -1225,6 +1247,7 @@ export function createTodoQueue(q: TodoQueueDeps): TodoQueue {
           read?: (path: string, maxBytes: number) => string | undefined, workspace?: TodoAttempt["workspace"]) => {
           if (!stalePlan(orderId) && scopedPlanMatches(orderId, read, workspace)) return;
           refusedBeforeSdk = true;
+          pre?.member?.refusedApproval();
           return { reason: "plan_version_changed", text: "The approved plan version changed. Review it again before building." };
         } } : {}),
         // A transfer can spend most of a minute writing its note before
