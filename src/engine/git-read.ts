@@ -289,9 +289,9 @@ export function launchWorktreeFacts(folder: string): { mainWorktree: string; hea
   // An explicit Git routing override can make HEAD differ from the worktree
   // listing even when a listed path matches. Let the individual reads handle it.
   if (Object.keys(process.env).some(k => k.startsWith("GIT_") && !CHECKOUT_LIMITS.has(k) &&
-      k !== "GIT_TERMINAL_PROMPT" && k !== "GIT_OPTIONAL_LOCKS")) return;
+      k !== "GIT_TERMINAL_PROMPT" && k !== "GIT_OPTIONAL_LOCKS" && k !== "GIT_PAGER")) return;
   if (unversionedFolder(folder)) return;
-  const result = gitRun(folder, ["worktree", "list", "--porcelain", "-z"]);
+  const result = gitRun(folder, ["--no-pager", "worktree", "list", "--porcelain", "-z"]);
   const text = result.stdout;
   if (result.status !== 0 || !text.startsWith("worktree ") || !text.endsWith("\0\0") || /[\r\n]/.test(text)) return;
   const entries = parseWorktrees(text.replaceAll("\0", "\n"));

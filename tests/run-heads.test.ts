@@ -143,8 +143,8 @@ test("start HEAD and commit attribution share one current Git observation after 
     await waitForObservation("start on the current HEAD", () => ctl.resolve !== undefined);
     expect(freshHead).not.toBe(head);
     expect(deps.ledger.orderFacts(ctl.order!.id).baseSha).toBe(freshHead);
-    const launchQueries = commands.filter(args => args[0] === "worktree" || args.join(" ") === "rev-parse HEAD");
-    expect(launchQueries).toEqual([["worktree", "list", "--porcelain", "-z"]]);
+    const launchQueries = commands.filter(args => args.includes("worktree") || args.join(" ") === "rev-parse HEAD");
+    expect(launchQueries).toEqual([["--no-pager", "worktree", "list", "--porcelain", "-z"]]);
     const endHead = commit(dir, "a.txt", "worker change\n");
     ctl.resolve!(good);
     await finished.promise;
@@ -172,13 +172,30 @@ test("the launch observation distinguishes a linked checkout's HEAD from its mai
     .toEqual({ folder: nested, sha: linkedHead, mainWorktree: dir });
 });
 
+test("an inherited Git pager leaves the shared launch observation available", () => {
+  const { dir, head } = project();
+  const store = openLedger(":memory:");
+  const order: Order = { id: "pager", source: "neo", folder: dir, task: "t", chatId: 7, createdAt: 1 };
+  const oldPager = process.env.GIT_PAGER;
+  try {
+    process.env.GIT_PAGER = "cat";
+    expect(recordStartedOrder(store, order, undefined, undefined, true)).toEqual({ folder: dir, sha: head, mainWorktree: dir });
+    expect(store.orderFacts(order.id).baseSha).toBe(head);
+  } finally {
+    if (oldPager === undefined) delete process.env.GIT_PAGER;
+    else process.env.GIT_PAGER = oldPager;
+  }
+});
+
 test("an explicitly routed Git launch retains the separate HEAD authority", () => {
   const { dir, head } = project();
   const routed = project().dir;
   const routedHead = commit(routed);
   expect(routedHead).not.toBe(head);
   const old = process.env.GIT_DIR;
+  const oldPager = process.env.GIT_PAGER;
   try {
+    process.env.GIT_PAGER = "cat";
     process.env.GIT_DIR = join(routed, ".git");
     const store = openLedger(":memory:");
     const order: Order = { id: "routed", source: "neo", folder: dir, task: "t", chatId: 7, createdAt: 1 };
@@ -187,6 +204,8 @@ test("an explicitly routed Git launch retains the separate HEAD authority", () =
   } finally {
     if (old === undefined) delete process.env.GIT_DIR;
     else process.env.GIT_DIR = old;
+    if (oldPager === undefined) delete process.env.GIT_PAGER;
+    else process.env.GIT_PAGER = oldPager;
   }
 });
 /** A hub that verifies whatever HEAD is at verify time (so the verification head is real). */

@@ -74,3 +74,8 @@ launch rechecks and is separate from the earlier size baseline and the end HEAD.
 A nested checkout, prunable match or unborn HEAD needs an independent HEAD
 read. Explicit Git routing and ambiguous worktree listings use the separate
 reads. A private executor keeps authority over its own provenance.
+
+An inherited `GIT_PAGER` affects display only, so the launch can still use the
+shared observation. Pass `--no-pager` on the worktree query to keep the porcelain
+output independent of that setting. Git routing overrides still use the separate
+reads.
