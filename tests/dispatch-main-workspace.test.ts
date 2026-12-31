@@ -37,7 +37,7 @@ import {compileSizeRules,DEFAULT_SIZES_CFG} from '../src/engine/order-size';
 import {DEFAULT_INSTRUCTION_FILES_CFG} from '../src/engine/instruction-files';
 import {realpathSync,existsSync,writeFileSync} from 'node:fs';
 import type {Order} from '../src/types';
-import type {RunResult} from '../src/engine/session-runner';
+import {assertSdkStartAllowed,type RunResult} from '../src/engine/session-runner';
 function runtimeProducer(f:ReturnType<typeof fixture>,before?:()=>void,configure?:(deps:MainWorkspaceRuntimeDeps)=>void,configureInput?:(input:MainWorkspaceRuntimeInput)=>void){
  let made:Awaited<ReturnType<typeof makeMainWorkspaceRuntime>>|undefined,calls=0;
  const lock=createWorkspaceOperationLock();
@@ -77,6 +77,51 @@ test('real runtime uses private SDK folder, canonical ledger and exact sealed de
  }finally{f.cleanup();}
 });
 function deferred<T>(){let resolve!:(value:T)=>void;const promise=new Promise<T>(r=>resolve=r);return {promise,resolve};}
+
+test('private SDK start checks bind the owned checkout and read its bytes again at provider start', async () => {
+  const f = fixture();
+  const final = deferred<void>();
+  const reviewed = '# Reviewed private plan\n';
+  const observations: Array<string | undefined> = [];
+  let started = false;
+  let failure: string | undefined;
+  let checkScope = false;
+  const producer = runtimeProducer(f);
+  const planPath = join(f.prepared.path, 'plan.md');
+  writeFileSync(join(f.canonical, 'plan.md'), '# Different canonical plan\n');
+  writeFileSync(planPath, reviewed);
+  try {
+    await dispatchToProject('project', 'work', f.deps, 1, {
+      root: f.root, todoId: f.todo.id, mainWorkspace: f.prepared,
+      hooks: {
+        onLaunched() {},
+        beforeSdkStart: (orderId, readPlan, workspace) => {
+          checkScope = f.deps.ledger.todoById(f.todo.id)?.orderId === orderId &&
+            workspace?.rootTodoId === f.prepared.rootTodoId &&
+            workspace.currentTodoId === f.todo.id && workspace.generation === f.prepared.generation;
+          const text = readPlan?.('plan.md', 1024);
+          observations.push(text);
+          return text === reviewed ? undefined : { reason: 'plan_version_changed', text: 'Review the current plan.' };
+        },
+        onEnd: end => { failure = end.failure; },
+        onFinalized: () => { final.resolve(); },
+      },
+      start: (_order, _handlers, deps) => {
+        writeFileSync(planPath, '# Changed after dispatch validation\n');
+        assertSdkStartAllowed(deps?.beforeSdkStart);
+        started = true;
+        throw Error('The private SDK should not start');
+      },
+    });
+    await final.promise;
+    expect(producer.calls()).toBe(1);
+    expect(checkScope).toBe(true);
+    expect(observations).toEqual([reviewed, '# Changed after dispatch validation\n']);
+    expect(failure).toBe('plan_version_changed');
+    expect(started).toBe(false);
+  } finally { f.cleanup(); }
+});
+
 for(const failureAt of ['factory','SDK'] as const)test(`${failureAt} failure after binding drains and finalizes its exact attempt`,async()=>{
  const f=fixture();try{const p=runtimeProducer(f);if(failureAt==='factory')f.deps.mainWorkspaceRuntime!.create=async()=>{throw Error('factory failed');};
  const final=deferred<void>();const ends:any[]=[],finals:any[]=[];

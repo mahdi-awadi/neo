@@ -668,7 +668,8 @@ export interface DispatchHooks {
   /** Recheck a queued launch after preparation, before recording an order. */
   recheckLaunch?: () => { reason: string; text: string } | undefined;
   /** Recheck the accepted attempt after detached preparation and immediately before the SDK starts. */
-  beforeSdkStart?: (orderId: string) => { reason: string; text: string } | undefined;
+  beforeSdkStart?: (orderId: string, privatePlanRead?: (path: string, maxBytes: number) => string | undefined,
+    workspace?: TodoAttempt["workspace"]) => { reason: string; text: string } | undefined;
   /** Bounded state labels only. The queue owns the clock and the attempt identity. */
   onQueuePhase?: (phase: "started" | "held" | "resumed" | "verifying" | "retry" | "verified" | "closed") => void;
   /** The brief was accepted: `run` = a fresh dispatch run started (its end calls `onEnd`), `delivered`
@@ -2592,7 +2593,11 @@ export async function dispatchToProject(
     });
     const holdApproval = trackApprovals(deps.registry, session.id, queuePhase);
     queuePhase("started");
-    const beforeSdkStart = hooks.beforeSdkStart && (() => hooks.beforeSdkStart!(order.id));
+    const readLaunchPlan = privateRuntime?.readLaunchPlan;
+    const privatePlanRead = readLaunchPlan && ((path: string, maxBytes: number) => readLaunchPlan(order.folder, path, maxBytes));
+    const workspaceAttempt = privateAttempt && Object.freeze({ ...privateAttempt.workspace });
+    const checkSdkStart = hooks.beforeSdkStart;
+    const beforeSdkStart = checkSdkStart && (() => checkSdkStart(order.id, privatePlanRead, workspaceAttempt));
     assertSdkStartAllowed(beforeSdkStart);
     const workspaceRunDeps = privateRuntime?.runDeps;
     const run = start(

@@ -170,6 +170,12 @@ export async function makeMainWorkspaceRuntime(input: MainWorkspaceRuntimeInput,
       const bytes = files.snapshotFs.read(planPath(folder, path, maxBytes), maxBytes);
       return bytes === undefined ? undefined : planDecoder.decode(bytes);
     };
+    const readLaunchPlan: NonNullable<PlanDeps['readPlan']> = (folder, path, maxBytes) => {
+      planPath(folder, path, maxBytes);
+      if (!deps.isPlanPath(path)) throw Error('Unconfined private plan read');
+      const bytes = files.readCurrentPlan(path, maxBytes);
+      return bytes === undefined ? undefined : planDecoder.decode(bytes);
+    };
     const planFileFacts:NonNullable<PlanDeps['planFileFacts']>=(folder,path,maxBytes)=>{const stat=files.snapshotFs.stat(planPath(folder,path,maxBytes));return stat?{exists:true,mtimeMs:stat.mtimeMs}:{exists:false};};
     const commitFinishGit:CommitFinishGit=Object.freeze({
       status:(folder:string)=>{requireFacts();return git.commitFinishGit.status(folder);},
@@ -243,7 +249,7 @@ export async function makeMainWorkspaceRuntime(input: MainWorkspaceRuntimeInput,
       try{return await executor.run(argv,options);}finally{await refresh();}
     };
     return Object.freeze({binding,owner,startSha,baseline:publishedBaseline,frozen,runDeps,git:git.git,commitFinishGit,files:files.files,
-      reviewCapability,policyAtHead:git.policyAtHead,run,readPlan,planFileFacts,changeFacts,provenance,handoff,refresh,drain,
+      reviewCapability,policyAtHead:git.policyAtHead,run,readPlan,readLaunchPlan,planFileFacts,changeFacts,provenance,handoff,refresh,drain,
       dispose:()=>disposing??=(async()=>{await reviewer?.closeAndDrain();await drain('abort');disposed=true;facts=undefined;files.invalidate();})()});
   }catch(error){await facade?.abortAndDrain();handoff?.revoke();await handoff?.drain();files.invalidate();disposed=true;throw error;}
 }

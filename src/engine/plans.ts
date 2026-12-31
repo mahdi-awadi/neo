@@ -631,11 +631,19 @@ export async function refreshCard(deps: PlanDeps, plan: PlanRow, by?: AnswerBy):
   const trace = deps.trace;
   if (trace && plan.threadId !== undefined) faults.guard("plans.refreshThread", () => trace.refreshThread(plan.threadId!));
   if (!deps.editPlan || plan.cardChatId === undefined || plan.cardMessageId === undefined) return;
-  if (plan.exactSha256 && planReviewedDigest(deps.ledger, plan) !== plan.exactSha256 &&
+  const state = planState(plan);
+  const actions = planActions(plan);
+  const differentAttachment = plan.exactSha256 && planReviewedDigest(deps.ledger, plan) !== plan.exactSha256;
+  // An informational redraw can stop the current worker without treating the
+  // previous attachment as a review of the revised document.
+  if (differentAttachment && state !== "info" &&
       (plan.source === "external" || deps.ledger.getMeta(`plan-unpublished:${plan.id}`)?.value === plan.version ||
-        planActions(plan).includes("approve"))) return;
+        actions.includes("approve"))) return;
+  const caption = differentAttachment && state === "info"
+    ? stateLine(deps, plan, by)
+    : cardCaption(deps, plan, plan.version, 0, by);
   try {
-    await deps.editPlan({ chatId: plan.cardChatId, messageId: plan.cardMessageId }, { planId: plan.id, version: plan.version, caption: cardCaption(deps, plan, plan.version, 0, by), actions: planActions(plan), state: planState(plan) });
+    await deps.editPlan({ chatId: plan.cardChatId, messageId: plan.cardMessageId }, { planId: plan.id, version: plan.version, caption, actions, state });
   } catch (e) {
     faults.report("plans.refreshCard", e, { project: plan.project, planId: plan.id });
   }

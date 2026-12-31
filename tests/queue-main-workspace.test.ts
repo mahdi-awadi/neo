@@ -138,7 +138,7 @@ test('recovery still skips an order of this boot, and a restored session that is
 import {createTodoQueue} from '../src/engine/todo-queue';
 import {createMeter} from '../src/engine/budget';
 import {openTrustStore} from '../src/engine/trust';
-import {mkdtempSync,mkdirSync,rmSync} from 'node:fs';
+import {existsSync,mkdtempSync,mkdirSync,readFileSync,rmSync,writeFileSync} from 'node:fs';
 import {join} from 'node:path';
 import type {DispatchDeps} from '../src/engine/dispatch';
 import type {RunResult} from '../src/engine/session-runner';
@@ -327,9 +327,10 @@ function installFixtureRuntime(f:ReturnType<typeof controllerFixture>,q:ReturnTy
   const input:any={workspace:f.ledger.mainWorkspaceForTodo(p.currentTodoId)!,leadOrder:request.order,canonicalFolder:request.canonicalFolder,sdkCwd:p.sdkCwd,scratchRoot:p.scratch,canonicalRepoKey:join(request.canonicalFolder,'.git'),cfg:{parallel:{tools:{}}},verifyCfg:DEFAULT_VERIFY_CFG,rules:compileSizeRules(DEFAULT_SIZES_CFG,p.path,[]),frozen:{kind:'none',why:'no_checks',detail:'fixture'},instructionGuard:{mode:'deny',cfg:DEFAULT_INSTRUCTION_FILES_CFG},instructionMemoryDir:false,instructionNames:['CLAUDE.md'],instructionDirectories:[],evidenceInboxes:[],trustedOverlays:[],executor:{endpoint:{uri:'unix:///engine/docker.sock',socket:'/engine/docker.sock'},dockerBinary:'/usr/bin/docker',dockerConfigDir:'/engine/config',projectFolder:request.canonicalFolder,ownedRoot:q.root,checkout:p.path,scratch:p.scratch,image:'registry.example/neo/workspace@sha256:'+'b'.repeat(64),resources:{memoryMb:512,cpus:1,pids:64,tmpMb:128},attempt:{...p,expectedOrderId:request.order.id},revision:p.baseSha,ports:p.ports,maxBundleBytes:1024,maxOutputChars:8192,controlTimeoutMs:1000}};
   return makeMainWorkspaceRuntime(input,{ledger:f.ledger,lock:f.workspace.lock,makeWatches:request.makeWatches,
    executorDeps:{pathFacts:async()=>{throw Error('host private Git forbidden');},lifetime:async(op:any,lease:any)=>{
-    const work=(l:any)=>runUnderLease(f.workspace.lock,p.rootTodoId,l,async()=>({ok:true as const,value:{containerId:'fixture',image:'fixture',exit:0,stdout:op.kind!=='git'?'':op.request.kind==='head'?p.baseSha+'\n':op.request.kind==='facts'?`/workspace\0${p.baseSha}\0aaaaaaa initial\0\0${1}\0`:'',stderr:'',timedOut:false,truncated:false,durationMs:0}}));
+    const inventory=op.kind==='git'&&op.request.kind==='fileInventory'&&op.request.mode!=='untracked'&&existsSync(join(p.path,bestOfPlanPath)) ? bestOfPlanPath+'\0' : '';
+    const work=(l:any)=>runUnderLease(f.workspace.lock,p.rootTodoId,l,async()=>({ok:true as const,value:{containerId:'fixture',image:'fixture',exit:0,stdout:op.kind!=='git'?'':op.request.kind==='head'?p.baseSha+'\n':op.request.kind==='facts'?`/workspace\0${p.baseSha}\0aaaaaaa initial\0\0${1}\0`:inventory,stderr:'',timedOut:false,truncated:false,durationMs:0}}));
     return lease?work(lease):f.workspace.lock.withLease(p.rootTodoId,work);
-   }},writePatch:async()=>{throw Error('unused');},isPlanPath:()=>false,approveInstruction:async()=>false,
+   }},writePatch:async()=>{throw Error('unused');},isPlanPath:p=>p===bestOfPlanPath,approveInstruction:async()=>false,
    fetchPolicy:{assertAllowed:()=>{},authorize:async()=>{}},fetchTransport:{executable:realpathSync('/usr/bin/curl'),cwd:transport,scratchDirectory:transport,privateRoots:[p.path,request.canonicalFolder],env:{}},security:{neutralRoot:transport,scanPath:'/trusted/scan.sh',kitIdentity:'fixture',trustedPath:'/usr/bin:/bin',endpoint:input.executor.endpoint,policy:{policyHash:'fixture',files:[]}},materializeStagedTree:async()=>{throw Error('unused');},handoff:{store:{write:async()=>{}} as never,clearContinuity:()=>{}},helpers:{admit:async()=>false,prepare:async()=>{throw Error('unused');},register:()=>()=>{},ledger:{} as never,workClass:'background'},searchBinary:'/usr/bin/rg'});
  }};
 }
@@ -581,6 +582,32 @@ test('host binding validates persisted identity and actual side/customer/PR/repl
 // ---- Plan v2 Q.4 (ADR-0120): best of N through the real queue, real admission and two W8 worktrees ----
 import {DEFAULT_BEST_OF_N} from '../src/engine/best-of-n';
 import type {BestOfNQueueSeam} from '../src/engine/best-of-n-queue';
+import {applyPlanAction,DEFAULT_PLANS_CFG,exactPlanHash,recordPlanReview,reviewHash} from '../src/engine/plans';
+const bestOfPlanPath='docs/superpowers/plans/fixture.md';
+async function approveFixturePlan(f:ReturnType<typeof controllerFixture>,q:ReturnType<typeof queueFixture>,title:string, options:{
+ checkoutText?:(text:string,todoId:number)=>string;
+ afterPrepare?:(source:string,todoId:number)=>void;
+ expectAccepted?:boolean;
+}={}){
+ const folder=join(q.root,'p'),source=join(folder,bestOfPlanPath),content=`# ${title}\n- [ ] Make and verify the change.\n`;
+ mkdirSync(join(source,'..'),{recursive:true});writeFileSync(source,content);
+ const plan=f.ledger.upsertPlan({project:'p',folder,path:bestOfPlanPath,title,source:'neo',status:'sent',gate:'approval',version:1,
+  sha256:reviewHash(content),sentSha256:reviewHash(content),exactSha256:exactPlanHash(content),stepsTotal:1,stepsDone:0});
+ recordPlanReview(f.ledger,plan,content);
+ const previousPrepare=f.workspace.checkout.prepare;
+ f.workspace.checkout.prepare=async workspace=>{
+  const result=await previousPrepare(workspace);
+  if(result.kind==='ready'){
+   const copy=join(workspace.path,bestOfPlanPath),text=readFileSync(source,'utf8');
+   mkdirSync(join(copy,'..'),{recursive:true});writeFileSync(copy,options.checkoutText?.(text,workspace.currentTodoId)??text);
+   options.afterPrepare?.(source,workspace.currentTodoId);
+  }
+  return result;
+ };
+ const approved=await applyPlanAction({ledger:f.ledger,cfg:DEFAULT_PLANS_CFG,todo:q.queue,registry:f.registry},plan.id,'approve',plan.version,{by:{via:'web'}});
+ expect(approved.ok).toBe(options.expectAccepted??true);
+ return plan;
+}
 const riskyBig=():BestOfNQueueSeam['facts']=>()=>({size:'big',verifyMode:'enforce',riskHits:['auth'],pace:{ok:true,reason:'on pace'},configuredSlots:2});
 function landingCheckout(f:ReturnType<typeof controllerFixture>){
  const imports:number[]=[],discards:number[]=[];
@@ -607,11 +634,12 @@ const settled=async(q:{finalized():number},n:number)=>{for(let i=0;i<80&&q.final
 test('Q.4: an eligible order runs two attempts in two worktrees; the verified sibling lands alone, attempt 1 is discarded and removed',async()=>{
  const f=controllerFixture(),q=queueFixture(f,()=>{},{bestOfN:()=>({cfg:{...DEFAULT_BEST_OF_N,enabled:true},facts:riskyBig()})});
  try{installFixtureRuntime(f,q);const land=landingCheckout(f),verdicts=new Map<string,'ready'|'failed'>();checkSays(f,verdicts);
- await q.queue.submit({project:'p',brief:'change the login check',workClass:'background',size:'big',planId:7},q.deps,1);
+ const plan=await approveFixturePlan(f,q,'change the login check');
  for(let i=0;i<40&&q.runs.length<2;i++)await turn();
  expect(q.runs).toHaveLength(2);
  const [one,two]=q.runs.map(r=>f.ledger.todoByOrder(r.orderId)!);
- expect(two!.bestOf).toBe(one!.id);expect(one!.bestOf).toBeUndefined();expect(two!.workClass).toBe('background');expect(two!.brief).toBe(one!.brief);
+ expect(two!.bestOf).toBe(one!.id);expect(one!.bestOf).toBeUndefined();expect(one!.workClass).toBe('interactive');expect(two!.workClass).toBe('background');expect(two!.brief).toBe(one!.brief);
+ expect(one!.planId).toBe(plan.id);expect(two!.planId).toBeUndefined();expect(f.ledger.planById(plan.id)?.todoId).toBe(one!.id);
  const running=f.ledger.listMainWorkspaces({states:['running']});
  expect(running).toHaveLength(2);expect(new Set(running.map(w=>w.path)).size).toBe(2); // never two attempts in one folder
  expect(f.ledger.listEvents({kind:'todo_best_of_n_fork',limit:10})).toHaveLength(1);
@@ -639,7 +667,7 @@ test('Q.4: an eligible order runs two attempts in two worktrees; the verified si
 test('Q.4: two verified attempts: attempt 1 kept on a full tie, it lands, the sibling is discarded',async()=>{
  const f=controllerFixture(),q=queueFixture(f,()=>{},{bestOfN:()=>({cfg:{...DEFAULT_BEST_OF_N,enabled:true},facts:riskyBig()})});
  try{installFixtureRuntime(f,q);const land=landingCheckout(f),verdicts=new Map<string,'ready'|'failed'>();checkSays(f,verdicts);
- await q.queue.submit({project:'p',brief:'move money',workClass:'background',size:'big',planId:7},q.deps,1);
+ await approveFixturePlan(f,q,'move money');
  for(let i=0;i<40&&q.runs.length<2;i++)await turn();expect(q.runs).toHaveLength(2);
  const [one,two]=q.runs.map(r=>f.ledger.todoByOrder(r.orderId)!);
  for(const r of q.runs)verdicts.set(r.orderId,'ready');
@@ -656,7 +684,7 @@ test('Q.4: the seam measures each attempt\'s changed lines before the pick; a fa
  const changedLines=async(w:import('../src/engine/main-workspace-types').MainWorkspace)=>{measured.push(w.currentTodoId);if(measured.length===1)return 12;throw Error('numstat failed');};
  const f=controllerFixture(),q=queueFixture(f,()=>{},{bestOfN:()=>({cfg:{...DEFAULT_BEST_OF_N,enabled:true},facts:riskyBig(),changedLines})});
  try{installFixtureRuntime(f,q);landingCheckout(f);const verdicts=new Map<string,'ready'|'failed'>();checkSays(f,verdicts);
- await q.queue.submit({project:'p',brief:'move money',workClass:'background',size:'big',planId:7},q.deps,1);
+ await approveFixturePlan(f,q,'move money');
  for(let i=0;i<40&&q.runs.length<2;i++)await turn();expect(q.runs).toHaveLength(2);
  const [one,two]=q.runs.map(r=>f.ledger.todoByOrder(r.orderId)!);
  for(const r of q.runs)verdicts.set(r.orderId,'ready');
@@ -675,7 +703,7 @@ test('Q.4: off (absent seam, or enabled false) is the same single run: no siblin
   const f=controllerFixture(),q=queueFixture(f,()=>{},extra);
   try{installFixtureRuntime(f,q);landingCheckout(f);
   let reads=0;const seam=extra.bestOfN;if(seam)extra.bestOfN=()=>{reads++;return seam();};
-  await q.queue.submit({project:'p',brief:'change the login check',workClass:'background',size:'big',planId:7},q.deps,1);
+  await approveFixturePlan(f,q,'change the login check');
   for(let i=0;i<20;i++)await turn();
   const runs=q.runs.length;q.runs[0]?.done({ok:true,sessionId:'only',summary:'done',costUsd:0});await settled(q,1);
   const strip=(r:any)=>{const {createdAt,startedAt,endedAt,orderId,folder,...rest}=r;return rest;};
@@ -695,7 +723,7 @@ test('Q.4: on but not eligible (or W8 cannot place two) runs once and says why i
    [()=>({size:'big',verifyMode:'enforce',riskHits:['auth'],pace:undefined,configuredSlots:2}),'the weekly pace is unknown']] as const){
   const f=controllerFixture(),q=queueFixture(f,()=>{},{bestOfN:()=>({cfg:{...DEFAULT_BEST_OF_N,enabled:true},facts:facts as never})});
   try{installFixtureRuntime(f,q);
-  await q.queue.submit({project:'p',brief:'x',workClass:'background',size:'big',planId:7},q.deps,1);for(let i=0;i<20;i++)await turn();
+  await approveFixturePlan(f,q,'x');for(let i=0;i<20;i++)await turn();
   expect(q.runs).toHaveLength(1);expect(f.ledger.listTodos({}).some(t=>t.bestOf!==undefined)).toBe(false);
   expect(f.ledger.listEvents({kind:'todo_best_of_n_once',limit:10})[0]?.data?.reason).toBe(why);
   }finally{q.cleanup();}
@@ -703,7 +731,7 @@ test('Q.4: on but not eligible (or W8 cannot place two) runs once and says why i
  // W8 has one slot left: the sibling claim waits, its row is cancelled, the order runs once.
  const f=controllerFixture(),q=queueFixture(f,()=>{},{bestOfN:()=>({cfg:{...DEFAULT_BEST_OF_N,enabled:true},facts:riskyBig()})});
  try{installFixtureRuntime(f,q);f.hostCap(1);
- await q.queue.submit({project:'p',brief:'x',workClass:'background',size:'big',planId:7},q.deps,1);for(let i=0;i<20;i++)await turn();
+ await approveFixturePlan(f,q,'x');for(let i=0;i<20;i++)await turn();
  expect(q.runs).toHaveLength(1);const sib=f.ledger.listTodos({}).find(t=>t.bestOf!==undefined);expect(sib?.status).toBe('cancelled');
  expect(String(f.ledger.listEvents({kind:'todo_best_of_n_once',limit:10})[0]?.data?.reason)).toContain('W8 cannot place 2 worktrees');
  }finally{q.cleanup();}
@@ -732,13 +760,39 @@ test('Q.4: a hold that arrives while the siblings prepare is read again: no atte
  const f=controllerFixture(),q=queueFixture(f,()=>{},{bestOfN:()=>({cfg:{...DEFAULT_BEST_OF_N,enabled:true},facts:riskyBig()})});
  try{installFixtureRuntime(f,q);
  const prep=f.workspace.checkout.prepare;let calls=0;f.workspace.checkout.prepare=async w=>{const r=await prep(w);if(++calls===2)q.queue.pause('p');return r;};
- await q.queue.submit({project:'p',brief:'x',workClass:'background',size:'big',planId:7},q.deps,1);for(let i=0;i<20;i++)await turn();
+ await approveFixturePlan(f,q,'x');for(let i=0;i<20;i++)await turn();
  expect(q.runs).toHaveLength(0);
  const [t,sib]=f.ledger.listTodos({}).sort((a,b)=>a.id-b.id);
  expect(t!.status).toBe('queued');expect(sib!.bestOf).toBe(t!.id);expect(sib!.status).toBe('cancelled');
  expect(f.controller.preparing(t!.id)).toBe(false);expect(f.controller.preparing(sib!.id)).toBe(false);
  }finally{q.cleanup();}
 });
+
+for(const change of ['private checkout bytes','canonical approval during sibling preparation'] as const) {
+ test(`Q.4: changed ${change} cannot start an attempt`,async()=>{
+  const f=controllerFixture(),q=queueFixture(f,()=>{},{bestOfN:()=>({cfg:{...DEFAULT_BEST_OF_N,enabled:true},facts:riskyBig()})});
+  try{
+   installFixtureRuntime(f,q);
+   let prepared=0;
+   await approveFixturePlan(f,q,'Review the exact plan',{
+    ...(change==='private checkout bytes' ? {checkoutText:(text:string)=>text+'\nUnreviewed local edit.\n'} : {
+     expectAccepted:false,
+     afterPrepare:(source:string)=>{if(++prepared===2)writeFileSync(source,readFileSync(source,'utf8')+'\nUnreviewed canonical edit.\n');},
+    }),
+   });
+   await waitForObservation('plan boundary settles the refused group or launches an attempt',()=>{
+    const root=f.ledger.listTodos({}).find(t=>t.bestOf===undefined);
+    const refused=root?.status==='cancelled'||root?.status==='failed';
+    const liveCheckouts=f.ledger.listMainWorkspaces({states:['reserved','running']});
+    return q.runs.length>0 || refused&&liveCheckouts.length===0;
+   });
+   if(change==='canonical approval during sibling preparation')expect(prepared).toBe(2);
+   expect(q.runs).toHaveLength(0);
+   expect(f.ledger.listMainWorkspaces({states:['reserved','running']})).toHaveLength(0);
+   for(const todo of f.ledger.listTodos({}))expect(f.controller.preparing(todo.id)).toBe(false);
+  }finally{q.cleanup();}
+ });
+}
 
 test('a todo that first ran as a side lane (order in a neo-lanes worktree) and was moved to the main lane is not unsupported', () => {
   const l = openLedger(':memory:');

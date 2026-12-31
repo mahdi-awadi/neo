@@ -49,6 +49,16 @@ export function createMainWorkspaceFiles<Owner extends { rootTodoId: number } = 
   function walk(fs:WorkspaceFiles,policy=false) { return fs.walk(deps.tools.maxSearchEntries,deps.tools.maxPathChars,guard,'',policy?['.git','node_modules']:[]); }
   function remove(fs:WorkspaceFiles,p:string) { try { fs.removeEntry(p); } catch(e) {if (!missing(e)) throw e;} }
   function binary(fs:WorkspaceFiles,p:string,max:number) {return fs.readBytes(p,Math.min(max,deps.maxFileBytes));}
+  function readCurrentPlan(path: string, maxBytes: number): Buffer | undefined {
+    try {
+      const bytes = binary(tree(root), path, maxBytes);
+      guard();
+      return bytes;
+    } catch (error) {
+      if (missing(error)) return undefined;
+      throw error;
+    }
+  }
   const files:LeasedVerifyFiles = {
     restoreFrozenFiles: (p,policy,globs,lease) => run(lease,async()=>{
       facts=undefined; const fs=tree(p), changed:string[]=[], frozen=new Set(policy.files.map(f=>f.path));
@@ -158,6 +168,6 @@ export function createMainWorkspaceFiles<Owner extends { rootTodoId: number } = 
   }
   // Pin the existing private root immediately, before any project operation can replace it.
   descriptor(root); descriptor(scratch);
-  return {files,refreshFacts,refreshMeasure,snapshotFs,guardFiles,planReader:{exists:guardFiles.exists,read:(p:string)=>snapshotFs.read(p,deps.maxFileBytes)?.toString('utf8')},planFileFacts:guardFiles,
+  return {files,refreshFacts,refreshMeasure,snapshotFs,guardFiles,readCurrentPlan,planReader:{exists:guardFiles.exists,read:(p:string)=>snapshotFs.read(p,deps.maxFileBytes)?.toString('utf8')},planFileFacts:guardFiles,
     invalidate:()=>{facts=undefined;}};
 }

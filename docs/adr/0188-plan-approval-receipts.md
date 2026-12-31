@@ -10,6 +10,10 @@ Use the existing SQLite ledger to bind an ordinary plan's exact version, bytes
 and location to its execution todo in the same transaction that queues it.
 Reserve each Telegram attachment version before upload so a later revision cannot reuse it.
 Revalidate the binding to the current plan and file at queue release and immediately before the provider starts.
+Use canonical placement when the private runtime is unavailable. Best-of-N
+members use the original todo's approval through their live group and verify
+their owned workspace and exact plan bytes through its confined reader at
+startup. Siblings receive no independent approval receipt.
 Keep the wizard's existing reviewed scope and admission checks. A held writer
 can resume only from the current matching review. Preserve prior approvals as
 history and require fresh evidence for a new build.

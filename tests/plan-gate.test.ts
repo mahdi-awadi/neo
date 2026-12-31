@@ -42,7 +42,7 @@ import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { spawnSync } from "node:child_process";
 import { openLedger } from "../src/engine/ledger";
-import { applyPlanAction, claimHeldPlanApproval, type PlanDeps, type PostPlan, type EditPlanCard } from "../src/engine/plans";
+import { applyPlanAction, claimHeldPlanApproval, planReviewedDigest, type PlanDeps, type PostPlan, type EditPlanCard } from "../src/engine/plans";
 import { createCardActions } from "../src/engine/card-actions";
 import { createEscalationDesk } from "../src/engine/escalation";
 import { createPlanWatch } from "../src/engine/plan-watch";
@@ -215,6 +215,12 @@ test("a held plan revised into a small one releases the worker; the revision is 
   expect(r.edits.filter((e) => e.caption.includes("superseded"))).toEqual([]);
   // A state change still reaches the operator: the card is redrawn in place as information.
   expect(r.edits.at(-1)).toEqual(expect.objectContaining({ messageId: 501, actions: ["stop"], caption: expect.stringContaining("small change") }));
+  const current = r.ledger.planByPath(r.dir, PLAN)!;
+  expect(planReviewedDigest(r.ledger, current)).toBeUndefined();
+  for (const action of ["approve", "adopt", "dismiss", "drop"] as const) {
+    expect((await applyPlanAction(r.deps, current.id, action, 1, { by: { via: "web" } })).ok).toBe(false);
+    expect((await applyPlanAction(r.deps, current.id, action, current.version, { by: { via: "web" } })).ok).toBe(false);
+  }
 });
 
 // ── Cards follow the plan (AC2, AC6, AC8) ────────────────────────────────────────────────────────
