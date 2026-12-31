@@ -8,11 +8,11 @@ import { attentionStamp, createCardActions, inboxStamp, planStamp, type CardActo
 import { createCardInbox } from "../src/engine/card-inbox";
 import { resultLine, resultText, translator } from "../src/engine/card-text";
 import { createEscalationDesk } from "../src/engine/escalation";
-import { openLedger } from "../src/engine/ledger";
+import { openLedger, type PlanDraft } from "../src/engine/ledger";
 import { createRegistry } from "../src/engine/registry";
 import { openInbox } from "../src/engine/inbox";
 import { WEB_CHAT } from "../src/engine/chats";
-import { planDepsFrom, reviewHash, PLAN_LABELS } from "../src/engine/plans";
+import { exactPlanHash, planDepsFrom, recordPlanReview, reviewHash, PLAN_LABELS } from "../src/engine/plans";
 import { attentionDepsFrom } from "../src/engine/attention-actions";
 import { DEFAULT_TOOL_CONTROL_CFG } from "../src/engine/tool-control";
 import { reconcile } from "../src/engine/attention";
@@ -29,9 +29,9 @@ const telegram: CardActor = { surface: "telegram", operatorId: 7, chatId: 42, ch
 const web: CardActor = { surface: "web", operatorId: 7 };
 const tEn = translator(EN);
 const tick = () => new Promise((r) => setTimeout(r, 5));
-const folder = mkdtempSync(join(tmpdir(), "neo-cards4-"));
 
 function fixture(o: { held?: boolean; todo?: TodoQueue; gateway?: boolean; ownWork?: "subscription" | "codex" } = {}) {
+  const folder = mkdtempSync(join(tmpdir(), "neo-cards4-"));
   const ledger = openLedger(":memory:");
   const registry = createRegistry();
   const desk = createEscalationDesk({ ledger, consoleLive: () => true, announce: () => {} });
@@ -57,7 +57,7 @@ function fixture(o: { held?: boolean; todo?: TodoQueue; gateway?: boolean; ownWo
     say: (t) => void said.push(t),
     operatorChat: () => 42,
   });
-  const planCfg = () => ({ ...planDepsFrom({ ledger, registry, ...(o.held ? { readPlan: () => "# A" } : {}), ...(o.todo ? { todo: o.todo } : {}) }, undefined), git: () => undefined });
+  const planCfg = () => ({ ...planDepsFrom({ ledger, registry, ...(o.todo ? { todo: o.todo } : {}) }, undefined), git: () => undefined });
   const toolCalls: string[] = [];
   const cards: CardActions = createCardActions({
     ledger, registry, desk, answers: { worker: "subscription" }, now: () => 10_000,
@@ -68,16 +68,28 @@ function fixture(o: { held?: boolean; todo?: TodoQueue; gateway?: boolean; ownWo
   });
   cards.registerResumer({ surface: "telegram", owns: (c) => c !== WEB_CHAT, run: async (brief, chatId) => void resumes.push({ via: "telegram", brief, chatId }) });
   cards.registerResumer({ surface: "web", owns: (c) => c === WEB_CHAT, run: async (brief, chatId) => void resumes.push({ via: "web", brief, chatId }) });
-  if (o.held) {
-    const s = registry.add({ id: "o-writer", source: "neo", folder, task: "write the plan", chatId: 42, createdAt: 0 }, 0);
+  const ownerOrderId = o.held ? "o-writer" : undefined;
+  if (ownerOrderId) {
+    const s = registry.add({ id: ownerOrderId, source: "neo", folder, task: "write the plan", chatId: 42, createdAt: 0 }, 0);
     registry.attachControl(s.id, { followUp: () => {}, interrupt: async () => {}, held: () => "plans/a.md" });
     registry.setStatus(s.id, "running");
   }
   /** A sent plan with its open review decision. */
-  const plan = (over: Record<string, unknown> = {}) => {
-    const p = ledger.upsertPlan({ project: "gold", folder, path: "plans/a.md", title: "A", sha256: reviewHash("# A"), status: "sent", stepsTotal: 0, stepsDone: 0, version: 1, gate: "approval", cardChatId: -100, cardMessageId: 9, ...(o.held ? { heldAt: 1 } : {}), ...over } as never);
-    const decisionId = ledger.openDecision({ kind: "decision", project: "gold", folder, chatId: 42, question: "Plan waiting for your approval: plans/a.md — A", options: ["Approve & build", "Changes", "Drop"] });
-    return ledger.upsertPlan({ ...p, decisionId });
+  const plan = (over: Partial<Pick<PlanDraft, "folder" | "path" | "gate" | "status" | "version">> = {}, content = "# A") => {
+    const { folder: planFolder = folder, path = "plans/a.md" } = over;
+    mkdirSync(join(planFolder, path, ".."), { recursive: true });
+    writeFileSync(join(planFolder, path), content);
+    const decisionId = ledger.openDecision({
+      kind: "decision", project: "gold", folder: planFolder, orderId: ownerOrderId, chatId: 42,
+      question: `Plan waiting for your approval: ${path} — A`, options: ["Approve & build", "Changes", "Drop"],
+    });
+    const sent = ledger.upsertPlan({
+      project: "gold", folder: planFolder, path, title: "A", sha256: reviewHash(content), exactSha256: exactPlanHash(content),
+      source: "neo", status: "sent", stepsTotal: 0, stepsDone: 0, version: 1, gate: "approval",
+      cardChatId: -100, cardMessageId: 9, ...(ownerOrderId ? { heldAt: 1, orderId: ownerOrderId } : {}), ...over, decisionId,
+    });
+    recordPlanReview(ledger, sent, content);
+    return sent;
   };
   return { ledger, registry, desk, cards, resumes, said, fetched, inbox, drafts, cfg, plan, toolCalls };
 }
@@ -151,14 +163,19 @@ describe("plans", () => {
 
   test("the offers Run anyway and Run after it pass through", async () => {
     const dir = mkdtempSync(join(tmpdir(), "neo-cards4-plan-"));
-    mkdirSync(join(dir, "plans"));
     const text = "# A\n- [x] one\n- [x] two\n";
-    writeFileSync(join(dir, "plans/a.md"), text);
     const todo = { launcher: () => ({ deps: {}, replyChat: 1 }), submit: async () => "queued" } as unknown as TodoQueue;
     const f = fixture({ todo });
-    const p = f.plan({ folder: dir, sha256: reviewHash(text) });
+    const p = f.plan({ folder: dir }, text);
     const r = await f.cards.apply({ kind: "plan", id: p.id, version: 1, action: "execute" }, web);
     expect(r).toMatchObject({ ok: false, outcome: "refused", offer: "anyway" });
+    const busy = f.plan({ folder: dir, path: "plans/b.md" }, "# B\n- [ ] one\n");
+    f.ledger.addTodo({
+      folder: dir, project: busy.project, planId: busy.id, brief: `Build ${busy.path}`,
+      workClass: "interactive", createdBy: "operator",
+    });
+    const blocked = await f.cards.apply({ kind: "plan", id: busy.id, version: busy.version, action: "execute" }, web);
+    expect(blocked).toMatchObject({ ok: false, outcome: "refused", offer: "after" });
   });
 
   test("the stamp helpers and an unknown plan", async () => {
