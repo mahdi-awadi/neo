@@ -21,11 +21,10 @@ The [email and planner guide](docs/roadmap-features.md) covers two optional feat
 
 For the [local acceptance suite and prerequisites](docs/solo-implementation.md#local-acceptance-for-one-operator), run `bun --no-env-file tools/solo/check.ts`. It uses fixtures and requires no outside testers.
 
-Run from a development checkout with Bun 1.3.11. This loopback demo uses ten synthetic projects, a temporary login and read-only phone pairing.
+Run from a development checkout with Bun 1.3.11. The root install also installs Workspace from its own lockfile. This loopback demo uses ten synthetic projects, a temporary login and read-only phone pairing.
 
 ```sh
 bun install --frozen-lockfile
-(cd apps/web && bun install --frozen-lockfile --ignore-scripts)
 NEO_WORKSPACE=1 NEO_WORKSPACE_CONNECTIONS=1 NEO_COMPANION=1 NEO_COMPANION_READ_ONLY=1 bun --no-env-file tools/console-demo/serve.ts --solo en
 ```
 
