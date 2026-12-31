@@ -555,7 +555,15 @@
       "after": "Run after it",
       "stop": "Stop",
       "done": "Done",
-      "drop": "Drop"
+      "drop": "Cancel plan",
+      "dismiss": "Dismiss candidate",
+      "adopt": "Adopt version"
+    },
+    "planSource": {
+      "neo": "Neo write",
+      "external": "External candidate · document review only",
+      "adopted": "Operator-adopted external version",
+      "unknown": "Source unverified · historical plan"
     },
     "planState": {
       "draft": "draft",
@@ -564,7 +572,9 @@
       "approved": "approved",
       "building": "building",
       "done": "done",
-      "dropped": "dropped"
+      "dropped": "dropped",
+      "candidate": "External or unverified candidate",
+      "dismissed": "dismissed"
     }
   },
   "time": { "at": "at {{when}}" },
@@ -745,7 +755,7 @@
       "answer": "answer: {{ask}}",
       "allow": "allow or deny: {{ask}}",
       "acknowledge": "acknowledge: {{ask}}",
-      "approve": "approve & build or drop: {{ask}}",
+      "approve": "review plan: {{ask}}",
       "judge": "the sweep checks the repo: {{ask}}",
       "resumes": "resumes when {{on}} is answered"
     },
@@ -1548,7 +1558,9 @@
       "download": "Download .md",
       "loading": "Loading the plan…",
       "missing": "The plan cannot be shown here ({{reason}}). You can still decide.",
-      "confirmDrop": "Drop this plan? The work it describes will not be built."
+      "confirmDrop": "Cancel this plan? Neo may archive its own verified file.",
+      "confirmDismiss": "Dismiss this candidate and keep its file in place?",
+      "confirmAdopt": "Adopt this exact version for review? This will not start a build."
     }
   },
   "deps": {

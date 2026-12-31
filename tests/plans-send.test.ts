@@ -1,12 +1,14 @@
 // Task 2.2 (ADR-0019, spec §10): the engine sends every plan once, tracks its status.
 import { test, expect, spyOn } from "bun:test";
-import { existsSync, mkdtempSync, mkdirSync, realpathSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { basename, join } from "node:path";
 import { tmpdir } from "node:os";
 import { spawnSync } from "node:child_process";
 import { openLedger, type Ledger } from "../src/engine/ledger";
 import {
   applyPlanAction,
+  changedPlanFiles,
+  notePlanWritten,
   headSha,
   offerPlanFile,
   onRunEndPlans,
@@ -73,6 +75,22 @@ function rig(over: Partial<PlanDeps> = {}) {
   return { ledger, posts, deps, trace };
 }
 
+// These tests exercise the normal Neo-owned lifecycle. Only the fixture supplies write receipts.
+const fixtureWrites = new WeakMap<Ledger, Map<string, string>>();
+async function finishAuthored(deps: PlanDeps, run: Parameters<typeof onRunEndPlans>[1]) {
+  const versions = fixtureWrites.get(deps.ledger) ?? new Map<string, string>();
+  fixtureWrites.set(deps.ledger, versions);
+  for (const path of changedPlanFiles(run.folder, run.startSha, deps.cfg.paths)) {
+    const file = join(run.folder, path);
+    const content = readFileSync(file, "utf8");
+    const previousContent = versions.get(file) ?? null;
+    if (previousContent === content) continue;
+    versions.set(file, content);
+    await notePlanWritten(deps, run, path, { writtenContent: content, previousContent, stream: false, mayHold: false })?.sent;
+  }
+  await onRunEndPlans(deps, run);
+}
+
 /** A todo queue that records submits and creates the todo the way the real queue does. */
 function fakeTodo(ledger: Ledger, opts: { refuse?: boolean } = {}) {
   const submitted: Array<Parameters<TodoQueue["submit"]>[0]> = [];
@@ -93,24 +111,24 @@ test("run end with a new plan: posted once with its caption and state, a decisio
   const { ledger, posts, deps, trace } = rig();
   const start = headSha(dir);
   put(dir, PLAN, BODY);
-  await onRunEndPlans(deps, { project: "gold", folder: dir, startSha: start, cause, chatId: 42 });
+  await finishAuthored(deps, { project: "gold", folder: dir, startSha: start, cause, chatId: 42 });
   expect(posts).toHaveLength(1);
   // The run is over, so nobody builds it: the card waits for Approve & build (ADR-0036).
-  expect(posts[0]!.caption).toBe("📄 plan · gold · Fare list port · thread m4g2\n⏸ waiting for your approval");
+  expect(posts[0]!.caption).toContain("📄 plan · gold · Fare list port · thread m4g2\n⏸ waiting for your approval");
   expect(posts[0]!.rec.actions).toEqual(["approve", "changes", "drop"]);
   expect(posts[0]!.path).toBe(join(dir, PLAN));
   const plan = ledger.planByPath(dir, PLAN)!;
   expect(plan.status).toBe("sent");
   expect(posts[0]!.rec).toMatchObject({ planId: plan.id, status: "sent" });
   const dec = ledger.decisionById(plan.decisionId!)!;
-  expect(dec).toMatchObject({ status: "open", chatId: 42, options: ["Approve & build", "Changes", "Drop"], decisionMessageId: 501, project: "gold", folder: dir });
+  expect(dec).toMatchObject({ status: "open", chatId: 42, options: ["Approve & build", "Changes", "Cancel plan"], decisionMessageId: 501, project: "gold", folder: dir });
   expect(dec.cause).toEqual(cause);
   expect(plan).toMatchObject({ gate: "approval", cardChatId: -100, cardMessageId: 501 });
   // The send is a `plan` line of its thread, bound to the posted card.
   expect(trace.lines).toEqual([expect.objectContaining({ kind: "plan", cause, project: "gold" })]);
   expect(trace.binds).toEqual([[99, -100, 501]]);
   // A second run end with the same content sends nothing.
-  await onRunEndPlans(deps, { project: "gold", folder: dir, startSha: start, cause, chatId: 42 });
+  await finishAuthored(deps, { project: "gold", folder: dir, startSha: start, cause, chatId: 42 });
   expect(posts).toHaveLength(1);
 });
 
@@ -135,10 +153,10 @@ test("a changed plan is sent again as v2 and the old card's decision is closed",
   const dir = repo();
   const { ledger, posts, deps } = rig();
   put(dir, PLAN, BODY);
-  await onRunEndPlans(deps, { project: "gold", folder: dir, cause, chatId: 42 });
+  await finishAuthored(deps, { project: "gold", folder: dir, cause, chatId: 42, forceApproval: true });
   const firstDecision = ledger.planByPath(dir, PLAN)!.decisionId!;
   put(dir, PLAN, BODY + "- [ ] three\n");
-  await onRunEndPlans(deps, { project: "gold", folder: dir, cause, chatId: 42 });
+  await finishAuthored(deps, { project: "gold", folder: dir, cause, chatId: 42, forceApproval: true });
   expect(posts.map((p) => p.caption.split("\n")[0])).toEqual(["📄 plan · gold · Fare list port · thread m4g2", "📄 plan · gold · Fare list port · v2 · thread m4g2"]);
   // ADR-0053: superseded with the reason (never a silent dismiss), so its thread stops waiting on it.
   expect(ledger.decisionById(firstDecision)).toMatchObject({ status: "superseded", answer: "replaced by plan card v2" });
@@ -149,12 +167,12 @@ test("ADR-0053 B2: a todo parked on the old card now waits on the new card", asy
   const dir = repo();
   const { ledger, deps } = rig();
   put(dir, PLAN, BODY);
-  await onRunEndPlans(deps, { project: "gold", folder: dir, cause, chatId: 42 });
+  await finishAuthored(deps, { project: "gold", folder: dir, cause, chatId: 42, forceApproval: true });
   const first = ledger.planByPath(dir, PLAN)!.decisionId!;
   const todo = ledger.addTodo({ project: "gold", folder: dir, brief: "continue", workClass: "interactive", createdBy: "operator" }, 1);
   ledger.updateTodo(todo.id, { status: "waiting", waitingOn: first });
   put(dir, PLAN, BODY + "- [ ] three\n");
-  await onRunEndPlans(deps, { project: "gold", folder: dir, cause, chatId: 42 });
+  await finishAuthored(deps, { project: "gold", folder: dir, cause, chatId: 42, forceApproval: true });
   const second = ledger.planByPath(dir, PLAN)!.decisionId!;
   expect(ledger.todoById(todo.id)).toMatchObject({ status: "waiting", waitingOn: second });
 });
@@ -202,7 +220,7 @@ test("Execute twice → one todo; the second tap says it is already executing", 
   const dir = repo();
   const { ledger, deps } = rig();
   put(dir, PLAN, BODY);
-  await onRunEndPlans(deps, { project: "gold", folder: dir, cause, chatId: 42 });
+  await finishAuthored(deps, { project: "gold", folder: dir, cause, chatId: 42 });
   const plan = ledger.planByPath(dir, PLAN)!;
   const { todo, submitted } = fakeTodo(ledger);
   const first = await applyPlanAction({ ...deps, todo }, plan.id, "execute");
@@ -221,7 +239,7 @@ test("a refused Execute creates no todo and keeps the plan's status", async () =
   const dir = repo();
   const { ledger, deps } = rig();
   put(dir, PLAN, BODY);
-  await onRunEndPlans(deps, { project: "gold", folder: dir, chatId: 42 });
+  await finishAuthored(deps, { project: "gold", folder: dir, chatId: 42 });
   const plan = ledger.planByPath(dir, PLAN)!;
   const { todo } = fakeTodo(ledger, { refuse: true });
   expect(await applyPlanAction({ ...deps, todo }, plan.id, "execute")).toEqual({ ok: false, text: "refused: the engine is reloading" });
@@ -234,17 +252,17 @@ test("todo ends ok → still executing; all steps checked at a run end → done"
   const dir = repo();
   const { ledger, deps } = rig();
   put(dir, PLAN, BODY);
-  await onRunEndPlans(deps, { project: "gold", folder: dir, chatId: 42 });
+  await finishAuthored(deps, { project: "gold", folder: dir, chatId: 42 });
   const plan = ledger.planByPath(dir, PLAN)!;
   const { todo } = fakeTodo(ledger);
   await applyPlanAction({ ...deps, todo }, plan.id, "execute");
   ledger.updateTodo(1, { status: "done", endedAt: 5 });
   expect(ledger.planById(plan.id)!.status).toBe("executing");
   put(dir, PLAN, "# Fare list port\n- [x] one\n- [ ] two\n");
-  await onRunEndPlans(deps, { project: "gold", folder: dir, chatId: 42 });
+  await finishAuthored(deps, { project: "gold", folder: dir, chatId: 42 });
   expect(ledger.planById(plan.id)!.status).toBe("executing");
   put(dir, PLAN, "# Fare list port\n- [x] one\n- [x] two\n");
-  await onRunEndPlans(deps, { project: "gold", folder: dir, chatId: 42 });
+  await finishAuthored(deps, { project: "gold", folder: dir, chatId: 42 });
   expect(ledger.planById(plan.id)).toMatchObject({ status: "done", stepsDone: 2 });
 });
 
@@ -253,7 +271,7 @@ test("Approve & build with no worker held is an Execute; Done and Drop move the 
   const { ledger, deps } = rig();
   put(dir, PLAN, BODY);
   put(dir, "plans/b.md", "# B");
-  await onRunEndPlans(deps, { project: "gold", folder: dir, chatId: 42 });
+  await finishAuthored(deps, { project: "gold", folder: dir, chatId: 42 });
   const a = ledger.planByPath(dir, PLAN)!;
   const b = ledger.planByPath(dir, "plans/b.md")!;
   // No worker is held on it: Approve & build queues the build through ADR-0034's Execute.
@@ -270,9 +288,9 @@ test("Approve & build with no worker held is an Execute; Done and Drop move the 
   expect(await applyPlanAction(deps, a.id, "done")).toEqual({ ok: true, text: "Marked done" });
   expect(ledger.planById(a.id)!.status).toBe("done");
   expect(await applyPlanAction(deps, a.id, "drop")).toEqual({ ok: false, text: "this plan is already done" });
-  expect(await applyPlanAction(deps, b.id, "drop")).toEqual({ ok: true, text: "Dropped — archived at docs/superpowers/archive/b.md" });
+  expect(await applyPlanAction(deps, b.id, "drop", b.version)).toEqual({ ok: true, text: "Plan cancelled and archived at docs/superpowers/archive/b.md" });
   expect(ledger.planById(b.id)!.status).toBe("abandoned");
-  expect(ledger.decisionById(b.decisionId!)).toMatchObject({ status: "answered", answer: "Drop" });
+  expect(ledger.decisionById(b.decisionId!)).toMatchObject({ status: "answered", answer: "Cancel plan" });
   expect(await applyPlanAction(deps, 999, "approve")).toEqual({ ok: false, text: "no plan #999" });
 });
 
@@ -292,7 +310,7 @@ test("/plans lists plans with status, steps and thread ref; filters by project",
   const dir = repo();
   const { ledger, deps, trace } = rig();
   put(dir, PLAN, BODY);
-  await onRunEndPlans(deps, { project: "gold", folder: dir, cause, chatId: 42 });
+  await finishAuthored(deps, { project: "gold", folder: dir, cause, chatId: 42 });
   ledger.upsertPlan({ ...ledger.planByPath(dir, PLAN)!, id: undefined, folder: "/other", path: "plans/x.md", project: "waselni", title: "OTA", status: "draft", threadId: undefined, decisionId: undefined });
   const all = renderPlans(ledger, trace);
   expect(all).toContain(`#1 · awaiting · 0/2 · gold · Fare list port · m4g2\n  ${PLAN}`);
@@ -338,7 +356,7 @@ test("a loop fire is a run: manual and scheduled loops send the plans they wrote
   }
 });
 
-test("run ends that overlap (turn end, the runner's final turn end, run end) post one card and open one decision", async () => {
+test("run ends that overlap (turn end, the runner's final turn end, run end) post one candidate card without opening a decision", async () => {
   const dir = repo();
   let release!: () => void;
   const gate = new Promise<void>((r) => (release = r));
@@ -357,8 +375,8 @@ test("run ends that overlap (turn end, the runner's final turn end, run end) pos
   release();
   const [, , offered] = await all;
   expect(posts).toHaveLength(1);
-  expect(ledger.listOpenDecisions()).toHaveLength(1);
-  expect(ledger.planByPath(dir, PLAN)).toMatchObject({ version: 1, status: "sent" });
+  expect(ledger.listOpenDecisions()).toHaveLength(0);
+  expect(ledger.planByPath(dir, PLAN)).toMatchObject({ version: 1, status: "sent", source: "external" });
   // The worker's send_file during the in-flight post is told so — not sent again as a plain file.
   expect(offered).toEqual({ handled: true, text: `already sent: ${PLAN} — this version reached the operator` });
 });
@@ -373,24 +391,27 @@ test("send_file of a plan whose card cannot be posted now is not sent as a plain
   });
 });
 
-test("a done or dropped plan is never sent again when its file changes; send_file then sends a plain file", async () => {
+test("a dismissed candidate stays dismissed until the file changes", async () => {
   const dir = repo();
   const { ledger, posts, deps } = rig();
   put(dir, PLAN, BODY);
   await onRunEndPlans(deps, { project: "gold", folder: dir, chatId: 42 });
-  await applyPlanAction(deps, ledger.planByPath(dir, PLAN)!.id, "drop");
-  put(dir, PLAN, BODY + "- [ ] more\n");
+  const candidate = ledger.planByPath(dir, PLAN)!;
+  expect((await applyPlanAction(deps, candidate.id, "dismiss", candidate.version, { by: { via: "web" } })).ok).toBe(true);
   await onRunEndPlans(deps, { project: "gold", folder: dir, chatId: 42 });
   expect(posts).toHaveLength(1);
+  put(dir, PLAN, BODY + "- [ ] more\n");
+  await onRunEndPlans(deps, { project: "gold", folder: dir, chatId: 42 });
+  expect(posts).toHaveLength(2);
   expect(ledger.listOpenDecisions()).toEqual([]);
-  expect(await offerPlanFile(deps, { project: "gold", folder: dir, path: PLAN, chatId: 42 })).toEqual({ handled: false });
+  expect(await offerPlanFile(deps, { project: "gold", folder: dir, path: PLAN, chatId: 42 })).toMatchObject({ handled: true });
 });
 
 test("Execute writes only status and todo: changes made while submit ran are kept", async () => {
   const dir = repo();
   const { ledger, deps } = rig();
   put(dir, PLAN, BODY);
-  await onRunEndPlans(deps, { project: "gold", folder: dir, chatId: 42 });
+  await finishAuthored(deps, { project: "gold", folder: dir, chatId: 42 });
   const plan = ledger.planByPath(dir, PLAN)!;
   const todo = {
     submit: async (p: Parameters<TodoQueue["submit"]>[0]) => {
@@ -407,21 +428,21 @@ test("Execute writes only status and todo: changes made while submit ran are kep
 
 // ── P2 phase review fixes ──────────────────────────────────────────────────────────────────
 
-test("ticking checkboxes is progress, not a new version: no card while executing or approved; a real edit is v2", async () => {
+test("trusted checkbox edits update an executing Neo plan; an external edit becomes a candidate", async () => {
   const dir = repo();
   const { ledger, posts, deps } = rig();
   put(dir, PLAN, BODY);
-  await onRunEndPlans(deps, { project: "gold", folder: dir, chatId: 42 });
+  await finishAuthored(deps, { project: "gold", folder: dir, chatId: 42 });
   const plan = ledger.planByPath(dir, PLAN)!;
   await applyPlanAction(deps, plan.id, "approve");
   put(dir, PLAN, "# Fare list port\n- [x] one\n- [ ] two\n");
-  await onRunEndPlans(deps, { project: "gold", folder: dir, chatId: 42 });
-  expect(posts).toHaveLength(1);
+  await finishAuthored(deps, { project: "gold", folder: dir, chatId: 42 });
+  expect(posts).toHaveLength(2);
   const { todo } = fakeTodo(ledger);
   await applyPlanAction({ ...deps, todo }, plan.id, "execute");
   put(dir, PLAN, "# Fare list port\n- [X] one\n- [x] two\n");
-  await onRunEndPlans(deps, { project: "gold", folder: dir, chatId: 42 });
-  expect(posts).toHaveLength(1);
+  await finishAuthored(deps, { project: "gold", folder: dir, chatId: 42 });
+  expect(posts).toHaveLength(2);
   expect(ledger.planById(plan.id)).toMatchObject({ status: "done", stepsDone: 2 });
   expect(ledger.listOpenDecisions()).toEqual([]);
   // A real edit of an approved plan is a new version to review.
@@ -432,7 +453,8 @@ test("ticking checkboxes is progress, not a new version: no card while executing
   r.ledger.upsertPlan({ ...r.ledger.planByPath(b, PLAN)!, status: "approved" }); // a row approved before ADR-0036
   put(b, PLAN, BODY + "- [ ] a new step\n");
   await onRunEndPlans(r.deps, { project: "gold", folder: b, chatId: 42 });
-  expect(r.posts.map((p) => p.caption.split("\n")[0])).toEqual(["📄 plan · gold · Fare list port", "📄 plan · gold · Fare list port · v2"]);
+  expect(r.posts.map((p) => p.caption.split("\n")[0])).toEqual(["📄 plan · gold · Fare list port", "📄 plan · gold · Fare list port · v3"]);
+  expect(r.ledger.planByPath(b, PLAN)?.source).toBe("external");
 });
 
 test("one run end posts at most plans.maxPerRun cards; the last names how many more wait in /plans", async () => {
@@ -442,16 +464,16 @@ test("one run end posts at most plans.maxPerRun cards; the last names how many m
   await onRunEndPlans(deps, { project: "gold", folder: dir, chatId: 42 });
   expect(posts.map((p) => p.caption.split("\n")[0])).toEqual(["📄 plan · gold · A", "📄 plan · gold · B · +2 more: /plans"]);
   expect(ledger.planByPath(dir, "plans/c.md")).toMatchObject({ status: "draft" });
-  expect(ledger.listOpenDecisions()).toHaveLength(2);
+  expect(ledger.listOpenDecisions()).toHaveLength(0);
 });
 
 test("a tap on an older version's card is refused; the newest card's tap works", async () => {
   const dir = repo();
   const { ledger, posts, deps } = rig();
   put(dir, PLAN, BODY);
-  await onRunEndPlans(deps, { project: "gold", folder: dir, chatId: 42 });
+  await finishAuthored(deps, { project: "gold", folder: dir, chatId: 42 });
   put(dir, PLAN, BODY + "- [ ] three\n");
-  await onRunEndPlans(deps, { project: "gold", folder: dir, chatId: 42 });
+  await finishAuthored(deps, { project: "gold", folder: dir, chatId: 42 });
   expect(posts.map((p) => p.rec.version)).toEqual([1, 2]);
   const id = ledger.planByPath(dir, PLAN)!.id;
   const { todo } = fakeTodo(ledger);
@@ -500,26 +522,25 @@ test("content changed since the newest card (not yet sent): approve and execute 
   put(dir, PLAN, BODY + "- [ ] a step nobody reviewed\n");
   await onRunEndPlans(deps, { project: "gold", folder: dir, chatId: 42 });
   const plan = ledger.planByPath(dir, PLAN)!;
-  expect(plan.version).toBe(1);
-  const refused = { ok: false, text: "the plan changed after its newest card (v1) — wait for the new card, or see /plans" };
-  expect(await applyPlanAction(deps, plan.id, "approve", 1)).toEqual(refused);
-  expect(await applyPlanAction(deps, plan.id, "approve")).toEqual(refused);
+  expect(plan.version).toBe(2);
+  expect((await applyPlanAction(deps, plan.id, "approve", 1)).ok).toBe(false);
+  expect((await applyPlanAction(deps, plan.id, "approve")).ok).toBe(false);
   const { todo, submitted } = fakeTodo(ledger);
-  expect(await applyPlanAction({ ...deps, todo }, plan.id, "execute", 1)).toEqual(refused);
+  expect((await applyPlanAction({ ...deps, todo }, plan.id, "execute", plan.version)).ok).toBe(false);
   expect(submitted).toEqual([]);
-  // Drop is always allowed: it acts on no content.
-  expect(await applyPlanAction(deps, plan.id, "drop", 1)).toEqual({ ok: true, text: "Dropped — archived at docs/superpowers/archive/fare.md" });
+  expect((await applyPlanAction(deps, plan.id, "dismiss", plan.version, { by: { via: "web" } })).ok).toBe(true);
+  expect(readFileSync(join(dir, PLAN), "utf8")).toContain("a step nobody reviewed");
 });
 
-test("ticking steps of a sent plan keeps it sent and updates its step count", async () => {
+test("outside checkbox changes create a new candidate and update the step count", async () => {
   const dir = repo();
   const { ledger, posts, deps } = rig();
   put(dir, PLAN, BODY);
   await onRunEndPlans(deps, { project: "gold", folder: dir, chatId: 42 });
   put(dir, PLAN, "# Fare list port\n- [x] one\n- [ ] two\n");
   await onRunEndPlans(deps, { project: "gold", folder: dir, chatId: 42 });
-  expect(posts).toHaveLength(1);
-  expect(ledger.planByPath(dir, PLAN)).toMatchObject({ status: "sent", stepsDone: 1, stepsTotal: 2 });
+  expect(posts).toHaveLength(2);
+  expect(ledger.planByPath(dir, PLAN)).toMatchObject({ status: "sent", source: "external", stepsDone: 1, stepsTotal: 2 });
 });
 
 test("the '+N more' note rides on the last card that really lands", async () => {
@@ -563,7 +584,7 @@ test("the '+N more' count includes plans whose post failed earlier in the same r
   expect(landed.map((c) => c.split("\n")[0])).toEqual(["📄 plan · gold · A", "📄 plan · gold · B", "📄 plan · gold · D · +2 more: /plans"]);
 });
 
-test("turning sending off preserves direct commands but cannot retarget an old card", async () => {
+test("turning sending off cannot bypass candidate adoption", async () => {
   const dir = repo();
   const { ledger, deps } = rig();
   put(dir, PLAN, BODY);
@@ -574,7 +595,7 @@ test("turning sending off preserves direct commands but cannot retarget an old c
   const { todo } = fakeTodo(ledger);
   const current = ledger.planByPath(dir, PLAN)!;
   expect((await applyPlanAction({ ...off, todo }, current.id, "approve", current.version)).ok).toBe(false);
-  expect(await applyPlanAction({ ...off, todo }, current.id, "approve")).toMatchObject({ ok: true, text: expect.stringContaining("as todo #1") });
+  expect(await applyPlanAction({ ...off, todo }, current.id, "approve")).toMatchObject({ ok: false });
 });
 
 test("every plan write moves updatedAt, so /plans stays newest first", async () => {
@@ -582,7 +603,7 @@ test("every plan write moves updatedAt, so /plans stays newest first", async () 
   const { ledger, deps } = rig();
   put(dir, PLAN, BODY);
   put(dir, "plans/b.md", "# B");
-  await onRunEndPlans(deps, { project: "gold", folder: dir, chatId: 42 });
+  await finishAuthored(deps, { project: "gold", folder: dir, chatId: 42 });
   const a = ledger.planByPath(dir, PLAN)!;
   const old = ledger.upsertPlan({ ...a, updatedAt: 1 }).updatedAt;
   expect(old).toBeGreaterThan(1);
@@ -600,7 +621,7 @@ test("a plan first seen with every step ticked: recorded done, no card, no decis
   const dir = repo();
   const { ledger, posts, deps } = rig();
   put(dir, PLAN, DONE_BODY);
-  await onRunEndPlans(deps, { project: "gold", folder: dir, cause, chatId: 42 });
+  await finishAuthored(deps, { project: "gold", folder: dir, cause, chatId: 42 });
   expect(posts).toEqual([]);
   expect(ledger.listOpenDecisions()).toEqual([]);
   const plan = ledger.planByPath(dir, PLAN)!;
@@ -610,7 +631,7 @@ test("a plan first seen with every step ticked: recorded done, no card, no decis
   expect(ledger.listEvents({ kind: "plan_seen_done" }).map((e) => e.data)).toEqual([expect.objectContaining({ planId: plan.id, path: PLAN, done: 2, total: 2, gated: 0 })]);
   expect(renderPlans(ledger, undefined)).toContain(`#${plan.id} · done · 2/2 · gold · Sub-users`);
   // A later run end with the same file sends nothing either.
-  await onRunEndPlans(deps, { project: "gold", folder: dir, cause, chatId: 42 });
+  await finishAuthored(deps, { project: "gold", folder: dir, cause, chatId: 42 });
   expect(posts).toEqual([]);
 });
 
@@ -618,7 +639,7 @@ test("a plan first seen with only operator-gated steps left is done (ADR-0034's 
   const dir = repo();
   const { ledger, posts, deps } = rig();
   put(dir, PLAN, "# Sub-users\n- [x] build it\n- [ ] push to origin (operator)\n");
-  await onRunEndPlans(deps, { project: "gold", folder: dir, chatId: 42 });
+  await finishAuthored(deps, { project: "gold", folder: dir, chatId: 42 });
   expect(posts).toEqual([]);
   expect(ledger.planByPath(dir, PLAN)).toMatchObject({ status: "done", stepsDone: 1, stepsTotal: 2 });
 });
@@ -639,7 +660,7 @@ test("a spec whose plans are all done is done with them; a spec with an open pla
   const { ledger, posts, deps } = rig();
   put(dir, SPEC, "# Sub-users design\nThe design.\n");
   put(dir, PLAN, `# Sub-users plan\nSpec: ${SPEC}\n- [x] one\n- [x] two\n`);
-  await onRunEndPlans(deps, { project: "gold", folder: dir, chatId: 42 });
+  await finishAuthored(deps, { project: "gold", folder: dir, chatId: 42 });
   expect(posts).toEqual([]);
   expect(ledger.planByPath(dir, SPEC)!.status).toBe("done");
   expect(ledger.listEvents({ kind: "plan_seen_done" }).map((e) => e.data)).toContainEqual(expect.objectContaining({ path: SPEC, done: 2, total: 2 }));
@@ -648,13 +669,13 @@ test("a spec whose plans are all done is done with them; a spec with an open pla
   const r = rig();
   put(b, SPEC, "# Sub-users design\n");
   put(b, PLAN, `# Sub-users plan\nSpec: ${SPEC}\n- [x] one\n- [ ] two\n`);
-  await onRunEndPlans(r.deps, { project: "gold", folder: b, chatId: 42 });
+  await finishAuthored(r.deps, { project: "gold", folder: b, chatId: 42 });
   expect(r.posts).toHaveLength(2);
   // No plan yet → the spec is sent.
   const c = repo();
   const s = rig();
   put(c, SPEC, "# Sub-users design\n");
-  await onRunEndPlans(s.deps, { project: "gold", folder: c, chatId: 42 });
+  await finishAuthored(s.deps, { project: "gold", folder: c, chatId: 42 });
   expect(s.posts).toHaveLength(1);
 });
 
@@ -662,10 +683,10 @@ test("a plan recorded done at first sight that gains an unticked step is sent no
   const dir = repo();
   const { ledger, posts, deps } = rig();
   put(dir, PLAN, DONE_BODY);
-  await onRunEndPlans(deps, { project: "gold", folder: dir, chatId: 42 });
+  await finishAuthored(deps, { project: "gold", folder: dir, chatId: 42 });
   expect(posts).toEqual([]);
   put(dir, PLAN, DONE_BODY + "- [ ] three\n");
-  await onRunEndPlans(deps, { project: "gold", folder: dir, chatId: 42 });
+  await finishAuthored(deps, { project: "gold", folder: dir, chatId: 42 });
   expect(posts.map((p) => p.caption.split("\n")[0])).toEqual(["📄 plan · gold · Sub-users"]);
   expect(posts[0]!.rec.status).toBe("sent");
   expect(ledger.planByPath(dir, PLAN)).toMatchObject({ status: "sent", version: 1, stepsDone: 2, stepsTotal: 3 });
@@ -676,14 +697,14 @@ test("an operator-done plan (it was executed) stays done when its file gains a s
   const dir = repo();
   const { ledger, posts, deps } = rig();
   put(dir, PLAN, BODY);
-  await onRunEndPlans(deps, { project: "gold", folder: dir, chatId: 42 });
+  await finishAuthored(deps, { project: "gold", folder: dir, chatId: 42 });
   const plan = ledger.planByPath(dir, PLAN)!;
   const { todo } = fakeTodo(ledger);
   await applyPlanAction({ ...deps, todo }, plan.id, "execute");
   put(dir, PLAN, DONE_BODY); // Done needs every step ticked (roadmap step 5)
   expect((await applyPlanAction(deps, plan.id, "done")).ok).toBe(true);
   put(dir, PLAN, DONE_BODY + "- [ ] more\n");
-  await onRunEndPlans(deps, { project: "gold", folder: dir, chatId: 42 });
+  await finishAuthored(deps, { project: "gold", folder: dir, chatId: 42 });
   expect(posts).toHaveLength(1);
   expect(ledger.planById(plan.id)!.status).toBe("done");
 });
@@ -692,6 +713,7 @@ test("send_file of a plan first seen finished: not sent, the worker is told it i
   const dir = repo();
   const { ledger, posts, deps } = rig();
   put(dir, PLAN, DONE_BODY);
+  await finishAuthored(deps, { project: "gold", folder: dir, chatId: 42 });
   const text = `already done: ${PLAN} — 2/2 steps ticked; recorded as done, not sent to the operator`;
   expect(await offerPlanFile(deps, { project: "gold", folder: dir, path: PLAN, chatId: 42 })).toEqual({ handled: true, text });
   expect(await offerPlanFile(deps, { project: "gold", folder: dir, path: PLAN, chatId: 42 })).toEqual({ handled: true, text });
@@ -712,7 +734,7 @@ test('semantic discovery failure is reported and never falls back to canonical G
 test('semantic head stamps completion and planDepsFrom retains exact facts provider',async()=>{
  const {planDepsFrom}=await import('../src/engine/plans');let content=BODY;const facts={head:()=> 'd'.repeat(40),list:()=>[PLAN],changed:async()=>[PLAN]};
  const {deps,ledger}=rig({git:()=>{throw Error('host Git forbidden');},readPlan:()=>content,changeFacts:facts});expect(planDepsFrom(deps,deps.cfg).changeFacts).toBe(facts);
- const run={project:'gold',folder:'/private',chatId:42};await onRunEndPlans(deps,run);content=BODY.replaceAll('[ ]','[x]');await onRunEndPlans(deps,run);expect(ledger.planByPath('/private',PLAN)?.doneSha).toBe('ddddddd');
+ const run={project:'gold',folder:'/private',chatId:42};await notePlanWritten(deps,run,PLAN,{writtenContent:BODY,previousContent:null})?.sent;content=BODY.replaceAll('[ ]','[x]');await notePlanWritten(deps,run,PLAN,{writtenContent:content,previousContent:BODY})?.sent;await onRunEndPlans(deps,run);expect(ledger.planByPath('/private',PLAN)?.doneSha).toBe('ddddddd');
 });
 
 test("a design spec of the same run is closed when its plan is built, and a spec edited later gets no card", async () => {
@@ -722,7 +744,7 @@ test("a design spec of the same run is closed when its plan is built, and a spec
   const run = { project: "gold", folder: dir, cause, chatId: 42, orderId: "o1" };
   put(dir, SPEC, BODY);
   put(dir, PLAN, BODY);
-  await onRunEndPlans(deps, run);
+  await finishAuthored(deps, run);
   const spec = ledger.planByPath(dir, SPEC)!;
   const plan = ledger.planByPath(dir, PLAN)!;
   expect(spec.status).toBe("sent");
@@ -731,20 +753,20 @@ test("a design spec of the same run is closed when its plan is built, and a spec
   expect(ledger.planById(spec.id)!.status).toBe("abandoned");
   put(dir, SPEC, BODY + "- [ ] more\n");
   const before = ledger.planByPath(dir, SPEC)!.sentSha256;
-  await onRunEndPlans(deps, run);
+  await finishAuthored(deps, run);
   expect(ledger.planByPath(dir, SPEC)!.sentSha256).toBe(before);
 });
 
-test("Drop archives the plan file: moved out of plans/, the row is dropped, a name clash gets a suffix", async () => {
+test("Cancel plan archives a copy and resolves a name collision", async () => {
   const dir = repo();
   const { ledger, deps } = rig();
   put(dir, PLAN, BODY);
-  await onRunEndPlans(deps, { project: "gold", folder: dir, cause, chatId: 42 });
+  await finishAuthored(deps, { project: "gold", folder: dir, cause, chatId: 42 });
   const plan = ledger.planByPath(dir, PLAN)!;
   put(dir, "docs/superpowers/archive/fare.md", "older");
-  const r = await applyPlanAction(deps, plan.id, "drop");
-  expect(r).toEqual({ ok: true, text: "Dropped — archived at docs/superpowers/archive/fare-2.md" });
-  expect(existsSync(join(dir, PLAN))).toBe(false);
+  const r = await applyPlanAction(deps, plan.id, "drop", plan.version);
+  expect(r).toEqual({ ok: true, text: "Plan cancelled and archived at docs/superpowers/archive/fare-2.md" });
+  expect(existsSync(join(dir, PLAN))).toBe(true);
   expect(existsSync(join(dir, "docs/superpowers/archive/fare-2.md"))).toBe(true);
   expect(ledger.planById(plan.id)!.status).toBe("abandoned");
 });

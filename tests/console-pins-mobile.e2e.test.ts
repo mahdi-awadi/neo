@@ -87,7 +87,7 @@ check(
 );
 
 check(
-  "Review on a plan pin shows the plan rendered and readable, a Download link, and Approve & build / Drop",
+  "Review on a plan pin shows the plan rendered and readable, a Download link, and Approve & build / Cancel plan",
   async () => {
     const page = await phone();
     const review = row(page, "Plan waiting for your approval").locator(".pinact");
@@ -119,7 +119,7 @@ check(
     await sheet.locator(".plandoc").evaluate((el) => el.scrollIntoView({ block: "end" }));
     await shot(page, "plan-review-actions-390");
     page.once("dialog", (d) => void d.accept());
-    await sheet.locator(".acts.stick button", { hasText: "Drop" }).tap();
+    await sheet.locator(".acts.stick button", { hasText: "Cancel plan" }).tap();
     await page.waitForFunction(() => !(document.getElementById("tdsheet") as HTMLDialogElement).open);
     expect(demo.ledger.planById(demo.ids.planId)!.status).toBe("abandoned");
     await page.close();
@@ -159,7 +159,7 @@ check(
     const sheet = page.locator("#tdsheet");
     await sheet.locator(".plandoc h3.mh").first().waitFor();
     page.once("dialog", (d) => void d.accept());
-    await sheet.locator(".acts.stick button", { hasText: "Drop" }).tap();
+    await sheet.locator(".acts.stick button", { hasText: "Cancel plan" }).tap();
     await page.waitForFunction(() => !(document.getElementById("tdsheet") as HTMLDialogElement).open);
     // Well under the 15s poll: the action itself redraws the Queue.
     await plan.waitFor({ state: "detached", timeout: 4_000 });
@@ -221,7 +221,7 @@ check("a plan cannot start work while its preview is pending or unavailable", as
     await sheet.locator(".plandoc", { hasText: "plan missing" }).waitFor();
     expect(await approve.isDisabled()).toBe(true);
     expect(await sheet.locator("a.mdl").isVisible()).toBe(false);
-    expect(await sheet.locator(".acts.stick button", { hasText: "Drop" }).isEnabled()).toBe(true);
+    expect(await sheet.locator(".acts.stick button", { hasText: "Cancel plan" }).isEnabled()).toBe(true);
   } finally { gate.resolve(); await page.close(); }
 }, 60_000);
 

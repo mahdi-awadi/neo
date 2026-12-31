@@ -19,6 +19,7 @@ import { isReverifyEligible } from "./reverify-eligibility";
 import { canStartSide, DEFAULT_LANES_CFG, isSharedFolderKind, mergeBrief, type LaneKind, type LanesCfg } from "./lanes";
 import { sweepLaneWorktrees } from "./lane-worktree";
 import { basename } from "node:path";
+import { exactPlanHash, readPlan, DEFAULT_PLANS_CFG } from "./plans";
 import { PAGE_MAX, type Cause, type Ledger, type NewTodo, type TodoRow } from "./ledger";
 import { OPEN_INCIDENT_TODO } from "./incidents";
 import { answerable } from "./decision-settle";
@@ -172,6 +173,7 @@ export interface TodoQueue {
       parentOrderId?: string;
       planId?: number;
       /** Internal stamp from the operator card. Checked again inside the wizard enqueue transaction. */
+      planApproval?: { path: string; sha256: string; version: number };
       wizardApproval?: { version: number; sha256: string };
       /** The chief of staff's lane (ADR-0057): `side` runs beside a busy project's main task, as `kind`. */
       lane?: "side" | "queue";
@@ -955,6 +957,22 @@ export function createTodoQueue(q: TodoQueueDeps): TodoQueue {
 
   /** Start one todo through dispatchToProject, recording what happened on the row. */
   const launch = async (t: TodoRow, l: TodoLauncher, quiet: boolean, pre?: GroupAttempt): Promise<LaunchOutcome> => {
+    const stalePlan = (): boolean => {
+      const row = t.planId === undefined ? undefined : ledger.planById(t.planId);
+      if (row?.source === "external") return true;
+      const receipt = ledger.getMeta(`plan-build:${t.id}`)?.value as { path: string; sha256: string; version: number } | undefined;
+      if (!receipt) return row?.exactSha256 !== undefined;
+      const content = row && readPlan(t.folder, receipt.path, (l.deps.plans ?? DEFAULT_PLANS_CFG).maxBytes);
+      return !row || row.version !== receipt.version || row.path !== receipt.path ||
+        row.exactSha256 !== receipt.sha256 || content === undefined || exactPlanHash(content) !== receipt.sha256;
+    };
+    const refuseStalePlan = (): LaunchOutcome => {
+      const text = "The approved plan version changed. Review it again before building.";
+      closeUnrun(t.id, "cancelled", text);
+      settleWait(t);
+      return { kind: "refused", reason: "plan_version_changed", text };
+    };
+    if (stalePlan()) return refuseStalePlan();
     // A best-of-N sibling row is started only by its live group (ADR-0120). Found on its own (after a restart, or its
     // group already ended), it is cancelled: it never runs, and so never lands, alone.
     if (t.bestOf !== undefined && !pre) {
@@ -1058,6 +1076,10 @@ export function createTodoQueue(q: TodoQueueDeps): TodoQueue {
     if (portfolio === "current" && portfolioCurrent(t) !== "current") {
       if (claim) await q.mainWorkspace!.refused(claim);
       return cancelStalePortfolio();
+    }
+    if (stalePlan()) {
+      if (claim) await q.mainWorkspace!.refused(claim);
+      return refuseStalePlan();
     }
     if (!claim) timing(t.id, ["eligible", "claimed"]);
     waitsNoted.delete(t.id);
@@ -2174,6 +2196,7 @@ export function createTodoQueue(q: TodoQueueDeps): TodoQueue {
       // dispatch itself, and no todo is created — the queue never turns a refusal into a promise.
       if (!mustWait && holdReason(deps, p.workClass, now())) {
         if (p.portfolio) throw new PortfolioConflict();
+        if (p.planApproval) return "The project is held. Review the approved plan after the hold clears.";
         if (wizard) return "The project is held. Review the wizard plan after the hold clears.";
         if (lifted) recordResumedByOrder(folder, project, p.operatorMessageId, undefined, lifted.ahead, p.cause);
         return liftNote + (await dispatchToProject(folder, p.brief, deps, replyChat, { ...q.dispatchOpts, root: deps.workRoot ?? q.dispatchOpts?.root, workClass: p.workClass, ...traced }));
@@ -2186,7 +2209,7 @@ export function createTodoQueue(q: TodoQueueDeps): TodoQueue {
       const after: Array<() => void> = [];
       const portfolio = p.portfolio;
       let receipt: { revision: number; todoId: number } | undefined;
-      const t = portfolio || p.ciTask || wizard ? ledger.transaction(() => {
+      const t = portfolio || p.ciTask || wizard || p.planApproval ? ledger.transaction(() => {
         const plan = wizard ? ledger.planById(wizard.planId) : undefined;
         let linkedIncident;
         if (wizard) {
@@ -2205,6 +2228,7 @@ export function createTodoQueue(q: TodoQueueDeps): TodoQueue {
               acceptanceDigest(p.acceptance) !== acceptanceDigest(operatorCriteria(task.criteria))) throw new PortfolioConflict();
         }
         const row = enqueue(after);
+        if (p.planApproval) ledger.setMeta(`plan-build:${row.id}`, p.planApproval, now());
         if (plan) ledger.upsertPlan({ ...plan, status: "executing", todoId: row.id });
         if (linkedIncident) {
           if (row.incidentId !== linkedIncident.id) throw new PortfolioConflict();

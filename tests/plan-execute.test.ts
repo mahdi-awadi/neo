@@ -7,7 +7,7 @@ import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { spawnSync } from "node:child_process";
 import { openLedger, type Ledger } from "../src/engine/ledger";
-import { applyPlanAction, onRunEndPlans, readPlansCfg, DEFAULT_PLANS_CFG, type PlanDeps, type PostPlan } from "../src/engine/plans";
+import { applyPlanAction, changedPlanFiles, registerPlan, onRunEndPlans, readPlansCfg, DEFAULT_PLANS_CFG, type PlanDeps, type PostPlan } from "../src/engine/plans";
 import { commonDirOf, gatedStep, judgeExecute, mainWorktreeOf, repoOf } from "../src/engine/plan-execute";
 import { createRegistry } from "../src/engine/registry";
 import type { TodoQueue } from "../src/engine/todo-queue";
@@ -65,6 +65,12 @@ function rig() {
 }
 /** Register (and send) the file from `folder`, as a run end there would. */
 async function seen(deps: PlanDeps, folder: string, project: string) {
+  // Seed historical plan cards for the execution judge. Git discovery alone creates candidates.
+  for (const path of changedPlanFiles(folder, undefined, deps.cfg.paths)) {
+    if (deps.ledger.planByPath(folder, path)) continue;
+    const { plan } = registerPlan(deps.ledger, { folder, project, path, gate: "approval", content: fs.readFileSync(join(folder, path), "utf8") });
+    deps.ledger.upsertPlan({ ...plan, status: "sent" });
+  }
   await onRunEndPlans(deps, { project, folder, chatId: 42 });
 }
 const row = (ledger: Ledger, folder: string, path: string) => ledger.planByPath(folder, path)!;
@@ -130,9 +136,9 @@ test("AC1: every box ticked in the FILE (the row is stale) → done, nothing que
 test("AC1: only operator-gated boxes left → done, and the reply names how many are gated", async () => {
   const dir = repo();
   const { ledger, deps, submitted } = rig();
-  put(dir, PLAN, OPEN);
+  put(dir, PLAN, GATED);
   await seen(deps, dir, "gold");
-  put(dir, PLAN, GATED); // a plan first seen finished is never sent (ADR-0035): it was open then
+  ledger.upsertPlan({ ...row(ledger, dir, PLAN), status: "sent", version: 1 });
   const r = await applyPlanAction(deps, row(ledger, dir, PLAN).id, "execute");
   expect(r.ok).toBe(false);
   expect(r.text).toContain("1/3");
@@ -239,6 +245,8 @@ test("AC5: Execute from a worktree runs in the main checkout when the plan is th
   const { ledger, deps, submitted } = rig();
   put(wt, PLAN, OPEN + "\n"); // the worktree sent the plan last
   await seen(deps, wt, "booking-timeline");
+  const canonical = registerPlan(ledger, { project: "booking-timeline", folder: main, path: PLAN, content: OPEN }).plan;
+  ledger.upsertPlan({ ...canonical, status: "sent" });
   const r = await applyPlanAction(deps, row(ledger, wt, PLAN).id, "execute");
   expect(r.ok).toBe(true);
   expect(submitted[0]!.project).toBe(main);
@@ -447,7 +455,7 @@ test("private referenced specs govern first registration, completion, and change
   deps.readPlan = (f, p, max) => { expect(f).toBe(folder); expect(max).toBe(deps.cfg.maxBytes); return files.get(p); };
   deps.git = (_f, args) => args[0] === "ls-files" ? `${PLAN}\0${SPEC}\0` : undefined;
   expect(finishedUnit(deps.cfg, folder, PLAN, content, deps.git, deps.readPlan)?.finished).toBe(true);
-  const written = notePlanWritten(deps, { project: "neo", folder, chatId: 42 }, PLAN)!;
+  const written = notePlanWritten(deps, { project: "neo", folder, chatId: 42 }, PLAN, { writtenContent: content, previousContent: null })!;
   await written.sent;
   expect(written.plan.status).toBe("done");
   files.set(SPEC, "- [ ] reopened\n");
@@ -515,10 +523,9 @@ test("private reads never touch host text or metadata; trusted metadata preserve
     expect(judgeExecute(deps, plan).kind).toBe("unavailable");
     const { notePlanWritten } = await import("../src/engine/plans");
     deps.readPlan = (_f, path) => path === PLAN ? `Progress in ${SPEC}` : path === SPEC ? "- [x] complete" : undefined;
-    const written = notePlanWritten(deps, { project: "neo", folder, chatId: 42 }, PLAN)!;
-    await written.sent;
+    expect(notePlanWritten(deps, { project: "neo", folder, chatId: 42 }, PLAN)).toBeUndefined();
     await onRunEndPlans(deps, { project: "neo", folder, chatId: 42 }, { paths: [PLAN] });
-    expect(ledger.planByPath(folder, PLAN)?.status).toBe("done");
+    expect(ledger.planByPath(folder, PLAN)?.source).toBe("external");
     expect(attempts).toEqual([]);
   } finally { read.mockRestore(); stat.mockRestore(); }
 });

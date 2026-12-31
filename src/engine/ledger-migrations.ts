@@ -1127,6 +1127,10 @@ export const MIGRATIONS: Migration[] = [
   { version: 39, name: "replay attempt provenance", up(db) {
     db.run("ALTER TABLE replay_runs ADD COLUMN kind TEXT CHECK(kind IN ('recorded', 'golden'))");
   } },
+  { version: 40, name: "plan version provenance", up(db) {
+    db.run("ALTER TABLE plans ADD COLUMN source TEXT CHECK(source IN ('neo', 'external', 'adopted'))");
+    db.run("ALTER TABLE plans ADD COLUMN exact_sha256 TEXT");
+  } },
 ];
 
 /** The newest schema version the code knows: a tool that must not migrate compares a db's `user_version` with it. */

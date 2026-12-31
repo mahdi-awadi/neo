@@ -11,7 +11,7 @@ import type { DispatchDeps } from "../src/engine/dispatch";
 import type { RunHandlers, RunResult } from "../src/engine/session-runner";
 import { neoNotePath } from "../src/engine/context-policy";
 import { createTodoQueue, type TodoQueue } from "../src/engine/todo-queue";
-import { applyPlanAction, onRunEndPlans, DEFAULT_PLANS_CFG, type PlanDeps } from "../src/engine/plans";
+import { applyPlanAction, notePlanWritten, onRunEndPlans, DEFAULT_PLANS_CFG, type PlanDeps } from "../src/engine/plans";
 import type { ChangesetPlan } from "../src/engine/changeset-types";
 
 const settle = () => new Promise((r) => setTimeout(r, 40));
@@ -93,7 +93,8 @@ test("Approve & build of a leg worker's plan: the build todo carries the leg", a
   writeFileSync(join(dir, "README.md"), "x");
   g("add", ".");
   g("commit", "-qm", "init");
-  writeFileSync(join(dir, PLAN), "# Leg plan\n\n- [ ] one\n- [ ] two\n"); // new since the last commit, as a worker leaves it
+  const content = "# Leg plan\n\n- [ ] one\n- [ ] two\n";
+  writeFileSync(join(dir, PLAN), content);
   const ledger = openLedger(":memory:");
   const ins = ledger.insertChangeset(
     { title: "t", kind: "additive", provider: "shop", apis: ["orders"], envs: ["dev"], plan, planHash: "h", proposedBy: "company" },
@@ -110,9 +111,10 @@ test("Approve & build of a leg worker's plan: the build todo carries the leg", a
     launcher: () => ({ deps: {} as never, replyChat: 42 }),
   } as unknown as TodoQueue;
   const deps: PlanDeps = { ledger, cfg: DEFAULT_PLANS_CFG, postPlan: async () => ({ chatId: -100, messageId: 1 }), todo, registry: createRegistry() };
-  await onRunEndPlans(deps, { project: "shop", folder: dir, chatId: 42 });
+  const run = { project: "shop", folder: dir, chatId: 42, orderId: "o-plan" };
+  await notePlanWritten(deps, run, PLAN, { writtenContent: content, previousContent: null, stream: false })?.sent;
+  await onRunEndPlans(deps, run);
   const row = ledger.planByPath(dir, PLAN)!;
-  ledger.upsertPlan({ ...row, orderId: "o-plan" });
   const r = await applyPlanAction(deps, row.id, "execute");
   expect(r.ok).toBe(true);
   const build = ledger.todoForPlan(row.id)!;

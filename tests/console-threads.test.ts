@@ -206,7 +206,7 @@ test("GET /api/thread-projects and a thread's plans with the actions their statu
 });
 
 // ADR-0035: a plan the registry first saw finished shows in the console as done, with no buttons.
-test("a thread's plan first seen finished: status done, no actions", async () => {
+test("a finished-looking external plan remains a candidate on its thread", async () => {
   const a = app();
   const t1 = thread(a.ledger, { project: "gold", at: 100 });
   const dir = mkdtempSync(join(tmpdir(), "neo-console-plan-"));
@@ -216,10 +216,11 @@ test("a thread's plan first seen finished: status done, no actions", async () =>
   const posts: unknown[] = [];
   const deps = { ledger: a.ledger, cfg: DEFAULT_PLANS_CFG, postPlan: async () => (posts.push(1), { chatId: 1, messageId: 1 }) };
   await onRunEndPlans(deps, { project: "gold", folder: dir, cause: { msgId: t1, threadId: t1 }, chatId: 1 });
-  expect(posts).toEqual([]);
+  expect(posts).toHaveLength(1);
+  expect(a.ledger.listOpenDecisions()).toEqual([]);
   const cookie = (await a.instance.fetch(new Request(loginUrl(555)))).headers.get("set-cookie")!.split(";")[0]!;
   const view = (await (await a.instance.fetch(new Request(`http://neo.test/api/threads/${t1}`, { headers: { cookie } }))).json()) as any;
-  expect(view.plans).toEqual([expect.objectContaining({ title: "Sub-users", status: "done", stepsDone: 2, stepsTotal: 2, actions: [] })]);
+  expect(view.plans).toEqual([expect.objectContaining({ title: "Sub-users", state: "candidate", source: "external", stepsDone: 2, stepsTotal: 2, actions: ["adopt", "dismiss"] })]);
 });
 
 // ADR-0025: thread history renders like the live feed — an assistant row carries its HTML and tone;

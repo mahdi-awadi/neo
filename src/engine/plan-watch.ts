@@ -7,6 +7,7 @@
  *  into a small plan). Deterministic: file, ledger and config only.
  *  Order sizes (ADR-0072): `mayHold` false (a quick run) registers and sends a plan but never holds;
  *  `plans()` and `approvedHeld()` tell the size guard whether a plan waits and when plan first ends. */
+import { existsSync } from "node:fs";
 import { relative, resolve, sep } from "node:path";
 import type { PlanRow } from "./ledger";
 import { classifyPlan } from "./plan-gate";
@@ -21,7 +22,7 @@ export const READ_TOOLS = new Set(["Read", "Glob", "Grep", "NotebookRead", "List
 
 export interface PlanWatch {
   /** Engine-only successful plan edit, relative to the run folder. */
-  written(path: string): void;
+  written(path: string, content?: string, previous?: string | null): void;
   steerAction(access: "read" | "plan" | "control" | "work"): string | undefined;
   onToolUse(id: string | undefined, tool: string, input: unknown, shellFolder?: string): void;
   onToolResult(id: string | undefined, isError: boolean): void;
@@ -46,7 +47,7 @@ export function createPlanWatch(
   opts: { onHold?: (plan: PlanRow) => void; /** The held plan id was let go (approved, dropped, revised small, or its card never posted). Fires once per hold. */ onRelease?: (planId: number) => void; now?: () => number; mayHold?: () => boolean; stream?: () => boolean } = {},
 ): PlanWatch {
   const now = opts.now ?? Date.now;
-  const pending = new Map<string, string>(); // tool-use id -> plan path (relative to the folder)
+  const pending = new Map<string, { path: string; content?: string; previous?: string | null }>();
   const hooked = new Set<string>(); // ids the governor hook read from its shell folder (bounded; dropped on the result)
   const inFlight = new Set<Promise<unknown>>();
   let held: number | undefined; // the plan id the worker is held on
@@ -69,6 +70,21 @@ export function createPlanWatch(
     return field && input && typeof input === "object" ? planPath((input as Record<string, unknown>)[field], shellFolder) : undefined;
   };
 
+  const expectedWrite = (path: string, tool: string, input: unknown) => {
+    const fields = input as Record<string, unknown>;
+    const folder = run().folder;
+    const current = (deps.readPlan ?? readPlan)(folder, path, deps.cfg.maxBytes);
+    const previous = current ?? (!deps.readPlan && !existsSync(resolve(folder, path)) ? null : undefined);
+    if (tool === "Write" && typeof fields.content === "string") return { path, content: fields.content, previous };
+    if (tool === "Edit" && typeof fields.old_string === "string" && fields.old_string && typeof fields.new_string === "string") {
+      if (current?.includes(fields.old_string)) {
+        const occurrences = current.split(fields.old_string);
+        if (fields.replace_all === true || occurrences.length === 2) return { path, content: occurrences.join(fields.new_string), previous };
+      }
+    }
+    return { path };
+  };
+
   /** Still waiting for the operator: sent or unsent, gate `approval`. */
   const awaiting = (p: PlanRow): boolean => p.gate === "approval" && (planState(p) === "awaiting" || p.status === "draft");
 
@@ -80,8 +96,8 @@ export function createPlanWatch(
     faults.guard("planWatch.onRelease", () => opts.onRelease?.(id));
   };
 
-  const written = (path: string): void => {
-    const noted = notePlanWritten(deps, run(), path, { stream: opts.stream?.() ?? true, mayHold: opts.mayHold?.() ?? true, now: now() });
+  const written = (path: string, content?: string, previous?: string | null): void => {
+    const noted = notePlanWritten(deps, run(), path, { stream: opts.stream?.() ?? true, mayHold: opts.mayHold?.() ?? true, now: now(), writtenContent: content, previousContent: previous });
     if (!noted) return;
     let plan = noted.plan;
     if (!registered.includes(plan.id)) registered.push(plan.id);
@@ -124,10 +140,10 @@ export function createPlanWatch(
   };
 
   return {
-    written(path) {
+    written(path, content, previous) {
       faults.guard("planWatch.written", () => {
         const own = planPath(path);
-        if (own) written(own);
+        if (own) written(own, content, previous);
       });
     },
     steerAction(access) {
@@ -136,14 +152,14 @@ export function createPlanWatch(
     onToolUse(id, tool, input, shellFolder) {
       if (id && hooked.has(id)) return; // the hook already read this call from its own shell folder: that reading wins
       const path = writtenPath(tool, input, shellFolder);
-      if (path && id) pending.set(id, path);
+      if (path && id) pending.set(id, expectedWrite(path, tool, input));
     },
     onToolResult(id, isError) {
       if (id) hooked.delete(id);
-      const path = id ? pending.get(id) : undefined;
-      if (!id || path === undefined) return;
+      const write = id ? pending.get(id) : undefined;
+      if (!id || write === undefined) return;
       pending.delete(id);
-      if (!isError) faults.guard("planWatch.written", () => written(path));
+      if (!isError) faults.guard("planWatch.written", () => written(write.path, write.content, write.previous));
     },
     steer(tool, input, call) {
       // Never throws: a throw here would also skip the context checkpoint's steer for this call.
@@ -153,7 +169,7 @@ export function createPlanWatch(
           hooked.add(call.id);
           if (hooked.size > 256) hooked.delete(hooked.values().next().value!);
           const own = writtenPath(tool, input, call.shellFolder);
-          if (own) pending.set(call.id, own);
+          if (own) pending.set(call.id, expectedWrite(own, tool, input));
           else pending.delete(call.id);
         }
         return steerAction(READ_TOOLS.has(tool) ? "read" : tool.startsWith("mcp__neo__") ? "control" : writtenPath(tool, input, call?.shellFolder) ? "plan" : "work");

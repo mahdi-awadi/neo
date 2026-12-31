@@ -369,6 +369,8 @@ export type PlanStatus = "draft" | "sent" | "approved" | "executing" | "done" | 
 
 /** A plan/spec file the engine has seen (ADR-0019), keyed by (folder, path); `path` is relative. */
 export interface PlanRow {
+  source?: "neo" | "external" | "adopted";
+  exactSha256?: string;
   id: number;
   project: string;
   folder: string;
@@ -3753,8 +3755,8 @@ export function openLedger(
     upsertPlan(p) {
       const now = Date.now();
       db.query(
-        `INSERT INTO plans (project, folder, path, title, sha256, status, steps_total, steps_done, thread_id, order_id, todo_id, decision_id, created_at, updated_at, sent_at, sent_sha256, gate, held_at, done_sha, card_chat_id, card_message_id, version)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        `INSERT INTO plans (project, folder, path, title, sha256, status, steps_total, steps_done, thread_id, order_id, todo_id, decision_id, created_at, updated_at, sent_at, sent_sha256, gate, held_at, done_sha, card_chat_id, card_message_id, version, source, exact_sha256)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
          ON CONFLICT (folder, path) DO UPDATE SET
            project = excluded.project, title = excluded.title, sha256 = excluded.sha256, status = excluded.status,
            steps_total = excluded.steps_total, steps_done = excluded.steps_done, thread_id = excluded.thread_id,
@@ -3762,13 +3764,14 @@ export function openLedger(
            updated_at = excluded.updated_at, sent_at = excluded.sent_at, sent_sha256 = excluded.sent_sha256,
            gate = excluded.gate, held_at = excluded.held_at, done_sha = excluded.done_sha,
            card_chat_id = excluded.card_chat_id, card_message_id = excluded.card_message_id,
+           source = excluded.source, exact_sha256 = excluded.exact_sha256,
            version = COALESCE(?, plans.version)`,
       ).run(
         p.project, p.folder, p.path, p.title, p.sha256, p.status, p.stepsTotal, p.stepsDone,
         p.threadId ?? null, p.orderId ?? null, p.todoId ?? null, p.decisionId ?? null,
         p.createdAt ?? now, now, p.sentAt ?? null, p.sentSha256 ?? null, p.gate ?? null, p.heldAt ?? null, p.doneSha ?? null,
         p.cardChatId ?? null, p.cardMessageId ?? null,
-        p.version ?? 0, p.version ?? null,
+        p.version ?? 0, p.source ?? null, p.exactSha256 ?? null, p.version ?? null,
       );
       return mapPlanRow(db.query(`SELECT * FROM plans WHERE folder = ? AND path = ?`).get(p.folder, p.path) as PlanDbRow);
     },
@@ -6365,6 +6368,7 @@ const HISTORY_SOURCES: { [T in HistoryTable]: { select: string; key: string; int
   },
 };
 interface PlanDbRow {
+  source: PlanRow["source"] | null; exact_sha256: string | null;
   id: number; project: string; folder: string; path: string; title: string; sha256: string; status: string;
   steps_total: number; steps_done: number; thread_id: number | null; order_id: string | null;
   todo_id: number | null; decision_id: string | null; created_at: number; updated_at: number; sent_at: number | null;
@@ -6376,6 +6380,7 @@ interface PlanDbRow {
 function mapPlanRow(r: PlanDbRow): PlanRow {
   return {
     id: r.id, project: r.project, folder: r.folder, path: r.path, title: r.title, sha256: r.sha256,
+    ...(r.source ? { source: r.source } : {}), ...(r.exact_sha256 ? { exactSha256: r.exact_sha256 } : {}),
     status: r.status as PlanStatus, stepsTotal: r.steps_total, stepsDone: r.steps_done,
     ...(r.thread_id !== null ? { threadId: r.thread_id } : {}),
     ...(r.order_id !== null ? { orderId: r.order_id } : {}),

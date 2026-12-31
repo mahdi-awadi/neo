@@ -21,9 +21,9 @@ const botInfo = { id: 1, is_bot: true, first_name: "Neo", username: "neo_bot", c
 const callbacks = (kb: ReturnType<typeof planKeyboard>) => kb.inline_keyboard.flat().map((b) => [b.text, (b as { callback_data: string }).callback_data]);
 
 test("planKeyboard: the engine's actions, each a plan:<id>:<version>:<action> callback with the shared label", () => {
-  expect(callbacks(planKeyboard(3, 1, planActions({ status: "sent", gate: "approval" })))).toEqual([["Approve & build", "plan:3:1:approve"], ["Changes", "plan:3:1:changes"], ["Drop", "plan:3:1:drop"]]);
+  expect(callbacks(planKeyboard(3, 1, planActions({ status: "sent", gate: "approval" })))).toEqual([["Approve & build", "plan:3:1:approve"], ["Changes", "plan:3:1:changes"], ["Cancel plan", "plan:3:1:drop"]]);
   expect(callbacks(planKeyboard(3, 1, planActions({ status: "sent", gate: "info" })))).toEqual([["Stop", "plan:3:1:stop"]]);
-  expect(callbacks(planKeyboard(3, 2, planActions({ status: "executing" })))).toEqual([["Done", "plan:3:2:done"], ["Drop", "plan:3:2:drop"]]);
+  expect(callbacks(planKeyboard(3, 2, planActions({ status: "executing" })))).toEqual([["Done", "plan:3:2:done"], ["Cancel plan", "plan:3:2:drop"]]);
   expect(callbacks(planKeyboard(3, 2, planActions({ status: "done" })))).toEqual([]);
 });
 
@@ -31,7 +31,7 @@ test("planKeyboard: the engine's actions, each a plan:<id>:<version>:<action> ca
 test("PLAN_LABELS equal the console's English catalogue (one label per action, everywhere)", () => {
   expect(en.threads.planAction).toEqual(PLAN_LABELS);
   expect(Object.keys(ar.threads.planAction).sort()).toEqual(Object.keys(PLAN_LABELS).sort());
-  expect(Object.keys(en.threads.planState).sort()).toEqual(["approved", "awaiting", "building", "done", "draft", "dropped", "info"]);
+  expect(Object.keys(en.threads.planState).sort()).toEqual(["approved", "awaiting", "building", "candidate", "dismissed", "done", "draft", "dropped", "info"]);
   expect(Object.keys(ar.threads.planState).sort()).toEqual(Object.keys(en.threads.planState).sort());
 });
 
@@ -40,7 +40,7 @@ test("createPlanEditor: edits the card's caption and buttons in place; 'not modi
   const api = { editMessageCaption: async (...a: unknown[]) => (calls.push(a), true) } as unknown as Api;
   expect(await createPlanEditor(api)({ chatId: -100, messageId: 7 }, { planId: 5, version: 2, caption: "c", actions: ["done", "drop"], state: "building" })).toBe(true);
   expect(calls[0]!.slice(0, 2)).toEqual([-100, 7]);
-  expect(callbacks((calls[0]![2] as { reply_markup: ReturnType<typeof planKeyboard> }).reply_markup)).toEqual([["Done", "plan:5:2:done:building"], ["Drop", "plan:5:2:drop:building"]]);
+  expect(callbacks((calls[0]![2] as { reply_markup: ReturnType<typeof planKeyboard> }).reply_markup)).toEqual([["Done", "plan:5:2:done:building"], ["Cancel plan", "plan:5:2:drop:building"]]);
   const failing = { editMessageCaption: async () => Promise.reject(new Error("boom")) } as unknown as Api;
   expect(await createPlanEditor(failing)({ chatId: 1, messageId: 1 }, { planId: 5, version: 1, caption: "c", actions: [], state: "done" })).toBe(false);
 });
@@ -168,10 +168,13 @@ test("a held plan changed after Telegram showed it cannot resume the worker", as
   expect(r.edits).toEqual([]);
 });
 
-test("Drop redraws the card: dropped, no buttons", async () => {
+test("Cancel plan requires confirmation and then redraws the card", async () => {
   const r = rig();
   const p = r.plan();
   await r.press(`plan:${p.id}:1:drop`);
+  expect(r.ledger.planById(p.id)!.status).toBe("sent");
+  expect(r.calls.some(c => c.method === "sendMessage" && c.payload.text.includes("Cancel the plan?"))).toBe(true);
+  await r.press(`plan:${p.id}:1:drop:awaiting:yes`);
   expect(r.ledger.planById(p.id)!.status).toBe("abandoned");
   expect(r.edits).toEqual([{ messageId: 9, actions: [], caption: expect.stringContaining("✖ Dropped on Telegram") }]);
 });

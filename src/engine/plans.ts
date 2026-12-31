@@ -8,9 +8,8 @@ import { isWizardPlanPath, readWizard, storedWizardPlan, type WizardPlanReceipt 
  *  ledger, send each new version to the operator once, and move its status on operator taps and on
  *  deterministic facts. Plain code over git and the filesystem — no AI. */
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, renameSync, statSync } from "node:fs";
-import { spawnSync } from "node:child_process";
-import { basename, extname, join } from "node:path";
+import { existsSync, readFileSync, realpathSync, statSync } from "node:fs";
+import { basename, extname, join, relative, resolve, sep } from "node:path";
 import type { AnswerBy, Cause, Ledger, PlanGate, PlanRow, PlanStatus } from "./ledger";
 import { PAGE_MAX } from "./ledger";
 import { git as defaultGit } from "./dispatch-report";
@@ -245,7 +244,7 @@ function regexList(v: unknown): string[] | undefined {
  *  - `anyway` — Run anyway: an Execute that skips only the done check, offered on a "done" reply.
  *  - `after` — Run after it: an Execute that skips only the busy check; the todo queue runs it behind
  *    the work that holds the design. Offered on a "busy" reply. */
-export type PlanAction = "approve" | "changes" | "execute" | "anyway" | "after" | "stop" | "done" | "drop";
+export type PlanAction = "approve" | "changes" | "execute" | "anyway" | "after" | "stop" | "done" | "drop" | "dismiss" | "adopt";
 
 /** The button label of each action. The console's English catalogue (`threads.planAction`) has the
  *  same labels (a test keeps them equal). */
@@ -257,15 +256,18 @@ export const PLAN_LABELS: Record<PlanAction, string> = {
   after: "Run after it",
   stop: "Stop",
   done: "Done",
-  drop: "Drop",
+  drop: "Cancel plan",
+  dismiss: "Dismiss candidate",
+  adopt: "Adopt version",
 };
 
 /** Where a plan is, as the operator sees it (ADR-0036): `awaiting` = sent and waiting for Approve &
  *  build; `info` = a small plan sent for information while the worker builds it. */
-export type PlanState = "draft" | "awaiting" | "info" | "approved" | "building" | "done" | "dropped";
+export type PlanState = "draft" | "awaiting" | "info" | "approved" | "building" | "done" | "dropped" | "candidate" | "dismissed";
 
 /** A row without a gate (sent before ADR-0036) waits for the operator, as it did. */
-export function planState(p: Pick<PlanRow, "status" | "gate">): PlanState {
+export function planState(p: Pick<PlanRow, "status" | "gate" | "source">): PlanState {
+  if (p.source === "external") return p.status === "abandoned" ? "dismissed" : "candidate";
   switch (p.status) {
     case "draft":
       return "draft";
@@ -283,8 +285,9 @@ export function planState(p: Pick<PlanRow, "status" | "gate">): PlanState {
 }
 
 /** The buttons a plan offers, in card order. A finished plan offers none. */
-export function planActions(p: Pick<PlanRow, "status" | "gate">): PlanAction[] {
+export function planActions(p: Pick<PlanRow, "status" | "gate" | "source">): PlanAction[] {
   switch (planState(p)) {
+    case "candidate": return ["adopt", "dismiss"];
     case "draft":
     case "approved":
       return ["approve", "drop"];
@@ -385,8 +388,12 @@ export function planCaption(p: Pick<PlanRow, "project" | "title">, version: numb
   return `📄 plan · ${p.project} · ${p.title}${version > 1 ? ` · v${version}` : ""}${ref ? ` · thread ${ref}` : ""}${more > 0 ? ` · +${more} more: /plans` : ""}`;
 }
 
-/** The content hash a version is judged by: checkbox marks do not count, so ticking steps is
- *  progress on the version the operator has, never a new card. */
+/** Exact bytes recorded for provenance and version admission. */
+export function exactPlanHash(text: string): string {
+  return createHash("sha256").update(text).digest("hex");
+}
+
+/** Historical review identity, which ignores checkbox progress. */
 export function reviewHash(md: string): string {
   return createHash("sha256").update(md.replace(/^(\s*[-*+]\s+\[)[ xX](\])/gm, "$1 $2")).digest("hex");
 }
@@ -395,13 +402,20 @@ export function reviewHash(md: string): string {
 export function readPlan(folder: string, path: string, maxBytes: number): string | undefined {
   const abs = join(folder, path);
   try {
-    const st = statSync(abs);
+    const root = realpathSync(folder);
+    const target = realpathSync(abs);
+    const rel = relative(root, target);
+    if (!rel || rel === ".." || rel.startsWith(`..${sep}`) || target !== resolve(root, path)) return undefined;
+    const st = statSync(target);
     if (!st.isFile()) return undefined;
     if (st.size > maxBytes) {
       console.warn(`[plans] ${abs} is ${st.size} bytes, over plans.maxBytes (${maxBytes}) — not registered or sent`);
       return undefined;
     }
-    return readFileSync(abs, "utf8");
+    const bytes = readFileSync(target);
+    if (bytes.length > maxBytes) return undefined;
+    const text = bytes.toString("utf8");
+    return Buffer.from(text).equals(bytes) ? text : undefined;
   } catch {
     return undefined;
   }
@@ -419,7 +433,7 @@ function gateOf(deps: PlanDeps, folder: string, path: string, content: string): 
   if (!classifyPlan(content, deps.cfg).big) return "info";
   const approved = (p: string) => {
     const row = deps.ledger.planByPath(folder, p);
-    return !!row && (row.status === "approved" || row.status === "executing" || row.status === "done");
+    return !!row && row.source !== "external" && (row.status === "approved" || row.status === "executing" || row.status === "done") && cardMatches(deps, row);
   };
   return !isSpec(path) && specRefs(content).some(approved) ? "info" : "approval";
 }
@@ -438,6 +452,39 @@ function mayObservePlan(deps: PlanDeps, folder: string, path: string, content: s
   const previous = deps.ledger.planByPath(folder, path);
   const receipt = previous && storedWizardPlan(deps.ledger, previous.id);
   return !!receipt && receipt.scope.folder === folder && receipt.path === path && receipt.sha256 === reviewHash(content);
+}
+
+/** Discovery can establish the bytes present, never the identity of their writer. */
+function discoverPlan(deps: PlanDeps, run: PlanRun, path: string, content: string): Registered {
+  const previous = deps.ledger.planByPath(run.folder, path);
+  const exactSha256 = exactPlanHash(content);
+  if (previous?.exactSha256 === exactSha256) {
+    return previous.source === "neo" ? register(deps, run, path, content) : { plan: previous };
+  }
+  if (previous && !previous.exactSha256 && previous.sha256 === reviewHash(content) &&
+      (previous.status !== "draft" || previous.decisionId || storedWizardPlan(deps.ledger, previous.id))) {
+    return register(deps, run, path, content);
+  }
+  return deps.ledger.transaction(() => {
+    if (previous) deps.ledger.setMeta(`plan-history:${previous.id}:${previous.version}:${previous.exactSha256 ?? previous.sha256}`, previous, Date.now());
+    const steps = countSteps(content);
+    const plan = deps.ledger.upsertPlan({
+      project: run.project, folder: run.folder, path, title: planTitle(content, path),
+      sha256: reviewHash(content), exactSha256, source: "external", status: "draft",
+      stepsTotal: steps.total, stepsDone: steps.done, threadId: run.cause?.threadId ?? previous?.threadId,
+      version: previous ? previous.version + 1 : 0,
+      cardChatId: previous?.cardChatId, cardMessageId: previous?.cardMessageId,
+    });
+    deps.ledger.recordEvent("plan_candidate_discovered", { folder: run.folder, data: {
+      planId: plan.id, path, exactSha256, previous: previous && {
+        sha256: previous.sha256, version: previous.version, decisionId: previous.decisionId, status: previous.status,
+      },
+    } });
+    if (previous?.decisionId && deps.ledger.decisionById(previous.decisionId)?.status === "open") {
+      deps.ledger.supersedeDecision(previous.decisionId, "plan file changed outside a verified write", Date.now());
+    }
+    return { plan, changed: true };
+  });
 }
 
 /** Register the file. A new version gets its gate (ADR-0036). A plan the operator never received is
@@ -549,6 +596,8 @@ function stateLine(deps: PlanDeps, plan: PlanRow, by?: AnswerBy): string {
     }
     case "dropped":
       return on ? tEn("card.tg.planDropped", { on }) : "✖ dropped";
+    case "candidate": return "Candidate for review";
+    case "dismissed": return "Candidate dismissed · original retained";
     case "draft":
       return "";
   }
@@ -558,7 +607,9 @@ function stateLine(deps: PlanDeps, plan: PlanRow, by?: AnswerBy): string {
 export function cardCaption(deps: PlanDeps, plan: PlanRow, version = plan.version, more = 0, by?: AnswerBy): string {
   const ref = deps.trace && plan.threadId !== undefined ? deps.trace.ref(plan.threadId) : undefined;
   const line = stateLine(deps, plan, by);
-  return `${planCaption(plan, version, ref, more)}${line ? `\n${line}` : ""}`;
+  const source = plan.source === "neo" ? "Neo write" : plan.source === "adopted" ? "Operator-adopted external version" : "External or unverified source";
+  const scope = plan.source === "external" ? "Document review only · no execution approved" : "Plan review · execution scope follows the reviewed plan";
+  return `${planCaption(plan, version, ref, more)}${line ? `\n${line}` : ""}\n${source} · ${scope}`;
 }
 
 /** Redraw the plan's newest card in place (ADR-0036): its caption and buttons follow the plan. The
@@ -594,6 +645,7 @@ function openReview(deps: PlanDeps, plan: PlanRow, at: { chatId: number; message
 async function postVersion(deps: PlanDeps, plan: PlanRow, run: PlanRun, postPlan: PostPlan, more: number): Promise<SendOutcome> {
   const { ledger, trace } = deps;
   const cause = run.cause;
+  if (!cardMatches(deps, plan)) return "off";
   const version = plan.version + 1;
   const status = plan.status === "draft" ? "sent" : plan.status;
   const shown = { ...plan, status, threadId: plan.threadId ?? cause?.threadId };
@@ -612,6 +664,10 @@ async function postVersion(deps: PlanDeps, plan: PlanRow, run: PlanRun, postPlan
   // the plan meanwhile (dropped it, or turned an `info` plan into one that waits), so the review
   // decision and the card follow the row as it is now, not as it was posted.
   const now = ledger.planById(plan.id) ?? plan;
+  if (now.source !== plan.source || now.version !== plan.version || now.exactSha256 !== plan.exactSha256 && now.source === "external") {
+    await deps.editPlan?.(posted, { planId: plan.id, version, caption: "Plan version changed. Review the current document.", actions: [], state: planState(now) });
+    return "failed";
+  }
   const previous = now.decisionId ? ledger.decisionById(now.decisionId) : undefined;
   const final = { ...now, status: now.status === "draft" ? ("sent" as const) : now.status };
   const waits = planState(final) === "awaiting" || planState(final) === "approved";
@@ -664,9 +720,9 @@ export async function onRunEndPlans(deps: PlanDeps, run: PlanRun, opts: { paths?
     try {
       const content = readPlanText(run.folder, path, deps.cfg.maxBytes, deps.readPlan ?? readPlan);
       if (content === undefined || !mayObservePlan(deps, run.folder, path, content)) continue;
-      let { plan, changed } = register(deps, run, path, content);
+      let { plan, changed } = discoverPlan(deps, run, path, content);
       // The run is over, so nobody builds an unfinished plan now: it waits for Approve & build.
-      if (plan.gate === "info" && (plan.status === "draft" || plan.status === "sent")) {
+      if (plan.source === "neo" && plan.gate === "info" && (plan.status === "draft" || plan.status === "sent")) {
         const posted = plan.status === "sent" && plan.cardChatId !== undefined && plan.cardMessageId !== undefined;
         const old = plan.decisionId;
         const decisionId = posted ? openReview(deps, plan, { chatId: plan.cardChatId!, messageId: plan.cardMessageId! }, run) : plan.decisionId;
@@ -677,7 +733,7 @@ export async function onRunEndPlans(deps: PlanDeps, run: PlanRun, opts: { paths?
         plan = deps.ledger.upsertPlan({ ...plan, gate: "approval", decisionId });
         changed = posted;
       }
-      if (changed) await refreshCard(deps, plan);
+      if (changed && plan.source !== "external") await refreshCard(deps, plan);
       if (unsent(deps, plan)) {
         toSend.push(plan);
         if (ownSet.has(path)) ownRows.add(plan.id);
@@ -720,12 +776,26 @@ export function notePlanWritten(
   deps: PlanDeps,
   run: PlanRun,
   path: string,
-  opts: { stream?: boolean; mayHold?: boolean; now?: number } = {},
+  opts: { stream?: boolean; mayHold?: boolean; now?: number; writtenContent?: string; previousContent?: string | null } = {},
 ): { plan: PlanRow; sent: Promise<boolean> } | undefined {
   const content = readPlanText(run.folder, path, deps.cfg.maxBytes, deps.readPlan ?? readPlan);
   if (content === undefined || !mayObservePlan(deps, run.folder, path, content)) return undefined;
   const before = deps.ledger.planByPath(run.folder, path);
-  const registered = register(deps, run, path, content);
+  const owned = (opts.previousContent === null && !before) ||
+    before?.source === "neo" && typeof opts.previousContent === "string" && before.exactSha256 === exactPlanHash(opts.previousContent);
+  if (!owned || opts.writtenContent !== content) {
+    discoverPlan(deps, run, path, content);
+    return undefined;
+  }
+  const registered = deps.ledger.transaction(() => {
+    const result = register(deps, run, path, content);
+    result.plan = deps.ledger.upsertPlan({
+      ...result.plan, source: "neo", exactSha256: exactPlanHash(content),
+      ...(before?.exactSha256 && before.exactSha256 !== exactPlanHash(content) && before.sha256 === result.plan.sha256
+        ? { sentSha256: undefined, version: before.version + 1 } : {}),
+    });
+    return result;
+  });
   let plan = registered.plan;
   const flight = inflightPosts.get(plan.id);
   const decision = flight
@@ -793,10 +863,10 @@ export async function offerPlanFile(deps: PlanDeps, p: PlanRun & { path: string 
   if (content === undefined) return { handled: false };
   if (!mayObservePlan(deps, p.folder, p.path, content))
     return { handled: true, text: "Review this wizard plan in Workspace before sharing it." };
-  const { plan, finished, changed } = register(deps, p, p.path, content);
+  const { plan, finished, changed } = discoverPlan(deps, p, p.path, content);
   // Recorded done from its file (ADR-0035): no card and no plain file either.
   if (finished && seenDone(plan)) return { handled: true, text: `already done: ${p.path} — ${finished.done}/${finished.total} steps ticked; recorded as done, not sent to the operator` };
-  if (changed) await refreshCard(deps, plan);
+  if (changed && plan.source !== "external") await refreshCard(deps, plan);
   switch (await sendPlan(deps, plan, p)) {
     case "sent":
       return { handled: true, text: `sent plan ${p.path}` };
@@ -812,18 +882,20 @@ export async function offerPlanFile(deps: PlanDeps, p: PlanRun & { path: string 
 /** Where a dropped plan's file goes. Outside every `plans/` and `specs/` folder, so the plan scan never reads it again. */
 export const PLAN_ARCHIVE_DIR = "docs/superpowers/archive";
 
-/** Move a dropped plan's file to the project's archive folder (`git mv` when tracked, so history follows; a plain move
- *  otherwise). Returns the new relative path, or undefined when there is no file or it is already archived. A name that
- *  is taken gets a numeric suffix. The move is uncommitted: a worker commits it with its next change. */
-export function archivePlanFile(folder: string, path: string): string | undefined {
-  const from = join(folder, path);
-  if (path.startsWith(`${PLAN_ARCHIVE_DIR}/`) || !existsSync(from)) return undefined;
-  let rel = join(PLAN_ARCHIVE_DIR, basename(path));
-  for (let n = 2; existsSync(join(folder, rel)); n++) rel = join(PLAN_ARCHIVE_DIR, `${basename(path, extname(path))}-${n}${extname(path)}`);
-  mkdirSync(join(folder, PLAN_ARCHIVE_DIR), { recursive: true });
-  const tracked = spawnSync("git", ["ls-files", "--error-unmatch", "--", path], { cwd: folder }).status === 0;
-  if (!tracked || spawnSync("git", ["mv", "--", path, rel], { cwd: folder }).status !== 0) renameSync(from, join(folder, rel));
-  return rel;
+/** Archive a copy of the exact reviewed Neo version. Keeping the original path avoids
+ *  moving a concurrent write between validation and archive creation. */
+export function archivePlanFile(folder: string, path: string, sha256: string, maxBytes: number): string | undefined {
+  if (path.startsWith(`${PLAN_ARCHIVE_DIR}/`)) return undefined;
+  const files = createEngineWorkspaceFiles(folder, maxBytes);
+  const snapshot = files.mutationSnapshot(path);
+  if (!snapshot || snapshot.sha256 !== sha256) return undefined;
+  const stem = basename(path, extname(path));
+  for (let n = 1; ; n++) {
+    const rel = join(PLAN_ARCHIVE_DIR, `${stem}${n === 1 ? "" : `-${n}`}${extname(path)}`);
+    if (existsSync(join(folder, rel))) continue;
+    const saved = files.edit(rel, null, snapshot.text);
+    return saved.sha256 === sha256 && !saved.warning ? rel : undefined;
+  }
 }
 
 /** Close the plan's open decision with the action taken, and re-derive its thread. A todo parked on the
@@ -871,7 +943,7 @@ function heldOnPlan(deps: PlanDeps, plan: PlanRow): boolean {
 // the previous contents until the writer finishes its run.
 function cardMatches(deps: PlanDeps, plan: PlanRow, folder = plan.folder): boolean {
   const text = readPlanText(folder, plan.path, deps.cfg.maxBytes, deps.readPlan ?? readPlan);
-  return text !== undefined && reviewHash(text) === plan.sha256;
+  return text !== undefined && (plan.exactSha256 ? exactPlanHash(text) === plan.exactSha256 : reviewHash(text) === plan.sha256);
 }
 
 function changedCard(): PlanActionResult {
@@ -893,6 +965,21 @@ export async function applyPlanAction(deps: PlanDeps, planId: number, action: Pl
   if (!plan) return { ok: false, text: `no plan #${planId}` };
   if (version !== undefined && version !== plan.version) return { ok: false, text: `this card is v${version} — the newest is v${plan.version}; use that card` };
   const builds = action === "approve" || action === "execute" || action === "anyway" || action === "after";
+  if (action === "adopt" || action === "dismiss") {
+    if (version === undefined || (opts.by?.via !== "web" && opts.by?.via !== "telegram")
+        || planState(plan) !== "candidate" || !cardMatches(deps, plan)) return changedCard();
+    if (action === "dismiss") return settle(deps, plan, "abandoned", action, "Candidate dismissed. The file remains in place.", opts.by);
+    const at = plan.cardChatId !== undefined && plan.cardMessageId !== undefined ? { chatId: plan.cardChatId, messageId: plan.cardMessageId } : undefined;
+    const adopted = ledger.transaction(() => {
+      const decisionId = at ? openReview(deps, plan, at, { chatId: at.chatId }) : undefined;
+      const row = ledger.upsertPlan({ ...plan, source: "adopted", gate: "approval", status: "sent", version: plan.version + 1, decisionId, sentSha256: plan.sha256 });
+      ledger.recordEvent("plan_adopted", { folder: plan.folder, data: { planId, version: row.version, sha256: plan.exactSha256, by: opts.by } });
+      return row;
+    });
+    await refreshCard(deps, adopted, opts.by);
+    return { ok: true, text: "Version adopted. Approve this version separately to build it." };
+  }
+  if (builds && ((plan.source === "adopted" && version === undefined) || !cardMatches(deps, plan))) return changedCard();
   const wizard = storedWizardPlan(ledger, planId);
   if (isWizardPlanPath(plan.path) && !wizard) return changedCard();
   if (wizard !== undefined && (builds || action === "drop")) {
@@ -911,6 +998,7 @@ export async function applyPlanAction(deps: PlanDeps, planId: number, action: Pl
   if (plan.status === "done" || plan.status === "abandoned") return { ok: false, text: `this plan is already ${plan.status === "done" ? "done" : "dropped"}` };
   // The card's buttons are the rule on every surface: an action its state does not offer is refused.
   if (!planActions(plan).includes(builds ? "approve" : action)) {
+    if (builds && plan.source === "external") return { ok: false, text: "Adopt this exact candidate version before approving a build." };
     if (builds) return { ok: false, text: plan.status === "executing" ? `already building${plan.todoId !== undefined ? ` as #${plan.todoId}` : ""}` : "the worker is building it — Stop cancels it" };
     return { ok: false, text: `a plan that is ${planState(plan)} cannot be ${action === "done" ? "marked done" : action === "stop" ? "stopped" : "changed here"}` };
   }
@@ -936,16 +1024,20 @@ export async function applyPlanAction(deps: PlanDeps, planId: number, action: Pl
       if (reader && content !== undefined && specRefs(content).some(isSpec) && !p?.finished && open === 0) {
         return { ok: false, text: "Referenced plan progress is incomplete — it cannot be marked done until every referenced unit is finished." };
       }
-      if (open > 0) return { ok: false, text: `${plan.path} still has ${open} open step${open === 1 ? "" : "s"} — it is not done. Tick them, or Drop the plan.` };
+      if (open > 0) return { ok: false, text: `${plan.path} still has ${open} open step${open === 1 ? "" : "s"} — it is not done. Tick them, or cancel the plan.` };
       return settle(deps, plan, "done", action, "Marked done", opts.by);
     }
     case "drop": {
       if (wizard !== undefined && ledger.todoForPlan(plan.id)?.status === "running")
         return { ok: false, text: "Wait for the running plan before dropping it." };
-      const moved = wizard === undefined ?
-        faults.guard("plans.archiveFile", () => archivePlanFile(plan.folder, plan.path), { planId: plan.id }) ?? undefined :
-        wizard ? archiveWizardPlan(deps, plan, wizard) : undefined;
-      return settle(deps, plan, "abandoned", action, moved ? `Dropped — archived at ${moved}` : "Dropped", opts.by);
+      let archived: string | undefined;
+      const sha256 = plan.exactSha256;
+      if (wizard) archived = archiveWizardPlan(deps, plan, wizard);
+      else if (wizard === undefined && plan.source === "neo" && version !== undefined && sha256) {
+        archived = faults.guard("plans.archiveFile", () => archivePlanFile(plan.folder, plan.path, sha256, deps.cfg.maxBytes), { planId: plan.id });
+      }
+      const message = archived ? `Plan cancelled and archived at ${archived}` : "Plan cancelled. The file remains in place.";
+      return settle(deps, plan, "abandoned", action, message, opts.by);
     }
     case "stop": {
       const live = deps.registry?.findByFolder(plan.folder);
@@ -1022,12 +1114,13 @@ async function executePlan(deps: PlanDeps, plan: PlanRow, anyway: boolean, after
     && !cardMatches(deps, plan, verdict.folder)) return changedCard();
   let target = plan;
   if (verdict.folder !== plan.folder || verdict.path !== plan.path) {
+    if (plan.exactSha256) return changedCard();
     if (wizard || isWizardPlanPath(verdict.path)) return changedCard();
     const content = readPlanText(verdict.folder, verdict.path, deps.cfg.maxBytes, deps.readPlan ?? readPlan);
     if (content === undefined) return { ok: false, text: `cannot read ${join(verdict.folder, verdict.path)} — nothing started` };
     if (version !== undefined && verdict.path === plan.path && reviewHash(content) !== plan.sha256) return changedCard();
     const known = ledger.planByPath(verdict.folder, verdict.path);
-    if (known && storedWizardPlan(ledger, known.id) !== undefined) return changedCard();
+    if (!known || known.source === "external" || !cardMatches(deps, known) || storedWizardPlan(ledger, known.id) !== undefined) return changedCard();
     target = registerPlan(ledger, { project: known?.project ?? deps.registry?.findByFolder(verdict.folder)?.name ?? basename(verdict.folder), folder: verdict.folder, path: verdict.path, content }).plan;
   }
   const rows = target.id === plan.id ? [plan] : [plan, target];
@@ -1038,7 +1131,7 @@ async function executePlan(deps: PlanDeps, plan: PlanRow, anyway: boolean, after
   const setStatus = (patch: (id: number) => Pick<PlanRow, "status"> & Partial<Pick<PlanRow, "todoId" | "heldAt">>) => {
     for (const { id } of before) {
       const now = ledger.planById(id);
-      if (now) ledger.upsertPlan({ ...now, ...patch(id) });
+      if (now && now.source !== "external") ledger.upsertPlan({ ...now, ...patch(id) });
     }
   };
   const restore = () => { if (!wizard) setStatus(id => ({ status: before.find(b => b.id === id)!.status })); };
@@ -1048,6 +1141,7 @@ async function executePlan(deps: PlanDeps, plan: PlanRow, anyway: boolean, after
     // Returns once the todo is queued or its run has started — never after the run (dispatch runs in the background).
     // An Execute builds an approved plan: big, today's full flow (ADR-0072, spec §9).
     text = await deps.todo.submit({ project: verdict.folder, brief, workClass: "interactive", cause, planId: target.id, engineSize: "big",
+      ...(target.exactSha256 ? { planApproval: { path: target.path, sha256: target.exactSha256, version: target.version } } : {}),
       ...(wizard ? { workKind: wizard.task.workKind, acceptance: wizard.acceptance, execution: "exclusive" as const,
         wizardApproval: { version: target.version, sha256: target.sha256 },
         ...(wizard.incident && { incidentId: wizard.incident.id }),

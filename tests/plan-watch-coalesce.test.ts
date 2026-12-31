@@ -34,7 +34,7 @@ function rig(o: { stream?: boolean; mayHold?: boolean; git?: boolean; delay?: nu
   const writeNow = (body: string, plan = PLAN) => {
     const id = `t${n++}`;
     mkdirSync(join(dir, plan, ".."), { recursive: true });
-    watch.onToolUse(id, "Edit", { file_path: join(dir, plan) });
+    watch.onToolUse(id, "Write", { file_path: join(dir, plan), content: body });
     writeFileSync(join(dir, plan), body);
     watch.onToolResult(id, false);
   };
@@ -102,7 +102,7 @@ test("standard (no stream, may hold): an approval plan posts once and holds", as
   expect(r.watch.held()).toBe(PLAN);
 });
 
-test("an executing plan edited in content is not re-sent at the run end", async () => {
+test("an executing plan edited externally is discovered as a candidate", async () => {
   const r = rig();
   await r.write(SMALL);
   const plan = r.ledger.planByPath(r.dir, PLAN)!;
@@ -110,7 +110,8 @@ test("an executing plan edited in content is not re-sent at the run end", async 
   writeFileSync(join(r.dir, PLAN), `${SMALL}\nprogress: step 1\n`);
   spawnSync("git", ["add", "-A"], { cwd: r.dir });
   await onRunEndPlans(r.deps, { ...r.run });
-  expect(r.posts).toHaveLength(1);
+  expect(r.posts).toHaveLength(2);
+  expect(r.ledger.planByPath(r.dir, PLAN)?.source).toBe("external");
 });
 
 test("readPlansCfg: reviseMinIntervalMinutes default 5, bad value 5, 10 kept", () => {
@@ -219,14 +220,15 @@ test("trusted writes register precomputed plan versions and preserve approval ho
     reads.push(path);
     return content;
   };
-  r.watch.written(PLAN);
+  r.watch.written(PLAN, content, null);
   await r.watch.settled();
   expect(r.watch.held()).toBe(PLAN);
   expect(r.watch.steerAction("work")).toContain("STOP");
   for (const access of ["read", "plan", "control"] as const) expect(r.watch.steerAction(access)).toBeUndefined();
   const first = r.ledger.planByPath(r.dir, PLAN)!;
+  const previous = content;
   content += "\nrevise the migration\n";
-  r.watch.written(PLAN);
+  r.watch.written(PLAN, content, previous);
   await r.watch.settled();
   expect(r.ledger.planByPath(r.dir, PLAN)!.sha256).not.toBe(first.sha256);
   expect(r.watch.held()).toBe(PLAN);
@@ -240,7 +242,7 @@ test("confined plan reader never falls back to throwing host filesystem", async 
   const stat = spyOn(hostFs, "statSync").mockImplementation(() => { throw new Error("private host stat forbidden"); });
   const read = spyOn(hostFs, "readFileSync").mockImplementation(() => { throw new Error("private host read forbidden"); });
   try {
-    r.watch.written(PLAN);
+    r.watch.written(PLAN, BIG, null);
     await r.watch.settled();
     expect(r.watch.held()).toBe(PLAN);
     expect(r.watch.steerAction("work")).toContain("migration");

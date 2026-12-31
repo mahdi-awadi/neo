@@ -1,6 +1,6 @@
 // ADR-0092 S5: a relative file-tool path starts in the shell's folder — plan watch and the checkpoint steer read it so.
 import { expect, test } from "bun:test";
-import { mkdtempSync, mkdirSync, writeFileSync } from "node:fs";
+import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { join, relative } from "node:path";
 import { tmpdir } from "node:os";
 import { spawnSync } from "node:child_process";
@@ -20,9 +20,10 @@ test("SF.16 (plan-watch half) a relative plan path written from a shell sub-fold
   const watch = createPlanWatch(deps, () => ({ project: "gold", folder: dir, orderId: "o1", chatId: 42 }), {});
   mkdirSync(join(dir, "ui", "docs/superpowers/plans"), { recursive: true });
   mkdirSync(join(dir, "docs/superpowers/plans"), { recursive: true });
-  writeFileSync(join(dir, plan), "# Wallet bars\n### Task 1: table\n- [ ] add the bars migration\n- [ ] charge the wallet\n");
+  const content = "# Wallet bars\n### Task 1: table\n- [ ] add the bars migration\n- [ ] charge the wallet\n";
   // From ui/, "../docs/superpowers/plans/bars.md" is the project's plan.
-  watch.onToolUse("a", "Write", { file_path: "../docs/superpowers/plans/bars.md" }, join(dir, "ui"));
+  watch.onToolUse("a", "Write", { file_path: "../docs/superpowers/plans/bars.md", content }, join(dir, "ui"));
+  writeFileSync(join(dir, plan), content);
   watch.onToolResult("a", false);
   expect(watch.paths()).toEqual([plan]);
   // Without the shell folder the same path leaves the project and is no plan.
@@ -37,15 +38,17 @@ test("SF.16 plan watch: the hook's reading of a call wins over the stream's, in 
   spawnSync("git", ["init", "-q"], { cwd: dir });
   const plan = "docs/superpowers/plans/bars.md";
   mkdirSync(join(dir, "docs/superpowers/plans"), { recursive: true });
-  writeFileSync(join(dir, plan), "# Wallet bars\n### Task 1: table\n- [ ] add the bars migration\n- [ ] charge the wallet\n");
-  const input = { file_path: "../docs/superpowers/plans/bars.md" };
+  const content = "# Wallet bars\n### Task 1: table\n- [ ] add the bars migration\n- [ ] charge the wallet\n";
+  const input = { file_path: "../docs/superpowers/plans/bars.md", content };
   for (const streamFirst of [true, false]) {
     const deps: PlanDeps = { ledger: openLedger(":memory:"), cfg: DEFAULT_PLANS_CFG, postPlan: async () => ({ chatId: -100, messageId: 1 }), editPlan: async () => true };
     const watch = createPlanWatch(deps, () => ({ project: "gold", folder: dir, orderId: "o1", chatId: 42 }), {});
     mkdirSync(join(dir, "ui"), { recursive: true });
+    rmSync(join(dir, plan), { force: true });
     if (streamFirst) watch.onToolUse("a", "Write", input, dir); // the project folder: the path leaves it, no plan
     watch.steer("Write", input, { id: "a", shellFolder: join(dir, "ui") });
     if (!streamFirst) watch.onToolUse("a", "Write", input, dir); // must not undo the hook's reading
+    writeFileSync(join(dir, plan), content);
     watch.onToolResult("a", false);
     expect(watch.paths()).toEqual([plan]);
   }

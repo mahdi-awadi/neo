@@ -1642,7 +1642,7 @@ export async function dispatchToProject(
       event("dispatch_refused", { orderId: order.id, folder, data: { project: name, workClass, reason: "plan_held", plan: heldAt } });
       hooks.onRefused?.("plan_held");
       return (
-        `${name} is held at its big plan ${heldAt} until the operator taps Approve & build (or Changes / Drop) — ` +
+        `${name} is held at its big plan ${heldAt} until the operator taps Approve & build (or Changes / Cancel plan) — ` +
         `I did NOT deliver this brief, because the worker could not act on it. Through the todo queue it waits ` +
         `and starts by itself once the hold lifts.`
       );
@@ -1981,14 +1981,14 @@ export async function dispatchToProject(
     // A quick run's watch sends a plan but never holds; a standard run held by its own plan is big now.
     const planBlock = planApprovalBlock(deps.registry, session.id, now);
     planWatch =
-      !prepared && deps.postPlan && (deps.plans ?? DEFAULT_PLANS_CFG).send && worker !== "codex" && !sideKind && !replay
+      !prepared && deps.postPlan && worker !== "codex" && !sideKind && !replay
         ? createPlanWatch(planDepsFrom(deps, deps.plans), () => ({ project: name, folder, startSha: planStart, cause: liveCause(), orderId: order.id, chatId: replyChat, ...(movedToBig() ? { forceApproval: true } : {}) }), {
             onHold: (p) => {
               planBlock.hold(p);
               guard?.raise("big", { rule: "plan" });
             },
             onRelease: () => planBlock.release(),
-            mayHold: () => guard?.size() !== "quick",
+            mayHold: () => (deps.plans ?? DEFAULT_PLANS_CFG).send && guard?.size() !== "quick",
             stream: () => (guard?.size() ?? "big") === "big",
           })
         : undefined;
@@ -2007,8 +2007,8 @@ export async function dispatchToProject(
           guard = createSizeGuard({size,folder:order.folder,project:name,cfg:sizesCfg,planPaths:(deps.plans ?? DEFAULT_PLANS_CFG).paths,
             baseline:ctx.baseline,startSha:ctx.startSha,files:ctx.guardFiles,measure:ctx.measure,planApproved:()=>planWatch?.approvedHeld() ?? false,onUp:up=>onSizeUp(up),now});
           const privatePlanDeps = planDepsFrom({...deps,readPlan:ctx.readPlan,planFileFacts:ctx.planFileFacts,changeFacts:ctx.changeFacts},deps.plans);
-          if (deps.postPlan && (deps.plans ?? DEFAULT_PLANS_CFG).send) planWatch=createPlanWatch(privatePlanDeps,()=>({project:verifyProject,folder:order.folder,startSha:ctx.startSha,cause:liveCause(),orderId:order.id,chatId:replyChat,...(movedToBig()?{forceApproval:true}:{})}),{
-            onHold:p=>{planBlock.hold(p);guard!.raise('big',{rule:'plan'});},onRelease:()=>planBlock.release(),mayHold:()=>guard!.size()!=='quick',stream:()=>guard!.size()==='big',now});
+          if (deps.postPlan) planWatch=createPlanWatch(privatePlanDeps,()=>({project:verifyProject,folder:order.folder,startSha:ctx.startSha,cause:liveCause(),orderId:order.id,chatId:replyChat,...(movedToBig()?{forceApproval:true}:{})}),{
+            onHold:p=>{planBlock.hold(p);guard!.raise('big',{rule:'plan'});},onRelease:()=>planBlock.release(),mayHold:()=>(deps.plans ?? DEFAULT_PLANS_CFG).send && guard!.size()!=='quick',stream:()=>guard!.size()==='big',now});
           if (deps.contextPolicy) watch=createCheckpointWatch({folder:order.folder,cfg:longCheckpointCfg(deps.contextPolicy,selectedRunDeps),windows:()=>contextWindows(deps.ledger,deps.contextPolicy!.windowTokensByModel,lastSessionId),
             uncommitted:()=>ctx.commitFinishGit.status(order.folder),pendingWork:()=> (runRef?.tools?.running().length ?? 0)>0 || (runRef?.tools?.liveBackground?.().length ?? 0)>0,
             launchWindowTokens:selectedRunDeps.contextTokens === 1000000 ? 1000000 : 200000,now,

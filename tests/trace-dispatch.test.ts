@@ -543,13 +543,14 @@ test("A2: a project worker's tools take no `thread` — only the dispatcher file
 });
 
 test("C5: the dispatcher records the operator's chat approval of a plan through `plan` — only while an operator message is live", async () => {
+  const { reviewHash } = await import("../src/engine/plans");
   const s = setup();
   const folder = join(s.root, "eticket-v3");
   mkdirSync(join(folder, "docs/superpowers/plans"), { recursive: true });
   writeFileSync(join(folder, "docs/superpowers/plans/fix.md"), "# Fix all\n- [ ] one\n- [ ] two\n");
   const c = s.inbound("approve the fix-all plan");
   const decision = s.ledger.openDecision({ kind: "decision", question: "Plan waiting for your approval: docs/superpowers/plans/fix.md — Fix all", folder, cause: c });
-  const plan = s.ledger.upsertPlan({ project: "eticket-v3", folder, path: "docs/superpowers/plans/fix.md", title: "Fix all", sha256: "x", stepsTotal: 2, stepsDone: 0, status: "sent", gate: "approval", decisionId: decision, threadId: c.threadId } as never);
+  const plan = s.ledger.upsertPlan({ project: "eticket-v3", folder, path: "docs/superpowers/plans/fix.md", title: "Fix all", sha256: reviewHash("# Fix all\n- [ ] one\n- [ ] two\n"), stepsTotal: 2, stepsDone: 0, status: "sent", gate: "approval", decisionId: decision, threadId: c.threadId } as never);
   // The plan writer's continuation is parked on the card (ADR-0029).
   const parked = s.ledger.addTodo({ project: "eticket-v3", folder, brief: "continue", workClass: "interactive", createdBy: "operator", cause: c }, 1);
   s.ledger.updateTodo(parked.id, { status: "waiting", waitingOn: decision });

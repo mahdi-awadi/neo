@@ -62,7 +62,7 @@ import { createEscalationDesk, type EscalationDesk, type EscalationDeskDeps } fr
 import { DEFAULT_GOVERNOR_CFG } from "../engine/governor";
 import type { ApiCooldown } from "../engine/api-retry";
 import { faults } from "../engine/fault";
-import { isPlanAction, planDepsFrom, PLAN_LABELS, type EditPlanCard, type PlanAction, type PlanState, type PostPlan } from "../engine/plans";
+import { isPlanAction, planDepsFrom, PLAN_LABELS, planState, type EditPlanCard, type PlanAction, type PlanState, type PostPlan } from "../engine/plans";
 import type { PlanStatus } from "../engine/ledger";
 import { answerable, hasOwnCardEditor, isEscalationRow } from "../engine/decision-settle";
 import type { ApiWaits } from "../engine/api-wait";
@@ -1125,7 +1125,7 @@ export function createTelegramBot(
     // Tap on a plan card (ADR-0019). The engine owns every rule; this answers the tap and redraws the
     // card's buttons for the plan's new status. "Changes" takes the next message as the review answer
     // (the same path as a decision's "✏️ Other"), which resumes the worker that wrote the plan.
-    const planTap = /^plan:(\d+):(\d+):([a-z]+)(?::([a-z]+))?$/.exec(cb);
+    const planTap = /^plan:(\d+):(\d+):([a-z]+)(?::([a-z]+))?(?::(yes))?$/.exec(cb);
     if (planTap && isPlanAction(planTap[3]!)) {
       const planId = Number(planTap[1]);
       const version = Number(planTap[2]);
@@ -1133,6 +1133,18 @@ export function createTelegramBot(
       const stamp = planTap[4];
       const chatId = ctx.chat?.id ?? 0;
       const actor = { surface: "telegram" as const, operatorId: ctx.from.id, chatId, ...(ctx.callbackQuery.message ? { channelMsgId: ctx.callbackQuery.message.message_id } : {}) };
+      const current = ledger.planById(planId);
+      if ((action === "drop" || action === "dismiss" || action === "adopt") && !planTap[5] &&
+          current?.version === version && (!stamp || stamp === planState(current))) {
+        const prompt = action === "dismiss" ? "Dismiss the candidate and keep its file in place?" :
+          action === "adopt" ? "Adopt this exact version for review? Building requires a separate approval." :
+          "Cancel the plan? Neo may archive its own verified file.";
+        await ackCallback(ctx);
+        await bot.api.sendMessage(chatId, prompt, {
+          reply_markup: new InlineKeyboard().text(PLAN_LABELS[action], `plan:${planId}:${version}:${action}:${stamp ?? planState(current)}:yes`),
+        });
+        return;
+      }
       if (action === "changes") {
         // The next message is the change request (an input mode, so it stays here); the rules run in `apply`.
         const plan = ledger.planById(planId);

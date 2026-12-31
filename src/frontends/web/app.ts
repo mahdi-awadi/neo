@@ -1441,7 +1441,10 @@ function renderThreadPane(v: Any): void {
         const buttons = (p.actions as string[])
           .map((a) => `<button class="chip${a === "drop" || a === "stop" ? " no" : ""}" data-act="plan" data-id="${p.id}" data-action="${esc(a)}" data-version="${p.version}" data-stamp="${esc(p.state)}" data-subject="plan:${p.id}">${t(`threads.planAction.${a}`)}</button>`)
           .join("");
-        return `<div class="tart" data-subject="plan:${p.id}"><b>${iso(p.title)}</b><span class="rfo">${line}</span>${ltr(p.path)}${buttons}</div>`;
+        const documentLink = p.state === "candidate"
+          ? `<a href="${esc(mdFileHref(`${p.folder}/${p.path}`))}" download>${t("item.plan.download")}</a>`
+          : "";
+        return `<div class="tart" data-subject="plan:${p.id}"><b>${iso(p.title)}</b><span class="rfo">${line}</span>${ltr(p.path)}<span class="rfo">${t(`threads.planSource.${p.source ?? "unknown"}`)}</span>${documentLink}${buttons}</div>`;
       })
       .join("");
     h += "</div>";
@@ -2042,7 +2045,7 @@ function closeThread(id: number, btn: Element | null): void {
 function planPress(id: number, action: string, version: number, btn: HTMLElement): void {
   const stamp = btn.dataset.stamp;
   if (action === "changes") return changesForm(btn.closest<HTMLElement>(".tart") ?? btn.parentElement!, id, version, stamp, () => {});
-  if (action === "drop" && !confirm(tx("item.plan.confirmDrop"))) return;
+  if (["drop", "dismiss", "adopt"].includes(action) && !confirm(tx(`item.plan.confirm${action[0]!.toUpperCase()}${action.slice(1)}`))) return;
   if (action === "stop" && !confirm(tx("card.plan.confirmStop"))) return;
   void planAction(id, action, version, btn, { stamp });
 }
@@ -2460,9 +2463,9 @@ function planBlock(pl: Any, done: () => void): HTMLElement {
       if (confirm(tx("card.plan.confirmStop"))) take("stop")(b);
     });
   }
-  if (actions.includes("drop")) {
-    button(label("drop"), "chip no", (b) => {
-      if (confirm(tx("item.plan.confirmDrop"))) take("drop")(b);
+  for (const [action, message] of [["drop", "confirmDrop"], ["dismiss", "confirmDismiss"], ["adopt", "confirmAdopt"]]) {
+    if (actions.includes(action!)) button(label(action!), "chip", (b) => {
+      if (confirm(tx(`item.plan.${message}`))) take(action!)(b);
     });
   }
   return box;

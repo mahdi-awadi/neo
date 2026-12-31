@@ -39,12 +39,12 @@ export function makeMainWorkspaceGovernance(deps:MainWorkspaceGovernanceDeps) {
  // Successful bytes are observed only against refreshed facts. Retain the small derived
  // receipt across a refresh failure so a later call cannot step past an unseen plan hold.
  const observed=new WeakSet<WorkspaceMutationIntent>();
- const pending:Array<{touch:Touch;plans:string[];productive:boolean;recorded:boolean;nextPlan:number}>=[];
+ const pending:Array<{touch:Touch;plans:Array<{path:string;content:string;previous:string|null}>;productive:boolean;recorded:boolean;nextPlan:number}>=[];
  function flushObservations() {
   while(pending.length) {
    const observation=pending[0]!;
    if(!observation.recorded){deps.sizeGuard.recordTouch(observation.touch);observation.recorded=true;}
-   while(observation.nextPlan<observation.plans.length){deps.planWatch.written(observation.plans[observation.nextPlan]!);observation.nextPlan++;}
+   while(observation.nextPlan<observation.plans.length){const write=observation.plans[observation.nextPlan]!;deps.planWatch.written(write.path,write.content,write.previous);observation.nextPlan++;}
    if(observation.productive)deps.resume.onProductive();
    pending.shift();
   }
@@ -103,7 +103,7 @@ export function makeMainWorkspaceGovernance(deps:MainWorkspaceGovernanceDeps) {
   },
   async onMutation(binding:WorkspaceToolBinding,mutation:WorkspaceMutationIntent,lease?:WorkspaceOperationLease) {
    if(!observed.has(mutation)) {
-    pending.push({touch:mutationTouch(mutation),plans:mutation.effects.filter(e=>e.newContent!==null && deps.isPlanPath(e.path)).map(e=>e.path),productive:mutation.effects.length>0,recorded:false,nextPlan:0});
+    pending.push({touch:mutationTouch(mutation),plans:mutation.effects.flatMap(e=>e.newContent!==null && deps.isPlanPath(e.path)?[{path:e.path,content:e.newContent,previous:e.oldContent}]:[]),productive:mutation.effects.length>0,recorded:false,nextPlan:0});
     observed.add(mutation);
    }
    await refresh(binding,lease);

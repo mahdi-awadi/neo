@@ -1,6 +1,6 @@
 import { test, expect } from "bun:test";
 import { neoNotePath } from "../src/engine/context-policy";
-import { mkdtempSync, mkdirSync } from "node:fs";
+import { mkdtempSync, mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { spawnSync } from "node:child_process";
@@ -609,7 +609,6 @@ import { neoMcpServers } from "../src/engine/dispatch";
 import { handleCommand, telegramCommands } from "../src/engine/commands";
 import { dashboardSnapshot } from "../src/engine/dashboard";
 import { loadConfig } from "../src/config";
-import { writeFileSync } from "node:fs";
 
 function tool(servers: Record<string, unknown>, name: string) {
   const neo = servers.neo as { instance: { _registeredTools: Record<string, { handler: (a: Record<string, unknown>, e: unknown) => Promise<{ content: Array<{ text?: string }> }> }> } };
@@ -1125,4 +1124,22 @@ test("/todo answers the operator: it asks the queue for the operator's wording, 
   handleCommand("/todo", 1, deps);
   handleCommand("/todo eticket-v3", 1, deps);
   expect(calls).toEqual([[undefined, "operator"], ["eticket-v3", "operator"]]);
+});
+
+test("a queued adopted plan cannot launch after its approved bytes change", async () => {
+  const { root, ledger, deps, queue, runs } = setup();
+  const { exactPlanHash, registerPlan } = await import("../src/engine/plans");
+  const folder = join(root, "eticket-v3");
+  const path = "plan.md";
+  const content = "# Insurance plan\n- [ ] Verify";
+  const initial = registerPlan(ledger, { project: "eticket-v3", folder, path, content }).plan;
+  const plan = ledger.upsertPlan({ ...initial, status: "executing", source: "adopted",
+    exactSha256: exactPlanHash(content), version: 3 });
+  const todo = ledger.addTodo({ project: plan.project, folder, brief: "build reviewed plan",
+    workClass: "interactive", createdBy: "operator", planId: plan.id });
+  ledger.setMeta(`plan-build:${todo.id}`, { path, sha256: plan.exactSha256, version: 3 }, 1);
+  writeFileSync(join(folder, path), content.replace("[ ]", "[x]"));
+  await queue._launchForTest(todo.id, { deps, replyChat: 1 });
+  expect(ledger.todoById(todo.id)).toMatchObject({ status: "cancelled", result: expect.stringContaining("version changed") });
+  expect(runs).toHaveLength(0);
 });

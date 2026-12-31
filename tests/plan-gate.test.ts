@@ -222,8 +222,11 @@ test("AC8: a small plan the worker finished in its run: the card becomes done ·
   commit(r.dir);
   const startSha = spawnSync("git", ["rev-parse", "HEAD"], { cwd: r.dir, encoding: "utf8" }).stdout.trim();
   await r.write(PLAN, SMALL);
-  writeFileSync(join(r.dir, PLAN), SMALL.replaceAll("[ ]", "[x]"));
-  const sha = commit(r.dir); // the worker committed its work: the run end sees it since the run's start
+  const completed = SMALL.replaceAll("[ ]", "[x]");
+  writeFileSync(join(r.dir, PLAN), completed);
+  const sha = commit(r.dir);
+  r.watch.written(PLAN, completed, SMALL);
+  await r.watch.settled(); // the worker committed its work: the run end sees it since the run's start
   await onRunEndPlans(r.deps, { project: "gold", folder: r.dir, startSha, chatId: 42 });
   expect(r.ledger.planByPath(r.dir, PLAN)).toMatchObject({ status: "done", doneSha: sha });
   expect(r.edits).toEqual([{ messageId: 501, actions: [], caption: expect.stringContaining(`✅ done · ${sha} · 2/2 steps`) }]);
@@ -293,7 +296,7 @@ test("a turn end that lands while a small plan's card is still posting: the card
   const deps = { ...r.deps, postPlan };
   const watch = createPlanWatch(deps, () => ({ project: "gold", folder: r.dir, orderId: "o1", chatId: 42 }));
   mkdirSync(join(r.dir, PLAN, ".."), { recursive: true });
-  watch.onToolUse("w1", "Write", { file_path: join(r.dir, PLAN) });
+  watch.onToolUse("w1", "Write", { file_path: join(r.dir, PLAN), content: SMALL });
   writeFileSync(join(r.dir, PLAN), SMALL);
   watch.onToolResult("w1", false); // the info card starts posting…
   await onRunEndPlans(deps, { project: "gold", folder: r.dir, orderId: "o1", chatId: 42 }); // …and the turn ends meanwhile
@@ -311,7 +314,7 @@ test("a big plan whose card cannot be posted does not hold the worker", async ()
   const deps = { ...r.deps, postPlan: (async () => undefined) as PostPlan };
   const watch = createPlanWatch(deps, () => ({ project: "gold", folder: r.dir, orderId: "o1", chatId: 42 }));
   mkdirSync(join(r.dir, PLAN, ".."), { recursive: true });
-  watch.onToolUse("w1", "Write", { file_path: join(r.dir, PLAN) });
+  watch.onToolUse("w1", "Write", { file_path: join(r.dir, PLAN), content: BIG });
   writeFileSync(join(r.dir, PLAN), BIG);
   watch.onToolResult("w1", false);
   await watch.settled();

@@ -54,7 +54,7 @@ export function waitingWork(
     const keep = keepsOpen(decisionText(d.question, d.options, d.spec), opts.keepPatterns);
     const base = { id: d.id, ...(project ? { project } : {}), ...(d.cause ? { threadId: d.cause.threadId } : {}), since: d.createdAt, keep };
     if (cards.has(d.id)) {
-      items.push({ ...base, kind: "plan", owner: "operator", next: "approve", ask: d.question });
+      items.push({ ...base, keep: false, kind: "plan", owner: "operator", next: "approve", ask: d.question });
       continue;
     }
     if (d.kind === "alert") {
