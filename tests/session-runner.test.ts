@@ -128,6 +128,44 @@ function fakeCodexFactory(opts: {
 
 const WRITER_CONFLICT = "thread/resume failed: thread writer-thread already has an active writer (code -32600)";
 
+test("the Claude live runner refuses a stale dispatch before the first query", async () => {
+  let queries = 0;
+  const query = () => {
+    queries++;
+    return (async function* () {
+      yield { type: "result", subtype: "success", result: "done", total_cost_usd: 0, session_id: "s" };
+    })();
+  };
+  const run = startOrder(order(), { onMessage: () => {}, onEscalation: async () => "deny" }, {
+    query: query as never,
+    beforeSdkStart: () => ({ reason: "plan_version_changed", text: "Review the current plan." }),
+  });
+  await expect(run.done).rejects.toMatchObject({ reason: "plan_version_changed", message: "Review the current plan." });
+  expect(queries).toBe(0);
+});
+
+test("the Codex live runner rechecks its first instruction after the client factory settles", async () => {
+  const factoryStarted = Promise.withResolvers<void>();
+  const finishFactory = Promise.withResolvers<void>();
+  const sdk = fakeCodexFactory({ turns: () => [{ type: "turn.failed", error: { message: "unexpected start" } }] });
+  let current = true;
+  const run = startOrder(order(), { onMessage: () => {}, onEscalation: async () => "deny" }, {
+    provider: "codex",
+    codexFactory: async options => {
+      factoryStarted.resolve();
+      await finishFactory.promise;
+      return sdk.factory(options);
+    },
+    beforeSdkStart: () => current ? undefined : { reason: "plan_version_changed", text: "Review the current plan." },
+  });
+  expect(await Promise.race([factoryStarted.promise.then(() => "factory"), run.done.then(result => result.summary)])).toBe("factory");
+  current = false;
+  finishFactory.resolve();
+  await expect(run.done).rejects.toMatchObject({ reason: "plan_version_changed", message: "Review the current plan." });
+  expect(sdk.starts).toHaveLength(0);
+  expect(sdk.prompts).toHaveLength(0);
+});
+
 for (const [label, events] of [
   ["failed turn", [{ type: "turn.failed", error: { message: WRITER_CONFLICT } }]],
   ["error event", [{ type: "error", message: WRITER_CONFLICT }]],

@@ -48,8 +48,8 @@ export function createPlanWatch(
     onHold?: (plan: PlanRow) => void;
     /** Fires once per hold. */
     onRelease?: (planId: number) => void;
-    /** A private facade keeps denying implementation while review delivery is unavailable. */
-    keepUnpostedHold?: boolean;
+    /** A private facade enforces every outstanding hold, even without card delivery. */
+    privateWorkspace?: boolean;
     now?: () => number;
     mayHold?: () => boolean;
     stream?: () => boolean;
@@ -60,6 +60,7 @@ export function createPlanWatch(
   const hooked = new Set<string>(); // ids the governor hook read from its shell folder (bounded; dropped on the result)
   const inFlight = new Set<Promise<unknown>>();
   let held: number | undefined; // the plan id the worker is held on
+  const privateHolds = new Set<number>();
   const registered: number[] = []; // every plan id this watch registered
   const registeredPaths = new Set<string>();
   const everHeld = new Set<number>(); // every plan id this watch held
@@ -102,6 +103,7 @@ export function createPlanWatch(
     const id = held;
     if (id === undefined) return;
     held = undefined;
+    privateHolds.delete(id);
     faults.guard("planWatch.onRelease", () => opts.onRelease?.(id));
   };
 
@@ -115,7 +117,7 @@ export function createPlanWatch(
     // The private facade also keeps the hold when posting the current version fails.
     const track = noted.sent
       .then((landed) => {
-        if (landed || held !== plan.id || opts.keepUnpostedHold || noted.deferredForPost) return;
+        if (landed || held !== plan.id || opts.privateWorkspace || noted.deferredForPost) return;
         const row = deps.ledger.planById(plan.id);
         if (!row || row.exactSha256 !== plan.exactSha256 || row.source !== plan.source) return;
         release();
@@ -131,25 +133,36 @@ export function createPlanWatch(
         return row;
       });
       held = plan.id;
+      if (opts.privateWorkspace) privateHolds.add(plan.id);
       everHeld.add(plan.id);
       faults.guard("planWatch.onHold", () => opts.onHold?.(plan));
-    } else if (held === plan.id) {
-      release();
+    } else {
+      if (held === plan.id) release();
+      privateHolds.delete(plan.id);
     }
   };
 
-  /** The plan the worker is held at, read fresh: the hold lifts once the plan no longer awaits. */
+  /** Resolve the active hold from the ledger. Private holds remain enforceable in turn. */
   const holding = (): PlanRow | undefined => {
-    if (held === undefined) return undefined;
-    const plan = deps.ledger.planById(held);
-    if (plan && awaiting(plan)) return plan;
-    release();
-    return undefined;
+    if (held !== undefined) {
+      const current = deps.ledger.planById(held);
+      if (current && awaiting(current)) return current;
+      release();
+    }
+    for (const id of privateHolds) {
+      const next = deps.ledger.planById(id);
+      if (next && awaiting(next)) {
+        held = id;
+        faults.guard("planWatch.onHold", () => opts.onHold?.(next));
+        return next;
+      }
+      privateHolds.delete(id);
+    }
   };
 
   const steerAction = (access: "read" | "plan" | "control" | "work"): string | undefined => {
     const plan = holding();
-    return plan && access === "work" ? stopReason(deps, plan, opts.keepUnpostedHold && plan.sentSha256 !== plan.sha256) : undefined;
+    return plan && access === "work" ? stopReason(deps, plan, opts.privateWorkspace && plan.sentSha256 !== plan.sha256) : undefined;
   };
 
   return {

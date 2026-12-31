@@ -14,7 +14,7 @@ const BIG = "# Wallet bars\n### Task 1: table\n- [ ] add the bars migration\n- [
 const SMALL = "# Rename a label\n- [ ] rename it\n- [ ] test it\n";
 const MIN = DEFAULT_PLANS_CFG.reviseMinIntervalMinutes * 60_000;
 
-function rig(o: { stream?: boolean; mayHold?: boolean; git?: boolean; delay?: number } = {}) {
+function rig(o: { stream?: boolean; mayHold?: boolean; git?: boolean; delay?: number; privateWorkspace?: boolean } = {}) {
   const dir = mkdtempSync(join(tmpdir(), "neo-plan-coalesce-"));
   if (o.git !== false) spawnSync("git", ["init", "-q"], { cwd: dir });
   const ledger = openLedger(":memory:");
@@ -29,7 +29,7 @@ function rig(o: { stream?: boolean; mayHold?: boolean; git?: boolean; delay?: nu
   const deps: PlanDeps = { ledger, cfg: DEFAULT_PLANS_CFG, postPlan, editPlan };
   const clock = { t: Date.now() };
   const run = { project: "gold", folder: dir, orderId: "o1", chatId: 42 };
-  const watch = createPlanWatch(deps, () => run, { now: () => clock.t, mayHold: () => o.mayHold ?? true, stream: () => o.stream ?? true });
+  const watch = createPlanWatch(deps, () => run, { now: () => clock.t, mayHold: () => o.mayHold ?? true, stream: () => o.stream ?? true, privateWorkspace: o.privateWorkspace });
   let n = 0;
   const writeNow = (body: string, plan = PLAN) => {
     const id = `t${n++}`;
@@ -256,4 +256,24 @@ test("confined plan reader never falls back to throwing host filesystem", async 
     stat.mockRestore();
     read.mockRestore();
   }
+});
+
+test("private workspace work waits for every independently held plan", async () => {
+  const r = rig({ privateWorkspace: true });
+  const secondPath = "docs/superpowers/plans/another.md";
+  await r.write(BIG);
+  const first = r.ledger.planByPath(r.dir, PLAN)!;
+  await r.write(BIG.replace("Wallet bars", "Another change"), secondPath);
+  const second = r.ledger.planByPath(r.dir, secondPath)!;
+  expect(r.watch.held()).toBe(secondPath);
+  expect(r.watch.steerAction("plan")).toBeUndefined();
+  await r.write(`${BIG.replace("Wallet bars", "Another change")}\nRevise the approval scope.\n`, secondPath);
+  expect(r.watch.steerAction("read")).toBeUndefined();
+  r.ledger.upsertPlan({ ...r.ledger.planById(second.id)!, status: "approved", heldAt: undefined });
+  expect(r.watch.steerAction("work")).toContain(PLAN);
+  expect(r.watch.held()).toBe(PLAN);
+  await r.write(`${BIG}\nRevise the approval scope.\n`);
+  expect(r.watch.steerAction("work")).toContain(PLAN);
+  r.ledger.upsertPlan({ ...r.ledger.planById(first.id)!, status: "approved", heldAt: undefined });
+  expect(r.watch.steerAction("work")).toBeUndefined();
 });

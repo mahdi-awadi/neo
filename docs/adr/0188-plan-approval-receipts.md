@@ -8,7 +8,8 @@ status could authorize bytes the operator never saw.
 
 Use the existing SQLite ledger to bind an ordinary plan's exact version, bytes
 and location to its execution todo in the same transaction that queues it.
-Revalidate that binding against the current plan and file when work starts.
+Reserve each Telegram attachment version before upload so a later revision cannot reuse it.
+Revalidate the binding to the current plan and file at queue release and immediately before the provider starts.
 Keep the wizard's existing reviewed scope and admission checks. A held writer
 can resume only from the current matching review. Preserve prior approvals as
 history and require fresh evidence for a new build.

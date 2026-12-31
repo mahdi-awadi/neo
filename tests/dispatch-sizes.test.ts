@@ -686,3 +686,62 @@ test("reload beginning during a tracked handoff refuses the late launch without 
   ctl.resolve!(good());
   await settle();
 });
+
+for (const stale of [false, true]) test(`detached preparation ${stale ? "refuses a stale" : "starts a current"} accepted order`, async () => {
+  const { root, dir } = project();
+  const { d } = makeDeps();
+  const todo = d.ledger.addTodo({
+    project: 'proj', folder: dir, brief: 'build', workClass: 'interactive', createdBy: 'operator',
+  });
+  const indexing = Promise.withResolvers<void>();
+  const finishIndex = Promise.withResolvers<void>();
+  const final = Promise.withResolvers<string>();
+  const events: string[] = [];
+  let actualOrder: string | undefined;
+  let finish: TodoEnd | undefined;
+  let reviewCurrent = true;
+  d.codebaseMemory = {
+    ensureIndexed: async () => {
+      indexing.resolve();
+      await finishIndex.promise;
+      return {};
+    },
+  };
+  try {
+    await dispatchToProject('proj', 'build', d, 1, {
+      root, todoId: todo.id,
+      hooks: {
+        onLaunched: id => {
+          actualOrder = id;
+          d.ledger.updateTodo(todo.id, { status: 'running', orderId: id });
+          events.push('accepted');
+        },
+        beforeSdkStart: (id: string) => {
+          expect(actualOrder).toBe(id);
+          expect(d.ledger.todoById(todo.id)).toMatchObject({ status: 'running', orderId: id });
+          events.push('rechecked');
+          return reviewCurrent ? undefined : { reason: 'plan_version_changed', text: 'Review the current plan version.' };
+        },
+        onEnd: end => { finish = end; events.push('ended'); },
+        onFinalized: (attempt, result) => {
+          expect(d.ledger.readTodoAttemptFinalization(attempt)).toBe(result);
+          final.resolve(result);
+        },
+      },
+      start: (_order, handlers, deps) => {
+        handlers.onEvent?.("worker_context_launch", { sdkSessionId: "reviewed", provider: deps?.provider ?? "subscription", orderSize: "ordinary", contextTokens: 200000 });
+        events.push('sdk');
+        return { followUp() {}, queued: () => 0, active: () => false, closed: () => false,
+          close() {}, interrupt: async () => {}, done: Promise.resolve(good()) };
+      },
+    });
+    await indexing.promise;
+    expect(events).toEqual(['accepted']);
+    reviewCurrent = !stale;
+    finishIndex.resolve();
+    expect(await final.promise).toBe(stale ? 'unavailable' : 'not_required');
+    expect(events).toEqual(stale ? ['accepted', 'rechecked', 'ended'] : ['accepted', 'rechecked', 'sdk', 'ended']);
+    expect(finish?.ok).toBe(!stale);
+    if (stale) expect(finish).toMatchObject({ failure: 'plan_version_changed', summary: 'Review the current plan version.' });
+  } finally { finishIndex.resolve(); }
+});

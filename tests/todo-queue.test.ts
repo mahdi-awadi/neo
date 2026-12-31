@@ -1205,3 +1205,47 @@ test("one current ordinary plan approval admits one exclusive todo and cancellat
   expect(ledger.planById(plan.id)).toMatchObject({ status: "draft", source: "external", version: 3 });
   expect(await queue.submit({ ...request, planApproval: approval }, deps, 1)).toContain("requires its current reviewed");
 });
+
+test("a missing approval cannot leave its own cancelled todo marked as a building plan", async () => {
+  const { root, ledger, deps, queue, runs } = setup();
+  const folder = join(root, "eticket-v3");
+  const path = "plan.md";
+  const body = "# Review required\n- [ ] Verify";
+  writeFileSync(join(folder, path), body);
+  const original = registerPlan(ledger, { project: "eticket-v3", folder, path, content: body }).plan;
+  const todo = ledger.addTodo({ project: original.project, folder, brief: "build reviewed plan",
+    workClass: "interactive", createdBy: "operator", planId: original.id, execution: "exclusive" });
+  const plan = ledger.upsertPlan({ ...original, status: "executing", source: "neo", exactSha256: exactPlanHash(body),
+    version: 2, todoId: todo.id });
+  recordPlanReview(ledger, plan, body);
+  await queue._launchForTest(todo.id, { deps, replyChat: 1 });
+  expect(ledger.todoById(todo.id)?.status).toBe("cancelled");
+  expect(ledger.planById(plan.id)).toMatchObject({ status: "draft", source: "external", version: 3 });
+  expect(ledger.planById(plan.id)?.todoId).toBeUndefined();
+  expect(ledger.getMeta(`plan-history:${plan.id}:2:${plan.exactSha256}`)?.value).toMatchObject({ todoId: todo.id });
+  expect(runs).toHaveLength(0);
+});
+
+for (const removed of [false, true]) test(`ordinary approval ${removed ? "receipt" : "bytes"} is checked after detached launch preparation`, async () => {
+  const { root, ledger, deps, queue, runs } = setup();
+  const folder = join(root, "eticket-v3");
+  const path = "plan.md";
+  const body = "# Review required\n- [ ] Verify";
+  const file = join(folder, path);
+  writeFileSync(file, body);
+  const original = registerPlan(ledger, { project: "eticket-v3", folder, path, content: body }).plan;
+  const plan = ledger.upsertPlan({ ...original, status: "sent", source: "neo", exactSha256: exactPlanHash(body), version: 2 });
+  recordPlanReview(ledger, plan, body);
+  deps.codebaseMemory = { ensureIndexed: async () => {
+    if (removed) ledger.deleteMeta("plan-build:1");
+    else writeFileSync(file, body.replace("[ ]", "[x]"));
+    return {};
+  } } as never;
+  await queue.submit({ project: folder, planId: plan.id, execution: "exclusive", workClass: "interactive",
+    brief: DEFAULT_PLANS_CFG.executeBrief.replaceAll("{path}", path),
+    planApproval: { planId: plan.id, project: plan.project, folder, path, sha256: exactPlanHash(body), version: 2 } }, deps, 1);
+  await waitForObservation("stale plan cancelled before SDK startup", () => ledger.todoById(1)?.status === "cancelled" || runs.length > 0);
+  expect(runs).toHaveLength(0);
+  expect(ledger.todoById(1)?.status).toBe("cancelled");
+  expect(ledger.planById(plan.id)).toMatchObject({ status: "draft", source: "external", version: 3 });
+});

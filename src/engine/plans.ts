@@ -497,12 +497,18 @@ function discoverPlan(deps: PlanDeps, run: PlanRun, path: string, content: strin
  *  judged by its file (ADR-0035): finished → recorded done and never sent; a recorded-done one that
  *  has work again → draft, sent as usual. A plan the operator has (sent, approved, building) whose
  *  file is finished becomes done at the commit it was seen at (ADR-0036). */
-function register(deps: PlanDeps, run: PlanRun, path: string, content: string): Registered {
+function register(deps: PlanDeps, run: PlanRun, path: string, content: string, verifiedWrite = false): Registered {
   const { ledger } = deps;
   const prev = ledger.planByPath(run.folder, path);
   const fresh = !prev || prev.sha256 !== reviewHash(content) || !prev.gate;
   const gate = fresh ? (run.forceApproval ? "approval" : gateOf(deps, run.folder, path, content)) : prev.gate;
+  const renewed = verifiedWrite && prev && gate === "approval" && prev.sha256 !== reviewHash(content) &&
+    (prev.status === "executing" || prev.status === "approved");
   let { plan } = registerPlan(ledger, { project: run.project, folder: run.folder, path, content, cause: run.cause, orderId: run.orderId, gate });
+  if (renewed) {
+    ledger.setMeta(`plan-history:${prev.id}:${prev.version}:${prev.exactSha256 ?? prev.sha256}`, prev, Date.now());
+    return { plan: ledger.upsertPlan({ ...plan, status: "draft", gate, todoId: undefined }), changed: true };
+  }
   // Revised into a small plan: nobody waits on it any more.
   if (plan.heldAt !== undefined && plan.gate === "info") plan = ledger.upsertPlan({ ...plan, heldAt: undefined });
   const unsentDraft = plan.status === "draft" && plan.version === 0;
@@ -625,6 +631,9 @@ export async function refreshCard(deps: PlanDeps, plan: PlanRow, by?: AnswerBy):
   const trace = deps.trace;
   if (trace && plan.threadId !== undefined) faults.guard("plans.refreshThread", () => trace.refreshThread(plan.threadId!));
   if (!deps.editPlan || plan.cardChatId === undefined || plan.cardMessageId === undefined) return;
+  if (plan.exactSha256 && planReviewedDigest(deps.ledger, plan) !== plan.exactSha256 &&
+      (plan.source === "external" || deps.ledger.getMeta(`plan-unpublished:${plan.id}`)?.value === plan.version ||
+        planActions(plan).includes("approve"))) return;
   try {
     await deps.editPlan({ chatId: plan.cardChatId, messageId: plan.cardMessageId }, { planId: plan.id, version: plan.version, caption: cardCaption(deps, plan, plan.version, 0, by), actions: planActions(plan), state: planState(plan) });
   } catch (e) {
@@ -649,12 +658,22 @@ function openReview(deps: PlanDeps, plan: PlanRow, at: { chatId: number; message
   return id;
 }
 
-async function postVersion(deps: PlanDeps, plan: PlanRow, run: PlanRun, postPlan: PostPlan, more: number): Promise<SendOutcome> {
+async function postVersion(deps: PlanDeps, snapshot: PlanRow, run: PlanRun, postPlan: PostPlan, more: number): Promise<SendOutcome> {
   const { ledger, trace } = deps;
   const cause = run.cause;
-  const reviewedContent = matchingCardContent(deps, plan);
+  const current = ledger.planById(snapshot.id);
+  if (!current || current.version !== snapshot.version || current.source !== snapshot.source ||
+      current.exactSha256 !== snapshot.exactSha256 || current.sha256 !== snapshot.sha256 || !unsent(deps, current)) return "off";
+  const reviewedContent = matchingCardContent(deps, current);
   if (reviewedContent === undefined) return "off";
-  const version = plan.version + 1;
+  // A retry can reuse a reserved version for these bytes only.
+  const key = `plan-unpublished:${current.id}`;
+  const plan = ledger.getMeta(key)?.value === current.version ? current : ledger.transaction(() => {
+    const issued = ledger.upsertPlan({ ...current, version: current.version + 1 });
+    ledger.setMeta(key, issued.version, Date.now());
+    return issued;
+  });
+  const { version } = plan;
   const status = plan.status === "draft" ? "sent" : plan.status;
   const shown = { ...plan, status, threadId: plan.threadId ?? cause?.threadId };
   const caption = cardCaption(deps, shown, version, more);
@@ -663,11 +682,10 @@ async function postVersion(deps: PlanDeps, plan: PlanRow, run: PlanRun, postPlan
     join(plan.folder, plan.path), caption, reviewedContent);
   if (!posted) return "failed";
   // The older card no longer acts: it says what replaced it (ADR-0036).
-  const before = ledger.planById(plan.id) ?? plan;
-  if (deps.editPlan && before.cardChatId !== undefined && before.cardMessageId !== undefined) {
-    const old = { chatId: before.cardChatId, messageId: before.cardMessageId };
-    const superseded = `${planCaption(before, before.version)}\n↪ superseded by v${version}`;
-    await deps.editPlan(old, { planId: before.id, version: before.version, caption: superseded, actions: [], state: planState(before) }).catch((e) => faults.report("plans.supersede", e, { planId: before.id }));
+  if (deps.editPlan && plan.cardChatId !== undefined && plan.cardMessageId !== undefined) {
+    const old = { chatId: plan.cardChatId, messageId: plan.cardMessageId };
+    const superseded = `Plan review superseded by v${version}.`;
+    await deps.editPlan(old, { planId: plan.id, version: plan.version, caption: superseded, actions: [], state: planState(plan) }).catch((e) => faults.report("plans.supersede", e, { planId: plan.id }));
   }
   // Re-read after every await: only the send's own fields change. A tap or a run end may have moved
   // the plan meanwhile (dropped it, or turned an `info` plan into one that waits), so the review
@@ -693,6 +711,7 @@ async function postVersion(deps: PlanDeps, plan: PlanRow, run: PlanRun, postPlan
       version,
     });
     recordPlanReview(ledger, row, reviewedContent);
+    ledger.deleteMeta(key);
     return row;
   });
   const decisionId = sent.decisionId;
@@ -803,12 +822,15 @@ export function notePlanWritten(
     return undefined;
   }
   const registered = deps.ledger.transaction(() => {
-    const result = register(deps, run, path, content);
+    const result = register(deps, run, path, content, true);
+    const exactSha256 = exactPlanHash(content);
+    const revision = before?.exactSha256 && before.exactSha256 !== exactSha256 && before.version > 0 &&
+      (result.plan.status === "draft" || result.plan.status === "sent");
     result.plan = deps.ledger.upsertPlan({
-      ...result.plan, source: "neo", exactSha256: exactPlanHash(content),
-      ...(before?.exactSha256 && before.exactSha256 !== exactPlanHash(content) && before.sha256 === result.plan.sha256
-        ? { sentSha256: undefined, version: before.version + 1 } : {}),
+      ...result.plan, source: "neo", exactSha256,
+      ...(revision ? { version: before.version + 1 } : {}),
     });
+    if (revision) deps.ledger.setMeta(`plan-unpublished:${result.plan.id}`, result.plan.version, Date.now());
     return result;
   });
   let plan = registered.plan;
@@ -849,7 +871,8 @@ export function notePlanWritten(
     return false;
   });
   if (decision === "send") trackPost(plan.id, sent);
-  return { plan, sent, deferredForPost: flight !== undefined };
+  // A synchronous send may have reserved this same write's card version.
+  return { plan: deps.ledger.planById(plan.id) ?? plan, sent, deferredForPost: flight !== undefined };
 }
 
 /** Whether a plan write mid-run posts a new file now (ADR-0088). A plan that waits for approval and
@@ -921,9 +944,8 @@ function answerCard(deps: Pick<PlanDeps, "ledger" | "trace">, plan: PlanRow, act
   if (dec?.status === "open") {
     const row = deps.ledger.planById(plan.id) ?? plan;
     const reason = row.status === "executing" && row.todoId !== undefined ? `plan executing as #${row.todoId}` : `plan ${planState(row)}`;
-    for (const t of deps.ledger.listTodos({ statuses: ["waiting"], limit: PAGE_MAX })) {
-      if (t.waitingOn === dec.id) deps.ledger.updateTodo(t.id, { status: "cancelled", endedAt: Date.now(), result: reason, waitingOn: null });
-    }
+    for (const t of deps.ledger.todosWaitingOn(dec.id))
+      deps.ledger.updateTodo(t.id, { status: "cancelled", endedAt: Date.now(), result: reason, waitingOn: null });
     deps.ledger.resolveDecision(dec.id, PLAN_LABELS[action], undefined, by);
   }
   const trace = deps.trace;
@@ -1045,10 +1067,10 @@ function changedCard(): PlanActionResult {
 
 /** A refused or cancelled queued build needs a distinct review, including when
  * the file is unchanged. Only the exact row owned by that todo is replaced. */
-export function renewCancelledPlanReview(deps: Pick<PlanDeps, "ledger" | "cfg">, plan: PlanRow, stamp: unknown, todoId: number) {
+export function renewCancelledPlanReview(deps: Pick<PlanDeps, "ledger" | "cfg">, plan: PlanRow, todoId: number) {
+  const todo = deps.ledger.todoById(todoId);
   if (!plan.exactSha256 || plan.todoId !== todoId || plan.status !== "executing" || deps.ledger.mainWorkspaceAtPath(plan.folder) ||
-      !matchesPlanApproval({ planId: plan.id, project: plan.project, folder: plan.folder, path: plan.path,
-        sha256: plan.exactSha256, version: plan.version }, stamp)) return;
+      todo?.status !== "cancelled" || todo.planId !== plan.id || todo.folder !== plan.folder || todo.project !== plan.project) return;
   const content = readPlan(plan.folder, plan.path, deps.cfg.maxBytes);
   if (content !== undefined) {
     discoverPlan(deps, { project: plan.project, folder: plan.folder, orderId: plan.orderId, chatId: plan.cardChatId ?? 0 },
@@ -1112,10 +1134,13 @@ export async function applyPlanAction(deps: PlanDeps, planId: number, action: Pl
     const content = matchingCardContent(deps, plan);
     if (content === undefined) return changedCard();
     if (action === "dismiss") return settle(deps, plan, "abandoned", action, "Candidate dismissed. The file remains in place.", opts.by);
-    const at = plan.cardChatId !== undefined && plan.cardMessageId !== undefined ? { chatId: plan.cardChatId, messageId: plan.cardMessageId } : undefined;
+    const delivered = plan.sentSha256 === plan.sha256 && planReviewedDigest(ledger, plan) === plan.exactSha256;
+    const at = delivered && plan.cardChatId !== undefined && plan.cardMessageId !== undefined ?
+      { chatId: plan.cardChatId, messageId: plan.cardMessageId } : undefined;
     const adopted = ledger.transaction(() => {
       const decisionId = at ? openReview(deps, plan, at, { chatId: at.chatId }) : undefined;
-      const row = ledger.upsertPlan({ ...plan, source: "adopted", gate: "approval", status: "sent", version: plan.version + 1, decisionId, sentSha256: plan.sha256 });
+      const row = ledger.upsertPlan({ ...plan, source: "adopted", gate: "approval", status: "sent", version: plan.version + 1,
+        decisionId, sentSha256: plan.sha256, cardChatId: at?.chatId, cardMessageId: at?.messageId });
       recordPlanReview(ledger, row, content);
       ledger.recordEvent("plan_adopted", { folder: plan.folder, data: { planId, version: row.version, sha256: plan.exactSha256, by: opts.by } });
       return row;

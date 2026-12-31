@@ -529,14 +529,19 @@ test("readPlansCfg keeps each well-typed field and falls back for the rest", () 
 test("content changed since the newest card (not yet sent): approve and execute are refused on every surface", async () => {
   const dir = repo();
   let fail = false;
-  const { ledger, deps } = rig({ postPlan: async () => (fail ? undefined : { chatId: 1, messageId: 2 }) });
+  let attemptedVersion: number | undefined;
+  const { ledger, deps } = rig({ postPlan: async card => {
+    attemptedVersion = card.version;
+    return fail ? undefined : { chatId: 1, messageId: 2 };
+  } });
   put(dir, PLAN, BODY);
   await onRunEndPlans(deps, { project: "gold", folder: dir, chatId: 42 });
   fail = true;
   put(dir, PLAN, BODY + "- [ ] a step nobody reviewed\n");
   await onRunEndPlans(deps, { project: "gold", folder: dir, chatId: 42 });
   const plan = ledger.planByPath(dir, PLAN)!;
-  expect(plan.version).toBe(2);
+  expect(plan.version).toBe(3);
+  expect(plan.version).toBe(attemptedVersion!);
   expect((await applyPlanAction(deps, plan.id, "approve", 1)).ok).toBe(false);
   expect((await applyPlanAction(deps, plan.id, "approve")).ok).toBe(false);
   const { todo, submitted } = fakeTodo(ledger);

@@ -18,7 +18,7 @@ import { neoMcpServers } from "../src/engine/dispatch";
 import { recoverInterruptedDispatches } from "../src/engine/dispatch-report";
 import { DEFAULT_LANES_CFG } from "../src/engine/lanes";
 import { reviewQuestion } from "../src/engine/plan-review";
-import { applyPlanAction, DEFAULT_PLANS_CFG, exactPlanHash, reviewHash } from "../src/engine/plans";
+import { applyPlanAction, DEFAULT_PLANS_CFG, exactPlanHash, notePlanWritten, recordPlanReview, reviewHash } from "../src/engine/plans";
 
 const settle = () => new Promise((r) => setTimeout(r, 25));
 const LADDER = [60_000, 600_000];
@@ -339,7 +339,7 @@ test("boot recovery: a todo cut short by a restart becomes `retry`, not failed",
   expect(t.result).toContain("abc123");
 });
 
-for (const boundary of ["boot recovery", "run settlement", "boot with no card"] as const) test(`${boundary} preserves a private todo's existing plan hold`, async () => {
+for (const boundary of ["boot recovery", "run settlement", "boot with no card", "boot after a failed revision card"] as const) test(`${boundary} preserves a private todo's existing plan hold`, async () => {
   const { queue, ledger, folder, root, clock, runs } = setup();
   const todo = ledger.addTodo({ project: "eticket-v3", folder, brief: "make a change", workClass: "background", createdBy: "company" }, 1);
   const orderId = "interrupted-private-writer";
@@ -355,7 +355,7 @@ for (const boundary of ["boot recovery", "run settlement", "boot with no card"] 
   expect(ledger.setMainWorkspace(workspace, "reserved", { state: "running", orderId, updatedAt: 3 })).toBe(true);
 
   const document = "plan.md";
-  const content = "# Review this change\n- [ ] Do the work\n";
+  const content = "---\napproval: required\n---\n# Review this change\n- [ ] Do the work\n";
   mkdirSync(path);
   writeFileSync(join(path, document), content);
   const question = reviewQuestion(document, "Review this change");
@@ -365,8 +365,25 @@ for (const boundary of ["boot recovery", "run settlement", "boot with no card"] 
     project: todo.project, folder: path, path: document, title: "Review this change", status: decisionId ? "sent" : "draft", gate: "approval",
     source: "neo", orderId, version: 1, decisionId, heldAt: 4,
     sha256: reviewHash(content), exactSha256: exactPlanHash(content), stepsTotal: 1, stepsDone: 0,
+    ...(decisionId ? { sentSha256: reviewHash(content), sentAt: 5, cardChatId: 1, cardMessageId: 10 } : {}),
   });
   ledger.recordEvent("plan_held", { folder: path, orderId, data: { planId: plan.id, path: document } });
+  let finalContent = content;
+  if (boundary === "boot after a failed revision card") {
+    recordPlanReview(ledger, plan, content);
+    finalContent = content.replace("Do the work", "Revise the work");
+    writeFileSync(join(path, document), finalContent);
+    let deliveryAttempts = 0;
+    const revision = notePlanWritten({
+      ledger, cfg: DEFAULT_PLANS_CFG,
+      readPlan: (folder, file) => folder === path && file === document ? finalContent : undefined,
+      postPlan: async () => { deliveryAttempts++; return undefined; },
+    }, { folder: path, project: todo.project, orderId, chatId: 1 }, document, {
+      writtenContent: finalContent, previousContent: content, now: 1_000_000,
+    });
+    expect(await revision?.sent).toBe(false);
+    expect(deliveryAttempts).toBe(1);
+  }
 
   if (boundary === "run settlement") await queue._finishForTest({ orderId, ok: true, summary: "plan awaits approval" });
   else expect(queue.recover({ now: 100, lastCommit: () => undefined })).toBe(1);
@@ -384,10 +401,20 @@ for (const boundary of ["boot recovery", "run settlement", "boot with no card"] 
   expect(ledger.todoById(todo.id)?.status).toBe(decisionId ? "waiting" : "failed");
   expect(runs).toHaveLength(0);
   if (decisionId) {
-    const dropped = await applyPlanAction({ ledger, cfg: DEFAULT_PLANS_CFG }, plan.id, "drop", plan.version, { by: { via: "web" } });
-    expect(dropped.ok).toBe(true);
+    const current = ledger.planById(plan.id)!;
+    const actionDeps = { ledger, cfg: DEFAULT_PLANS_CFG };
+    const actor = { by: { via: "web" as const } };
+    if (boundary === "boot after a failed revision card") {
+      expect(current.exactSha256).toBe(exactPlanHash(finalContent));
+      expect(current.version).toBeGreaterThan(plan.version);
+      expect((await applyPlanAction(actionDeps, plan.id, "drop", plan.version, actor)).ok).toBe(false);
+      expect(ledger.todoById(todo.id)).toMatchObject({ status: "waiting", waitingOn: decisionId });
+    }
+    const dropped = await applyPlanAction(actionDeps, plan.id, "drop", current.version, actor);
+    expect(dropped).toMatchObject({ ok: true, text: "Plan cancelled. The file remains in place." });
     expect(ledger.todoById(todo.id)?.status).toBe("cancelled");
-    expect(readFileSync(join(path, document), "utf8")).toBe(content);
+    expect(ledger.decisionById(decisionId)?.status).toBe("answered");
+    expect(readFileSync(join(path, document), "utf8")).toBe(finalContent);
     await queue.pump();
     expect(runs).toHaveLength(0);
   }

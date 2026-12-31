@@ -249,8 +249,19 @@ export interface RunHandlers {
 /** Reasoning effort: "low" = minimal thinking / fastest responses … "max" = deepest. */
 export type EffortLevel = "low" | "medium" | "high" | "xhigh" | "max";
 
+export class SdkStartRefusal extends Error {
+  constructor(readonly reason: string, text: string) { super(text); }
+}
+
+export function assertSdkStartAllowed(check: RunDeps["beforeSdkStart"]): void {
+  const refusal = check?.();
+  if (refusal) throw new SdkStartRefusal(refusal.reason, refusal.text);
+}
+
 /** Per-run dependencies/config: an injectable query (tests) and optional SDK options. */
 export interface RunDeps {
+  /** Synchronous engine admission check after preparation and before the first SDK instruction. */
+  beforeSdkStart?: () => { reason: string; text: string } | undefined;
   /** Trusted engine config for the finite native Codex project-index read capability (ADR-0168). */
   codebaseMemoryBin?: string;
   /** Drain engine-owned operations and refresh confined facts after the SDK ends, before final observation. */
@@ -2447,7 +2458,7 @@ function startClaudeOrder(
   let stopped: RunStop | undefined; // set only by interrupt(stop), ADR-0167
   const withStop = (result: RunResult): RunResult => (stopped ? { ...result, stopped } : result);
 
-  const open = async (d: RunDeps) => {
+  const open = async (d: RunDeps, first: boolean) => {
     handlers.onEvent?.("session_start", { folder: order.folder, resume: !!d.resume });
     // Long-running sessions need the CLI's settled signal (see tracked.onSessionState above).
     const withState: RunDeps = { ...d, env: { ...(d.env ?? {}), [SESSION_STATE_EVENTS_ENV]: "1" } };
@@ -2463,12 +2474,13 @@ function startClaudeOrder(
       }
       if (closeRequested) return heldResult("interrupted");
     }
+    if (first) assertSdkStartAllowed(d.beforeSdkStart);
     queryObj = query({ prompt: channel.iterator, options });
     return consumeStream(queryObj, { ...tracked, onTurnComplete: (result) => tracked.onTurnComplete?.(withStop(result)) }, d);
   };
 
   const done = (async () => {
-    const first = await open(deps);
+    const first = await open(deps, true);
     if (!first.resumeMissing || !deps.resume) {
       channel.stopRecording();
       return first;
@@ -2490,7 +2502,7 @@ function startClaudeOrder(
     clearIdleGrace();
     clearBgWait();
     toolCalls = createToolCalls();
-    return open({ ...deps, resume: undefined });
+    return open({ ...deps, resume: undefined }, false);
   })().finally(() => {
     inTurn = false; // the run is over — it cannot still be processing a turn
     clearBgWait();
@@ -2629,6 +2641,7 @@ function startCodexOrder(
             const client = await makeCodexClient(turnDeps.deps, order, bridges, () => interruptRequested);
             if (interruptRequested) break;
             const options = codexThreadOptions(order, turnDeps.deps);
+            if (initialTurn) assertSdkStartAllowed(turnDeps.deps.beforeSdkStart);
             const thread = threadId ? client.resumeThread(threadId, options) : client.startThread(options);
             const input = codexTurnInput(next.text, turnDeps.deps);
             currentAbort = new AbortController();
@@ -2664,6 +2677,7 @@ function startCodexOrder(
       closeQueue();
       if (turnActive) observe(() => handlers.onTurnEnd?.());
       turnActive = false;
+      if (err instanceof SdkStartRefusal) throw err;
       const reason = err instanceof Error ? err.message : String(err);
       const sessionConflict = isCodexWriterConflict(reason);
       final = { ok: false, sessionId: final.sessionId, summary: reason, costUsd: 0,

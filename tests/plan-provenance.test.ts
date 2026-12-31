@@ -6,7 +6,8 @@ import { execFileSync } from "node:child_process";
 import { Database } from "bun:sqlite";
 import { MIGRATIONS, migrate } from "../src/engine/ledger-migrations";
 import { openLedger } from "../src/engine/ledger";
-import { applyPlanAction, DEFAULT_PLANS_CFG, headSha, onRunEndPlans, planActions, planState, reviewHash } from "../src/engine/plans";
+import { applyPlanAction, DEFAULT_PLANS_CFG, exactPlanHash, headSha, onRunEndPlans, planActions, planReviewedDigest, planState, reviewHash,
+  type EditPlanCard, type PostPlan } from "../src/engine/plans";
 import type { TodoQueue } from "../src/engine/todo-queue";
 import { createPlanWatch } from "../src/engine/plan-watch";
 import en from "../src/frontends/web/locales/en/console.json";
@@ -15,6 +16,101 @@ import ar from "../src/frontends/web/locales/ar/console.json";
 const path = "docs/superpowers/plans/insurance.md";
 const content = "# Insurance development\n- [ ] Add wallet settings\n";
 const operator = { by: { via: "web" as const } };
+
+test("a revised plan cannot reuse the first in-flight Telegram review version", async () => {
+  const folder = mkdtempSync(join(tmpdir(), "neo-plan-first-upload-"));
+  const file = join(folder, path);
+  const ledger = openLedger(":memory:");
+  const upload = Promise.withResolvers<void>();
+  const entered = Promise.withResolvers<void>();
+  const sent: Array<{ version: number; bytes: string }> = [];
+  const postPlan: PostPlan = async (card, _path, _caption, bytes) => {
+    const messageId = sent.push({ version: card.version, bytes });
+    if (messageId === 1) {
+      entered.resolve();
+      await upload.promise;
+    }
+    return { chatId: 1, messageId };
+  };
+  const deps = { ledger, cfg: DEFAULT_PLANS_CFG, postPlan };
+  const run = { project: "synthetic", folder, chatId: 1, forceApproval: true };
+  const watch = createPlanWatch(deps, () => run);
+  try {
+    mkdirSync(join(file, ".."), { recursive: true });
+    writeFileSync(file, content);
+    watch.written(path, content, null);
+    await entered.promise;
+    const revision = content + "\n- [ ] Verify ledger audit\n";
+    writeFileSync(file, revision);
+    watch.written(path, revision, content);
+    upload.resolve();
+    await watch.settled();
+    await onRunEndPlans(deps, run, { paths: [path] });
+    expect(sent).toEqual([{ version: 1, bytes: content }, { version: 2, bytes: revision }]);
+    const current = ledger.planByPath(folder, path)!;
+    expect(planReviewedDigest(ledger, current)).toBe(exactPlanHash(revision));
+    expect((await applyPlanAction(deps, current.id, "approve", sent[0]!.version, operator)).text).toContain("newest is v2");
+  } finally {
+    upload.resolve();
+    await watch.settled();
+    ledger.close?.();
+    rmSync(folder, { recursive: true, force: true });
+  }
+});
+
+for (const delivered of [true, false]) {
+  test(`adoption uses only the explicitly ${delivered ? "delivered" : "reviewed web"} candidate version`, async () => {
+    const folder = mkdtempSync(join(tmpdir(), "neo-plan-adoption-card-"));
+    const file = join(folder, path);
+    const ledger = openLedger(":memory:");
+    const attachments = new Map<number, string>();
+    const edits: Array<{ messageId: number; actions: string[] }> = [];
+    let allowPost = true;
+    const postPlan: PostPlan = async (_card, _path, _caption, bytes) => {
+      if (!allowPost) return undefined;
+      const messageId = attachments.size + 1;
+      attachments.set(messageId, bytes);
+      return { chatId: 1, messageId };
+    };
+    const editPlan: EditPlanCard = async ({ messageId }, card) => {
+      edits.push({ messageId, actions: card.actions });
+      return true;
+    };
+    const deps = { ledger, cfg: DEFAULT_PLANS_CFG, postPlan, editPlan };
+    const run = { project: "synthetic", folder, chatId: 1 };
+    try {
+      mkdirSync(join(file, ".."), { recursive: true });
+      writeFileSync(file, content);
+      await onRunEndPlans(deps, run, { paths: [path] });
+      expect(attachments.get(1)).toBe(content);
+      allowPost = delivered;
+      const revision = content + "\n- [ ] Verify ledger audit\n";
+      writeFileSync(file, revision);
+      await onRunEndPlans(deps, run, { paths: [path] });
+      const candidate = ledger.planByPath(folder, path)!;
+      expect(planState(candidate)).toBe("candidate");
+      expect(planReviewedDigest(ledger, candidate)).toBe(delivered ? exactPlanHash(revision) : undefined);
+      edits.length = 0;
+      expect((await applyPlanAction(deps, candidate.id, "adopt", candidate.version, operator)).ok).toBe(true);
+      const adopted = ledger.planById(candidate.id)!;
+      expect(planReviewedDigest(ledger, adopted)).toBe(exactPlanHash(revision));
+      if (delivered) {
+        expect(attachments.get(2)).toBe(revision);
+        expect(adopted.cardMessageId).toBe(2);
+        expect(ledger.decisionById(adopted.decisionId!)?.decisionMessageId).toBe(2);
+        expect(edits).toEqual([{ messageId: 2, actions: ["approve", "changes", "drop"] }]);
+      } else {
+        expect(adopted.cardMessageId).toBeUndefined();
+        expect(adopted.decisionId).toBeUndefined();
+        expect(attachments.get(1)).toBe(content);
+        expect(edits).toEqual([]);
+      }
+    } finally {
+      ledger.close?.();
+      rmSync(folder, { recursive: true, force: true });
+    }
+  });
+}
 
 test("verified writes survive restart while external edits and concurrent writes remain candidates", async () => {
   const folder = mkdtempSync(join(tmpdir(), "neo-plan-provenance-"));

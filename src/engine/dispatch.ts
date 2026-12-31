@@ -87,7 +87,7 @@ import type { SpendLabels } from "./spend-sink";
 import type { UsageMeter } from "./usage";
 import { noteProjectStart, type TrustStore } from "./trust";
 import { engineTimeouts, stopHookTimeoutS } from "./limits";
-import { runOrder, startOrder, type RunDeps, type RunResult, type RunTokens } from "./session-runner";
+import { assertSdkStartAllowed, runOrder, SdkStartRefusal, startOrder, type RunDeps, type RunResult, type RunTokens } from "./session-runner";
 import { soloEnabled, SoloHold } from "./solo-worker";
 import { createHash } from "node:crypto";
 import {
@@ -667,6 +667,8 @@ export interface DispatchHooks {
   onPreparingHandoff?: () => void;
   /** Recheck a queued launch after preparation, before recording an order. */
   recheckLaunch?: () => { reason: string; text: string } | undefined;
+  /** Recheck the accepted attempt after detached preparation and immediately before the SDK starts. */
+  beforeSdkStart?: (orderId: string) => { reason: string; text: string } | undefined;
   /** Bounded state labels only. The queue owns the clock and the attempt identity. */
   onQueuePhase?: (phase: "started" | "held" | "resumed" | "verifying" | "retry" | "verified" | "closed") => void;
   /** The brief was accepted: `run` = a fresh dispatch run started (its end calls `onEnd`), `delivered`
@@ -2008,7 +2010,7 @@ export async function dispatchToProject(
             baseline:ctx.baseline,startSha:ctx.startSha,files:ctx.guardFiles,measure:ctx.measure,planApproved:()=>planWatch?.approvedHeld() ?? false,onUp:up=>onSizeUp(up),now});
           const privatePlanDeps = planDepsFrom({...deps,readPlan:ctx.readPlan,planFileFacts:ctx.planFileFacts,changeFacts:ctx.changeFacts},deps.plans);
           if (deps.postPlan) planWatch=createPlanWatch(privatePlanDeps,()=>({project:verifyProject,folder:order.folder,startSha:ctx.startSha,cause:liveCause(),orderId:order.id,chatId:replyChat,...(movedToBig()?{forceApproval:true}:{})}),{
-            onHold:p=>{planBlock.hold(p);guard!.raise('big',{rule:'plan'});},onRelease:()=>planBlock.release(),keepUnpostedHold:true,mayHold:()=>(deps.plans ?? DEFAULT_PLANS_CFG).send && guard!.size()!=='quick',stream:()=>guard!.size()==='big',now});
+            onHold:p=>{planBlock.hold(p);guard!.raise('big',{rule:'plan'});},onRelease:()=>planBlock.release(),privateWorkspace:true,mayHold:()=>(deps.plans ?? DEFAULT_PLANS_CFG).send && guard!.size()!=='quick',stream:()=>guard!.size()==='big',now});
           if (deps.contextPolicy) watch=createCheckpointWatch({folder:order.folder,cfg:longCheckpointCfg(deps.contextPolicy,selectedRunDeps),windows:()=>contextWindows(deps.ledger,deps.contextPolicy!.windowTokensByModel,lastSessionId),
             uncommitted:()=>ctx.commitFinishGit.status(order.folder),pendingWork:()=> (runRef?.tools?.running().length ?? 0)>0 || (runRef?.tools?.liveBackground?.().length ?? 0)>0,
             launchWindowTokens:selectedRunDeps.contextTokens === 1000000 ? 1000000 : 200000,now,
@@ -2590,6 +2592,9 @@ export async function dispatchToProject(
     });
     const holdApproval = trackApprovals(deps.registry, session.id, queuePhase);
     queuePhase("started");
+    const beforeSdkStart = hooks.beforeSdkStart && (() => hooks.beforeSdkStart!(order.id));
+    assertSdkStartAllowed(beforeSdkStart);
+    const workspaceRunDeps = privateRuntime?.runDeps;
     const run = start(
       order,
       {
@@ -2857,8 +2862,9 @@ export async function dispatchToProject(
           noteRegistry(() => deps.registry.noteActivity(session.id, label, now()));
         },
       },
-      privateRuntime ? privateRuntime.runDeps : {
+      workspaceRunDeps ? (beforeSdkStart ? { ...workspaceRunDeps, beforeSdkStart } : workspaceRunDeps) : {
         ...selectedRunDeps,
+        ...(beforeSdkStart ? { beforeSdkStart } : {}),
         ...(requestedOwnWork === "codex" && worker === "subscription" ? { requestedProvider: requestedOwnWork } : {}),
         resume: gatedResume,
         spend: { labels: spendLabels("dispatch") },
@@ -3026,6 +3032,7 @@ export async function dispatchToProject(
         break;
       }
     } catch (e) {
+      if (e instanceof SdkStartRefusal) throw e;
       privateConsumerFailed=true;
       await stopLiveRun();
       result = {ok:false,sessionId:'',summary:e instanceof Error?e.message:String(e),costUsd:0,instructionObservation:'unavailable'};
@@ -3374,8 +3381,10 @@ export async function dispatchToProject(
     // failed run through the same exits a normal end uses.
     if (privateRuntime) { try { await privateRuntime.drain('abort');await privateRuntime.refresh(); } catch {} }
     const operatorStop = keptStop?.by.kind === "operator" ? keptStop : undefined;
-    const summary = operatorStop ? operatorStopLine(operatorStop, now()) : `failed to start: ${e instanceof Error ? e.message : String(e)}`;
-    const failure = operatorStop ? STOPPED_BY_OPERATOR : runProvider === "codex" && isCodexWriterConflict(summary) ? SESSION_CONFLICT_FAILURE : "launch";
+    const refusal = e instanceof SdkStartRefusal ? e : undefined;
+    const summary = operatorStop ? operatorStopLine(operatorStop, now()) : refusal?.message ?? `failed to start: ${e instanceof Error ? e.message : String(e)}`;
+    const failure = operatorStop ? STOPPED_BY_OPERATOR : refusal?.reason ??
+      (runProvider === "codex" && isCodexWriterConflict(summary) ? SESSION_CONFLICT_FAILURE : "launch");
     try {
       recordFinishedOrder(deps.ledger, order, { status: operatorStop ? "stopped" : "error", summary, readHead: readPrivateHead });
       recordDispatchEnd(deps.ledger, {

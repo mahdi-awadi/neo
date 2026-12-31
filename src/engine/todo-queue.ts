@@ -361,10 +361,16 @@ export function createTodoQueue(q: TodoQueueDeps): TodoQueue {
   };
   const planBuildKey = (id: number) => `plan-build:${id}`;
   const planBuildReceipt = (id: number) => ledger.getMeta(planBuildKey(id))?.value as (PlanApproval & { todoId: number }) | undefined;
-  const takeBackPlan = (todo: TodoRow, deps: Pick<DispatchDeps, "plans">) => {
+  const takeBackPlan = (todo: TodoRow, deps: Pick<DispatchDeps, "plans">, admission?: PlanApproval & { todoId: number }) => {
     const plan = todo.planId === undefined ? undefined : ledger.planById(todo.planId);
-    const receipt = planBuildReceipt(todo.id);
-    if (plan && receipt?.todoId === todo.id) renewCancelledPlanReview({ ledger, cfg: deps.plans ?? DEFAULT_PLANS_CFG }, plan, receipt, todo.id);
+    if (!plan?.exactSha256 || storedWizardPlan(ledger, plan.id) !== undefined) return;
+    const receipt = admission ?? planBuildReceipt(todo.id);
+    const bound = receipt?.todoId === todo.id && receipt.planId === plan.id && receipt.folder === plan.folder &&
+      receipt.project === plan.project && receipt.path === plan.path && typeof receipt.sha256 === "string" &&
+      /^[a-f0-9]{64}$/.test(receipt.sha256) && Number.isSafeInteger(receipt.version) && receipt.version >= 0;
+    if (bound ? receipt.version !== plan.version || receipt.sha256 !== plan.exactSha256 :
+      todo.startedAt !== undefined || ledger.hasOrderForTodo(todo.id)) return;
+    renewCancelledPlanReview({ ledger, cfg: deps.plans ?? DEFAULT_PLANS_CFG }, plan, todo.id);
   };
   /** Every todo the queue makes (ADR-0059): with its summary — the one it carries (a continuation keeps its
    *  task's), else the brief's own at once. A new brief also asks the summarizer for a better line, which
@@ -986,15 +992,20 @@ export function createTodoQueue(q: TodoQueueDeps): TodoQueue {
     const privateHold = privatePlanHold(ledger, t);
     if (privateHold) return { kind: "refused", reason: "plan_held", text: parkPrivatePlan(t, privateHold, now()) };
     const ordinaryPlan = t.planId !== undefined && storedWizardPlan(ledger, t.planId) === undefined;
-    const stalePlan = (): boolean => {
+    const admissionReceipt = ordinaryPlan ? planBuildReceipt(t.id) : undefined;
+    let refusedBeforeSdk = false;
+    const stalePlan = (runningOrder?: string): boolean => {
       if (!ordinaryPlan) return false;
       const current = ledger.todoById(t.id);
       const row = ledger.planById(t.planId!);
       const receipt = planBuildReceipt(t.id);
-      return current?.status !== "queued" || current.folder !== t.folder || current.planId !== t.planId ||
-        current.startedAt !== undefined || current.orderId !== undefined || ledger.hasOrderForTodo(t.id) ||
+      const ownerMatches = runningOrder === undefined ?
+        current?.status === "queued" && current.startedAt === undefined && current.orderId === undefined && !ledger.hasOrderForTodo(t.id) :
+        current?.status === "running" && current.orderId === runningOrder && ledger.orderFacts(runningOrder).todoId === t.id;
+      return !current || !ownerMatches || current.folder !== t.folder || current.planId !== t.planId ||
         !row || row.status !== "executing" || row.todoId !== t.id || row.folder !== t.folder || row.project !== t.project ||
         t.lane !== "main" || t.execution !== "exclusive" || t.createdBy !== "operator" || receipt?.todoId !== t.id ||
+        !matchesPlanApproval(admissionReceipt, receipt) ||
         !matchesPlanApproval(exactPlanApproval({ ledger, cfg: l.deps.plans ?? DEFAULT_PLANS_CFG }, row, row.version), receipt);
     };
     const refuseStalePlan = (): Extract<LaunchOutcome, { kind: "refused" }> => {
@@ -1168,6 +1179,11 @@ export function createTodoQueue(q: TodoQueueDeps): TodoQueue {
           if (ordinaryPlan && registry.findByFolder(t.folder)?.status === "running") return { reason: "busy", text: "The plan build waits for its own order." };
           return checkPrBranch();
         } : undefined,
+        ...(ordinaryPlan ? { beforeSdkStart: (orderId: string) => {
+          if (!stalePlan(orderId)) return;
+          refusedBeforeSdk = true;
+          return { reason: "plan_version_changed", text: "The approved plan version changed. Review it again before building." };
+        } } : {}),
         // A transfer can spend most of a minute writing its note before
         // admission. Explain that wait now without releasing the claim.
         onPreparingHandoff: () => writeWait(t, "handing off", waitWords("handing off")),
@@ -1214,7 +1230,7 @@ export function createTodoQueue(q: TodoQueueDeps): TodoQueue {
           // A best-of-N attempt's end waits for the pick: only the kept attempt is finished (ADR-0120).
           if(pre?.member){pre.member.ended(end);return;}
           if(requiresFinalization && captured)ends.set(captured.orderId,end);
-          return finish(end, l);
+          return finish(end, l, refusedBeforeSdk ? admissionReceipt : undefined);
         },
         ...(requiresFinalization ? {onFinalized:async (attempt:TodoAttempt,result:import('./main-workspace-types').FinalizationResult)=>{
           if(!captured || attempt.orderId!==captured.orderId || attempt.todoId!==captured.todoId
@@ -1386,10 +1402,22 @@ export function createTodoQueue(q: TodoQueueDeps): TodoQueue {
 
   /** A dispatch run of a todo ended: record it, apply the failure policy, release the next one,
    *  and send the operator ONE line about the transition (none when the queue is empty). */
-  const finish = async (raw: TodoEnd, l: TodoLauncher): Promise<void> => {
+  const finish = async (raw: TodoEnd, l: TodoLauncher, admission?: PlanApproval & { todoId: number }): Promise<void> => {
     live.delete(raw.orderId);
     const t = ledger.todoByOrder(raw.orderId);
     if (!t || t.status !== "running") return;
+    if (raw.failure === "plan_version_changed" && t.planId !== undefined && storedWizardPlan(ledger, t.planId) === undefined) {
+      ledger.transaction(() => {
+        closeUnrun(t.id, "cancelled", raw.summary);
+        takeBackPlan(t, l.deps, admission);
+        settleWait(t);
+      });
+      refresh(l.deps, t.cause);
+      notice(l, t, `${t.project}: #${t.id} ${raw.summary}`);
+      await releaseFolder(t.folder, l);
+      await pumpSides(l);
+      return;
+    }
     if (!raw.ok && classifyEnd(raw.failure).transient && requiresEffectReview(ledger, t, raw.failure)) raw = { ...raw, failure: "effect_unknown" };
     const review = raw.failure === "no_progress" || raw.failure === "effect_unknown" ? raw.failure : undefined;
     // Enforce mode (spec §5): an end that carries a verdict is decided by the verdict; one without
