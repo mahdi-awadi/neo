@@ -166,6 +166,8 @@ test("every dynamic key exists in EN and AR, and AR is translated", () => {
     "item.plan.download", "item.plan.loading", "item.plan.missing", "item.plan.previewChanged", "item.plan.reviewRequired", "item.about",
     "item.plan.confirmDrop", "item.plan.confirmDismiss", "item.plan.confirmAdopt",
     "threads.planAction.drop", "threads.planAction.dismiss", "threads.planAction.adopt", "threads.planAction.review",
+    "threads.planState.verification-blocked", "threads.planState.reconciliation", "threads.planState.reconciliation-blocked",
+    "card.tg.planVerificationBlocked", "card.tg.planReconciliation", "card.tg.planReconciliationBlocked",
     ...["queued", "running", "retry", "waiting", "failed", "done", "cancelled"].map((k) => `todoDetail.status.${k}`),
     "pins.pinned", "pins.unpinned", "pins.hidden",
     "pins.title", "pins.more", "pins.less", "pins.hide", "pins.pin", "pins.unpin", "pins.toggle", "pins.noProject",

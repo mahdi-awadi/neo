@@ -573,6 +573,9 @@
       "approved": "معتمدة",
       "building": "قيد البناء",
       "done": "منتهية",
+      "verification-blocked": "تم التنفيذ · التحقّق متعذّر",
+      "reconciliation": "تحتاج نسخة الخطة إلى المطابقة",
+      "reconciliation-blocked": "التحقّق متعذّر · تحتاج نسخة الخطة إلى المطابقة",
       "dropped": "متروكة",
       "candidate": "خطة مرشحة من مصدر خارجي أو غير مؤكد",
       "dismissed": "مستبعدة"
@@ -1210,7 +1213,10 @@
       "planDropped": "✖ أُسقطت {{on}}",
       "planApproved": "✅ تمت الموافقة {{on}} — يبدأ زر الموافقة والبناء العمل",
       "planBuilding": "🔨 قيد البناء{{todo}} · بدأ {{on}}",
-      "planDone": "✅ تم{{sha}} · {{done}}/{{total}} خطوات · {{on}}"
+      "planDone": "✅ تم{{sha}} · {{done}}/{{total}} خطوات · {{on}}",
+      "planVerificationBlocked": "⚠️ تم التنفيذ · التحقّق متعذّر",
+      "planReconciliation": "⚠️ تحتاج النسخة الدقيقة من الخطة إلى المطابقة",
+      "planReconciliationBlocked": "⚠️ التحقّق متعذّر · تحتاج نسخة الخطة إلى المطابقة"
     },
     "result": {
       "allowed": "تم السماح",

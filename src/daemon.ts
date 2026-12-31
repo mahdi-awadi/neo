@@ -145,7 +145,7 @@ import { createLaunchProbes } from "./engine/launch-probes";
 import { composeMainWorkspace } from "./engine/main-workspace-compose";
 import { makeExecutorPathReader } from "./engine/main-check-executor";
 import { createTrace } from "./engine/trace";
-import { DEFAULT_PLANS_CFG, planDepsFrom } from "./engine/plans";
+import { DEFAULT_PLANS_CFG, planDepsFrom, recoverPlanExecutions } from "./engine/plans";
 import type { ParallelCfg } from "./engine/parallel-cfg";
 import { createEngineUpdater, registryBusy } from "./engine/update-engine";
 import { DEFAULT_CUSTOMER_SESSIONS_CFG } from "./engine/customer-session";
@@ -834,6 +834,9 @@ async function main(): Promise<void> {
       cfg.faults,
     ),
   );
+  faults.contain("plans.reconcileRecovery", () => recoverPlanExecutions(
+    planDepsFrom({ ledger, editPlan, trace, verifyCfg: cfg.verify }, cfg.plans),
+  ));
 
   // The toolchain updater (ADR-0009): a deterministic engine job, not a loop. It never restarts the
   // daemon — an SDK bump lands on master behind green tests and waits for the operator's restart.
@@ -1103,7 +1106,7 @@ async function main(): Promise<void> {
           cfg,
           store: ledger, // feeds the LEARNED cache-TTL resume gate (Ledger satisfies LoopStore)
           trace,
-          plans: postPlan ? planDepsFrom({ ledger, postPlan, editPlan, trace, todo }, cfg.plans) : undefined,
+          plans: postPlan ? planDepsFrom({ cfg, ledger, postPlan, editPlan, trace, todo }, cfg.plans) : undefined,
           alert: alertOperator,
           spendBook: spend.book,
           archive,
@@ -1353,7 +1356,7 @@ async function main(): Promise<void> {
   const cards = createCardActions({
     ledger, registry, desk, bus, trace,
     answers: { worker: cfg.providers.ownWork, todo, ...(prWiring.engine ? { engine: prWiring.engine } : {}) },
-    plans: () => planDepsFrom({ ledger, postPlan, editPlan, trace, todo, registry }, cfg.plans),
+    plans: () => planDepsFrom({ cfg, ledger, postPlan, editPlan, trace, todo, registry }, cfg.plans),
     attention: () => attentionDepsFrom({ ledger, registry, todo, trace, cfg, pr: prWiring, ...(deployFront.attention ? { deploy: deployFront.attention } : {}) }),
     tools: () => ({ registry, ledger, cfg: cfg.toolControl ?? DEFAULT_TOOL_CONTROL_CFG }),
     // Customer inbox drafting and Send: behind the seam of card-inbox.ts (the history firewall keeps the inbox off card-actions' imports).

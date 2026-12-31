@@ -573,6 +573,9 @@
       "approved": "approved",
       "building": "building",
       "done": "done",
+      "verification-blocked": "Implemented · verification blocked",
+      "reconciliation": "Plan version needs reconciliation",
+      "reconciliation-blocked": "Verification blocked · plan version needs reconciliation",
       "dropped": "dropped",
       "candidate": "External or unverified candidate",
       "dismissed": "dismissed"
@@ -1210,7 +1213,10 @@
       "planDropped": "✖ Dropped {{on}}",
       "planApproved": "✅ approved {{on}} — Approve & build starts it",
       "planBuilding": "🔨 building{{todo}} · started {{on}}",
-      "planDone": "✅ done{{sha}} · {{done}}/{{total}} steps · {{on}}"
+      "planDone": "✅ done{{sha}} · {{done}}/{{total}} steps · {{on}}",
+      "planVerificationBlocked": "⚠️ Implemented · verification blocked",
+      "planReconciliation": "⚠️ The exact plan version needs reconciliation",
+      "planReconciliationBlocked": "⚠️ Verification blocked · plan version needs reconciliation"
     },
     "result": {
       "allowed": "Allowed",

@@ -1,13 +1,13 @@
 import { expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, relative } from "node:path";
 import { execFileSync } from "node:child_process";
 import { Database } from "bun:sqlite";
 import { MIGRATIONS, migrate } from "../src/engine/ledger-migrations";
 import { openLedger } from "../src/engine/ledger";
-import { applyPlanAction, DEFAULT_PLANS_CFG, exactPlanHash, headSha, onRunEndPlans, planActions, planReviewedDigest, planState, reviewHash,
-  type EditPlanCard, type PostPlan } from "../src/engine/plans";
+import { applyPlanAction, DEFAULT_PLANS_CFG, exactPlanApproval, exactPlanHash, headSha, notePlanWritten, onRunEndPlans, planActions, planReviewedDigest, planState, recoverPlanExecutions, reviewHash,
+  type EditPlanCard, type PlanRun, type PostPlan } from "../src/engine/plans";
 import type { TodoQueue } from "../src/engine/todo-queue";
 import { createPlanWatch } from "../src/engine/plan-watch";
 import en from "../src/frontends/web/locales/en/console.json";
@@ -282,5 +282,274 @@ test("legacy unapproved cards require candidate review and a separate exact appr
   } finally {
     ledger.close?.();
     rmSync(folder, { recursive: true, force: true });
+  }
+});
+
+const correctivePlan = "docs/superpowers/plans/corrective.md";
+const correctiveSpec = "docs/superpowers/specs/corrective.md";
+const correctiveDocuments = [
+  [correctivePlan, "# Corrective implementation\n\n[Spec](../specs/corrective.md)\n\n- [ ] Correct the startup label\n- [ ] Check the result\n"],
+  [correctiveSpec, "# Corrective design\n\nCorrect the startup label.\n"],
+] as const;
+const parkedDocuments = [
+  ["docs/superpowers/plans/parked.md", "# Parked implementation\n\n[Spec](../specs/parked.md)\n\n- [ ] Prepare the access rules\n"],
+  ["docs/superpowers/specs/parked.md", "# Parked design\n\nPrepare the access rules.\n"],
+] as const;
+
+function executedPlanFixture() {
+  const root = mkdtempSync(join(tmpdir(), "neo-executed-plans-"));
+  const folder = join(root, "project");
+  mkdirSync(folder);
+  const db = join(root, "ledger.sqlite");
+  let ledger = openLedger(db);
+  const git = (...args: string[]) => execFileSync("git", args, { cwd: folder, encoding: "utf8" }).trim();
+  const commit = (title: string) => {
+    git("add", "--all");
+    git("-c", "user.name=Test", "-c", "user.email=test@example.test", "commit", "-qm", title);
+    return git("rev-parse", "HEAD");
+  };
+  const write = (relative: string, bytes: string) => {
+    const file = join(folder, relative);
+    mkdirSync(join(file, ".."), { recursive: true });
+    writeFileSync(file, bytes);
+  };
+  git("init", "-q");
+  write("src/start.ts", 'export const label = "old";\n');
+  commit("Baseline");
+  const posts: Array<{ path: string; version: number; actions: string[]; bytes: string; messageId: number }> = [];
+  const postPlan: PostPlan = async (card, absolutePath, _caption, bytes) => {
+    const messageId = posts.length + 1;
+    posts.push({ path: relative(folder, absolutePath), version: card.version, actions: card.actions, bytes, messageId });
+    return { chatId: 1, messageId };
+  };
+  const edits: Array<{ messageId: number; actions: string[] }> = [];
+  const editPlan: EditPlanCard = async ({ messageId }, card) => {
+    edits.push({ messageId, actions: card.actions });
+    return true;
+  };
+  const submissions: unknown[] = [];
+  const todo = {
+    launcher: () => ({ deps: {}, replyChat: 1 }),
+    submit: async (request: unknown) => { submissions.push(request); return "Queued"; },
+  } as unknown as TodoQueue;
+  const deps = () => ({ ledger, cfg: DEFAULT_PLANS_CFG, postPlan, editPlan, todo });
+  const begin = (orderId: string): PlanRun & { orderId: string; startSha: string; todoId: number } => {
+    const project = "synthetic";
+    const startSha = git("rev-parse", "HEAD");
+    const task = ledger.addTodo({ project, folder, brief: orderId, workClass: "interactive",
+      createdBy: "operator", workKind: "bug" });
+    ledger.recordOrder({ id: orderId, folder, source: "neo", task: orderId, chatId: 1, createdAt: 1 });
+    ledger.setOrderStart(orderId, { todoId: task.id, verifyMode: "observe", workKind: "bug", baseSha: startSha });
+    ledger.updateTodo(task.id, { orderId, status: "running", startedAt: 2 });
+    return { project, folder, startSha, orderId, chatId: 1, todoId: task.id };
+  };
+  const verifiedWrite = async (run: PlanRun, relative: string, bytes: string, previous: string | null = null) => {
+    write(relative, bytes);
+    const result = notePlanWritten(deps(), run, relative, {
+      writtenContent: bytes, previousContent: previous, stream: false, mayHold: false,
+    });
+    expect(result).toBeDefined();
+    await result?.sent;
+  };
+  const ownCommit = (run: ReturnType<typeof begin>, title: string) => {
+    const sha = commit(title);
+    ledger.recordRunCommits([{ folder, orderId: run.orderId, todoId: run.todoId, sha,
+      committedAt: 3, at: 4 }]);
+    return sha;
+  };
+  const finish = (run: ReturnType<typeof begin>) => {
+    ledger.recordOutcome(run.orderId, "done", "Worker finished", 5);
+    ledger.updateTodo(run.todoId, { status: "done", endedAt: 5 });
+  };
+  const settle = (run: ReturnType<typeof begin>, head: string, verdict: "ready" | "blocked") => {
+    const checking = verdict === "ready";
+    const verificationId = checking
+      ? ledger.recordVerification({ orderId: run.orderId, todoId: run.todoId, folder, project: run.project,
+        workKind: "bug", trigger: "observe", headSha: head, baseSha: run.startSha, envId: "fixture",
+        required: ["checks", "review"], result: "pass", reason: "all checks passed", evidence: [], findings: [],
+        startedAt: 6, endedAt: 7 })
+      : undefined;
+    const reason = checking ? "all checks passed" : "frozen checks remain blocked";
+    ledger.setOrderEnd(run.orderId, { headSha: head, verdict, verdictReason: reason, verificationId,
+      claim: { status: verdict, summary: reason, ran: [], changed: [], ref: { commit: head }, risks: [], assumptions: [] } });
+  };
+  const rediscover = (run: PlanRun, documents: readonly (readonly [string, string])[]) =>
+    onRunEndPlans(deps(), run, { paths: documents.map(([relative]) => relative) });
+  const row = (relative: string) => ledger.planByPath(folder, relative)!;
+  return {
+    folder, deps, begin, write, verifiedWrite, ownCommit, finish, settle, rediscover, row, posts, edits, submissions,
+    reopen() { ledger.close?.(); ledger = openLedger(db); },
+    close() { ledger.close?.(); rmSync(root, { force: true, recursive: true }); },
+  };
+}
+
+for (const [verdict, expected] of [["ready", "done"], ["blocked", "verification-blocked"]] as const) {
+  test(`an executed spec and plan retain their ${expected} outcome after restart without a new build`, async () => {
+    const f = executedPlanFixture();
+    try {
+      const parked = f.begin("design-only");
+      for (const [relative, bytes] of parkedDocuments) await f.verifiedWrite(parked, relative, bytes);
+      const parkedHead = f.ownCommit(parked, "Parked design and implementation proposal");
+      f.finish(parked);
+      f.settle(parked, parkedHead, "blocked");
+      await f.rediscover(parked, parkedDocuments);
+      const before = parkedDocuments.map(([relative]) => f.row(relative));
+      for (const row of before) expect(planActions(row)).toContain("approve");
+
+      const correction = f.begin("corrective-build");
+      for (const [relative, bytes] of correctiveDocuments) await f.verifiedWrite(correction, relative, bytes);
+      f.ownCommit(correction, "Describe the correction");
+      f.write("src/start.ts", 'export const label = "corrected";\n');
+      const head = f.ownCommit(correction, "Implement the correction");
+      await f.rediscover(correction, correctiveDocuments);
+      const cards = correctiveDocuments.map(([relative]) => f.row(relative));
+      f.finish(correction);
+      for (const card of cards) {
+        expect(exactPlanApproval(f.deps(), card, card.version)).toBeDefined();
+        expect((await applyPlanAction(f.deps(), card.id, "approve", card.version, operator)).ok).toBe(false);
+      }
+      expect(f.submissions).toEqual([]);
+      f.settle(correction, head, verdict);
+
+      f.reopen();
+      await recoverPlanExecutions(f.deps());
+      await recoverPlanExecutions(f.deps());
+      await f.rediscover(correction, correctiveDocuments);
+      expect(parkedDocuments.map(([relative]) => f.row(relative))).toEqual(before);
+      for (const [index, [relative, bytes]] of correctiveDocuments.entries()) {
+        const row = f.row(relative);
+        const prior = cards[index]!;
+        expect(planState(row)).toBe(expected);
+        expect(planActions(row)).toEqual([]);
+        expect(row).toMatchObject({ id: prior.id, version: prior.version, exactSha256: exactPlanHash(bytes) });
+        if (prior.decisionId) expect(f.deps().ledger.decisionById(prior.decisionId)?.status).not.toBe("open");
+        expect(exactPlanApproval(f.deps(), row, row.version)).toBeUndefined();
+        for (const action of ["approve", "execute", "anyway", "after"] as const) {
+          expect((await applyPlanAction(f.deps(), row.id, action, prior.version, operator)).ok).toBe(false);
+        }
+        expect(readFileSync(join(f.folder, relative), "utf8")).toBe(bytes);
+        const deliveries = f.posts.filter(post => post.path === relative);
+        expect(deliveries).toHaveLength(prior.cardMessageId === undefined ? 0 : 1);
+        if (prior.cardMessageId !== undefined) {
+          expect(deliveries[0]).toMatchObject({ version: prior.version, messageId: prior.cardMessageId, bytes });
+          expect(planReviewedDigest(f.deps().ledger, prior)).toBe(exactPlanHash(bytes));
+          if (deliveries[0]!.actions.includes("approve")) {
+            expect(f.edits.findLast(edit => edit.messageId === prior.cardMessageId)?.actions).toEqual([]);
+          }
+        }
+      }
+      expect(f.submissions).toEqual([]);
+      expect(f.deps().ledger.listTodos({ folder: f.folder })).toHaveLength(2);
+    } finally {
+      f.close();
+    }
+  });
+}
+
+test("a legacy card with unknown exact bytes cannot offer a second build for its blocked owner", async () => {
+  const f = executedPlanFixture();
+  try {
+    const correction = f.begin("legacy-build");
+    for (const [relative, bytes] of correctiveDocuments) f.write(relative, bytes);
+    f.ownCommit(correction, "Describe the legacy correction");
+    f.write("src/start.ts", 'export const label = "corrected";\n');
+    const head = f.ownCommit(correction, "Implement the legacy correction");
+    f.finish(correction);
+    f.settle(correction, head, "blocked");
+    const { ledger } = f.deps();
+    const legacy = correctiveDocuments.map(([relative, bytes], index) => {
+      const cardMessageId = 11 + index;
+      const decisionId = ledger.openDecision({ kind: "decision", project: correction.project, folder: f.folder,
+        orderId: correction.orderId, chatId: 1, question: "Approve & build the legacy correction?",
+        options: ["Approve & build", "Changes", "Cancel plan"] });
+      ledger.setDecisionMessage(decisionId, 1, cardMessageId);
+      return ledger.upsertPlan({
+        project: correction.project, folder: f.folder, path: relative, title: "Legacy correction",
+        orderId: correction.orderId, status: "sent", gate: "approval", version: 1, sha256: reviewHash(bytes),
+        stepsTotal: relative === correctivePlan ? 2 : 0, stepsDone: 0, decisionId,
+        sentSha256: reviewHash(bytes), cardChatId: 1, cardMessageId,
+      });
+    });
+
+    f.reopen();
+    await recoverPlanExecutions(f.deps());
+    for (const card of legacy) {
+      const row = f.row(card.path);
+      expect(planState(row)).toBe("reconciliation-blocked");
+      expect(planActions(row)).toEqual([]);
+      expect(row).toMatchObject({ id: card.id, version: 1, sha256: card.sha256, orderId: correction.orderId,
+        cardChatId: card.cardChatId, cardMessageId: card.cardMessageId });
+      expect(row.exactSha256).toBeUndefined();
+      expect(planReviewedDigest(f.deps().ledger, row)).toBeUndefined();
+      expect(f.deps().ledger.decisionById(card.decisionId!)?.status).not.toBe("open");
+      expect(f.edits.findLast(edit => edit.messageId === card.cardMessageId)?.actions).toEqual([]);
+      expect((await applyPlanAction(f.deps(), row.id, "approve", card.version, operator)).ok).toBe(false);
+    }
+    expect(f.posts).toEqual([]);
+    expect(f.submissions).toEqual([]);
+  } finally {
+    f.close();
+  }
+});
+
+test("a verified checkbox-only revision of an executed plan needs fresh review", async () => {
+  const f = executedPlanFixture();
+  try {
+    const [relative, bytes] = correctiveDocuments[0];
+    const correction = f.begin("older-build");
+    for (const [document, content] of correctiveDocuments) await f.verifiedWrite(correction, document, content);
+    f.ownCommit(correction, "Describe the correction");
+    f.write("src/start.ts", 'export const label = "corrected";\n');
+    const head = f.ownCommit(correction, "Implement the correction");
+    await f.rediscover(correction, correctiveDocuments);
+    f.finish(correction);
+    f.settle(correction, head, "ready");
+    await f.rediscover(correction, correctiveDocuments);
+    const historical = f.row(relative);
+    expect(planState(historical)).toBe("done");
+
+    const revision = bytes.replace("[ ]", "[x]");
+    const reviewing = f.begin("new-review");
+    await f.verifiedWrite(reviewing, relative, revision, bytes);
+    const reviewHead = f.ownCommit(reviewing, "Revise the plan");
+    f.finish(reviewing);
+    f.settle(reviewing, reviewHead, "blocked");
+    await f.rediscover(reviewing, [[relative, revision]]);
+    const current = f.row(relative);
+    expect(current.version).toBeGreaterThan(historical.version);
+    expect(current.orderId).toBe(reviewing.orderId);
+    expect(planState(current)).toBe("awaiting");
+    expect(planActions(current)).toContain("approve");
+    expect(exactPlanApproval(f.deps(), current, current.version)?.sha256).toBe(exactPlanHash(revision));
+    expect((await applyPlanAction(f.deps(), current.id, "approve", historical.version, operator)).ok).toBe(false);
+    expect(f.submissions).toEqual([]);
+  } finally {
+    f.close();
+  }
+});
+
+test("one landed implementation cannot settle two independent design units with the same author", async () => {
+  const f = executedPlanFixture();
+  try {
+    const correction = f.begin("ambiguous-build");
+    const documents = [...correctiveDocuments, ...parkedDocuments];
+    for (const [relative, bytes] of documents) await f.verifiedWrite(correction, relative, bytes);
+    f.ownCommit(correction, "Describe two units");
+    f.write("src/start.ts", 'export const label = "corrected";\n');
+    const head = f.ownCommit(correction, "Implement one unit");
+    await f.rediscover(correction, documents);
+    f.finish(correction);
+    f.settle(correction, head, "ready");
+
+    await recoverPlanExecutions(f.deps());
+    for (const [relative] of documents) {
+      const current = f.row(relative);
+      expect(planState(current)).toBe("reconciliation");
+      expect(planActions(current)).toEqual([]);
+      expect((await applyPlanAction(f.deps(), current.id, "approve", current.version, operator)).ok).toBe(false);
+    }
+    expect(f.submissions).toEqual([]);
+  } finally {
+    f.close();
   }
 });

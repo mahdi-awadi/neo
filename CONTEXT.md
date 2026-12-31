@@ -1397,9 +1397,15 @@ _Avoid_: phase
 **Plan state**:
 Where a plan is, as the operator sees it, derived from its source, status and gate (ADRs 0036 and 0188): `draft`,
 `awaiting` (sent, waiting for Approve & build), `info` (a small plan the worker is building now),
-`approved` (rows approved before ADR-0036), `building`, `done`, `dropped`, `candidate`, `dismissed`. The card's state line and
-the console show it.
+`approved` (rows approved before ADR-0036), `building`, `done`, `verification-blocked`, `reconciliation`,
+`reconciliation-blocked`, `dropped`, `candidate`, `dismissed`. The card's state line and the console show it.
 _Avoid_: plan status (the stored field)
+
+**Executed plan version**:
+The exact version of a plan or spec linked to its owning logical task's settled
+implementation. Its card preserves the verification outcome. Incomplete historical
+evidence can leave a review in reconciliation while the known owner outcome remains visible.
+_Avoid_: completed checklist, approved again
 
 **Plan gate**:
 What a plan version's card asks for (ADR-0036). `approval`: the operator must Approve & build before

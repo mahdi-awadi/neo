@@ -166,7 +166,7 @@ import { DEFAULT_GOVERNOR_CFG } from "./governor";
 import { canResumeWith } from "./sdk-choice";
 import { createPlanWatch } from "./plan-watch";
 import { commitFinishLine, createCommitFinish, readRunBaseline, readRunBaselineAsync, realCommitFinishGit, type BaselineRead, type CommitFinishCfg, type RunBaseline } from "./commit-finish";
-import { applyPlanAction, exactPlanHash, reviewHash, offerPlanFile, onRunEndPlans, changedPlanFiles, headSha, planDepsFrom, planState, DEFAULT_PLANS_CFG, type PlanDeps, type PlanRun, type PlansCfg, type PostPlan, type EditPlanCard } from "./plans";
+import { applyPlanAction, exactPlanHash, reviewHash, offerPlanFile, onRunEndPlans, reconcilePlanExecutions, changedPlanFiles, headSha, planDepsFrom, planState, DEFAULT_PLANS_CFG, type PlanDeps, type PlanRun, type PlansCfg, type PostPlan, type EditPlanCard } from "./plans";
 import { supportsRunConfigField } from "./model-resolver";
 import { formatToolsReply, type Catalogue } from "./tools-catalogue";
 import type { TaskHistory } from "./history/index";
@@ -3298,14 +3298,29 @@ export async function dispatchToProject(
     }
     // Plans the run wrote go to the operator (ADR-0019) — their own detached unit, so a slow card
     // post never holds up the result below.
+    let postSettledPlans: (() => void) | undefined;
     if (deps.postPlan) {
       const run = { project: name, folder, startSha: planStart, cause, orderId: order.id, chatId: replyChat, ...(movedToBig() ? { forceApproval: true } : {}) };
+      const planDeps = { ...deps, verifyCfg: deps.verify?.cfg() };
       // After the cards the run already started posting (ADR-0036), so a run end never races them.
       const plansWork = async () => {
         await planWatch?.settled();
-        await onRunEndPlans(privateContext ? planDepsFrom({...deps,readPlan:privateContext.readPlan,planFileFacts:privateContext.planFileFacts,changeFacts:privateContext.changeFacts},deps.plans) : planDepsFrom(deps, deps.plans), {...run,folder:order.folder}, { paths: planWatch?.paths() ?? [] });
+        await onRunEndPlans(privateContext ? planDepsFrom({...planDeps,readPlan:privateContext.readPlan,planFileFacts:privateContext.planFileFacts,changeFacts:privateContext.changeFacts},deps.plans) : planDepsFrom(planDeps, deps.plans), {...run,folder:order.folder}, { paths: planWatch?.paths() ?? [] });
       };
-      if (prepared) await plansWork(); else faults.contain("dispatch.plans",plansWork,{project:name,orderId:order.id,folder});
+      const postPlans = (work: () => Promise<void>) =>
+        faults.contain("dispatch.plans", work, { project: name, orderId: order.id, folder });
+      if (prepared) await plansWork();
+      else if (todoId !== undefined && verifyMode !== "off" && good && !continuation) {
+        // Wait for queue settlement, observed verification and commit attribution before offering
+        // another build from artifacts written by this implementation. Existing size-guard holds
+        // still post on their original schedule.
+        if (sizeEnd?.planWaits) postPlans(plansWork);
+        postSettledPlans = () => postPlans(async () => {
+          await commitsMarked;
+          if (sizeEnd?.planWaits) await reconcilePlanExecutions(planDepsFrom(planDeps, deps.plans), order.folder, order.id);
+          else await plansWork();
+        });
+      } else postPlans(plansWork);
     }
     try {
       // A dispatched job's finish is a RESULT the operator wants notified (Decisions group); a failure
@@ -3364,7 +3379,11 @@ export async function dispatchToProject(
       const observeWork = (async () => {
         const observed = await pending;
         const o = finalObservationUnavailable ? {...observed,verdict:{verdict:'blocked' as OrderVerdict,reason:'final engine observations unavailable',unavailable:true as const}} : observed;
+        // A stale tap can see the verdict as soon as it is recorded. Publish commit attribution
+        // first so that the action runs against the same evidence as the settled plan view.
+        if (postSettledPlans) await commitsMarked;
         if (!operatorStop) observeLine(o);
+        postSettledPlans?.();
         // Plan v2 Q.1: the evidence goes out after the check, with the observed verdict.
         if (!customer && !replay) {
           const ev = await resultEvidence(deps, { orderId: order.id, ...(todoId !== undefined ? { todoId } : {}), project: name, workKind: opts.workKind ?? "feature", mode: "observe",
@@ -3375,7 +3394,10 @@ export async function dispatchToProject(
       })();
       if (dispatchAttempt) await settleAttempt(verifyMode==='off'?'not_required':'complete',observeWork);
       else faults.contain("dispatch.observeEnd",observeWork,{folder,orderId:order.id});
-    } else if (dispatchAttempt) await settleAttempt(verifyMode==='off'?'not_required':'complete');
+    } else {
+      postSettledPlans?.();
+      if (dispatchAttempt) await settleAttempt(verifyMode==='off'?'not_required':'complete');
+    }
   })().catch(async (e) => {
     await stopLiveRun();
     if (endDelivered) {faults.report('dispatch.finalization',e,{folder,orderId:order.id});return;}

@@ -161,7 +161,12 @@ export function sameQuestion(a: string, b: string): boolean {
 }
 
 /** A plan status that settles its review decision, and how the reason names it. */
-const PLAN_SETTLED: Partial<Record<PlanStatus, string>> = { done: "done", abandoned: "dropped", executing: "executing" };
+const PLAN_SETTLED: Partial<Record<PlanStatus, string>> = {
+  done: "done", abandoned: "dropped", executing: "executing", implemented: "implemented",
+  "verification-blocked": "implementation verification blocked",
+  reconciliation: "version needs reconciliation",
+  "reconciliation-blocked": "version needs reconciliation after verification was blocked",
+};
 
 /** The open decisions to close, each with the reason kept in its answer. `opts.now` enables expiry. */
 export function staleDecisions(f: SettleFacts, opts: { now?: number; expireAfterDays?: number; keepPatterns?: readonly string[] } = {}): StaleDecision[] {

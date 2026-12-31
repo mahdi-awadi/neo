@@ -365,7 +365,8 @@ export interface ThreadArtifacts {
   toolActions: number;
 }
 
-export type PlanStatus = "draft" | "sent" | "approved" | "executing" | "done" | "abandoned";
+export type PlanStatus = "draft" | "sent" | "approved" | "executing" | "done" | "abandoned" |
+  "implemented" | "verification-blocked" | "reconciliation" | "reconciliation-blocked";
 
 /** A plan/spec file the engine has seen (ADR-0019), keyed by (folder, path); `path` is relative. */
 export interface PlanRow {
@@ -866,6 +867,8 @@ export interface Ledger {
   relayLatencies(opts: { since: number }): Array<{ card: string; ms: number }>;
   planByPath(folder: string, path: string): PlanRow | undefined;
   planById(id: number): PlanRow | undefined;
+  plansForAuthor(folder: string, orderId: string): PlanRow[];
+  pendingPlanExecutions(afterId: number): PlanRow[];
   /** Insert, or update the row for (folder, path); returns the stored row. An omitted `version` keeps the
    *  stored one; `updatedAt` is always now (a caller that spreads a read row cannot freeze it). */
   upsertPlan(p: PlanDraft): PlanRow;
@@ -1255,6 +1258,7 @@ export interface Ledger {
   todoById(id: number): TodoRow | undefined;
   /** The todo a dispatch order belongs to (its run's end releases the queue). */
   todoByOrder(orderId: string): TodoRow | undefined;
+  todoHasContinuation(todoId: number): boolean;
   /** Todos filtered by folder and/or status. Queued ones come in queue order; others newest first.
    *  `limit` caps the result. */
   /** All projects. Do not load task bodies, sort the backlog or cap incident counts. */
@@ -3165,7 +3169,7 @@ export function openLedger(
       return rows.every(r=>r.order_id && (r.order_folder===r.folder || r.order_folder?.includes('/neo-lanes/'))) ? 'canonical' : 'unknown';
     },
     hasNonterminalWorkspacePlan(rootTodoId) {
-      return !!db.query(`SELECT 1 FROM plans p WHERE p.status NOT IN ('done','abandoned') AND p.order_id IN (SELECT id FROM orders WHERE finalization_workspace_root=?) LIMIT 1`).get(rootTodoId);
+      return !!db.query(`SELECT 1 FROM plans p WHERE p.status IN ('draft','sent','approved','executing') AND p.order_id IN (SELECT id FROM orders WHERE finalization_workspace_root=?) LIMIT 1`).get(rootTodoId);
     },
     listPendingTodoFinalizations(limit, after) {
       // An end is an outcome, or any recorded `dispatch_end`: the boot recovery's for a run a restart cut short, or the
@@ -3736,6 +3740,19 @@ export function openLedger(
       const r = db.query(`SELECT * FROM plans WHERE id = ?`).get(id) as PlanDbRow | null;
       return r ? mapPlanRow(r) : undefined;
     },
+    plansForAuthor(folder, orderId) {
+      return (db.query("SELECT * FROM plans WHERE folder = ? AND order_id = ? ORDER BY id")
+        .all(folder, orderId) as PlanDbRow[]).map(mapPlanRow);
+    },
+    pendingPlanExecutions(afterId) {
+      return (db.query(`SELECT p.* FROM plans p
+        JOIN orders o ON o.id = p.order_id
+        JOIN outcomes x ON x.order_id = o.id
+        JOIN project_todos t ON t.id = o.todo_id AND t.order_id = o.id
+        WHERE p.id > ? AND p.status IN ('draft', 'sent') AND p.held_at IS NULL
+          AND t.status = 'done' AND x.verdict IN ('ready', 'blocked', 'failed')
+        ORDER BY p.id LIMIT ?`).all(afterId, PAGE_MAX) as PlanDbRow[]).map(mapPlanRow);
+    },
     planByCard(decisionId) {
       const r = db.query(`SELECT * FROM plans WHERE decision_id = ? ORDER BY id DESC LIMIT 1`).get(decisionId) as PlanDbRow | null;
       return r ? mapPlanRow(r) : undefined;
@@ -3789,7 +3806,7 @@ export function openLedger(
     },
     openPlans(project, limit) {
       const rows = db
-        .query(`SELECT * FROM plans WHERE project = ? AND status NOT IN ('done', 'abandoned') ORDER BY updated_at DESC, id DESC LIMIT ?`)
+        .query(`SELECT * FROM plans WHERE project = ? AND status IN ('draft', 'sent', 'approved', 'executing') ORDER BY updated_at DESC, id DESC LIMIT ?`)
         .all(project, clampPage(limit)) as PlanDbRow[];
       return rows.map(mapPlanRow);
     },
@@ -5268,6 +5285,9 @@ export function openLedger(
     todoByOrder(orderId) {
       const r = db.query(`SELECT * FROM project_todos WHERE order_id = ? ORDER BY id DESC LIMIT 1`).get(orderId) as TodoDbRow | null;
       return r ? mapTodoRow(r) : undefined;
+    },
+    todoHasContinuation(todoId) {
+      return db.query("SELECT 1 FROM project_todos WHERE continuation_of = ? LIMIT 1").get(todoId) !== null;
     },
     operatorTodoBriefs({ since, maxChars }) {
       return db
