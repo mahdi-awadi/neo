@@ -942,7 +942,7 @@ export function createTodoQueue(q: TodoQueueDeps): TodoQueue {
       const usable = (slot: Slot) => !slot.aborted && !slot.approvalRefused && slot.end?.ok === true;
       if (s.role === "keep") {
         // The kept attempt's end gets today's full effects, once (finish reads its own row by the order id).
-        const renewed = s.i === 1 && !usable(s) && slots.some(member => member.approvalRefused);
+        const renewed = s.i === 1 && (s.approvalRefused || (s.aborted && slots.some(member => member.approvalRefused)));
         if (renewed) {
           live.delete(captured.orderId);
           resetRootReview();

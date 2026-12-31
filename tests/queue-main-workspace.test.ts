@@ -822,6 +822,24 @@ test('Q.4: a refused sibling cannot win when the root exceeds the group wait',as
  }finally{q.cleanup();}
 });
 
+test('Q.4: a real root worker failure keeps normal failure handling when a sibling is refused',async()=>{
+ const f=controllerFixture(),q=queueFixture(f,()=>{},{
+  bestOfN:()=>({cfg:{...DEFAULT_BEST_OF_N,enabled:true},facts:riskyBig()}),
+ });
+ try{
+  installFixtureRuntime(f,q);
+  const plan=await approveFixturePlan(f,q,'Review the exact plan',{
+   checkoutText:(text,todoId)=>f.ledger.todoById(todoId)?.bestOf===undefined?text:text+'\nUnreviewed sibling bytes.\n',
+  });
+  await waitForObservation('the authorized root starts',()=>q.runs.length===1);
+  const root=f.ledger.todoByOrder(q.runs[0]!.orderId)!;
+  q.runs[0]!.done({ok:false,sessionId:'root',summary:'root worker reported a failure',costUsd:0});
+  await settled(q,2);
+  expect(f.ledger.todoById(root.id)).toMatchObject({status:'failed',result:expect.stringContaining('root worker reported a failure')});
+  expect(f.ledger.planById(plan.id)).toMatchObject({status:'executing',version:plan.version,todoId:root.id});
+ }finally{q.cleanup();}
+});
+
 test('a todo that first ran as a side lane (order in a neo-lanes worktree) and was moved to the main lane is not unsupported', () => {
   const l = openLedger(':memory:');
   const t = l.addTodo({project:'p',folder:'/p',brief:'x',workClass:'background',createdBy:'company'},1);
