@@ -220,6 +220,11 @@
       "building": "Building",
       "done": "Finished",
       "dropped": "Dropped",
+      "candidate": "External or unverified candidate",
+      "dismissed": "dismissed",
+      "verification-blocked": "Implemented · verification blocked",
+      "reconciliation": "Plan version needs reconciliation",
+      "reconciliation-blocked": "Verification blocked · plan version needs reconciliation",
       "stale": "Changed since review"
     }
   },
