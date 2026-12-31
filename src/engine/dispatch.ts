@@ -3347,6 +3347,11 @@ export async function dispatchToProject(
     const laneEnd = closeWorktree();
     cleanScratch();
     // The result is recorded and delivery has begun. Release the next brief (ADR-0008).
+    // The order's reviewer may not have a verdict yet. Land commit attribution before the
+    // todo settles so an old plan tap can distinguish implemented work from a new review.
+    if (postSettledPlans && vEnd?.observe) {
+      try { await commitsMarked; } catch { /* observer only */ }
+    }
     try {
       await deliverEnd({ orderId: order.id, ok: good, summary, ...(continuation ? { continuation } : {}), ...(failure ? { failure } : {}), ...(operatorStop ? { stopped: operatorStop } : {}), ...(laneEnd ? { lane: laneEnd } : {}), ...(sizeEnd ? { size: sizeEnd } : {}), ...(todoVerdict ? { verdict: todoVerdict } : {}), ...(ownDirty ? { ownDirty } : {}) });
     } catch {
@@ -3379,9 +3384,6 @@ export async function dispatchToProject(
       const observeWork = (async () => {
         const observed = await pending;
         const o = finalObservationUnavailable ? {...observed,verdict:{verdict:'blocked' as OrderVerdict,reason:'final engine observations unavailable',unavailable:true as const}} : observed;
-        // A stale tap can see the verdict as soon as it is recorded. Publish commit attribution
-        // first so that the action runs against the same evidence as the settled plan view.
-        if (postSettledPlans) await commitsMarked;
         if (!operatorStop) observeLine(o);
         postSettledPlans?.();
         // Plan v2 Q.1: the evidence goes out after the check, with the observed verdict.

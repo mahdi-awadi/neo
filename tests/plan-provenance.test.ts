@@ -359,6 +359,7 @@ function executedPlanFixture() {
   };
   const finish = (run: ReturnType<typeof begin>) => {
     ledger.recordOutcome(run.orderId, "done", "Worker finished", 5);
+    ledger.setOrderEnd(run.orderId, { headSha: git("rev-parse", "HEAD") });
     ledger.updateTodo(run.todoId, { status: "done", endedAt: 5 });
   };
   const settle = (run: ReturnType<typeof begin>, head: string, verdict: "ready" | "blocked") => {
@@ -446,6 +447,48 @@ for (const [verdict, expected] of [["ready", "done"], ["blocked", "verification-
   });
 }
 
+test("a completed plan-only observe run without a verdict can still approve its exact plan", async () => {
+  const f = executedPlanFixture();
+  try {
+    const [path, bytes] = parkedDocuments[0];
+    const review = f.begin("design-only-no-observation");
+    await f.verifiedWrite(review, path, bytes);
+    f.ownCommit(review, "Write the design-only review");
+    f.finish(review);
+    f.reopen();
+    await recoverPlanExecutions(f.deps());
+    await f.rediscover(review, [parkedDocuments[0]]);
+    const card = f.row(path);
+    expect(planState(card)).toBe("awaiting");
+    expect(exactPlanApproval(f.deps(), card, card.version)).toBeDefined();
+    await applyPlanAction(f.deps(), card.id, "approve", card.version, operator);
+    expect(f.submissions).toHaveLength(1);
+  } finally {
+    f.close();
+  }
+});
+
+test("an explicitly new review authored after the implementation keeps its approval", async () => {
+  const f = executedPlanFixture();
+  try {
+    const task = f.begin("implementation-then-follow-up");
+    f.write("src/start.ts", 'export const label = "corrected";\n');
+    f.ownCommit(task, "Implement the authorized correction");
+    for (const [path, bytes] of correctiveDocuments) await f.verifiedWrite(task, path, bytes);
+    const head = f.ownCommit(task, "Describe a follow-up that has not been built");
+    f.finish(task);
+    f.settle(task, head, "ready");
+    await f.rediscover(task, correctiveDocuments);
+    const card = f.row(correctivePlan);
+    expect(planState(card)).toBe("awaiting");
+    expect(exactPlanApproval(f.deps(), card, card.version)).toBeDefined();
+    await applyPlanAction(f.deps(), card.id, "approve", card.version, operator);
+    expect(f.submissions).toHaveLength(1);
+  } finally {
+    f.close();
+  }
+});
+
 test("a legacy card with unknown exact bytes cannot offer a second build for its blocked owner", async () => {
   const f = executedPlanFixture();
   try {
@@ -487,6 +530,17 @@ test("a legacy card with unknown exact bytes cannot offer a second build for its
     }
     expect(f.posts).toEqual([]);
     expect(f.submissions).toEqual([]);
+    const [path, bytes] = correctiveDocuments[0];
+    const prior = f.row(path);
+    const revised = bytes.replace("[ ]", "[x]");
+    f.write(path, revised);
+    await f.rediscover(correction, [[path, revised]]);
+    const candidate = f.row(path);
+    expect(planState(candidate)).toBe("candidate");
+    expect(candidate.version).toBeGreaterThan(prior.version);
+    expect(candidate.exactSha256).toBe(exactPlanHash(revised));
+    expect(planReviewedDigest(f.deps().ledger, prior)).toBeUndefined();
+    expect(f.deps().ledger.getMeta(`plan-history:${prior.id}:${prior.version}:${prior.sha256}`)?.value).toEqual(prior);
   } finally {
     f.close();
   }

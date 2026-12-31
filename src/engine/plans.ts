@@ -481,9 +481,11 @@ function discoverPlan(deps: PlanDeps, run: PlanRun, path: string, content: strin
     return previous.source === "neo" && !settledExecution(previous) ? register(deps, run, path, content) : { plan: previous };
   }
   if (previous?.heldAt !== undefined) return { plan: previous };
+  const observed = previous && deps.ledger.getMeta(reconciledBytesKey(previous))?.value;
   if (previous && !previous.exactSha256 && previous.sha256 === reviewHash(content) &&
       (previous.status === "approved" || previous.status === "executing" || previous.status === "done" ||
-        previous.status === "abandoned" || settledExecution(previous) || storedWizardPlan(deps.ledger, previous.id))) {
+        previous.status === "abandoned" || (settledExecution(previous) && (typeof observed !== "string" || observed === exactSha256)) ||
+        storedWizardPlan(deps.ledger, previous.id))) {
     return { plan: previous };
   }
   return deps.ledger.transaction(() => {
@@ -608,15 +610,20 @@ const tEn = translator(EN);
 
 const FULL_COMMIT = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
 
+/** An observation of landed bytes is separate from the version the operator received. */
+const reconciledBytesKey = (plan: Pick<PlanRow, "id" | "version">): string => `plan-execution-bytes:${plan.id}:${plan.version}`;
+
 /** Reconcile only cards owned by this settled order. A file's progress and its review hash
  * cannot prove execution, and the ledger's author link alone does not distinguish design
- * work from implementation. This path does not record approval or create work. */
-export async function reconcilePlanExecutions(deps: PlanDeps, folder: string, orderId: string): Promise<void> {
+ * work from implementation. Before an observe verdict, return the affected IDs to block
+ * stale actions without changing the card. This path never records approval or creates work. */
+export async function reconcilePlanExecutions(deps: PlanDeps, folder: string, orderId: string): Promise<Set<number> | undefined> {
   const { ledger } = deps;
   const facts = ledger.orderFacts(orderId);
   const { baseSha, headSha: head, verdict } = facts;
   if (!baseSha || !head || baseSha === head || !FULL_COMMIT.test(baseSha) || !FULL_COMMIT.test(head)) return;
-  if (verdict !== "ready" && verdict !== "blocked" && verdict !== "failed") return;
+  const awaitingVerdict = facts.verifyMode === "observe" && verdict === undefined;
+  if (!awaitingVerdict && verdict !== "ready" && verdict !== "blocked" && verdict !== "failed") return;
   const todo = facts.todoId === undefined ? undefined : ledger.todoById(facts.todoId);
   if (!todo || todo.createdBy === "customer" || todo.orderId !== orderId || todo.folder !== folder || todo.status !== "done" ||
       todo.endedAt === undefined || ledger.todoHasContinuation(todo.id)) return;
@@ -631,7 +638,7 @@ export async function reconcilePlanExecutions(deps: PlanDeps, folder: string, or
   const passed = verdict === "ready" && boundCheck && verification.result === "pass";
   const blocked = verdict !== "ready" && ((boundCheck && verification.result !== "pass") ||
     (facts.claim?.status === "blocked" && facts.claim.ref?.commit === head));
-  if (!passed && !blocked) return;
+  if (!awaitingVerdict && !passed && !blocked) return;
 
   const attributed = new Set(ledger.runCommitsForOrder(orderId)
     .filter(commit => commit.folder === folder && commit.todoId === todo.id).map(commit => commit.sha));
@@ -641,14 +648,17 @@ export async function reconcilePlanExecutions(deps: PlanDeps, folder: string, or
   const range = `${baseSha}..${head}`;
   const commits = git(folder, ["rev-list", range])?.trim().split("\n");
   if (!commits?.length || commits.some(sha => !attributed.has(sha))) return;
-  const paths = git(folder, ["diff", "--name-only", "-z", "--relative", baseSha, head, "--"])?.split("\0");
+  const changedPaths = (from: string) => git(folder, ["diff", "--name-only", "-z", "--relative", from, head, "--"])?.split("\0");
+  const paths = changedPaths(baseSha);
   if (!paths) return;
   const configured = deps.verifyCfg ?? DEFAULT_VERIFY_CFG;
   const policy = facts.policyHash ? ledger.policyByHash(folder, facts.policyHash)?.body as ResolvedPolicy | undefined : undefined;
   if (facts.policyHash && !policy) return;
   const planPaths = deps.cfg.paths.map(path => new Bun.Glob(path));
-  const changed = paths.filter(path => path && !planPaths.some(glob => glob.match(path)));
-  if (!impliedKinds(changed, policy?.paths, configured.pathKinds.docs).includes("feature")) return;
+  const hasImplementation = (changed: string[]) => impliedKinds(
+    changed.filter(path => path && !planPaths.some(glob => glob.match(path))), policy?.paths, configured.pathKinds.docs,
+  ).includes("feature");
+  if (!hasImplementation(paths)) return;
 
   // An author may work on several independent plans in one run. Only one unambiguous
   // design unit of attributed, committed artifacts can be associated with that implementation.
@@ -657,7 +667,7 @@ export async function reconcilePlanExecutions(deps: PlanDeps, folder: string, or
   const headContent = (path: string) => {
     if (!path || path.startsWith("/") || path.includes("\0") || posix.normalize(path) !== path || path.startsWith("../")) return;
     const text = git(folder, ["show", `${head}:./${path}`]);
-    return text !== undefined && Buffer.byteLength(text) <= deps.cfg.maxBytes ? text : undefined;
+    return text !== undefined && !text.includes("\uFFFD") && Buffer.byteLength(text) <= deps.cfg.maxBytes ? text : undefined;
   };
   const plan = primary.length === 1 ? primary[0] : undefined;
   const primaryContent = plan ? headContent(plan.path) : undefined;
@@ -665,24 +675,33 @@ export async function reconcilePlanExecutions(deps: PlanDeps, folder: string, or
     posix.normalize(posix.join(dirname(plan.path), ref)) : ref) : [];
   const linked = primaryContent !== undefined && authored.every(row => row.id === plan?.id || specs.includes(row.path));
 
+  const revisions = new Map<string, boolean>();
   const outcomes = pending.flatMap(row => {
     if (!authored.some(artifact => artifact.id === row.id)) return [];
     const current = readPlan(folder, row.path, deps.cfg.maxBytes);
     const landed = row.id === plan?.id ? primaryContent : headContent(row.path);
     if (current === undefined || current !== landed || reviewHash(current) !== row.sha256) return [];
-    const exact = linked && row.source === "neo" && row.exactSha256 === exactPlanHash(current) &&
+    // Code completed before these bytes were authored cannot be attributed to their plan.
+    const written = git(folder, ["log", "-1", "--format=%H", range, "--", `:(literal)${row.path}`])?.trim();
+    if (!written || !attributed.has(written)) return [];
+    if (!revisions.has(written)) revisions.set(written, hasImplementation(changedPaths(`${written}^`) ?? []));
+    if (!revisions.get(written)) return [];
+    const digest = exactPlanHash(current);
+    const exact = linked && row.source === "neo" && row.exactSha256 === digest &&
       (row.version === 0 || planReviewedDigest(ledger, row) === row.exactSha256);
-    const status: PlanStatus = exact ? passed ? "implemented" : "verification-blocked" :
-      passed ? "reconciliation" : "reconciliation-blocked";
-    return [{ row, status }];
+    return [{ row, exact, digest }];
   });
   if (!outcomes.length) return;
+  if (awaitingVerdict) return new Set(outcomes.map(({ row }) => row.id));
   const refreshed = ledger.transaction(() => {
     const updates: PlanRow[] = [];
-    for (const { row, status } of outcomes) {
+    for (const { row, exact, digest } of outcomes) {
       const decision = row.decisionId ? ledger.decisionById(row.decisionId) : undefined;
       if (decision?.status === "open" && (decision.orderId !== orderId || decision.folder !== folder ||
           ledger.todosWaitingOn(decision.id).length > 0)) continue;
+      const status: PlanStatus = exact ? passed ? "implemented" : "verification-blocked" :
+        passed ? "reconciliation" : "reconciliation-blocked";
+      if (!row.exactSha256) ledger.setMeta(reconciledBytesKey(row), digest, Date.now());
       const updated = ledger.upsertPlan({ ...row, status, doneSha: head });
       updates.push(updated);
       if (decision?.status === "open") ledger.supersedeDecision(decision.id, stateLine(deps, updated));
@@ -1279,13 +1298,8 @@ export async function applyPlanAction(deps: PlanDeps, planId: number, action: Pl
   if (version !== undefined && version !== plan.version) return { ok: false, text: `this card is v${version} — the newest is v${plan.version}; use that card` };
   const builds = action === "approve" || action === "execute" || action === "anyway" || action === "after";
   if (plan.orderId && !settledExecution(plan) && !isWizardPlanPath(plan.path)) {
-    if ((builds || action === "review") && plan.heldAt === undefined) {
-      const owner = ledger.orderFacts(plan.orderId);
-      const task = owner.todoId === undefined ? undefined : ledger.todoById(owner.todoId);
-      if (owner.verifyMode === "observe" && !owner.verdict && task?.status === "done" &&
-          task.orderId === plan.orderId && task.folder === plan.folder && task.project === plan.project) return changedCard();
-    }
-    await reconcilePlanExecutions(deps, plan.folder, plan.orderId);
+    const awaitingVerdict = await reconcilePlanExecutions(deps, plan.folder, plan.orderId);
+    if ((builds || action === "review") && awaitingVerdict?.has(plan.id)) return changedCard();
     plan = ledger.planById(planId);
     if (!plan || (version !== undefined && version !== plan.version)) return changedCard();
   }
