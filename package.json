@@ -32,7 +32,7 @@
   "scripts": {
     "dev": "bun run src/daemon.ts",
     "start": "bun run src/daemon.ts",
-    "postinstall": "bun install --cwd=apps/web --frozen-lockfile --ignore-scripts",
+    "postinstall": "test -f apps/web/bun.lock && bun install --cwd=apps/web --frozen-lockfile --ignore-scripts",
     "test": "bun test",
     "typecheck": "tsc --noEmit"
   },

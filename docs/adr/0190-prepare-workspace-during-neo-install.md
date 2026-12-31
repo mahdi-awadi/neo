@@ -9,8 +9,10 @@ bundle unresolved even though the same revision passed after the documented
 Workspace install.
 
 Use the root package's `postinstall` lifecycle to run the documented frozen
-Workspace install with scripts disabled in the nested install. Bun propagates
-a failure to the root install. The independent package keeps its existing
+Workspace install with scripts disabled in the nested install. Require the
+Workspace lockfile first because Bun can resolve dependencies without one
+even with the frozen flag. Bun propagates a failure to the root install.
+The independent package keeps its existing
 dependency graph and lockfile. The accepted verification policy retains its
 commands and test configuration.
 
