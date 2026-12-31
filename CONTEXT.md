@@ -1373,8 +1373,18 @@ _Avoid_: spec (when the tracked document is meant), proposal, design doc
 
 **Plan paths**:
 The folders, set in config, where plans and specs live (`docs/**/plans/`, `docs/**/specs/`, …). A
-file written there in a run is a plan.
+file discovered there may be a plan candidate.
 _Avoid_: plan folder, docs
+
+**Plan candidate**:
+A document whose exact current version has no verified Neo write or operator adoption.
+The operator can adopt it for review or dismiss it and keep the original file.
+_Avoid_: pending build
+
+**Plan approval receipt**:
+Evidence that the operator approved one exact version of a plan for a particular build.
+Adopting a candidate only brings that version into review.
+_Avoid_: plan status, adoption
 
 **Plan status**:
 `draft` (registered, not sent), `sent` (the operator has it), `approved`, `executing` (a todo works
@@ -1385,9 +1395,9 @@ commit it was seen at (ADR-0036).
 _Avoid_: phase
 
 **Plan state**:
-Where a plan is, as the operator sees it, derived from its status and gate (ADR-0036): `draft`,
+Where a plan is, as the operator sees it, derived from its source, status and gate (ADRs 0036 and 0188): `draft`,
 `awaiting` (sent, waiting for Approve & build), `info` (a small plan the worker is building now),
-`approved` (rows approved before ADR-0036), `building`, `done`, `dropped`. The card's state line and
+`approved` (rows approved before ADR-0036), `building`, `done`, `dropped`, `candidate`, `dismissed`. The card's state line and
 the console show it.
 _Avoid_: plan status (the stored field)
 
