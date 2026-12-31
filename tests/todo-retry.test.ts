@@ -17,6 +17,8 @@ import { dashboardSnapshot } from "../src/engine/dashboard";
 import { neoMcpServers } from "../src/engine/dispatch";
 import { recoverInterruptedDispatches } from "../src/engine/dispatch-report";
 import { DEFAULT_LANES_CFG } from "../src/engine/lanes";
+import { reviewQuestion } from "../src/engine/plan-review";
+import { applyPlanAction, DEFAULT_PLANS_CFG, exactPlanHash, reviewHash } from "../src/engine/plans";
 
 const settle = () => new Promise((r) => setTimeout(r, 25));
 const LADDER = [60_000, 600_000];
@@ -335,6 +337,60 @@ test("boot recovery: a todo cut short by a restart becomes `retry`, not failed",
   expect(t).toMatchObject({ status: "retry", attempts: 1, retryAt: 60_100, failure: "restart" });
   expect(t.result).toContain("engine restart");
   expect(t.result).toContain("abc123");
+});
+
+for (const boundary of ["boot recovery", "run settlement", "boot with no card"] as const) test(`${boundary} preserves a private todo's existing plan hold`, async () => {
+  const { queue, ledger, folder, root, clock, runs } = setup();
+  const todo = ledger.addTodo({ project: "eticket-v3", folder, brief: "make a change", workClass: "background", createdBy: "company" }, 1);
+  const orderId = "interrupted-private-writer";
+  const path = join(root, "private");
+  const workspace = ledger.reserveMainWorkspace({
+    rootTodoId: todo.id, currentTodoId: todo.id, projectFolder: folder, path, branch: `neo/todo-${todo.id}`,
+    baseBranch: "dev", baseSha: "a".repeat(40), ports: [], namespace: `neo-todo-${todo.id}`, at: 2,
+    projectCapacity: 2, hostCapacity: 4, activeProjectRuns: 0, activeHostRuns: 0,
+  });
+  if ("refused" in workspace) throw Error(workspace.refused);
+  ledger.recordOrder({ id: orderId, folder, task: todo.brief, source: "neo", chatId: 1, createdAt: 2 });
+  ledger.updateTodo(todo.id, { status: "running", orderId, startedAt: 2 });
+  expect(ledger.setMainWorkspace(workspace, "reserved", { state: "running", orderId, updatedAt: 3 })).toBe(true);
+
+  const document = "plan.md";
+  const content = "# Review this change\n- [ ] Do the work\n";
+  mkdirSync(path);
+  writeFileSync(join(path, document), content);
+  const question = reviewQuestion(document, "Review this change");
+  const decisionId = boundary === "boot with no card" ? undefined
+    : ledger.openDecision({ kind: "decision", project: todo.project, folder: path, orderId, chatId: 1, question, options: [] });
+  const plan = ledger.upsertPlan({
+    project: todo.project, folder: path, path: document, title: "Review this change", status: decisionId ? "sent" : "draft", gate: "approval",
+    source: "neo", orderId, version: 1, decisionId, heldAt: 4,
+    sha256: reviewHash(content), exactSha256: exactPlanHash(content), stepsTotal: 1, stepsDone: 0,
+  });
+  ledger.recordEvent("plan_held", { folder: path, orderId, data: { planId: plan.id, path: document } });
+
+  if (boundary === "run settlement") await queue._finishForTest({ orderId, ok: true, summary: "plan awaits approval" });
+  else expect(queue.recover({ now: 100, lastCommit: () => undefined })).toBe(1);
+  if (decisionId) {
+    expect(ledger.todoById(todo.id)).toMatchObject({ status: "waiting", waitingOn: decisionId, attempts: 0 });
+    expect(ledger.decisionById(decisionId)?.status).toBe("open");
+    expect(queue.releaseOrphans()).toEqual({ resumed: [], cancelled: [] });
+    expect(queue.decisionAnswered(decisionId, question, "Revise the plan")).toMatchObject({ id: todo.id, status: "waiting" });
+  } else {
+    expect(ledger.todoById(todo.id)).toMatchObject({ status: "failed", failure: "plan_held", attempts: 0 });
+    expect(queue.retry(todo.id, { by: "operator" })).toContain("still needs approval");
+  }
+  clock.t = 1_000_000;
+  await queue.pump();
+  expect(ledger.todoById(todo.id)?.status).toBe(decisionId ? "waiting" : "failed");
+  expect(runs).toHaveLength(0);
+  if (decisionId) {
+    const dropped = await applyPlanAction({ ledger, cfg: DEFAULT_PLANS_CFG }, plan.id, "drop", plan.version, { by: { via: "web" } });
+    expect(dropped.ok).toBe(true);
+    expect(ledger.todoById(todo.id)?.status).toBe("cancelled");
+    expect(readFileSync(join(path, document), "utf8")).toBe(content);
+    await queue.pump();
+    expect(runs).toHaveLength(0);
+  }
 });
 
 // --- AC7 / AC8: the retry action and cancel ------------------------------------------------------

@@ -98,6 +98,11 @@ export interface SessionControl {
    *  every tool but reads, so a brief delivered now could only be answered with STOP: a caller must
    *  not deliver one (ADR-0052). Optional for old fakes (absent → not held). */
   held?(): string | undefined;
+  /** Refresh and read plan bytes through the active private workspace's confined runtime. */
+  heldPlanFiles?: {
+    refresh(): Promise<unknown>;
+    read(folder: string, path: string, maxBytes: number): string | undefined;
+  };
   /** The running tool calls and their controls (ADR-0058). Absent on fakes and old handles. */
   tools?: ToolCalls;
 }

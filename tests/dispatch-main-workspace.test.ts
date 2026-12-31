@@ -152,10 +152,12 @@ async function connectRuntime(runtime:Awaited<ReturnType<typeof makeMainWorkspac
  const {Client}=await import('@modelcontextprotocol/sdk/client/index.js');const {InMemoryTransport}=await import('@modelcontextprotocol/sdk/inMemory.js');
  const client=new Client({name:'dispatch-main-fixture',version:'1'}),[ct,st]=InMemoryTransport.createLinkedPair();const server=(runtime.runDeps.mainWorkspace!.server as any).instance;await server.connect(st);await client.connect(ct);return {client,close:async()=>{await client.close();await server.close();}};
 }
-for(const failAfterPublication of [false,true])test(`actual facade plan approval blocks later work${failAfterPublication?' after post-publication refresh recovery':''}`,async()=>{
+for(const failure of ['none','refresh','card'] as const)test(`actual facade plan approval blocks later work${failure==='refresh'?' after post-publication refresh recovery':failure==='card'?' while the review card is unavailable':''}`,async()=>{
+ const failAfterPublication=failure==='refresh';
  const f=fixture();let connection:Awaited<ReturnType<typeof connectRuntime>>|undefined;try{
  const cards:any[]=[],final=deferred<void>(),started=deferred<void>(),done=deferred<RunResult>();
- f.deps.postPlan=async card=>{cards.push(card);return {chatId:1,messageId:1};};f.deps.sizes=DEFAULT_SIZES_CFG;f.deps.plans={...DEFAULT_PLANS_CFG,paths:['plan.md']};
+ let cardUnavailable=failure==='card';
+ f.deps.postPlan=async card=>{if(cardUnavailable)throw Error('review card unavailable');cards.push(card);return {chatId:1,messageId:1};};f.deps.sizes=DEFAULT_SIZES_CFG;f.deps.plans={...DEFAULT_PLANS_CFG,paths:['plan.md']};
  const p=runtimeProducer(f,undefined,deps=>{
  let failed=false;const lifetime=deps.executorDeps.lifetime!;
  deps.executorDeps.lifetime=async(op,lease)=>{if(failAfterPublication&&!failed&&op.kind==='git'&&op.request.kind==='facts'&&existsSync(join(f.prepared.path,'plan.md'))){failed=true;return {ok:true,value:{containerId:'owned',image:'image',exit:1,stdout:'',stderr:'facts unavailable',timedOut:false,truncated:false,durationMs:0}};}return lifetime(op,lease);};
@@ -163,10 +165,50 @@ for(const failAfterPublication of [false,true])test(`actual facade plan approval
  await dispatchToProject('project','work',f.deps,1,{root:f.root,todoId:f.todo.id,mainWorkspace:f.prepared,size:'big',start:((_o:Order,handlers:any,deps:any)=>{emitLaunch(handlers,deps,'private-plan');expect(deps).toBe(p.runtime()!.runDeps);started.resolve();return {followUp(){},queued:()=>0,close(){},interrupt:async()=>{},done:done.promise};}) as never,
  hooks:{onLaunched:id=>f.deps.ledger.updateTodo(f.todo.id,{status:'running',orderId:id}),onEnd:()=>{},onFinalized:()=>{final.resolve();}}});
  await started.promise;connection=await connectRuntime(p.runtime()!);const list=await connection.client.listTools();expect(list.tools.map(t=>t.name)).not.toContain('Bash');
- const edited=await connection.client.callTool({name:'workspace_edit',arguments:{path:'plan.md',expectedSha256:null,content:'---\napproval: required\n---\n# Plan\n- [ ] Do work\n'}});expect(edited.isError).not.toBe(true);if(failAfterPublication)expect(JSON.stringify(edited)).toContain('Mutation observer incomplete');else expect(JSON.stringify(edited)).not.toContain('Mutation observer incomplete');
+ const content='---\napproval: required\n---\n# Plan\n- [ ] Do work\n';
+ const expectedSha256=createHash('sha256').update(content).digest('hex');
+ const edited=await connection.client.callTool({name:'workspace_edit',arguments:{path:'plan.md',expectedSha256:null,content}});expect(edited.isError).not.toBe(true);if(failAfterPublication)expect(JSON.stringify(edited)).toContain('Mutation observer incomplete');else expect(JSON.stringify(edited)).not.toContain('Mutation observer incomplete');
  await new Promise(r=>setTimeout(r,0));if(failAfterPublication){expect(f.deps.ledger.planByPath(f.prepared.path,'plan.md')).toBeUndefined();expect(cards).toHaveLength(0);}
- const blocked=await connection.client.callTool({name:'workspace_edit',arguments:{path:'src.ts',expectedSha256:null,content:'export const x=1;\n'}});expect(blocked.isError).toBe(true);expect(existsSync(join(f.prepared.path,'src.ts'))).toBe(false);const plan=f.deps.ledger.planByPath(f.prepared.path,'plan.md');expect(plan?.gate).toBe('approval');expect(cards).toHaveLength(1);expect(cards[0].project).toBe('project');
+ const blocked=await connection.client.callTool({name:'workspace_edit',arguments:{path:'src.ts',expectedSha256:null,content:'export const x=1;\n'}});
+ expect(blocked.isError).toBe(true);
+ expect(JSON.stringify(blocked)).toContain('needs the operator');
+ expect(existsSync(join(f.prepared.path,'src.ts'))).toBe(false);
+ const plan=f.deps.ledger.planByPath(f.prepared.path,'plan.md');
+ expect(plan).toMatchObject({gate:'approval',source:'neo',exactSha256:expectedSha256});
+ const orderId=f.deps.ledger.todoById(f.todo.id)?.orderId;
+ if(cardUnavailable){expect(cards).toHaveLength(0);expect(plan?.decisionId).toBeUndefined();}
+ else {expect(cards).toHaveLength(1);expect(cards[0].project).toBe('project');expect(f.deps.ledger.decisionById(plan!.decisionId!)).toMatchObject({status:'open',orderId});}
+ expect(f.deps.registry.list().find(s=>s.id===orderId)?.blockedOn).toMatchObject({kind:'decision',label:'plan approval: Plan'});
+ const planFiles=f.deps.registry.getControl(orderId!)?.heldPlanFiles;
+ expect(planFiles).toBeDefined();
+ await planFiles!.refresh();
+ expect(planFiles!.read(f.prepared.path,'plan.md',f.deps.plans!.maxBytes)).toBe(content);
+ expect(()=>planFiles!.read(f.canonical,'plan.md',f.deps.plans!.maxBytes)).toThrow('Unconfined private plan read');
+ const read=await connection.client.callTool({name:'workspace_read',arguments:{path:'plan.md'}});
+ expect(read.isError).not.toBe(true);
+ expect(JSON.stringify(read)).toContain('Do work');
+ const revisedContent=content.replace('Do work','Do revised work');
+ const revised=await connection.client.callTool({name:'workspace_edit',arguments:{path:'plan.md',expectedSha256,content:revisedContent}});
+ expect(revised.isError).not.toBe(true);
+ expect(JSON.stringify(revised)).not.toContain('Mutation observer incomplete');
+ expect(f.deps.ledger.planByPath(f.prepared.path,'plan.md')).toMatchObject({
+  source:'neo',gate:'approval',exactSha256:createHash('sha256').update(revisedContent).digest('hex'),
+ });
+ const blockedAgain=await connection.client.callTool({name:'workspace_edit',arguments:{path:'src.ts',expectedSha256:null,content:'export const x=2;\n'}});
+ expect(blockedAgain.isError).toBe(true);
+ expect(existsSync(join(f.prepared.path,'src.ts'))).toBe(false);
+ writeFileSync(join(f.prepared.path,'plan.md'),Buffer.from([0xff]));
+ await planFiles!.refresh();
+ expect(()=>planFiles!.read(f.prepared.path,'plan.md',f.deps.plans!.maxBytes)).toThrow();
+ writeFileSync(join(f.prepared.path,'plan.md'),revisedContent+'\nExternally changed\n');
+ const discovery=await connection.client.callTool({name:'plan',arguments:{path:'plan.md'}});
+ expect(discovery.isError).toBe(true);
+ expect(f.deps.ledger.planByPath(f.prepared.path,'plan.md')?.source).toBe('neo');
+ writeFileSync(join(f.prepared.path,'plan.md'),revisedContent);
+ cardUnavailable=false;
  done.resolve({ok:true,summary:'plan awaits approval',sessionId:'private-plan',costUsd:0});await final.promise;
+ const finalPlan=f.deps.ledger.planByPath(f.prepared.path,'plan.md');
+ expect(f.deps.ledger.decisionById(finalPlan!.decisionId!)).toMatchObject({status:'open',orderId});
  }finally{await connection?.close();f.cleanup();}
 });
 test('two real runtimes for sibling roots keep distinct sessions and only finalize their own attempt',async()=>{
@@ -221,7 +263,11 @@ test('end boundary flushes a published plan observation before a prior ready cla
  hooks:{onLaunched:id=>f.deps.ledger.updateTodo(f.todo.id,{status:'running',orderId:id}),onEnd:e=>{end=e;},onFinalized:()=>{final.resolve();}}});
  await started.promise;connection=await connectRuntime(p.runtime()!);const edited=await connection.client.callTool({name:'workspace_edit',arguments:{path:'plan.md',expectedSha256:null,content:'---\napproval: required\n---\n# Plan\n- [ ] Do work\n'}});expect(JSON.stringify(edited)).toContain('Mutation observer incomplete');expect(f.deps.ledger.planByPath(f.prepared.path,'plan.md')).toBeUndefined();
  done.resolve({ok:true,summary:'worker claims ready',sessionId:'end-plan',costUsd:0});await final.promise;
- expect(f.deps.ledger.planByPath(f.prepared.path,'plan.md')?.gate).toBe('approval');expect(end.size?.planWaits).toBe(true);expect(end.verdict?.verdict).not.toBe('ready');
+ const plan=f.deps.ledger.planByPath(f.prepared.path,'plan.md');
+ expect(plan).toMatchObject({gate:'approval',source:'neo',status:'sent'});
+ expect(plan?.exactSha256).toBe(createHash('sha256').update('---\napproval: required\n---\n# Plan\n- [ ] Do work\n').digest('hex'));
+ expect(f.deps.ledger.decisionById(plan!.decisionId!)).toMatchObject({status:'open',orderId:f.deps.ledger.todoById(f.todo.id)?.orderId});
+ expect(end.size?.planWaits).toBe(true);expect(end.verdict?.verdict).not.toBe('ready');
  }finally{await connection?.close();f.cleanup();}
 });
 test('interrupt aborts and drains admitted facade calls before the SDK final instruction boundary',async()=>{

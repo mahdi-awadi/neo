@@ -28,6 +28,7 @@ import { buildLabel } from "./build-label";
 import { bindJumpButton, createStickyScroll } from "./sticky-scroll";
 import { runAct, type ActResult } from "./act";
 import { resultLine, type ResultText } from "../../engine/card-text";
+import type { PlanCardView } from "../../engine/needs-you-detail";
 import { answerFactOf, cardEffects, escalationState, requestFailure, whoLineHtml, type Failure } from "./card-ui";
 import { mountHistory, numericDate, type Fmt } from "./history";
 import { sizeChipHtml, sizeRowHtml } from "./todo-size";
@@ -1442,7 +1443,7 @@ function renderThreadPane(v: Any): void {
           .map((a) => `<button class="chip${a === "drop" || a === "stop" ? " no" : ""}" data-act="plan" data-id="${p.id}" data-action="${esc(a)}" data-version="${p.version}" data-stamp="${esc(p.state)}" data-subject="plan:${p.id}">${t(`threads.planAction.${a}`)}</button>`)
           .join("");
         const documentLink = p.state === "candidate"
-          ? `<a href="${esc(mdFileHref(`${p.folder}/${p.path}`))}" download>${t("item.plan.download")}</a>`
+          ? `<a href="${esc(mdFileHref(`${p.folder}/${p.path}`, { id: p.id, version: p.version }))}" download>${t("item.plan.download")}</a>`
           : "";
         return `<div class="tart" data-subject="plan:${p.id}"><b>${iso(p.title)}</b><span class="rfo">${line}</span>${ltr(p.path)}<span class="rfo">${t(`threads.planSource.${p.source ?? "unknown"}`)}</span>${documentLink}${buttons}</div>`;
       })
@@ -2179,7 +2180,7 @@ function showSheet(): void {
 }
 function itemSubjects(d: Any): string[] {
   if (d.type === "decision") return [`dec:${d.decision.id}`];
-  if (d.type === "plan") return [`plan:${d.plan.id}`, `dec:${d.decisionId}`];
+  if (d.type === "plan") return [`plan:${d.plan.id}`, ...(d.decisionId ? [`dec:${d.decisionId}`] : [])];
   return [`att:${d.attention.id}`, ...(d.linked ? itemSubjects(d.linked) : [])];
 }
 function openItem(ref: string, btn: Element | null, quiet = false): void {
@@ -2383,10 +2384,10 @@ function answerDecision(id: string, body: { answer?: string; acknowledge?: boole
 }
 /** A plan card: the plan rendered (the console's safe renderer, via /md-file, ADR-0046), a Download link
  *  to the same file, Approve & build and Drop — read first, decide after. */
-function planBlock(pl: Any, done: () => void): HTMLElement {
+function planBlock(pl: PlanCardView, done: () => void): HTMLElement {
   const box = document.createElement("div");
   box.className = "itemb";
-  const href = mdFileHref(pl.file);
+  const href = mdFileHref(pl.file, pl.exactPreview ? pl : undefined);
   box.replaceChildren(consoleFragment(`<h2 dir="auto">${esc(pl.title)}</h2><div class="rfo">${iso(pl.project)} · ${esc(tx(`threads.planState.${pl.state}`))} · ${ltr("v" + pl.version)}</div>` +
     `<div class="rfo"><a class="mdl" href="${esc(href)}" download dir="ltr">${esc(tx("item.plan.download"))}</a> <span dir="ltr">${esc(pl.path)}</span></div>` +
     `<div class="tmsg plandoc"><div class="tx" dir="auto">${esc(tx("item.plan.loading"))}</div></div><div class="acts stick"></div>`));
@@ -2394,7 +2395,9 @@ function planBlock(pl: Any, done: () => void): HTMLElement {
   const dl = box.querySelector<HTMLElement>("a.mdl")!;
   dl.hidden = true;
   const starts: HTMLButtonElement[] = [];
-  const enableStarts = () => { for (const b of starts) b.disabled = false; };
+  const enableStarts = () => {
+    if (pl.exactPreview) for (const b of starts) b.disabled = false;
+  };
   void fetch(href + "&view=html", { cache: "no-store" })
     .then(async (r) => {
       if (r.ok) return r.json();
@@ -2447,15 +2450,21 @@ function planBlock(pl: Any, done: () => void): HTMLElement {
     return b;
   };
   box.dataset.subject = `plan:${pl.id}`;
-  const actions = (pl.actions ?? []) as string[];
+  const actions = pl.actions;
   const label = (a: string): string => tx(`threads.planAction.${a}`);
   const take = (a: string) => (b: HTMLButtonElement): void => void planAction(pl.id, a, pl.version, b, { stamp: pl.stamp }).then((ok) => ok && done());
+  const review = (action: "review" | "adopt", b: HTMLButtonElement): void => {
+    void planAction(pl.id, action, pl.version, b, { stamp: pl.stamp }).then(ok => {
+      const ref = `plan:${pl.id}`;
+      if (ok && sheet().open && SHEET.subjects.includes(ref)) openItem(ref, null);
+    });
+  };
   const waitForPreview = (b: HTMLButtonElement) => {
     b.disabled = true;
     starts.push(b);
   };
   if (actions.includes("approve")) waitForPreview(button(label("approve"), "run", take("approve")));
-  for (const a of ["execute", "anyway", "after"]) if (actions.includes(a)) waitForPreview(button(label(a), "chip", take(a)));
+  for (const a of ["execute", "anyway", "after"] as const) if (actions.includes(a)) waitForPreview(button(label(a), "chip", take(a)));
   if (actions.includes("done")) button(label("done"), "chip", take("done"));
   if (actions.includes("changes")) button(label("changes"), "chip", () => changesForm(box, pl.id, pl.version, pl.stamp, done));
   if (actions.includes("stop")) {
@@ -2463,11 +2472,23 @@ function planBlock(pl: Any, done: () => void): HTMLElement {
       if (confirm(tx("card.plan.confirmStop"))) take("stop")(b);
     });
   }
-  for (const [action, message] of [["drop", "confirmDrop"], ["dismiss", "confirmDismiss"], ["adopt", "confirmAdopt"]]) {
-    if (actions.includes(action!)) button(label(action!), "chip", (b) => {
-      if (confirm(tx(`item.plan.${message}`))) take(action!)(b);
+  if (actions.includes("drop")) {
+    button(label("drop"), "chip", (b) => {
+      if (confirm(tx("item.plan.confirmDrop"))) take("drop")(b);
     });
   }
+  if (actions.includes("dismiss")) {
+    button(label("dismiss"), "chip", (b) => {
+      if (confirm(tx("item.plan.confirmDismiss"))) take("dismiss")(b);
+    });
+  }
+  if (actions.includes("adopt")) {
+    button(label("adopt"), "chip", (b) => {
+      if (confirm(tx("item.plan.confirmAdopt"))) review("adopt", b);
+    });
+  }
+  if (pl.requestReview) button(label("review"), "chip", b => review("review", b));
+  if (!pl.exactPreview && starts.length) acts.before(element("div", "rfo", tx("item.plan.reviewRequired")));
   return box;
 }
 

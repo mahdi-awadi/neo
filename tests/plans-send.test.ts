@@ -92,13 +92,25 @@ async function finishAuthored(deps: PlanDeps, run: Parameters<typeof onRunEndPla
 }
 
 /** A todo queue that records submits and creates the todo the way the real queue does. */
+function acceptPlanTodo(ledger: Ledger, p: Parameters<TodoQueue["submit"]>[0]) {
+  const todo = ledger.transaction(() => {
+    const plan = ledger.planById(p.planId!)!;
+    const added = ledger.addTodo({ project: plan.project, folder: p.project, brief: p.brief, workClass: p.workClass,
+      createdBy: "operator", cause: p.cause, planId: plan.id });
+    ledger.upsertPlan({ ...plan, status: "executing", todoId: added.id });
+    return added;
+  });
+  p.onMainAccepted?.(todo.id);
+  return todo;
+}
+
 function fakeTodo(ledger: Ledger, opts: { refuse?: boolean } = {}) {
   const submitted: Array<Parameters<TodoQueue["submit"]>[0]> = [];
   const todo = {
     submit: async (p: Parameters<TodoQueue["submit"]>[0]) => {
       submitted.push(p);
       if (opts.refuse) return "refused: the engine is reloading";
-      const t = ledger.addTodo({ project: p.project, folder: p.project, brief: p.brief, workClass: p.workClass, createdBy: "operator", cause: p.cause, planId: p.planId });
+      const t = acceptPlanTodo(ledger, p);
       return `→ dispatching (todo #${t.id})`;
     },
     launcher: () => ({ deps: {} as DispatchDeps, replyChat: 42 }),
@@ -223,10 +235,10 @@ test("Execute twice → one todo; the second tap says it is already executing", 
   await finishAuthored(deps, { project: "gold", folder: dir, cause, chatId: 42 });
   const plan = ledger.planByPath(dir, PLAN)!;
   const { todo, submitted } = fakeTodo(ledger);
-  const first = await applyPlanAction({ ...deps, todo }, plan.id, "execute");
+  const first = await applyPlanAction({ ...deps, todo }, plan.id, "execute", plan.version);
   expect(first.ok).toBe(true);
   expect(first.text).toContain("#1");
-  const second = await applyPlanAction({ ...deps, todo }, plan.id, "execute");
+  const second = await applyPlanAction({ ...deps, todo }, plan.id, "execute", plan.version);
   expect(second).toEqual({ ok: false, text: "already building as #1" });
   expect(submitted).toHaveLength(1);
   expect(submitted[0]).toMatchObject({ project: dir, planId: plan.id, workClass: "interactive", cause: { threadId: 7 } });
@@ -242,10 +254,10 @@ test("a refused Execute creates no todo and keeps the plan's status", async () =
   await finishAuthored(deps, { project: "gold", folder: dir, chatId: 42 });
   const plan = ledger.planByPath(dir, PLAN)!;
   const { todo } = fakeTodo(ledger, { refuse: true });
-  expect(await applyPlanAction({ ...deps, todo }, plan.id, "execute")).toEqual({ ok: false, text: "refused: the engine is reloading" });
+  expect(await applyPlanAction({ ...deps, todo }, plan.id, "execute", plan.version)).toEqual({ ok: false, text: "refused: the engine is reloading" });
   expect(ledger.planById(plan.id)).toMatchObject({ status: "sent" });
   expect(ledger.planById(plan.id)!.todoId).toBeUndefined();
-  expect(await applyPlanAction(deps, plan.id, "execute")).toEqual({ ok: false, text: "the todo queue is unavailable — Execute needs it" });
+  expect(await applyPlanAction(deps, plan.id, "execute", plan.version)).toEqual({ ok: false, text: "the todo queue is unavailable — Execute needs it" });
 });
 
 test("todo ends ok → still executing; all steps checked at a run end → done", async () => {
@@ -255,7 +267,7 @@ test("todo ends ok → still executing; all steps checked at a run end → done"
   await finishAuthored(deps, { project: "gold", folder: dir, chatId: 42 });
   const plan = ledger.planByPath(dir, PLAN)!;
   const { todo } = fakeTodo(ledger);
-  await applyPlanAction({ ...deps, todo }, plan.id, "execute");
+  await applyPlanAction({ ...deps, todo }, plan.id, "execute", plan.version);
   ledger.updateTodo(1, { status: "done", endedAt: 5 });
   expect(ledger.planById(plan.id)!.status).toBe("executing");
   put(dir, PLAN, "# Fare list port\n- [x] one\n- [ ] two\n");
@@ -275,11 +287,11 @@ test("Approve & build with no worker held is an Execute; Done and Drop move the 
   const a = ledger.planByPath(dir, PLAN)!;
   const b = ledger.planByPath(dir, "plans/b.md")!;
   // No worker is held on it: Approve & build queues the build through ADR-0034's Execute.
-  expect(await applyPlanAction(deps, a.id, "approve", undefined, { canResume: true })).toEqual({ ok: false, text: "the todo queue is unavailable — Execute needs it" });
+  expect(await applyPlanAction(deps, a.id, "approve", a.version, { canResume: true })).toEqual({ ok: false, text: "the todo queue is unavailable — Execute needs it" });
   const { todo } = fakeTodo(ledger);
-  expect(await applyPlanAction({ ...deps, todo }, a.id, "approve")).toMatchObject({ ok: true, text: expect.stringContaining("as todo #1") });
+  expect(await applyPlanAction({ ...deps, todo }, a.id, "approve", a.version)).toMatchObject({ ok: true, text: expect.stringContaining("as todo #1") });
   expect(ledger.planById(a.id)).toMatchObject({ status: "executing", todoId: 1 });
-  expect(await applyPlanAction({ ...deps, todo }, a.id, "approve")).toEqual({ ok: false, text: "already building as #1" });
+  expect(await applyPlanAction({ ...deps, todo }, a.id, "approve", a.version)).toEqual({ ok: false, text: "already building as #1" });
   // Done is for a plan being built; the API cannot skip the buttons' rules.
   expect(await applyPlanAction(deps, b.id, "done")).toEqual({ ok: false, text: "a plan that is awaiting cannot be marked done" });
   // ...and never while steps are open: a build that ended early is not a finished plan.
@@ -415,15 +427,17 @@ test("Execute writes only status and todo: changes made while submit ran are kep
   const plan = ledger.planByPath(dir, PLAN)!;
   const todo = {
     submit: async (p: Parameters<TodoQueue["submit"]>[0]) => {
-      const t = ledger.addTodo({ project: p.project, folder: p.project, brief: p.brief, workClass: p.workClass, createdBy: "operator", planId: p.planId });
+      const t = acceptPlanTodo(ledger, p);
       // Something else moved the plan meanwhile (a run end registered a new version).
-      ledger.upsertPlan({ ...ledger.planById(plan.id)!, sha256: "newer", stepsDone: 1, version: 2 });
+      const decisionId = ledger.openDecision({ kind: "decision", folder: dir, question: "Review the revised plan" });
+      ledger.upsertPlan({ ...ledger.planById(plan.id)!, sha256: "newer", stepsDone: 1, version: 2, decisionId });
       return `→ (todo #${t.id})`;
     },
     launcher: () => ({ deps: {} as DispatchDeps, replyChat: 42 }),
   } as unknown as TodoQueue;
-  await applyPlanAction({ ...deps, todo }, plan.id, "execute");
+  await applyPlanAction({ ...deps, todo }, plan.id, "execute", plan.version);
   expect(ledger.planById(plan.id)).toMatchObject({ status: "executing", todoId: 1, sha256: "newer", stepsDone: 1, version: 2 });
+  expect(ledger.decisionById(ledger.planById(plan.id)!.decisionId!)?.status).toBe("open");
 });
 
 // ── P2 phase review fixes ──────────────────────────────────────────────────────────────────
@@ -434,12 +448,12 @@ test("trusted checkbox edits update an executing Neo plan; an external edit beco
   put(dir, PLAN, BODY);
   await finishAuthored(deps, { project: "gold", folder: dir, chatId: 42 });
   const plan = ledger.planByPath(dir, PLAN)!;
-  await applyPlanAction(deps, plan.id, "approve");
+  await applyPlanAction(deps, plan.id, "approve", plan.version);
   put(dir, PLAN, "# Fare list port\n- [x] one\n- [ ] two\n");
   await finishAuthored(deps, { project: "gold", folder: dir, chatId: 42 });
   expect(posts).toHaveLength(2);
   const { todo } = fakeTodo(ledger);
-  await applyPlanAction({ ...deps, todo }, plan.id, "execute");
+  await applyPlanAction({ ...deps, todo }, plan.id, "execute", ledger.planById(plan.id)!.version);
   put(dir, PLAN, "# Fare list port\n- [X] one\n- [x] two\n");
   await finishAuthored(deps, { project: "gold", folder: dir, chatId: 42 });
   expect(posts).toHaveLength(2);
@@ -608,7 +622,7 @@ test("every plan write moves updatedAt, so /plans stays newest first", async () 
   const old = ledger.upsertPlan({ ...a, updatedAt: 1 }).updatedAt;
   expect(old).toBeGreaterThan(1);
   await Bun.sleep(5);
-  await applyPlanAction(deps, a.id, "drop");
+  expect((await applyPlanAction(deps, a.id, "drop", a.version)).ok).toBe(true);
   expect(ledger.planById(a.id)!.updatedAt).toBeGreaterThan(old);
   expect(ledger.listPlans()[0]!.id).toBe(a.id);
 });
@@ -700,7 +714,7 @@ test("an operator-done plan (it was executed) stays done when its file gains a s
   await finishAuthored(deps, { project: "gold", folder: dir, chatId: 42 });
   const plan = ledger.planByPath(dir, PLAN)!;
   const { todo } = fakeTodo(ledger);
-  await applyPlanAction({ ...deps, todo }, plan.id, "execute");
+  await applyPlanAction({ ...deps, todo }, plan.id, "execute", plan.version);
   put(dir, PLAN, DONE_BODY); // Done needs every step ticked (roadmap step 5)
   expect((await applyPlanAction(deps, plan.id, "done")).ok).toBe(true);
   put(dir, PLAN, DONE_BODY + "- [ ] more\n");
@@ -749,7 +763,7 @@ test("a design spec of the same run is closed when its plan is built, and a spec
   const plan = ledger.planByPath(dir, PLAN)!;
   expect(spec.status).toBe("sent");
   const { todo } = fakeTodo(ledger);
-  expect((await applyPlanAction({ ...deps, todo }, plan.id, "execute")).ok).toBe(true);
+  expect((await applyPlanAction({ ...deps, todo }, plan.id, "execute", plan.version)).ok).toBe(true);
   expect(ledger.planById(spec.id)!.status).toBe("abandoned");
   put(dir, SPEC, BODY + "- [ ] more\n");
   const before = ledger.planByPath(dir, SPEC)!.sentSha256;

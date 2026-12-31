@@ -557,7 +557,8 @@
       "done": "Done",
       "drop": "Cancel plan",
       "dismiss": "Dismiss candidate",
-      "adopt": "Adopt version"
+      "adopt": "Adopt version",
+      "review": "Request new review"
     },
     "planSource": {
       "neo": "Neo write",
@@ -1558,6 +1559,8 @@
       "download": "Download .md",
       "loading": "Loading the plan…",
       "missing": "The plan cannot be shown here ({{reason}}). You can still decide.",
+      "previewChanged": "This plan preview changed. Review the current version.",
+      "reviewRequired": "Approval is available after a new review of this plan.",
       "confirmDrop": "Cancel this plan? Neo may archive its own verified file.",
       "confirmDismiss": "Dismiss this candidate and keep its file in place?",
       "confirmAdopt": "Adopt this exact version for review? This will not start a build."

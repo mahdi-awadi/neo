@@ -3,6 +3,7 @@ import { existsSync, mkdirSync, readFileSync, renameSync, symlinkSync, writeFile
 import { join } from "node:path";
 import { createWebApp } from "../src/frontends/web";
 import { openLedger } from "../src/engine/ledger";
+import { readMdFilesCfg } from "../src/engine/md-file";
 import type { WizardDraft, WizardIndex } from "../src/engine/workspace-wizard-types";
 import { workspaceFixture } from "./workspace-fixture";
 
@@ -149,6 +150,13 @@ test("the real versioned card queues one approved wizard task and rechecks it on
     await onRunEndPlans({ ledger: f.ledger, cfg: DEFAULT_PLANS_CFG, postPlan: async () => ({ chatId: 1, messageId: 2 }) },
       { project, folder, orderId: "fixture-delivery", chatId: 1 }, { paths: [planFile.path] });
     expect((await f.draft({ kind: "open", id: open.id })).plan).toMatchObject({ version: 1, state: "awaiting", canApprove: true });
+    const sent = f.ledger.planById(plan!.id)!;
+    f.deps.engine.cfg.mdFiles = readMdFilesCfg(undefined, f.deps.engine.cfg.workRoot);
+    const planUrl = `/md-file?path=${encodeURIComponent(join(folder, planFile.path))}&plan=${sent.id}&version=${sent.version}`;
+    const detail = await f.request(`/api/item?ref=dec:${sent.decisionId}`);
+    expect(await detail.json()).toMatchObject({ type: "plan", plan: { id: sent.id, exactPreview: true } });
+    expect((await f.request(planUrl + "&view=html")).status).toBe(200);
+    expect(await (await f.request(planUrl)).text()).toBe(planFile.content!);
     expect((await card(0, "draft")).ok).toBe(false);
     const verify = f.deps.sessions.verify;
     let approvalStream!: ReadableStreamDefaultController<Uint8Array>;

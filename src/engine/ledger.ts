@@ -802,6 +802,7 @@ export interface Ledger {
   listRecent(limit?: number): Order[];
   /** Exact persisted order identity, independent of the recent-history page. */
   orderById(id:string):Order|undefined;
+  hasOrderForTodo(todoId: number): boolean;
   /** Every distinct folder an order was ever recorded for, sorted (the projects Neo has seen). */
   folders(): string[];
   /** A folder named `name` (its basename) that the ledger has orders for, else a queued or running
@@ -1232,6 +1233,7 @@ export interface Ledger {
   settleWorkspacePreparation(attempt: WorkspaceAttempt, expected: "reserved" | "quarantined", disposition: "retained" | "released", at: number): boolean;
   settleWorkspaceAttempt(attempt: BoundWorkspaceAttempt, disposition: "retained" | "released" | "quarantined", at: number): boolean;
   mainWorkspaceForTodo(todoId: number): MainWorkspace | undefined;
+  mainWorkspaceAtPath(path: string): boolean;
   listMainWorkspaces(filter: WorkspaceFilter): MainWorkspace[];
   admitDispatchBatch(input: BatchAdmission, at: number): BatchResult;
   continueTodo(oldTodoId: number, next: NewTodo, at: number, attempt?: WorkspaceAttempt): TodoRow;
@@ -3037,6 +3039,9 @@ export function openLedger(
       const r = db.query(`WITH RECURSIVE chain(id,continuation_of) AS (SELECT id,continuation_of FROM project_todos WHERE id=?1 UNION ALL SELECT t.id,t.continuation_of FROM project_todos t JOIN chain c ON t.id=c.continuation_of) SELECT * FROM todo_workspaces WHERE root_todo_id IN (SELECT id FROM chain) OR current_todo_id=?1 OR next_todo_id=?1`).get(todoId) as WorkspaceDbRow | null;
       return r ? mapWorkspace(r) : undefined;
     },
+    mainWorkspaceAtPath(path) {
+      return db.query("SELECT 1 FROM todo_workspaces WHERE path = ? LIMIT 1").get(path) !== null;
+    },
     listMainWorkspaces(filter) {
       const rows = db.query(`SELECT * FROM todo_workspaces ORDER BY root_todo_id`).all() as WorkspaceDbRow[];
       return rows.map(mapWorkspace).filter(w => (!filter.projectFolder || w.projectFolder === filter.projectFolder) && (!filter.states || filter.states.includes(w.state)));
@@ -3516,6 +3521,9 @@ export function openLedger(
     orderById(id) {
       const row=db.query(`SELECT id, source, folder, task, chat_id, created_at FROM orders WHERE id=?`).get(id) as StoredOrderIdentity|null;
       return row?orderIdentity(row):undefined;
+    },
+    hasOrderForTodo(todoId) {
+      return db.query("SELECT 1 FROM orders WHERE todo_id = ? LIMIT 1").get(todoId) !== null;
     },
     recordAutoApproval(orderId, reason) {
       db.query(`INSERT INTO auto_approvals (order_id, reason, at) VALUES (?, ?, ?)`).run(orderId, reason, Date.now());

@@ -49,6 +49,8 @@ import type { OperatorBus } from "../engine/operator-bus";
 import { faults } from "../engine/fault";
 import { DEFAULT_WEB_FEED_WINDOW } from "../config";
 import { readMdFilesCfg, resolveMdFile } from "../engine/md-file";
+import { exactPlanHash } from "../engine/plans";
+import { planPreviewDigest } from "../engine/needs-you-detail";
 import { mdToHtml, snippetHtml } from "../engine/format";
 import { HISTORY_DEFAULTS } from "../engine/history/defaults";
 import { checkQuery, PROJECT_MAX, rawFromParams } from "../engine/history/operator";
@@ -683,7 +685,7 @@ export function createWebApp(deps: WebAppDeps): WebApp {
     // ADR-0071: what a pin's Open shows, and the console's decision answer.
     if (req.method === "GET" && path === "/api/item") {
       const ref = url.searchParams.get("ref") ?? "";
-      if (!/^(att|todo|dec):[A-Za-z0-9_-]{1,64}$/.test(ref)) return Response.json({ ok: false, error: "bad ref" }, { status: 400, ...NO_STORE });
+      if (!/^(?:(?:att|todo|dec):[A-Za-z0-9_-]{1,64}|plan:[1-9]\d{0,15})$/.test(ref)) return Response.json({ ok: false, error: "bad ref" }, { status: 400, ...NO_STORE });
       const d = channel.item(ref);
       return d ? Response.json(d, NO_STORE) : Response.json({ ok: false, error: "no such item" }, { status: 404, ...NO_STORE });
     }
@@ -796,14 +798,26 @@ export function createWebApp(deps: WebAppDeps): WebApp {
           : r.ok && r.bytes.byteLength > cfg.viewMaxBytes
             ? { status: 413, reason: "too large to show here — download it" }
             : undefined;
-      const fail = !r.ok ? { status: r.status, reason: r.reason } : viewRefusal;
+      let fail: { status: number; reason: string } | undefined = !r.ok ? { status: r.status, reason: r.reason } : viewRefusal;
+      if (r.ok && viewRefusal?.status !== 403 && (url.searchParams.has("plan") || url.searchParams.has("version"))) {
+        const planId = intParam(url.searchParams, "plan");
+        const ledger = deps.engine.ledger;
+        const plan = planId === undefined ? undefined : ledger.planById(planId);
+        const reviewed = plan && planPreviewDigest(ledger, plan);
+        // Check the bytes already authorized for this response against the version being shown.
+        if (!plan || plan.version !== intParam(url.searchParams, "version") ||
+            join(plan.folder, plan.path) !== asked || !reviewed || reviewed !== exactPlanHash(r.bytes)) {
+          const lang = pageLang(req, deps.engine.cfg.consoleLang ?? "en");
+          fail = { status: 409, reason: createConsoleI18n(lang).t("item.plan.previewChanged") };
+        }
+      }
       const session = createHash("sha256").update(sessionToken(req) ?? "").digest("hex").slice(0, 12);
       deps.engine.ledger.recordEvent("md_file", {
         data: { path: asked.slice(0, 1024), ...(r.real ? { real: r.real } : {}), status: fail ? fail.status : 200, ...(fail ? { reason: fail.reason } : {}), ...(view ? { view: true } : {}), uid: sessionUser(req), session },
       });
       if (fail || !r.ok) return new Response(fail?.reason ?? "not found", { status: fail?.status ?? 404, headers: {
         "cache-control": "no-store", "x-content-type-options": "nosniff",
-        ...(r.ok && viewRefusal?.status === 413 ? { "x-neo-md-download": "available" } : {}),
+        ...(r.ok && fail?.status === 413 ? { "x-neo-md-download": "available" } : {}),
       } });
       if (view) {
         const html = mdToHtml(new TextDecoder().decode(r.bytes), { target: "web" });

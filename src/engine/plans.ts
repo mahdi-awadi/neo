@@ -10,7 +10,7 @@ import { isWizardPlanPath, readWizard, storedWizardPlan, type WizardPlanReceipt 
 import { createHash } from "node:crypto";
 import { existsSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { basename, extname, join, relative, resolve, sep } from "node:path";
-import type { AnswerBy, Cause, Ledger, PlanGate, PlanRow, PlanStatus } from "./ledger";
+import type { AnswerBy, Cause, DecisionRow, Ledger, PlanGate, PlanRow, PlanStatus } from "./ledger";
 import { PAGE_MAX } from "./ledger";
 import { git as defaultGit } from "./dispatch-report";
 import { faults } from "./fault";
@@ -244,7 +244,7 @@ function regexList(v: unknown): string[] | undefined {
  *  - `anyway` — Run anyway: an Execute that skips only the done check, offered on a "done" reply.
  *  - `after` — Run after it: an Execute that skips only the busy check; the todo queue runs it behind
  *    the work that holds the design. Offered on a "busy" reply. */
-export type PlanAction = "approve" | "changes" | "execute" | "anyway" | "after" | "stop" | "done" | "drop" | "dismiss" | "adopt";
+export type PlanAction = "approve" | "changes" | "execute" | "anyway" | "after" | "stop" | "done" | "drop" | "dismiss" | "adopt" | "review";
 
 /** The button label of each action. The console's English catalogue (`threads.planAction`) has the
  *  same labels (a test keeps them equal). */
@@ -259,6 +259,7 @@ export const PLAN_LABELS: Record<PlanAction, string> = {
   drop: "Cancel plan",
   dismiss: "Dismiss candidate",
   adopt: "Adopt version",
+  review: "Request new review",
 };
 
 /** Where a plan is, as the operator sees it (ADR-0036): `awaiting` = sent and waiting for Approve &
@@ -324,6 +325,7 @@ export type PostPlan = (
   rec: { planId: number; project: string; folder: string; status: PlanStatus; version: number; actions: PlanAction[]; state: PlanState },
   path: string,
   caption: string,
+  reviewedContent: string,
 ) => Promise<{ chatId: number; messageId: number } | undefined>;
 
 /** The frontend half of a state change (ADR-0036): redraw a posted card in place — its caption and
@@ -389,7 +391,7 @@ export function planCaption(p: Pick<PlanRow, "project" | "title">, version: numb
 }
 
 /** Exact bytes recorded for provenance and version admission. */
-export function exactPlanHash(text: string): string {
+export function exactPlanHash(text: string | Uint8Array): string {
   return createHash("sha256").update(text).digest("hex");
 }
 
@@ -433,7 +435,8 @@ function gateOf(deps: PlanDeps, folder: string, path: string, content: string): 
   if (!classifyPlan(content, deps.cfg).big) return "info";
   const approved = (p: string) => {
     const row = deps.ledger.planByPath(folder, p);
-    return !!row && row.source !== "external" && (row.status === "approved" || row.status === "executing" || row.status === "done") && cardMatches(deps, row);
+    return !!row && (row.status === "approved" || row.status === "executing" || row.status === "done") &&
+      exactPlanApproval(deps, row, row.version) !== undefined;
   };
   return !isSpec(path) && specRefs(content).some(approved) ? "info" : "approval";
 }
@@ -455,15 +458,17 @@ function mayObservePlan(deps: PlanDeps, folder: string, path: string, content: s
 }
 
 /** Discovery can establish the bytes present, never the identity of their writer. */
-function discoverPlan(deps: PlanDeps, run: PlanRun, path: string, content: string): Registered {
+function discoverPlan(deps: PlanDeps, run: PlanRun, path: string, content: string, renew = false): Registered {
   const previous = deps.ledger.planByPath(run.folder, path);
   const exactSha256 = exactPlanHash(content);
-  if (previous?.exactSha256 === exactSha256) {
+  if (!renew && previous?.exactSha256 === exactSha256) {
     return previous.source === "neo" ? register(deps, run, path, content) : { plan: previous };
   }
+  if (previous?.heldAt !== undefined) return { plan: previous };
   if (previous && !previous.exactSha256 && previous.sha256 === reviewHash(content) &&
-      (previous.status !== "draft" || previous.decisionId || storedWizardPlan(deps.ledger, previous.id))) {
-    return register(deps, run, path, content);
+      (previous.status === "approved" || previous.status === "executing" || previous.status === "done" ||
+        previous.status === "abandoned" || storedWizardPlan(deps.ledger, previous.id))) {
+    return { plan: previous };
   }
   return deps.ledger.transaction(() => {
     if (previous) deps.ledger.setMeta(`plan-history:${previous.id}:${previous.version}:${previous.exactSha256 ?? previous.sha256}`, previous, Date.now());
@@ -472,6 +477,7 @@ function discoverPlan(deps: PlanDeps, run: PlanRun, path: string, content: strin
       project: run.project, folder: run.folder, path, title: planTitle(content, path),
       sha256: reviewHash(content), exactSha256, source: "external", status: "draft",
       stepsTotal: steps.total, stepsDone: steps.done, threadId: run.cause?.threadId ?? previous?.threadId,
+      orderId: run.orderId ?? previous?.orderId,
       version: previous ? previous.version + 1 : 0,
       cardChatId: previous?.cardChatId, cardMessageId: previous?.cardMessageId,
     });
@@ -519,7 +525,8 @@ function register(deps: PlanDeps, run: PlanRun, path: string, content: string): 
 
 /** Whether a send of this version would post a card (it is not finished, not being built, and not already sent). */
 function unsent(deps: PlanDeps, plan: PlanRow): boolean {
-  return !!deps.postPlan && deps.cfg.send && plan.status !== "done" && plan.status !== "abandoned" && plan.status !== "executing" && plan.sentSha256 !== plan.sha256;
+  return !!deps.postPlan && deps.cfg.send && plan.status !== "done" && plan.status !== "abandoned" &&
+    plan.status !== "executing" && (plan.sentSha256 !== plan.sha256 || plan.exactSha256 !== planReviewedDigest(deps.ledger, plan));
 }
 
 /** Content versions being posted right now, `<folder>\0<path>\0<sha256>`. Run ends overlap (a turn
@@ -555,8 +562,8 @@ async function sendPlan(deps: PlanDeps, plan: PlanRow, run: PlanRun, more = 0): 
   if (!deps.postPlan || !deps.cfg.send || plan.status === "done" || plan.status === "abandoned") return "off";
   // A design spec edited after the run's plan is already building gets no card of its own (the plan covers it).
   if (plan.orderId && /(^|\/)specs\//.test(plan.path) && deps.ledger.listPlans(plan.project, PAGE_MAX).some((o) => o.id !== plan.id && o.orderId === plan.orderId && /(^|\/)plans\//.test(o.path) && (o.status === "executing" || o.status === "approved" || o.status === "done"))) return "off";
-  const key = `${plan.folder}\0${plan.path}\0${plan.sha256}`;
-  if (plan.sentSha256 === plan.sha256 || posting.has(key)) return "already";
+  const key = `${plan.folder}\0${plan.path}\0${plan.exactSha256 ?? plan.sha256}`;
+  if (!unsent(deps, plan) || posting.has(key)) return "already";
   posting.add(key);
   try {
     return await trackPost(plan.id, postVersion(deps, plan, run, deps.postPlan, more));
@@ -645,13 +652,15 @@ function openReview(deps: PlanDeps, plan: PlanRow, at: { chatId: number; message
 async function postVersion(deps: PlanDeps, plan: PlanRow, run: PlanRun, postPlan: PostPlan, more: number): Promise<SendOutcome> {
   const { ledger, trace } = deps;
   const cause = run.cause;
-  if (!cardMatches(deps, plan)) return "off";
+  const reviewedContent = matchingCardContent(deps, plan);
+  if (reviewedContent === undefined) return "off";
   const version = plan.version + 1;
   const status = plan.status === "draft" ? "sent" : plan.status;
   const shown = { ...plan, status, threadId: plan.threadId ?? cause?.threadId };
   const caption = cardCaption(deps, shown, version, more);
   const actions = planActions(shown);
-  const posted = await postPlan({ planId: plan.id, project: plan.project, folder: plan.folder, status, version, actions, state: planState(shown) }, join(plan.folder, plan.path), caption);
+  const posted = await postPlan({ planId: plan.id, project: plan.project, folder: plan.folder, status, version, actions, state: planState(shown) },
+    join(plan.folder, plan.path), caption, reviewedContent);
   if (!posted) return "failed";
   // The older card no longer acts: it says what replaced it (ADR-0036).
   const before = ledger.planById(plan.id) ?? plan;
@@ -664,23 +673,29 @@ async function postVersion(deps: PlanDeps, plan: PlanRow, run: PlanRun, postPlan
   // the plan meanwhile (dropped it, or turned an `info` plan into one that waits), so the review
   // decision and the card follow the row as it is now, not as it was posted.
   const now = ledger.planById(plan.id) ?? plan;
-  if (now.source !== plan.source || now.version !== plan.version || now.exactSha256 !== plan.exactSha256 && now.source === "external") {
+  if (now.source !== plan.source || now.version !== plan.version || now.exactSha256 !== plan.exactSha256 ||
+      now.sha256 !== plan.sha256 || !cardMatches(deps, now)) {
     await deps.editPlan?.(posted, { planId: plan.id, version, caption: "Plan version changed. Review the current document.", actions: [], state: planState(now) });
     return "failed";
   }
   const previous = now.decisionId ? ledger.decisionById(now.decisionId) : undefined;
   const final = { ...now, status: now.status === "draft" ? ("sent" as const) : now.status };
   const waits = planState(final) === "awaiting" || planState(final) === "approved";
-  const decisionId = waits ? openReview(deps, now, posted, run) : undefined;
-  const sent = ledger.upsertPlan({
-    ...final,
-    decisionId,
-    cardChatId: posted.chatId,
-    cardMessageId: posted.messageId,
-    sentAt: Date.now(),
-    sentSha256: plan.sha256,
-    version,
+  const sent = ledger.transaction(() => {
+    const decisionId = waits ? openReview(deps, now, posted, run) : undefined;
+    const row = ledger.upsertPlan({
+      ...final,
+      decisionId,
+      cardChatId: posted.chatId,
+      cardMessageId: posted.messageId,
+      sentAt: Date.now(),
+      sentSha256: plan.sha256,
+      version,
+    });
+    recordPlanReview(ledger, row, reviewedContent);
+    return row;
   });
+  const decisionId = sent.decisionId;
   // The older card's question moved to this one (ADR-0053): closed with the reason, and a todo parked
   // on it now waits on the new card. Closing it re-derives its own thread, which may be another one.
   if (previous?.status === "open") ledger.supersedeDecision(previous.id, `replaced by plan card v${version}`, Date.now(), decisionId ? { moveParkedTo: decisionId } : {});
@@ -777,7 +792,7 @@ export function notePlanWritten(
   run: PlanRun,
   path: string,
   opts: { stream?: boolean; mayHold?: boolean; now?: number; writtenContent?: string; previousContent?: string | null } = {},
-): { plan: PlanRow; sent: Promise<boolean> } | undefined {
+): { plan: PlanRow; sent: Promise<boolean>; deferredForPost: boolean } | undefined {
   const content = readPlanText(run.folder, path, deps.cfg.maxBytes, deps.readPlan ?? readPlan);
   if (content === undefined || !mayObservePlan(deps, run.folder, path, content)) return undefined;
   const before = deps.ledger.planByPath(run.folder, path);
@@ -834,7 +849,7 @@ export function notePlanWritten(
     return false;
   });
   if (decision === "send") trackPost(plan.id, sent);
-  return { plan, sent };
+  return { plan, sent, deferredForPost: flight !== undefined };
 }
 
 /** Whether a plan write mid-run posts a new file now (ADR-0088). A plan that waits for approval and
@@ -901,7 +916,7 @@ export function archivePlanFile(folder: string, path: string, sha256: string, ma
 /** Close the plan's open decision with the action taken, and re-derive its thread. A todo parked on the
  *  card (ADR-0029) is released first: the plan is now built as its own todo, done or dropped, so that
  *  wait is over — it is cancelled with the reason, never left waiting on a closed card (ADR-0053). */
-function answerCard(deps: PlanDeps, plan: PlanRow, action: PlanAction, by?: AnswerBy): void {
+function answerCard(deps: Pick<PlanDeps, "ledger" | "trace">, plan: PlanRow, action: PlanAction, by?: AnswerBy): void {
   const dec = plan.decisionId ? deps.ledger.decisionById(plan.decisionId) : undefined;
   if (dec?.status === "open") {
     const row = deps.ledger.planById(plan.id) ?? plan;
@@ -913,6 +928,10 @@ function answerCard(deps: PlanDeps, plan: PlanRow, action: PlanAction, by?: Answ
   }
   const trace = deps.trace;
   if (trace && plan.threadId !== undefined) faults.guard("plans.refreshThread", () => trace.refreshThread(plan.threadId!));
+}
+
+export function answerPlanBuildReview(deps: Pick<PlanDeps, "ledger" | "trace">, plan: PlanRow, by?: AnswerBy): void {
+  answerCard(deps, plan, "execute", by);
 }
 
 /** What a plan action answers. `offer: "anyway"`: the reply offers Run anyway (a done plan).
@@ -933,21 +952,139 @@ export function approvalAnswer(cfg: PlansCfg, path: string): string {
 /** Whether a live session is still held on exactly this plan (its run is going and the watch names
  *  this path). Only that one session can be resumed by Approve & build; a writer that is gone, ending
  *  or busy with another order resumes nothing, so the approval queues a build of its own instead. */
-function heldOnPlan(deps: PlanDeps, plan: PlanRow): boolean {
+export function heldPlanControl(deps: PlanDeps, plan: PlanRow) {
   const reg = deps.registry;
-  const live = reg?.findByFolder(plan.folder);
-  return live?.status === "running" && reg!.getControl(live.id)?.held?.() === plan.path;
+  const owner = plan.orderId ? reg?.get(plan.orderId) : undefined;
+  const live = owner?.mainWorkspace?.path === plan.folder ? owner : reg?.findByFolder(plan.folder);
+  if (!live || live.status !== "running" || live.order.folder !== plan.folder ||
+      (live.currentRun?.orderId ?? live.order.id) !== plan.orderId) return;
+  const control = reg?.getControl(live.id);
+  return control?.held?.() === plan.path && control.closed?.() !== true ? control : undefined;
 }
 
 // A versioned card authorizes its recorded text. The ledger may still describe
 // the previous contents until the writer finishes its run.
-function cardMatches(deps: PlanDeps, plan: PlanRow, folder = plan.folder): boolean {
-  const text = readPlanText(folder, plan.path, deps.cfg.maxBytes, deps.readPlan ?? readPlan);
-  return text !== undefined && (plan.exactSha256 ? exactPlanHash(text) === plan.exactSha256 : reviewHash(text) === plan.sha256);
+function matchingCardContent(deps: Pick<PlanDeps, "ledger" | "cfg" | "readPlan">, plan: PlanRow): string | undefined {
+  const reader = deps.readPlan ?? (deps.ledger.mainWorkspaceAtPath(plan.folder) ? undefined : readPlan);
+  if (!reader) return;
+  const text = readPlanText(plan.folder, plan.path, deps.cfg.maxBytes, reader);
+  if (text !== undefined && (plan.exactSha256 ? exactPlanHash(text) === plan.exactSha256 : reviewHash(text) === plan.sha256)) return text;
+}
+
+function cardMatches(deps: PlanDeps, plan: PlanRow): boolean {
+  return matchingCardContent(deps, plan) !== undefined;
+}
+
+/** The current ordinary plan version the operator explicitly approved. */
+export interface PlanApproval {
+  planId: number;
+  project: string;
+  folder: string;
+  path: string;
+  sha256: string;
+  version: number;
+}
+
+const planReviewKey = (plan: Pick<PlanRow, "id" | "version">): string => `plan-review:${plan.id}:${plan.version}`;
+
+/** Snapshot recorded when this version was presented (or explicitly adopted). */
+export function planReviewedDigest(ledger: Pick<Ledger, "getMeta">, plan: Pick<PlanRow, "id" | "version">): string | undefined {
+  const value = ledger.getMeta(planReviewKey(plan))?.value;
+  return typeof value === "string" ? value : undefined;
+}
+
+export function recordPlanReview(ledger: Pick<Ledger, "getMeta" | "setMeta">, plan: PlanRow, reviewedContent: string): void {
+  const hash = exactPlanHash(reviewedContent);
+  if (hash === plan.exactSha256 && !planReviewedDigest(ledger, plan)) ledger.setMeta(planReviewKey(plan), hash, Date.now());
+}
+
+export function planCanRequestReview(ledger: Pick<Ledger, "getMeta">, plan: PlanRow): boolean {
+  return (plan.status === "draft" || plan.status === "sent" && plan.gate !== "info") &&
+    plan.source !== "external" && !isWizardPlanPath(plan.path) && storedWizardPlan(ledger, plan.id) === undefined &&
+    (!plan.exactSha256 || planReviewedDigest(ledger, plan) !== plan.exactSha256);
+}
+
+/** Shared by the card, queue admission and recovered launch. */
+export function exactPlanApproval(deps: Pick<PlanDeps, "ledger" | "cfg" | "readPlan">, plan: PlanRow, version: number | undefined): PlanApproval | undefined {
+  if (version === undefined || version !== plan.version ||
+      (plan.source !== "neo" && plan.source !== "adopted") || !plan.exactSha256 ||
+      planReviewedDigest(deps.ledger, plan) !== plan.exactSha256 ||
+      matchingCardContent(deps, plan) === undefined) return;
+  return { planId: plan.id, project: plan.project, folder: plan.folder, path: plan.path, sha256: plan.exactSha256, version };
+}
+
+export function matchesPlanApproval(expected: PlanApproval | undefined, stamp: unknown): boolean {
+  if (!expected || !stamp || typeof stamp !== "object") return false;
+  const actual = stamp as Partial<PlanApproval>;
+  return actual.planId === expected.planId && actual.project === expected.project && actual.folder === expected.folder &&
+    actual.path === expected.path && actual.sha256 === expected.sha256 && actual.version === expected.version;
+}
+
+/** Claim and upgrade the freshly reviewed hold before the card action routes the answer. */
+export function claimHeldPlanApproval(deps: PlanDeps, planId: number, version: number, resume: NonNullable<PlanActionResult["resume"]>, by?: AnswerBy) {
+  const claimed = deps.ledger.transaction(() => {
+    const plan = deps.ledger.planById(planId);
+    if (!plan || plan.heldAt === undefined || plan.decisionId !== resume.decisionId || planState(plan) !== "awaiting") return;
+    const control = heldPlanControl(deps, plan);
+    if (!control || deps.ledger.mainWorkspaceAtPath(plan.folder) && !control.heldPlanFiles) return;
+    const approval = exactPlanApproval({ ...deps, readPlan: control.heldPlanFiles?.read ?? deps.readPlan }, plan, version);
+    const decision = deps.ledger.decisionById(resume.decisionId);
+    if (!approval || decision?.status !== "open" || decision.orderId !== plan.orderId || decision.folder !== plan.folder ||
+        resume.answer !== approvalAnswer(deps.cfg, plan.path)) return;
+    if (!deps.ledger.claimDecision(decision.id, resume.answer, by ?? { via: "engine" }, { from: ["open"] }).won) return;
+    const building = deps.ledger.upsertPlan({ ...plan, status: "executing", heldAt: undefined });
+    deps.ledger.recordEvent("plan_approved", { folder: plan.folder, data: { ...approval, decisionId: decision.id, resumed: true } });
+    return { building, decision, ...(control.heldPlanFiles ? { privateWriter: control } : {}) };
+  });
+  return claimed;
 }
 
 function changedCard(): PlanActionResult {
   return { ok: false, text: "The plan changed or is unavailable. Review the current plan before building." };
+}
+
+/** A refused or cancelled queued build needs a distinct review, including when
+ * the file is unchanged. Only the exact row owned by that todo is replaced. */
+export function renewCancelledPlanReview(deps: Pick<PlanDeps, "ledger" | "cfg">, plan: PlanRow, stamp: unknown, todoId: number) {
+  if (!plan.exactSha256 || plan.todoId !== todoId || plan.status !== "executing" || deps.ledger.mainWorkspaceAtPath(plan.folder) ||
+      !matchesPlanApproval({ planId: plan.id, project: plan.project, folder: plan.folder, path: plan.path,
+        sha256: plan.exactSha256, version: plan.version }, stamp)) return;
+  const content = readPlan(plan.folder, plan.path, deps.cfg.maxBytes);
+  if (content !== undefined) {
+    discoverPlan(deps, { project: plan.project, folder: plan.folder, orderId: plan.orderId, chatId: plan.cardChatId ?? 0 },
+      plan.path, content, true);
+  } else {
+    deps.ledger.setMeta(`plan-history:${plan.id}:${plan.version}:${plan.exactSha256}`, plan, Date.now());
+    deps.ledger.upsertPlan({ ...plan, version: plan.version + 1, todoId: undefined, status: "draft", sentSha256: undefined });
+  }
+}
+
+async function requestPlanReview(deps: PlanDeps, plan: PlanRow, version: number | undefined): Promise<PlanActionResult> {
+  if (version === undefined || version !== plan.version || !planCanRequestReview(deps.ledger, plan)) return changedCard();
+  const control = heldPlanControl(deps, plan);
+  const files = control?.heldPlanFiles;
+  const unavailable = { ok: false, text: "The private writer is unavailable. Cancel this plan and request a fresh review in the project." };
+  if (deps.ledger.mainWorkspaceAtPath(plan.folder) && !files) return unavailable;
+  try { await files?.refresh(); } catch { return changedCard(); }
+  const current = deps.ledger.planById(plan.id);
+  if (!current || current.version !== version || current.status !== plan.status || current.exactSha256 !== plan.exactSha256 ||
+      current.orderId !== plan.orderId || current.decisionId !== plan.decisionId || current.heldAt !== plan.heldAt ||
+      (control && heldPlanControl(deps, current) !== control)) return changedCard();
+  const scoped = { ...deps, readPlan: files?.read ?? deps.readPlan };
+  const content = readPlanText(current.folder, current.path, deps.cfg.maxBytes, scoped.readPlan ?? readPlan);
+  if (content === undefined || exactPlanApproval(scoped, current, version)) return changedCard();
+  const decision = current.decisionId ? deps.ledger.decisionById(current.decisionId) : undefined;
+  const run = { project: current.project, folder: current.folder, orderId: current.orderId,
+    chatId: decision?.chatId ?? deps.todo?.launcher()?.replyChat ?? current.cardChatId ?? 0, cause: decision?.cause };
+  if (current.heldAt !== undefined && (!matchingCardContent(scoped, current) || !current.exactSha256 || !unsent(scoped, current))) {
+    return { ok: false, text: "Cancel this held plan and request a fresh review in the project." };
+  }
+  const candidate = discoverPlan(scoped, run, current.path, content, !scoped.postPlan || !scoped.cfg.send).plan;
+  if (unsent(scoped, candidate)) {
+    const sent = await sendPlan(scoped, candidate, run);
+    if (sent === "failed" || sent === "off") return changedCard();
+  }
+  return { ok: true, text: "Review the current plan version and approve it separately before building." };
 }
 
 /** An operator tap (Telegram, web, a command). The plan moves only here and on the checkbox count.
@@ -964,36 +1101,41 @@ export async function applyPlanAction(deps: PlanDeps, planId: number, action: Pl
   const plan = ledger.planById(planId);
   if (!plan) return { ok: false, text: `no plan #${planId}` };
   if (version !== undefined && version !== plan.version) return { ok: false, text: `this card is v${version} — the newest is v${plan.version}; use that card` };
+  if (action === "review") {
+    if (opts.by?.via !== "web" && opts.by?.via !== "telegram") return changedCard();
+    return requestPlanReview(deps, plan, version);
+  }
   const builds = action === "approve" || action === "execute" || action === "anyway" || action === "after";
   if (action === "adopt" || action === "dismiss") {
     if (version === undefined || (opts.by?.via !== "web" && opts.by?.via !== "telegram")
-        || planState(plan) !== "candidate" || !cardMatches(deps, plan)) return changedCard();
+        || planState(plan) !== "candidate" || !plan.exactSha256) return changedCard();
+    const content = matchingCardContent(deps, plan);
+    if (content === undefined) return changedCard();
     if (action === "dismiss") return settle(deps, plan, "abandoned", action, "Candidate dismissed. The file remains in place.", opts.by);
     const at = plan.cardChatId !== undefined && plan.cardMessageId !== undefined ? { chatId: plan.cardChatId, messageId: plan.cardMessageId } : undefined;
     const adopted = ledger.transaction(() => {
       const decisionId = at ? openReview(deps, plan, at, { chatId: at.chatId }) : undefined;
       const row = ledger.upsertPlan({ ...plan, source: "adopted", gate: "approval", status: "sent", version: plan.version + 1, decisionId, sentSha256: plan.sha256 });
+      recordPlanReview(ledger, row, content);
       ledger.recordEvent("plan_adopted", { folder: plan.folder, data: { planId, version: row.version, sha256: plan.exactSha256, by: opts.by } });
       return row;
     });
     await refreshCard(deps, adopted, opts.by);
     return { ok: true, text: "Version adopted. Approve this version separately to build it." };
   }
-  if (builds && ((plan.source === "adopted" && version === undefined) || !cardMatches(deps, plan))) return changedCard();
   const wizard = storedWizardPlan(ledger, planId);
   if (isWizardPlanPath(plan.path) && !wizard) return changedCard();
   if (wizard !== undefined && (builds || action === "drop")) {
     if (version === undefined || (opts.by?.via !== "web" && opts.by?.via !== "telegram"))
       return { ok: false, text: "Use the operator's versioned Workspace or Telegram plan card." };
-    if (builds && !wizardPlanAdmission(ledger, plan, deps.workRoot ?? deps.todo?.launcher()?.deps.workRoot, deps.registry)) return changedCard();
+    if (builds && (!cardMatches(deps, plan) || !wizardPlanAdmission(ledger, plan, deps.workRoot ?? deps.todo?.launcher()?.deps.workRoot, deps.registry))) return changedCard();
   }
   // Turning off delivery does not transfer a sent card's approval to unsent edits.
-  // An unversioned command can still select the current plan when delivery is off.
   if (builds && plan.sentSha256 !== undefined && plan.sentSha256 !== plan.sha256) {
     if (deps.postPlan && deps.cfg.send) {
       return { ok: false, text: `the plan changed after its newest card (v${plan.version}) — wait for the new card, or see /plans` };
     }
-    if (version !== undefined) return changedCard();
+    return changedCard();
   }
   if (plan.status === "done" || plan.status === "abandoned") return { ok: false, text: `this plan is already ${plan.status === "done" ? "done" : "dropped"}` };
   // The card's buttons are the rule on every surface: an action its state does not offer is refused.
@@ -1028,16 +1170,32 @@ export async function applyPlanAction(deps: PlanDeps, planId: number, action: Pl
       return settle(deps, plan, "done", action, "Marked done", opts.by);
     }
     case "drop": {
+      if (version === undefined) return changedCard();
       if (wizard !== undefined && ledger.todoForPlan(plan.id)?.status === "running")
         return { ok: false, text: "Wait for the running plan before dropping it." };
       let archived: string | undefined;
+      let dropping = plan;
       const sha256 = plan.exactSha256;
+      const reviewed = planReviewedDigest(ledger, plan);
+      if (wizard === undefined && reviewed !== undefined && reviewed !== sha256) return changedCard();
+      if (plan.orderId && deps.registry && heldPlanControl(deps, plan)?.heldPlanFiles) {
+        const by = planStopActor(opts.by);
+        try {
+          await requestStop({ ledger, registry: deps.registry, now: () => Date.now() }, plan.orderId,
+            { by, code: by.kind === "operator" ? "operator_stop" : "superseded" });
+        } catch { return { ok: false, text: "The private writer is still running. Its plan remains held." }; }
+        const current = ledger.planById(plan.id);
+        if (!current || current.status !== plan.status || current.version !== version ||
+            current.exactSha256 !== plan.exactSha256 || current.decisionId !== plan.decisionId) return changedCard();
+        dropping = current;
+      }
       if (wizard) archived = archiveWizardPlan(deps, plan, wizard);
-      else if (wizard === undefined && plan.source === "neo" && version !== undefined && sha256) {
+      else if (wizard === undefined && plan.source === "neo" && version !== undefined && sha256 && reviewed === sha256 &&
+          !ledger.mainWorkspaceAtPath(plan.folder)) {
         archived = faults.guard("plans.archiveFile", () => archivePlanFile(plan.folder, plan.path, sha256, deps.cfg.maxBytes), { planId: plan.id });
       }
       const message = archived ? `Plan cancelled and archived at ${archived}` : "Plan cancelled. The file remains in place.";
-      return settle(deps, plan, "abandoned", action, message, opts.by);
+      return settle(deps, dropping, "abandoned", action, message, opts.by);
     }
     case "stop": {
       const live = deps.registry?.findByFolder(plan.folder);
@@ -1050,11 +1208,21 @@ export async function applyPlanAction(deps: PlanDeps, planId: number, action: Pl
     case "approve": {
       // A worker held on this plan resumes and builds it: the frontend answers its decision.
       const dec = plan.decisionId ? ledger.decisionById(plan.decisionId) : undefined;
-      if (wizard === undefined && opts.canResume && plan.heldAt !== undefined && dec?.status === "open" && heldOnPlan(deps, plan)) {
-        if (version !== undefined && !cardMatches(deps, plan)) return changedCard();
-        const building = ledger.upsertPlan({ ...plan, status: "executing", heldAt: undefined });
-        ledger.recordEvent("plan_approved", { folder: plan.folder, data: { planId: plan.id, path: plan.path, resumed: true } });
-        await refreshCard(deps, building, opts.by);
+      const control = wizard === undefined && opts.canResume && plan.heldAt !== undefined && dec?.status === "open" ? heldPlanControl(deps, plan) : undefined;
+      if (control && dec) {
+        if (ledger.mainWorkspaceAtPath(plan.folder) && !control.heldPlanFiles) return changedCard();
+        try { await control.heldPlanFiles?.refresh(); } catch { return changedCard(); }
+        const fresh = ledger.planById(plan.id);
+        if (!fresh || fresh.status !== plan.status || fresh.heldAt !== plan.heldAt || fresh.decisionId !== dec.id ||
+            dec.orderId !== fresh.orderId || dec.folder !== fresh.folder || heldPlanControl(deps, fresh) !== control ||
+            fresh.version !== version) return changedCard();
+        if (!exactPlanApproval({ ...deps, readPlan: control.heldPlanFiles?.read ?? deps.readPlan }, fresh, version)) {
+          if (planReviewedDigest(ledger, fresh) === undefined) {
+            const review = await requestPlanReview(deps, fresh, version);
+            return { ...review, ok: false };
+          }
+          return changedCard();
+        }
         return { ok: true, text: "Approved — the worker that wrote it builds it now", resume: { decisionId: dec.id, answer: approvalAnswer(deps.cfg, plan.path) } };
       }
       return executePlan(deps, plan, false, false, opts.by, version);
@@ -1093,90 +1261,68 @@ async function settle(deps: PlanDeps, plan: PlanRow, status: PlanStatus, action:
   return { ok: true, text };
 }
 
-/** Execute (ADR-0034): judge it first. Only a `run` verdict queues a todo, for the plan row of the
- *  folder that runs it (registered if that folder never sent the plan). Every other verdict is a reply
- *  that says why nothing new started. */
+/** Execute (ADR-0034): require the exact reviewed version and a run verdict for its own checkout. */
 async function executePlan(deps: PlanDeps, plan: PlanRow, anyway: boolean, after = false, by?: AnswerBy, version?: number): Promise<PlanActionResult> {
   const { ledger } = deps;
   const launcher = deps.todo?.launcher();
   if (!deps.todo || !launcher) return { ok: false, text: "the todo queue is unavailable — Execute needs it" };
-  if (version !== undefined && !cardMatches(deps, plan)) return changedCard();
   const wizard = wizardPlanAdmission(ledger, plan, deps.workRoot ?? launcher.deps.workRoot, deps.registry ?? launcher.deps.registry);
   if (wizard === null || wizard?.incident && !monitorVerification(launcher.deps.verify, plan.project)) return changedCard();
+  const approval = wizard ? undefined : exactPlanApproval(deps, plan, version);
+  if (!wizard && !approval) {
+    if (ledger.mainWorkspaceAtPath(plan.folder)) {
+      return { ok: false, text: "The private writer is unavailable. Cancel this plan and request a fresh review in the project." };
+    }
+    if (version !== undefined && planReviewedDigest(ledger, plan) === undefined && plan.heldAt === undefined) {
+      const review = await requestPlanReview(deps, plan, version);
+      return { ...review, ok: false };
+    }
+    return changedCard();
+  }
   const verdict = judgeExecute(deps, plan, { anyway, after });
   if (verdict.kind !== "run") {
     ledger.recordEvent("plan_execute_refused", { folder: plan.folder, data: { planId: plan.id, path: plan.path, verdict: verdict.kind } });
     return { ok: false, text: verdictText(verdict), ...(verdict.kind === "done" ? { offer: "anyway" as const } : verdict.kind === "busy" ? { offer: "after" as const } : {}) };
   }
-  // The execution judge can redirect a worktree to its main checkout.
-  // Recheck the reviewed path there before registering or queueing anything.
-  if (version !== undefined && (verdict.folder === plan.folder || verdict.path !== plan.path)
-    && !cardMatches(deps, plan, verdict.folder)) return changedCard();
-  let target = plan;
   if (verdict.folder !== plan.folder || verdict.path !== plan.path) {
-    if (plan.exactSha256) return changedCard();
-    if (wizard || isWizardPlanPath(verdict.path)) return changedCard();
-    const content = readPlanText(verdict.folder, verdict.path, deps.cfg.maxBytes, deps.readPlan ?? readPlan);
-    if (content === undefined) return { ok: false, text: `cannot read ${join(verdict.folder, verdict.path)} — nothing started` };
-    if (version !== undefined && verdict.path === plan.path && reviewHash(content) !== plan.sha256) return changedCard();
-    const known = ledger.planByPath(verdict.folder, verdict.path);
-    if (!known || known.source === "external" || !cardMatches(deps, known) || storedWizardPlan(ledger, known.id) !== undefined) return changedCard();
-    target = registerPlan(ledger, { project: known?.project ?? deps.registry?.findByFolder(verdict.folder)?.name ?? basename(verdict.folder), folder: verdict.folder, path: verdict.path, content }).plan;
+    return { ok: false, text: `Review and approve the plan at ${join(verdict.folder, verdict.path)} before building there.` };
   }
-  const rows = target.id === plan.id ? [plan] : [plan, target];
   const cause = plan.decisionId ? ledger.decisionById(plan.decisionId)?.cause : undefined;
-  // Ordinary plans reserve before the await. A wizard reserves its plan and todo atomically in the queue.
-  const before = rows.map((r) => ({ id: r.id, status: r.status }));
-  if (!wizard) for (const r of rows) ledger.upsertPlan({ ...r, status: "executing" });
-  const setStatus = (patch: (id: number) => Pick<PlanRow, "status"> & Partial<Pick<PlanRow, "todoId" | "heldAt">>) => {
-    for (const { id } of before) {
-      const now = ledger.planById(id);
-      if (now && now.source !== "external") ledger.upsertPlan({ ...now, ...patch(id) });
-    }
-  };
-  const restore = () => { if (!wizard) setStatus(id => ({ status: before.find(b => b.id === id)!.status })); };
-  const brief = deps.cfg.executeBrief.replaceAll("{path}", target.path);
+  const brief = deps.cfg.executeBrief.replaceAll("{path}", plan.path);
   let text: string;
+  let accepted: number | undefined;
   try {
-    // Returns once the todo is queued or its run has started — never after the run (dispatch runs in the background).
-    // An Execute builds an approved plan: big, today's full flow (ADR-0072, spec §9).
-    text = await deps.todo.submit({ project: verdict.folder, brief, workClass: "interactive", cause, planId: target.id, engineSize: "big",
-      ...(target.exactSha256 ? { planApproval: { path: target.path, sha256: target.exactSha256, version: target.version } } : {}),
-      ...(wizard ? { workKind: wizard.task.workKind, acceptance: wizard.acceptance, execution: "exclusive" as const,
-        wizardApproval: { version: target.version, sha256: target.sha256 },
+    text = await deps.todo.submit({ project: verdict.folder, brief, workClass: "interactive", cause, planId: plan.id, engineSize: "big",
+      execution: "exclusive", onMainAccepted: id => { accepted = id; },
+      ...(approval ? { planApproval: approval, planApprovalBy: by } : {}),
+      ...(wizard ? { workKind: wizard.task.workKind, acceptance: wizard.acceptance,
+        wizardApproval: { version: plan.version, sha256: plan.sha256 },
         ...(wizard.incident && { incidentId: wizard.incident.id }),
       } : {}),
     }, launcher.deps, launcher.replyChat);
   } catch (e) {
-    restore();
     if (wizard && e instanceof PortfolioConflict) return changedCard();
     throw e;
   }
-  const todo = ledger.todoForPlan(target.id);
-  if (!todo || todo.status === "cancelled") {
-    restore(); // refused or held: nothing runs, the plan stays where it was
-    return { ok: false, text };
-  }
-  // A change-set leg whose worker wrote this plan: the build carries the leg now (its verdict moves the leg).
+  const todo = accepted === undefined ? undefined : ledger.todoById(accepted);
+  if (!todo || todo.status === "cancelled") return { ok: false, text };
+  // A change-set leg whose worker wrote this plan: the build carries the leg now.
   const planner = plan.orderId ? ledger.todoByOrder(plan.orderId) : undefined;
   if (planner && planner.id !== todo.id && planner.changesetLegId !== undefined) ledger.moveLegLink(planner.id, todo.id);
-  // The build is its own todo now: no writer waits on the plan any more.
-  if (!wizard) setStatus(() => ({ status: "executing", todoId: todo.id, heldAt: undefined }));
-  answerCard(deps, plan, "execute", by);
-  for (const { id } of before) {
-    const row = ledger.planById(id);
-    if (row) await refreshCard(deps, row, by);
+  const row = ledger.planById(plan.id);
+  if (row && row.decisionId === plan.decisionId && row.version === plan.version && row.todoId === todo.id) {
+    answerCard(deps, plan, "execute", by);
+    await refreshCard(deps, row, by);
   }
-  // The design spec the same run wrote before this plan is covered by it: its card would sit "waiting for your approval"
-  // beside the building plan (waselni, 26 Nov: two cards for one job). Close it; a spec of another run is left alone.
-  if (target.orderId && /(^|\/)plans\//.test(target.path)) {
-    for (const o of ledger.listPlans(target.project, PAGE_MAX)) {
-      if (o.id === target.id || o.orderId !== target.orderId || o.status !== "sent" || !/(^|\/)specs\//.test(o.path)) continue;
-      await settle(deps, o, "abandoned", "drop", `Covered by ${target.path}`, by);
+  const live = ledger.planById(plan.id);
+  if (live?.version === plan.version && live.todoId === todo.id && plan.orderId && /(^|\/)plans\//.test(plan.path)) {
+    for (const o of ledger.listPlans(plan.project, PAGE_MAX)) {
+      if (o.id === plan.id || o.orderId !== plan.orderId || o.source !== "neo" || o.status !== "sent" || !/(^|\/)specs\//.test(o.path)) continue;
+      await settle(deps, o, "abandoned", "drop", `Covered by ${plan.path}`, by);
     }
   }
   const where = verdict.notes.length ? ` — ${verdict.notes.join("; ")}` : "";
-  return { ok: true, text: `Executing ${target.path} as todo #${todo.id}${where}` };
+  return { ok: true, text: `Executing ${plan.path} as todo #${todo.id}${where}` };
 }
 
 /** `/plans [project]`: newest first, bounded — state (as on the card), checked steps, project, title,

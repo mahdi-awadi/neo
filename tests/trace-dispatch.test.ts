@@ -543,25 +543,37 @@ test("A2: a project worker's tools take no `thread` — only the dispatcher file
 });
 
 test("C5: the dispatcher records the operator's chat approval of a plan through `plan` — only while an operator message is live", async () => {
-  const { reviewHash } = await import("../src/engine/plans");
+  const { exactPlanHash, recordPlanReview, reviewHash } = await import("../src/engine/plans");
   const s = setup();
   const folder = join(s.root, "eticket-v3");
   mkdirSync(join(folder, "docs/superpowers/plans"), { recursive: true });
-  writeFileSync(join(folder, "docs/superpowers/plans/fix.md"), "# Fix all\n- [ ] one\n- [ ] two\n");
-  const c = s.inbound("approve the fix-all plan");
+  const content = "# Fix all\n- [ ] one\n- [ ] two\n";
+  writeFileSync(join(folder, "docs/superpowers/plans/fix.md"), content);
+  const c = s.inbound("approve plan #1 v1");
   const decision = s.ledger.openDecision({ kind: "decision", question: "Plan waiting for your approval: docs/superpowers/plans/fix.md — Fix all", folder, cause: c });
-  const plan = s.ledger.upsertPlan({ project: "eticket-v3", folder, path: "docs/superpowers/plans/fix.md", title: "Fix all", sha256: reviewHash("# Fix all\n- [ ] one\n- [ ] two\n"), stepsTotal: 2, stepsDone: 0, status: "sent", gate: "approval", decisionId: decision, threadId: c.threadId } as never);
+  const plan = s.ledger.upsertPlan({ project: "eticket-v3", folder, path: "docs/superpowers/plans/fix.md", title: "Fix all",
+    sha256: reviewHash(content), exactSha256: exactPlanHash(content), source: "neo", version: 1,
+    stepsTotal: 2, stepsDone: 0, status: "sent", gate: "approval", decisionId: decision, threadId: c.threadId });
+  recordPlanReview(s.ledger, plan, content);
   // The plan writer's continuation is parked on the card (ADR-0029).
   const parked = s.ledger.addTodo({ project: "eticket-v3", folder, brief: "continue", workClass: "interactive", createdBy: "operator", cause: c }, 1);
   s.ledger.updateTodo(parked.id, { status: "waiting", waitingOn: decision });
   // An engine line is not the operator: refused, nothing moves.
   const engine = s.trace.root({ origin: "loop", title: "nightly" });
   const fromEngine = neoMcpServers({ ...s.deps }, 7, { dispatch: true, workClass: "interactive", folder: join(s.root, "agent"), orderId: "co-1", cause: () => engine, workCause: () => engine });
-  expect(await tool(fromEngine, "plan")({ id: plan.id, action: "approve" })).toContain("only on the operator's own message");
+  expect(await tool(fromEngine, "plan")({ id: plan.id, action: "approve", version: 1 })).toContain("only on the operator's own message");
   expect(s.ledger.planById(plan.id)?.status).toBe("sent");
+  for (const text of ["approve the fix-all plan", "approve plan #1 v2", "approve plan #2 v1", 'Do not write "approve plan #1 v1" yet']) {
+    const unrelated = s.inbound(text);
+    const turns = neoMcpServers({ ...s.deps }, 7, { dispatch: true, workClass: "interactive", folder: join(s.root, "agent"),
+      orderId: "co-1", cause: () => unrelated, workCause: () => unrelated });
+    expect(await tool(turns, "plan")({ id: plan.id, action: "approve", version: 1 })).toContain("exact plan action and version");
+    expect(s.ledger.planById(plan.id)?.status).toBe("sent");
+    expect(s.ledger.todoForPlan(plan.id)).toBeUndefined();
+  }
   // The operator's message is live: Approve goes through Execute; the card closes with the reason.
   const servers = neoMcpServers({ ...s.deps }, 7, { dispatch: true, workClass: "interactive", folder: join(s.root, "agent"), orderId: "co-1", cause: () => c, workCause: () => c });
-  const out = await tool(servers, "plan")({ id: plan.id, action: "approve" });
+  const out = await tool(servers, "plan")({ id: plan.id, action: "approve", version: 1 });
   expect(out).toContain("as todo #");
   expect(s.ledger.planById(plan.id)?.status).toBe("executing");
   expect(s.ledger.decisionById(decision)?.status).not.toBe("open");

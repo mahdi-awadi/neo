@@ -38,8 +38,11 @@ can discover a candidate. It cannot prove who wrote a file.
    leave newer versions and their decisions intact.
 5. A verified private plan requiring approval blocks subsequent work before
    any implementation write. Reads and permitted plan revisions still work.
-   The same hold survives a failed refresh and blocks a premature ready claim
-   when the run ends. Only the matching review can approve the held writer.
+   The same hold survives a failed refresh or card delivery and blocks a
+   premature ready claim. Recovery parks the original todo on its existing
+   review. Only the exact version can release the live confined writer.
+   If that writer is gone, cancel the held plan and request a fresh review
+   in the project. Cancellation preserves the plan file and starts no work.
 6. Candidate dismissal is confirmed and leaves the original in place.
    Cancellation uses its own confirmed action. Only a verified Neo document
    can produce an ordinary archive copy. Stale actions cannot affect a newer

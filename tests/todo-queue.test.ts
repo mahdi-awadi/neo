@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { spawnSync } from "node:child_process";
 import { DEFAULT_COMMIT_FINISH_CFG } from "../src/engine/commit-finish";
+import { DEFAULT_PLANS_CFG, exactPlanHash, recordPlanReview, registerPlan } from "../src/engine/plans";
 import { openLedger } from "../src/engine/ledger";
 import { createRegistry } from "../src/engine/registry";
 import { createMeter } from "../src/engine/budget";
@@ -1128,18 +1129,79 @@ test("/todo answers the operator: it asks the queue for the operator's wording, 
 
 test("a queued adopted plan cannot launch after its approved bytes change", async () => {
   const { root, ledger, deps, queue, runs } = setup();
-  const { exactPlanHash, registerPlan } = await import("../src/engine/plans");
   const folder = join(root, "eticket-v3");
   const path = "plan.md";
   const content = "# Insurance plan\n- [ ] Verify";
   const initial = registerPlan(ledger, { project: "eticket-v3", folder, path, content }).plan;
+  const todo = ledger.addTodo({ project: initial.project, folder, brief: "build reviewed plan",
+    workClass: "interactive", createdBy: "operator", planId: initial.id, execution: "exclusive" });
   const plan = ledger.upsertPlan({ ...initial, status: "executing", source: "adopted",
-    exactSha256: exactPlanHash(content), version: 3 });
-  const todo = ledger.addTodo({ project: plan.project, folder, brief: "build reviewed plan",
-    workClass: "interactive", createdBy: "operator", planId: plan.id });
-  ledger.setMeta(`plan-build:${todo.id}`, { path, sha256: plan.exactSha256, version: 3 }, 1);
+    exactSha256: exactPlanHash(content), version: 3, todoId: todo.id });
+  recordPlanReview(ledger, plan, content);
+  ledger.setMeta(`plan-build:${todo.id}`, { planId: plan.id, project: plan.project, folder, path,
+    sha256: plan.exactSha256, version: 3, todoId: todo.id }, 1);
   writeFileSync(join(folder, path), content.replace("[ ]", "[x]"));
   await queue._launchForTest(todo.id, { deps, replyChat: 1 });
   expect(ledger.todoById(todo.id)).toMatchObject({ status: "cancelled", result: expect.stringContaining("version changed") });
   expect(runs).toHaveLength(0);
+});
+
+test("a recovered ordinary plan todo requires its own current approval", async () => {
+  const { root, ledger, deps, queue, runs } = setup();
+  const folder = join(root, "eticket-v3");
+  const path = "plan.md";
+  const content = "# Review required\n- [ ] Verify";
+  const unapproved = registerPlan(ledger, { project: "eticket-v3", folder, path, content }).plan;
+  writeFileSync(join(folder, path), content);
+  const add = () => ledger.addTodo({ project: unapproved.project, folder, brief: "build reviewed plan",
+    workClass: "interactive", createdBy: "operator", planId: unapproved.id, execution: "exclusive" });
+  const legacy = add();
+  await queue._launchForTest(legacy.id, { deps, replyChat: 1 });
+  expect(ledger.todoById(legacy.id)?.status).toBe("cancelled");
+  expect(runs).toHaveLength(0);
+
+  const actual = add();
+  const duplicate = add();
+  const plan = ledger.upsertPlan({ ...unapproved, status: "executing", source: "adopted",
+    exactSha256: exactPlanHash(content), version: 3, todoId: actual.id });
+  recordPlanReview(ledger, plan, content);
+  const receipt = { planId: plan.id, project: plan.project, folder, path, sha256: plan.exactSha256, version: 3, todoId: actual.id };
+  ledger.setMeta(`plan-build:${actual.id}`, receipt, 1);
+  ledger.setMeta(`plan-build:${duplicate.id}`, receipt, 1);
+  await queue._launchForTest(duplicate.id, { deps, replyChat: 1 });
+  expect(ledger.todoById(duplicate.id)?.status).toBe("cancelled");
+  expect(runs).toHaveLength(0);
+  expect(ledger.planById(plan.id)).toMatchObject({ status: "executing", todoId: actual.id });
+  // An order binding survives a crash before the queued todo can be marked started.
+  ledger.recordOrder({ id: "previous-build", source: "neo", folder, chatId: 1, task: actual.brief, createdAt: 1 });
+  ledger.setOrderStart("previous-build", { todoId: actual.id });
+  await queue._launchForTest(actual.id, { deps, replyChat: 1 });
+  expect(ledger.todoById(actual.id)?.status).toBe("cancelled");
+  expect(runs).toHaveLength(0);
+});
+
+test("one current ordinary plan approval admits one exclusive todo and cancellation requires a new review", async () => {
+  const { root, ledger, deps, queue, runs } = setup();
+  const folder = join(root, "eticket-v3");
+  const path = "plan.md";
+  const body = "# Review required\n- [ ] Verify";
+  writeFileSync(join(folder, path), body);
+  const original = registerPlan(ledger, { project: "eticket-v3", folder, path, content: body }).plan;
+  const plan = ledger.upsertPlan({ ...original, status: "sent", source: "neo", exactSha256: exactPlanHash(body), version: 2 });
+  recordPlanReview(ledger, plan, body);
+  const approval = { planId: plan.id, project: plan.project, folder, path, sha256: exactPlanHash(body), version: 2 };
+  const request = { project: folder, planId: plan.id, execution: "exclusive" as const, workClass: "interactive" as const,
+    brief: DEFAULT_PLANS_CFG.executeBrief.replaceAll("{path}", path) };
+  expect(await queue.submit(request, deps, 1)).toContain("requires its current reviewed");
+  expect(await queue.submit({ ...request, planApproval: { ...approval, version: 1 } }, deps, 1)).toContain("requires its current reviewed");
+  expect(ledger.listTodos({ folder })).toHaveLength(0);
+  queue.pause(plan.project);
+  expect(await queue.submit({ ...request, planApproval: approval }, deps, 1)).toContain("queued as #1");
+  expect(await queue.submit({ ...request, planApproval: approval }, deps, 1)).toContain("requires its current reviewed");
+  expect(ledger.planById(plan.id)).toMatchObject({ status: "executing", todoId: 1 });
+  expect(ledger.getMeta("plan-build:1")?.value).toEqual({ ...approval, todoId: 1 });
+  expect(runs).toHaveLength(0);
+  expect(queue.cancel(1)).toContain("cancelled #1");
+  expect(ledger.planById(plan.id)).toMatchObject({ status: "draft", source: "external", version: 3 });
+  expect(await queue.submit({ ...request, planApproval: approval }, deps, 1)).toContain("requires its current reviewed");
 });

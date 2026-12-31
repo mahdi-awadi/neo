@@ -6,9 +6,9 @@ import { mkdtempSync, mkdirSync, realpathSync, utimesSync, writeFileSync } from 
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { spawnSync } from "node:child_process";
-import { openLedger, type Ledger } from "../src/engine/ledger";
-import { applyPlanAction, changedPlanFiles, registerPlan, onRunEndPlans, readPlansCfg, DEFAULT_PLANS_CFG, type PlanDeps, type PostPlan } from "../src/engine/plans";
-import { commonDirOf, gatedStep, judgeExecute, mainWorktreeOf, repoOf } from "../src/engine/plan-execute";
+import { openLedger, type Ledger, type PlanRow } from "../src/engine/ledger";
+import { applyPlanAction, changedPlanFiles, exactPlanHash, recordPlanReview, registerPlan, onRunEndPlans, readPlansCfg, DEFAULT_PLANS_CFG, type PlanDeps, type PostPlan } from "../src/engine/plans";
+import { commonDirOf, gatedStep, judgeExecute, mainWorktreeOf, repoOf, verdictText } from "../src/engine/plan-execute";
 import { createRegistry } from "../src/engine/registry";
 import type { TodoQueue } from "../src/engine/todo-queue";
 import type { DispatchDeps } from "../src/engine/dispatch";
@@ -55,7 +55,13 @@ function rig() {
   const todo = {
     submit: async (p: Parameters<TodoQueue["submit"]>[0]) => {
       submitted.push(p);
-      const t = ledger.addTodo({ project: p.project, folder: p.project, brief: p.brief, workClass: p.workClass, createdBy: "operator", cause: p.cause, planId: p.planId });
+      const t = ledger.transaction(() => {
+        const plan = ledger.planById(p.planId!)!;
+        const added = ledger.addTodo({ project: plan.project, folder: p.project, brief: p.brief, workClass: p.workClass, createdBy: "operator", cause: p.cause, planId: plan.id });
+        ledger.upsertPlan({ ...plan, status: "executing", todoId: added.id });
+        return added;
+      });
+      p.onMainAccepted?.(t.id);
       return `→ dispatching (todo #${t.id})`;
     },
     launcher: () => ({ deps: {} as DispatchDeps, replyChat: 42 }),
@@ -63,17 +69,26 @@ function rig() {
   const deps: PlanDeps = { ledger, cfg: DEFAULT_PLANS_CFG, postPlan, todo, registry };
   return { ledger, registry, deps, submitted };
 }
+function reviewedCard(ledger: Ledger, folder: string, project: string, path: string, content: string): PlanRow {
+  const { plan } = registerPlan(ledger, { folder, project, path, gate: "approval", content });
+  const sent = ledger.upsertPlan({ ...plan, status: "sent", source: "neo", version: plan.version + 1,
+    exactSha256: exactPlanHash(content), sentSha256: plan.sha256 });
+  recordPlanReview(ledger, sent, content);
+  return sent;
+}
+
 /** Register (and send) the file from `folder`, as a run end there would. */
 async function seen(deps: PlanDeps, folder: string, project: string) {
-  // Seed historical plan cards for the execution judge. Git discovery alone creates candidates.
+  // Give the execution judge current, reviewed cards. Git discovery alone creates candidates.
   for (const path of changedPlanFiles(folder, undefined, deps.cfg.paths)) {
     if (deps.ledger.planByPath(folder, path)) continue;
-    const { plan } = registerPlan(deps.ledger, { folder, project, path, gate: "approval", content: fs.readFileSync(join(folder, path), "utf8") });
-    deps.ledger.upsertPlan({ ...plan, status: "sent" });
+    reviewedCard(deps.ledger, folder, project, path, fs.readFileSync(join(folder, path), "utf8"));
   }
   await onRunEndPlans(deps, { project, folder, chatId: 42 });
 }
 const row = (ledger: Ledger, folder: string, path: string) => ledger.planByPath(folder, path)!;
+const build = (deps: PlanDeps, plan: PlanRow, action: "execute" | "anyway" | "after" = "execute") =>
+  applyPlanAction(deps, plan.id, action, plan.version);
 
 test("gatedStep: steps a worker must not do alone match the configured patterns", () => {
   const cfg = DEFAULT_PLANS_CFG;
@@ -118,17 +133,18 @@ test("main worktree and common directory each need only their own Git read", () 
   expect(calls).toEqual(["worktree", "rev-parse"]);
 });
 
-test("AC1: every box ticked in the FILE (the row is stale) → done, nothing queued, the counts shown, Run anyway offered", async () => {
+test("AC1: the judge reads current progress and a stale review cannot queue work", async () => {
   const dir = repo();
   const { ledger, deps, submitted } = rig();
   put(dir, PLAN, OPEN);
   await seen(deps, dir, "gold");
   put(dir, PLAN, DONE); // ticked by a session after the last run end: the row still says 1/2
-  const r = await applyPlanAction(deps, row(ledger, dir, PLAN).id, "execute");
-  expect(r.ok).toBe(false);
-  expect(r.text).toContain("already done");
-  expect(r.text).toContain("2/2");
-  expect(r.offer).toBe("anyway");
+  const plan = row(ledger, dir, PLAN);
+  const verdict = judgeExecute(deps, plan);
+  if (verdict.kind !== "done") throw new Error(`Expected done, got ${verdict.kind}`);
+  expect(verdictText(verdict)).toContain("already done");
+  expect(verdictText(verdict)).toContain("2/2");
+  expect(await build(deps, plan)).toMatchObject({ ok: false, text: expect.stringContaining("changed") });
   expect(submitted).toHaveLength(0);
   expect(row(ledger, dir, PLAN).status).toBe("sent");
 });
@@ -138,8 +154,8 @@ test("AC1: only operator-gated boxes left → done, and the reply names how many
   const { ledger, deps, submitted } = rig();
   put(dir, PLAN, GATED);
   await seen(deps, dir, "gold");
-  ledger.upsertPlan({ ...row(ledger, dir, PLAN), status: "sent", version: 1 });
-  const r = await applyPlanAction(deps, row(ledger, dir, PLAN).id, "execute");
+  const plan = reviewedCard(ledger, dir, "gold", PLAN, GATED);
+  const r = await build(deps, plan);
   expect(r.ok).toBe(false);
   expect(r.text).toContain("1/3");
   expect(r.text).toContain("2 operator-gated");
@@ -149,10 +165,12 @@ test("AC1: only operator-gated boxes left → done, and the reply names how many
 test("AC2: Run anyway skips only the done check", async () => {
   const dir = repo();
   const { ledger, deps, submitted } = rig();
-  put(dir, PLAN, OPEN);
-  await seen(deps, dir, "gold");
   put(dir, PLAN, DONE);
-  const r = await applyPlanAction(deps, row(ledger, dir, PLAN).id, "anyway");
+  const plan = reviewedCard(ledger, dir, "gold", PLAN, DONE);
+  const first = await build(deps, plan);
+  expect(first).toMatchObject({ ok: false, offer: "anyway" });
+  expect(submitted).toHaveLength(0);
+  const r = await build(deps, plan, "anyway");
   expect(r.ok).toBe(true);
   expect(submitted).toHaveLength(1);
   expect(row(ledger, dir, PLAN)).toMatchObject({ status: "executing", todoId: 1 });
@@ -163,7 +181,7 @@ test("ADR-0072: an Execute is big, by an engine rule", async () => {
   const { ledger, deps, submitted } = rig();
   put(dir, PLAN, OPEN);
   await seen(deps, dir, "gold");
-  await applyPlanAction(deps, row(ledger, dir, PLAN).id, "execute");
+  await build(deps, row(ledger, dir, PLAN));
   expect(submitted[0]).toMatchObject({ engineSize: "big" });
 });
 
@@ -178,7 +196,7 @@ test("AC3: a todo queued for the plan in ANOTHER worktree of the same repo → b
   put(wt, PLAN, OPEN + "\nedited in the worktree\n"); // the worktree sends its own card
   await seen(deps, wt, "booking-timeline");
   ledger.addTodo({ project: main, folder: main, brief: `Execute the plan at ${PLAN} task by task.`, workClass: "interactive", createdBy: "operator", planId: row(ledger, main, PLAN).id });
-  const r = await applyPlanAction(deps, row(ledger, wt, PLAN).id, "execute");
+  const r = await build(deps, row(ledger, wt, PLAN));
   expect(r.ok).toBe(false);
   expect(r.text).toContain("already queued");
   expect(r.text).toContain("#1");
@@ -194,7 +212,7 @@ test("AC3: an active todo whose brief names the plan (no plan row) → busy", as
   await seen(deps, dir, "eticket-v3");
   const t = ledger.addTodo({ project: dir, folder: dir, brief: `Build phase 7 from ${PLAN}`, workClass: "interactive", createdBy: "company" });
   ledger.updateTodo(t.id, { status: "running", startedAt: Date.now() });
-  const r = await applyPlanAction(deps, row(ledger, dir, PLAN).id, "execute");
+  const r = await build(deps, row(ledger, dir, PLAN));
   expect(r.text).toContain("already running");
   expect(r.text).toContain(`#${t.id}`);
   expect(submitted).toHaveLength(0);
@@ -207,7 +225,7 @@ test("AC3: a finished todo for the plan is not busy (only active todos count)", 
   await seen(deps, dir, "gold");
   const t = ledger.addTodo({ project: dir, folder: dir, brief: `Execute the plan at ${PLAN}`, workClass: "interactive", createdBy: "operator" });
   ledger.updateTodo(t.id, { status: "done", endedAt: 1 });
-  expect((await applyPlanAction(deps, row(ledger, dir, PLAN).id, "execute")).ok).toBe(true);
+  expect((await build(deps, row(ledger, dir, PLAN))).ok).toBe(true);
   expect(submitted).toHaveLength(1);
 });
 
@@ -218,7 +236,7 @@ test("AC3: a live session of the same repo executing the plan (named in its orde
   await seen(deps, main, "eticket-v3");
   const s = registry.add({ id: "o1", source: "neo", folder: main, task: `execute ${PLAN} on dev`, chatId: 1, createdAt: Date.now() }, Date.now());
   registry.setStatus(s.id, "running");
-  const r = await applyPlanAction(deps, row(ledger, main, PLAN).id, "execute");
+  const r = await build(deps, row(ledger, main, PLAN));
   expect(r.ok).toBe(false);
   expect(r.text).toContain(`session ${s.name}`);
   expect(submitted).toHaveLength(0);
@@ -237,7 +255,7 @@ test("AC3: a live session that ticked the file within the active window → busy
   expect(judgeExecute(deps, plan, { now: now + (DEFAULT_PLANS_CFG.activeWindowMinutes + 1) * 60_000 })).toMatchObject({ kind: "run" });
 });
 
-test("AC5: Execute from a worktree runs in the main checkout when the plan is there, and says so", async () => {
+test("AC5: a worktree card explains the main checkout target and requires its own review", async () => {
   const main = repo();
   put(main, PLAN, OPEN);
   commit(main);
@@ -245,16 +263,21 @@ test("AC5: Execute from a worktree runs in the main checkout when the plan is th
   const { ledger, deps, submitted } = rig();
   put(wt, PLAN, OPEN + "\n"); // the worktree sent the plan last
   await seen(deps, wt, "booking-timeline");
-  const canonical = registerPlan(ledger, { project: "booking-timeline", folder: main, path: PLAN, content: OPEN }).plan;
-  ledger.upsertPlan({ ...canonical, status: "sent" });
-  const r = await applyPlanAction(deps, row(ledger, wt, PLAN).id, "execute");
+  const canonical = reviewedCard(ledger, main, "booking-timeline", PLAN, OPEN);
+  const worktreePlan = row(ledger, wt, PLAN);
+  expect(judgeExecute(deps, worktreePlan)).toMatchObject({ kind: "run", folder: main, path: PLAN });
+  const redirected = await build(deps, worktreePlan);
+  expect(redirected.ok).toBe(false);
+  expect(redirected.text).toContain(main);
+  expect(submitted).toHaveLength(0);
+  const r = await build(deps, canonical);
   expect(r.ok).toBe(true);
   expect(submitted[0]!.project).toBe(main);
   const target = row(ledger, main, PLAN); // registered for the folder that runs it
   expect(submitted[0]!.planId).toBe(target.id);
   expect(target).toMatchObject({ status: "executing", todoId: 1 });
-  expect(row(ledger, wt, PLAN)).toMatchObject({ status: "executing", todoId: 1 });
-  expect(r.text).toContain(main);
+  expect(row(ledger, wt, PLAN)).toMatchObject({ status: "sent" });
+  expect(r.text).toContain(PLAN);
 });
 
 test("AC5: a plan that exists only on the worktree's branch runs in that worktree, and the reply says why", async () => {
@@ -263,20 +286,24 @@ test("AC5: a plan that exists only on the worktree's branch runs in that worktre
   const { ledger, deps, submitted } = rig();
   put(wt, PLAN, OPEN);
   await seen(deps, wt, "booking-timeline");
-  const r = await applyPlanAction(deps, row(ledger, wt, PLAN).id, "execute");
+  const r = await build(deps, row(ledger, wt, PLAN));
   expect(r.ok).toBe(true);
   expect(submitted[0]!.project).toBe(wt);
   expect(r.text).toContain(wt);
   expect(r.text).toContain("only");
 });
 
-test("AC6: Execute on a spec resolves to its one open plan", async () => {
+test("AC6: the judge resolves a spec to its one open plan and the target needs its own review", async () => {
   const dir = repo();
   const { ledger, deps, submitted } = rig();
   put(dir, SPEC, SPEC_BODY);
   put(dir, PLAN, OPEN);
   await seen(deps, dir, "gold");
-  const r = await applyPlanAction(deps, row(ledger, dir, SPEC).id, "execute");
+  const spec = row(ledger, dir, SPEC);
+  expect(judgeExecute(deps, spec)).toMatchObject({ kind: "run", folder: dir, path: PLAN });
+  expect(await build(deps, spec)).toMatchObject({ ok: false, text: expect.stringContaining(PLAN) });
+  expect(submitted).toHaveLength(0);
+  const r = await build(deps, row(ledger, dir, PLAN));
   expect(r.ok).toBe(true);
   expect(submitted[0]!.brief).toContain(PLAN);
   expect(submitted[0]!.planId).toBe(row(ledger, dir, PLAN).id);
@@ -290,11 +317,11 @@ test("AC6: a spec whose plans are all done → done; one with several open plans
   put(dir, PLAN, OPEN);
   await seen(deps, dir, "gold");
   put(dir, PLAN, DONE);
-  const done = await applyPlanAction(deps, row(ledger, dir, SPEC).id, "execute");
+  const done = await build(deps, row(ledger, dir, SPEC));
   expect(done.text).toContain("already done");
   put(dir, PLAN, OPEN);
   put(dir, "docs/superpowers/plans/2026-10-12-phase-8.md", `# Phase 8\nSpec: ${SPEC}\n- [ ] a\n`);
-  const choose = await applyPlanAction(deps, row(ledger, dir, SPEC).id, "execute");
+  const choose = await build(deps, row(ledger, dir, SPEC));
   expect(choose.ok).toBe(false);
   expect(choose.text).toContain("2026-10-12-phase-8.md");
   expect(choose.text).toContain("2026-10-11-phase-7.md");
@@ -306,11 +333,11 @@ test("AC6: a spec with no plan runs itself; then Execute on the plan it later ge
   const { ledger, deps, submitted } = rig();
   put(dir, SPEC, SPEC_BODY);
   await seen(deps, dir, "gold");
-  expect((await applyPlanAction(deps, row(ledger, dir, SPEC).id, "execute")).ok).toBe(true);
+  expect((await build(deps, row(ledger, dir, SPEC))).ok).toBe(true);
   expect(submitted[0]!.brief).toContain(SPEC);
   put(dir, PLAN, OPEN); // the spec's run writes the plan; its card arrives
   await seen(deps, dir, "gold");
-  const r = await applyPlanAction(deps, row(ledger, dir, PLAN).id, "execute");
+  const r = await build(deps, row(ledger, dir, PLAN));
   expect(r.ok).toBe(false);
   expect(r.text).toContain("#1");
   expect(submitted).toHaveLength(1);
@@ -342,7 +369,7 @@ test("step 5 / 3: a plan without boxes is done when the spec it names is finishe
   put(dir, SPEC, SPEC_OPEN);
   await seen(deps, dir, "gold");
   put(dir, SPEC, SPEC_TICKED);
-  const r = await applyPlanAction(deps, row(ledger, dir, PLAN).id, "execute");
+  const r = await build(deps, row(ledger, dir, PLAN));
   expect(r.ok).toBe(false);
   expect(r.text).toContain("already done");
   expect(r.text).toContain("2/2");
@@ -356,7 +383,7 @@ test("step 5 / 3: while the named spec has open steps the plan without boxes run
   put(dir, PLAN, SPEC_PLAN);
   put(dir, SPEC, SPEC_OPEN);
   await seen(deps, dir, "gold");
-  const r = await applyPlanAction(deps, row(ledger, dir, PLAN).id, "execute");
+  const r = await build(deps, row(ledger, dir, PLAN));
   expect(r.ok).toBe(true);
   expect(submitted).toHaveLength(1);
 });
@@ -376,7 +403,7 @@ test("step 5 / 3: a plan without boxes that names no spec with boxes is never fi
   put(dir, PLAN, `# Prose only\n\nSpec: \`${SPEC}\`\n`);
   put(dir, SPEC, SPEC_BODY);
   await seen(deps, dir, "gold");
-  const r = await applyPlanAction(deps, row(ledger, dir, PLAN).id, "execute");
+  const r = await build(deps, row(ledger, dir, PLAN));
   expect(r.ok).toBe(true);
   expect(submitted).toHaveLength(1);
 });
@@ -407,13 +434,13 @@ test("step 5 / 4: busy names the todo that holds the design and offers Run after
   await seen(deps, dir, "gold");
   const holder = ledger.addTodo({ project: dir, folder: dir, brief: `Execute the plan at ${PLAN} task by task.`, workClass: "interactive", createdBy: "operator" });
   const id = row(ledger, dir, PLAN).id;
-  const busy = await applyPlanAction(deps, id, "execute");
+  const busy = await build(deps, row(ledger, dir, PLAN), "execute");
   expect(busy.ok).toBe(false);
   expect(busy.text).toContain(`todo #${holder.id}`);
   expect(busy.text).toContain("Run after it");
   expect(busy.offer).toBe("after");
   expect(submitted).toHaveLength(0);
-  const after = await applyPlanAction(deps, id, "after");
+  const after = await build(deps, row(ledger, dir, PLAN), "after");
   expect(after.ok).toBe(true);
   expect(submitted).toHaveLength(1);
   expect(submitted[0]).toMatchObject({ planId: id });
@@ -427,7 +454,7 @@ test("step 5 / 4: busy names the session that holds the design", async () => {
   await seen(deps, dir, "gold");
   const s = registry.add({ id: "o1", source: "neo", folder: dir, task: `Execute ${PLAN}`, chatId: 42, createdAt: 0 }, 0);
   registry.setStatus(s.id, "running");
-  const r = await applyPlanAction(deps, row(ledger, dir, PLAN).id, "execute");
+  const r = await build(deps, row(ledger, dir, PLAN));
   expect(r.text).toContain(`session ${s.name}`);
   expect(r.offer).toBe("after");
 });
@@ -435,10 +462,9 @@ test("step 5 / 4: busy names the session that holds the design", async () => {
 test("step 5 / 4: Run after it does not skip the done check", async () => {
   const dir = repo();
   const { ledger, deps, submitted } = rig();
-  put(dir, PLAN, OPEN);
-  await seen(deps, dir, "gold");
   put(dir, PLAN, DONE);
-  const r = await applyPlanAction(deps, row(ledger, dir, PLAN).id, "after");
+  const plan = reviewedCard(ledger, dir, "gold", PLAN, DONE);
+  const r = await build(deps, plan, "after");
   expect(r.ok).toBe(false);
   expect(r.text).toContain("already done");
   expect(submitted).toHaveLength(0);
@@ -539,23 +565,23 @@ test("private reader consumer bounds reject oversized UTF-8 and incomplete refer
 });
 
 test("private Execute refuses unavailable reader before status or queue changes, while known missing keeps existing semantics", async () => {
-  const { registerPlan } = await import("../src/engine/plans");
   const { deps, ledger, submitted } = rig();
   const folder = "/synthetic-private-unavailable";
-  const plan = registerPlan(ledger, { project: "neo", folder, path: PLAN, content: OPEN }).plan;
+  const content = `Progress in ${SPEC}`;
+  const plan = reviewedCard(ledger, folder, "neo", PLAN, content);
   deps.git = () => undefined;
   deps.readPlan = () => { throw new Error("private secret detail"); };
-  const result = await applyPlanAction(deps, plan.id, "execute");
+  const result = await build(deps, plan, "execute");
   expect(result.ok).toBe(false);
   expect(result.text).toContain("unavailable");
   expect(result.text).not.toContain("secret detail");
   expect(submitted).toHaveLength(0);
   expect(ledger.planById(plan.id)?.status).toBe(plan.status);
   deps.readPlan = (_folder, path) => {
-    if (path === PLAN) return `Progress in ${SPEC}`;
+    if (path === PLAN) return content;
     throw new Error("referenced spec unavailable");
   };
-  expect((await applyPlanAction(deps, plan.id, "after")).ok).toBe(false);
+  expect((await build(deps, plan, "after")).ok).toBe(false);
   expect(submitted).toHaveLength(0);
   expect(ledger.planById(plan.id)?.status).toBe(plan.status);
   deps.readPlan = () => undefined;
@@ -664,6 +690,9 @@ test("versioned plan cards refuse unregistered edits or unavailable files before
   expect(submitted).toHaveLength(0);
   expect(row(ledger, dir, PLAN).status).toBe("sent");
   put(dir, PLAN, OPEN.replace("[x]", "[ ]"));
+  expect((await applyPlanAction(deps, plan.id, "approve", plan.version)).ok).toBe(false);
+  expect(submitted).toHaveLength(0);
+  put(dir, PLAN, OPEN);
   expect((await applyPlanAction(deps, plan.id, "approve", plan.version)).ok).toBe(true);
   expect(submitted).toHaveLength(1);
 });

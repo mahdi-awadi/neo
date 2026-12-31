@@ -1,11 +1,11 @@
 // Task 2.2 (ADR-0019) on Telegram: the plan poster, its buttons, and the plan:<id>:<action> taps.
 import { test, expect } from "bun:test";
-import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { Api } from "grammy";
 import { createTelegramBot, createPlanEditor, createPlanPoster, installFloodGate, planKeyboard } from "../src/frontends/telegram";
-import { reviewHash, planActions, PLAN_LABELS, type EditPlanCard } from "../src/engine/plans";
+import { exactPlanHash, reviewHash, planActions, PLAN_LABELS, recordPlanReview, type EditPlanCard } from "../src/engine/plans";
 import en from "../src/frontends/web/locales/en/console.json";
 import ar from "../src/frontends/web/locales/ar/console.json";
 import { loadConfig } from "../src/config";
@@ -75,24 +75,37 @@ test("createPlanEditor: an ambiguous transient edit is successful when Telegram 
   expect(calls).toBe(2);
 });
 
-test("createPlanPoster: the file as a document in the target chat, with its caption and buttons; no target or a failed send → undefined", async () => {
-  const sent: Array<{ chat: number; caption?: string; markup: unknown }> = [];
-  const api = {
-    sendDocument: async (chat: number, _file: unknown, opts: { caption?: string; reply_markup?: unknown }) => {
-      sent.push({ chat, caption: opts.caption, markup: opts.reply_markup });
-      return { message_id: 77 };
-    },
-  } as unknown as Api;
+test("createPlanPoster sends the reviewed text as a document with its caption and buttons", async () => {
+  const path = join(mkdtempSync(join(tmpdir(), "neo-plan-poster-")), "a.md");
+  const reviewed = "# Reviewed plan\n\n- [ ] Write the introduction.\n";
+  writeFileSync(path, reviewed.replace("[ ]", "[x]"));
+  const sent: FormData[] = [];
+  const api = new Api("123:TEST", {
+    fetch: (async (_url, init) => {
+      const stream = init?.body as unknown as AsyncIterable<Uint8Array>;
+      const chunks: Uint8Array[] = [];
+      for await (const chunk of stream) chunks.push(chunk);
+      sent.push(await new Response(Uint8Array.from(Buffer.concat(chunks)), { headers: init?.headers }).formData());
+      return Response.json({ ok: true, result: { message_id: 77 } });
+    }) as typeof globalThis.fetch,
+  });
   let target: number | undefined = -100;
   const post = createPlanPoster(api, () => target);
   const rec = { planId: 5, project: "gold", folder: "/home/gold", status: "sent" as const, version: 1, actions: planActions({ status: "sent" }), state: "awaiting" as const };
-  expect(await post(rec, "/home/gold/plans/a.md", "📄 plan · gold · A")).toEqual({ chatId: -100, messageId: 77 });
-  expect(sent[0]).toMatchObject({ chat: -100, caption: "📄 plan · gold · A" });
-  expect(callbacks(sent[0]!.markup as ReturnType<typeof planKeyboard>)[0]).toEqual(["Approve & build", "plan:5:1:approve:awaiting"]);
+  expect(await post(rec, path, "📄 plan · gold · A", reviewed)).toEqual({ chatId: -100, messageId: 77 });
+  const form = sent[0]!;
+  expect(form.get("chat_id")).toBe("-100");
+  expect(form.get("caption")).toBe("📄 plan · gold · A");
+  expect(callbacks(JSON.parse(String(form.get("reply_markup"))))[0]).toEqual(["Approve & build", "plan:5:1:approve:awaiting"]);
+  const document = form.get(String(form.get("document")).replace("attach://", ""));
+  expect(document).toBeInstanceOf(File);
+  expect((document as File).name).toBe("a.md");
+  expect(await (document as File).text()).toBe(reviewed);
   target = undefined;
-  expect(await post(rec, "/x", "c")).toBeUndefined();
+  expect(await post(rec, path, "c", reviewed)).toBeUndefined();
+  expect(sent).toHaveLength(1);
   const failing = createPlanPoster({ sendDocument: async () => Promise.reject(new Error("400")) } as unknown as Api, () => 1);
-  expect(await failing(rec, "/x", "c")).toBeUndefined();
+  expect(await failing(rec, path, "c", reviewed)).toBeUndefined();
 });
 
 function rig(o: { held?: boolean } = {}) {
@@ -138,9 +151,16 @@ function rig(o: { held?: boolean } = {}) {
   };
   /** A sent plan with its open review decision. */
   const plan = () => {
-    const p = ledger.upsertPlan({ project: "gold", folder, path: "plans/a.md", title: "A", sha256: reviewHash(content), status: "sent", stepsTotal: 0, stepsDone: 0, version: 1, gate: "approval", cardChatId: -100, cardMessageId: 9, ...(o.held ? { heldAt: 1 } : {}) });
-    const decisionId = ledger.openDecision({ kind: "decision", project: "gold", folder, chatId: ADMIN, question: "Plan waiting for your approval: plans/a.md — A", options: ["Approve & build", "Changes", "Drop"] });
-    return ledger.upsertPlan({ ...p, decisionId });
+    const p = ledger.upsertPlan({ project: "gold", folder, path: "plans/a.md", title: "A",
+      sha256: reviewHash(content), sentSha256: reviewHash(content), exactSha256: exactPlanHash(content), source: "neo",
+      status: "sent", stepsTotal: 0, stepsDone: 0, version: 1, gate: "approval", cardChatId: -100, cardMessageId: 9,
+      ...(o.held ? { heldAt: 1, orderId: "o-writer" } : {}) });
+    const decisionId = ledger.openDecision({ kind: "decision", project: "gold", folder, chatId: ADMIN,
+      ...(o.held ? { orderId: "o-writer" } : {}),
+      question: "Plan waiting for your approval: plans/a.md — A", options: ["Approve & build", "Changes", "Drop"] });
+    const sent = ledger.upsertPlan({ ...p, decisionId });
+    recordPlanReview(ledger, sent, content);
+    return sent;
   };
   return { ledger, calls, press, plan, edits, text };
 }
@@ -173,10 +193,38 @@ test("Cancel plan requires confirmation and then redraws the card", async () => 
   const p = r.plan();
   await r.press(`plan:${p.id}:1:drop`);
   expect(r.ledger.planById(p.id)!.status).toBe("sent");
-  expect(r.calls.some(c => c.method === "sendMessage" && c.payload.text.includes("Cancel the plan?"))).toBe(true);
+  expect(r.calls.find(c => c.method === "sendMessage")?.payload).toMatchObject({
+    text: en.item.plan.confirmDrop,
+    reply_markup: { inline_keyboard: [[{ text: PLAN_LABELS.drop, callback_data: `plan:${p.id}:1:drop:awaiting:yes` }]] },
+  });
   await r.press(`plan:${p.id}:1:drop:awaiting:yes`);
   expect(r.ledger.planById(p.id)!.status).toBe("abandoned");
   expect(r.edits).toEqual([{ messageId: 9, actions: [], caption: expect.stringContaining("✖ Dropped on Telegram") }]);
+});
+
+test("Telegram confirms candidate dismissal for the current version and keeps the file", async () => {
+  const r = rig();
+  const plan = r.ledger.upsertPlan({ ...r.plan(), source: "external" });
+  const file = join(plan.folder, plan.path);
+  const original = readFileSync(file, "utf8");
+  await r.press(`plan:${plan.id}:1:drop:candidate`);
+  expect(r.calls.some((c) => c.method === "sendMessage")).toBe(false);
+  await r.press(`plan:${plan.id}:1:dismiss:candidate`);
+  expect(r.calls.find(c => c.method === "sendMessage")?.payload).toMatchObject({
+    text: en.item.plan.confirmDismiss,
+    reply_markup: { inline_keyboard: [[{ text: PLAN_LABELS.dismiss, callback_data: `plan:${plan.id}:1:dismiss:candidate:yes` }]] },
+  });
+  expect(r.ledger.planById(plan.id)!.status).toBe("sent");
+  r.ledger.upsertPlan({ ...plan, version: 2 });
+  await r.press(`plan:${plan.id}:1:dismiss:candidate:yes`);
+  expect(r.ledger.planById(plan.id)).toMatchObject({ status: "sent", version: 2 });
+  expect(r.calls.filter(c => c.method === "answerCallbackQuery").at(-1)?.payload.text).toBe("this card is v1 — the newest is v2; use that card");
+  await r.press(`plan:${plan.id}:2:dismiss:candidate`);
+  const confirmation = r.calls.filter(c => c.method === "sendMessage").at(-1)?.payload;
+  expect(confirmation?.reply_markup.inline_keyboard[0][0].callback_data).toBe(`plan:${plan.id}:2:dismiss:candidate:yes`);
+  await r.press(confirmation!.reply_markup.inline_keyboard[0][0].callback_data);
+  expect(r.ledger.planById(plan.id)).toMatchObject({ status: "abandoned", version: 2 });
+  expect(readFileSync(file, "utf8")).toBe(original);
 });
 
 test("tapping Execute without a todo queue is refused in the tap's answer, the plan unchanged", async () => {

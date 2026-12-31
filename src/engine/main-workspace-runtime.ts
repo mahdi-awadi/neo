@@ -165,7 +165,11 @@ export async function makeMainWorkspaceRuntime(input: MainWorkspaceRuntimeInput,
       requireFacts();if(folder!==owner.path || !Number.isSafeInteger(maxBytes) || maxBytes<1 || maxBytes>limits.maxFileBytes)throw Error('Unconfined private plan read');
       workspaceRelativePath(path,limits.maxPathChars);return join(owner.path,path);
     }
-    const readPlan:NonNullable<PlanDeps['readPlan']>=(folder,path,maxBytes)=>files.snapshotFs.read(planPath(folder,path,maxBytes),maxBytes)?.toString('utf8');
+    const planDecoder = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
+    const readPlan: NonNullable<PlanDeps['readPlan']> = (folder, path, maxBytes) => {
+      const bytes = files.snapshotFs.read(planPath(folder, path, maxBytes), maxBytes);
+      return bytes === undefined ? undefined : planDecoder.decode(bytes);
+    };
     const planFileFacts:NonNullable<PlanDeps['planFileFacts']>=(folder,path,maxBytes)=>{const stat=files.snapshotFs.stat(planPath(folder,path,maxBytes));return stat?{exists:true,mtimeMs:stat.mtimeMs}:{exists:false};};
     const commitFinishGit:CommitFinishGit=Object.freeze({
       status:(folder:string)=>{requireFacts();return git.commitFinishGit.status(folder);},

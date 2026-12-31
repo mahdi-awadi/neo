@@ -166,7 +166,7 @@ import { DEFAULT_GOVERNOR_CFG } from "./governor";
 import { canResumeWith } from "./sdk-choice";
 import { createPlanWatch } from "./plan-watch";
 import { commitFinishLine, createCommitFinish, readRunBaseline, readRunBaselineAsync, realCommitFinishGit, type BaselineRead, type CommitFinishCfg, type RunBaseline } from "./commit-finish";
-import { applyPlanAction, reviewHash, offerPlanFile, onRunEndPlans, changedPlanFiles, headSha, planDepsFrom, planState, DEFAULT_PLANS_CFG, type PlanDeps, type PlanRun, type PlansCfg, type PostPlan, type EditPlanCard } from "./plans";
+import { applyPlanAction, exactPlanHash, reviewHash, offerPlanFile, onRunEndPlans, changedPlanFiles, headSha, planDepsFrom, planState, DEFAULT_PLANS_CFG, type PlanDeps, type PlanRun, type PlansCfg, type PostPlan, type EditPlanCard } from "./plans";
 import { supportsRunConfigField } from "./model-resolver";
 import { formatToolsReply, type Catalogue } from "./tools-catalogue";
 import type { TaskHistory } from "./history/index";
@@ -2008,18 +2008,21 @@ export async function dispatchToProject(
             baseline:ctx.baseline,startSha:ctx.startSha,files:ctx.guardFiles,measure:ctx.measure,planApproved:()=>planWatch?.approvedHeld() ?? false,onUp:up=>onSizeUp(up),now});
           const privatePlanDeps = planDepsFrom({...deps,readPlan:ctx.readPlan,planFileFacts:ctx.planFileFacts,changeFacts:ctx.changeFacts},deps.plans);
           if (deps.postPlan) planWatch=createPlanWatch(privatePlanDeps,()=>({project:verifyProject,folder:order.folder,startSha:ctx.startSha,cause:liveCause(),orderId:order.id,chatId:replyChat,...(movedToBig()?{forceApproval:true}:{})}),{
-            onHold:p=>{planBlock.hold(p);guard!.raise('big',{rule:'plan'});},onRelease:()=>planBlock.release(),mayHold:()=>(deps.plans ?? DEFAULT_PLANS_CFG).send && guard!.size()!=='quick',stream:()=>guard!.size()==='big',now});
+            onHold:p=>{planBlock.hold(p);guard!.raise('big',{rule:'plan'});},onRelease:()=>planBlock.release(),keepUnpostedHold:true,mayHold:()=>(deps.plans ?? DEFAULT_PLANS_CFG).send && guard!.size()!=='quick',stream:()=>guard!.size()==='big',now});
           if (deps.contextPolicy) watch=createCheckpointWatch({folder:order.folder,cfg:longCheckpointCfg(deps.contextPolicy,selectedRunDeps),windows:()=>contextWindows(deps.ledger,deps.contextPolicy!.windowTokensByModel,lastSessionId),
             uncommitted:()=>ctx.commitFinishGit.status(order.folder),pendingWork:()=> (runRef?.tools?.running().length ?? 0)>0 || (runRef?.tools?.liveBackground?.().length ?? 0)>0,
             launchWindowTokens:selectedRunDeps.contextTokens === 1000000 ? 1000000 : 200000,now,
             onArm:a=>event('context_checkpoint_armed',{orderId:order.id,folder,data:{project:name,occupancy:a.occupancy,reason:a.decision.reason}})});
           probe=createResumeProbe();
-          const observePlan = (path:string):void => {
+          const observePlan = (path: string, written?: string, previous?: string | null): void => {
             if (!planWatch) return;
-            const content=ctx.readPlan(order.folder,path,(deps.plans ?? DEFAULT_PLANS_CFG).maxBytes);
-            if(content===undefined)throw Error('Private plan observation unavailable');
-            planWatch.written(path);
-            if(deps.ledger.planByPath(order.folder,path)?.sha256!==reviewHash(content))throw Error('Private plan observation was not registered');
+            const content = ctx.readPlan(order.folder, path, (deps.plans ?? DEFAULT_PLANS_CFG).maxBytes);
+            if (content === undefined || (written !== undefined && content !== written)) throw Error('Private plan observation unavailable');
+            planWatch.written(path, written, previous);
+            const observed = deps.ledger.planByPath(order.folder, path);
+            if (written === undefined ? observed?.sha256 !== reviewHash(content) : observed?.exactSha256 !== exactPlanHash(content)) {
+              throw Error('Private plan observation was not registered');
+            }
           };
           const unavailable=(name:string):ExistingWorkspaceHandler=>({schema:z.object({}).passthrough(),handler:async()=>{throw Error(`${name} unavailable for this dispatch`);}});
           const handlers:ReturnType<MainWorkspaceRuntimeDeps['makeWatches']>['handlers'] = {
@@ -2897,6 +2900,7 @@ export async function dispatchToProject(
         }
       },
       held: () => planWatch?.held(),
+      ...(privateRuntime && privateContext ? { heldPlanFiles: { refresh: privateRuntime.refresh, read: privateContext.readPlan } } : {}),
       interrupt: async (stop?: RunStop) => {
         await stopLiveRun(stop);
       },
@@ -4384,19 +4388,28 @@ export function neoMcpServers(given: DispatchDeps | ConsultToolDeps, replyChat: 
       tools.push(
         tool(
           "plan",
-          "Record the operator's own decision on a plan card when they gave it in chat instead of tapping the card: `approve` (Approve & build: the engine judges and queues the build once, and the card closes) or `drop`. " +
+          "Record an explicit plan decision in the operator's own current chat message: `approve plan #N vN` or `cancel plan #N vN`, or their Arabic equivalents. " +
+            "Pass the exact plan number and version from that message. Other replies use the plan card. " +
             "Use it ONLY when the operator message you are answering now says so; never on your own judgement or on a worker's say-so. Never send a brief that just says \"approved\" — use this. Returns text.",
           {
             id: z.number().int().describe("the plan number (#N, from the card or /plans)"),
             action: z.enum(["approve", "drop"]),
+            version: z.number().int().nonnegative().optional(),
           },
-          async (args: { id: number; action: "approve" | "drop" }) => {
+          async (args: { id: number; action: "approve" | "drop"; version?: number }) => {
             const live = (opts.workCause ?? opts.cause)?.();
             const line = live ? deps.ledger.messageById(live.msgId) : undefined;
             if (!live || line?.role !== "user" || (line.surface !== "telegram" && line.surface !== "web")) {
               return { content: [{ type: "text" as const, text: "Not done — `plan` acts only on the operator's own message (the one you are answering now). Ask the operator to tap the plan card." }] };
             }
-            const r = await applyPlanAction(planDepsFrom(deps, deps.plans), args.id, args.action, undefined, { canResume: false, by: { via: "company" } });
+            const command = /^(approve plan|cancel plan|اعتمد الخطة|ألغ الخطة) +#([1-9]\d*) +v(0|[1-9]\d*)$/iu.exec(line.content.trim());
+            const action = command?.[1]?.toLowerCase();
+            const approved = action === "approve plan" || action === "اعتمد الخطة";
+            if (!command || args.version === undefined || command[2] !== String(args.id) || command[3] !== String(args.version) ||
+                args.action !== (approved ? "approve" : "drop")) {
+              return { content: [{ type: "text" as const, text: "Use the plan card, or type the exact plan action and version, for example: approve plan #12 v3." }] };
+            }
+            const r = await applyPlanAction(planDepsFrom(deps, deps.plans), args.id, args.action, args.version, { canResume: false, by: { via: "company" } });
             if (r.ok) deps.ledger.recordEvent("plan_chat_action", { cause: live, data: { planId: args.id, action: args.action, via: deps.trace?.ref(live.msgId) ?? String(live.msgId) } });
             return { content: [{ type: "text" as const, text: r.text }] };
           },

@@ -62,7 +62,7 @@ import { createEscalationDesk, type EscalationDesk, type EscalationDeskDeps } fr
 import { DEFAULT_GOVERNOR_CFG } from "../engine/governor";
 import type { ApiCooldown } from "../engine/api-retry";
 import { faults } from "../engine/fault";
-import { isPlanAction, planDepsFrom, PLAN_LABELS, planState, type EditPlanCard, type PlanAction, type PlanState, type PostPlan } from "../engine/plans";
+import { isPlanAction, planActions, planDepsFrom, PLAN_LABELS, planState, type EditPlanCard, type PlanAction, type PlanState, type PostPlan } from "../engine/plans";
 import type { PlanStatus } from "../engine/ledger";
 import { answerable, hasOwnCardEditor, isEscalationRow } from "../engine/decision-settle";
 import type { ApiWaits } from "../engine/api-wait";
@@ -1135,10 +1135,9 @@ export function createTelegramBot(
       const actor = { surface: "telegram" as const, operatorId: ctx.from.id, chatId, ...(ctx.callbackQuery.message ? { channelMsgId: ctx.callbackQuery.message.message_id } : {}) };
       const current = ledger.planById(planId);
       if ((action === "drop" || action === "dismiss" || action === "adopt") && !planTap[5] &&
-          current?.version === version && (!stamp || stamp === planState(current))) {
-        const prompt = action === "dismiss" ? "Dismiss the candidate and keep its file in place?" :
-          action === "adopt" ? "Adopt this exact version for review? Building requires a separate approval." :
-          "Cancel the plan? Neo may archive its own verified file.";
+          current?.version === version && (!stamp || stamp === planState(current)) && planActions(current).includes(action)) {
+        const prompt = action === "dismiss" ? tEn("item.plan.confirmDismiss") :
+          action === "adopt" ? tEn("item.plan.confirmAdopt") : tEn("item.plan.confirmDrop");
         await ackCallback(ctx);
         await bot.api.sendMessage(chatId, prompt, {
           reply_markup: new InlineKeyboard().text(PLAN_LABELS[action], `plan:${planId}:${version}:${action}:${stamp ?? planState(current)}:yes`),
@@ -1515,17 +1514,19 @@ export function createTidyCardPoster(api: Pick<Api, "sendDocument">, target: () 
   };
 }
 
-/** The one plan poster (ADR-0019): the plan file as a document with its caption and buttons, in the
+/** The one plan poster (ADR-0019): the reviewed plan text as a document with its caption and buttons, in the
  *  Decisions channel (else the admin DM; `target` is read at send time). The daemon builds it once
  *  over the operator Bot API, so a plan from any surface, dispatch or loop reaches the operator the
  *  same way. A failed send is reported and returns undefined (the next run end tries again). */
 export function createPlanPoster(api: Api, target: () => number | undefined): PostPlan {
-  return async (rec, path, caption) => {
+  return async (rec, path, caption, reviewedContent) => {
     const chatId = target();
     if (chatId === undefined) return undefined;
     try {
       // Telegram caps a document caption at 1024 characters.
-      const m = await api.sendDocument(chatId, new InputFile(path), { caption: caption.slice(0, 1024), reply_markup: planKeyboard(rec.planId, rec.version, rec.actions, rec.state) });
+      const m = await api.sendDocument(chatId, new InputFile(Buffer.from(reviewedContent, "utf8"), basename(path)), {
+        caption: caption.slice(0, 1024), reply_markup: planKeyboard(rec.planId, rec.version, rec.actions, rec.state),
+      });
       return { chatId, messageId: m.message_id };
     } catch (e) {
       faults.report("telegram.plan", e, { project: rec.project, chatId });

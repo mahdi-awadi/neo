@@ -44,7 +44,16 @@ export function createPlanWatch(
   deps: PlanDeps,
   /** The run as it is now (its cause moves with each turn). */
   run: () => PlanRun,
-  opts: { onHold?: (plan: PlanRow) => void; /** The held plan id was let go (approved, dropped, revised small, or its card never posted). Fires once per hold. */ onRelease?: (planId: number) => void; now?: () => number; mayHold?: () => boolean; stream?: () => boolean } = {},
+  opts: {
+    onHold?: (plan: PlanRow) => void;
+    /** Fires once per hold. */
+    onRelease?: (planId: number) => void;
+    /** A private facade keeps denying implementation while review delivery is unavailable. */
+    keepUnpostedHold?: boolean;
+    now?: () => number;
+    mayHold?: () => boolean;
+    stream?: () => boolean;
+  } = {},
 ): PlanWatch {
   const now = opts.now ?? Date.now;
   const pending = new Map<string, { path: string; content?: string; previous?: string | null }>();
@@ -102,23 +111,27 @@ export function createPlanWatch(
     let plan = noted.plan;
     if (!registered.includes(plan.id)) registered.push(plan.id);
     registeredPaths.add(path);
-    // A hold needs a card the operator can act on: if the post did not land, the worker is let go
-    // (the run end sends the card later; Approve & build then queues the build).
+    // A superseded or deferred delivery has no authority over the latest hold.
+    // The private facade also keeps the hold when posting the current version fails.
     const track = noted.sent
       .then((landed) => {
-        if (landed || held !== plan.id) return;
-        release();
+        if (landed || held !== plan.id || opts.keepUnpostedHold || noted.deferredForPost) return;
         const row = deps.ledger.planById(plan.id);
+        if (!row || row.exactSha256 !== plan.exactSha256 || row.source !== plan.source) return;
+        release();
         if (row?.heldAt !== undefined) deps.ledger.upsertPlan({ ...row, heldAt: undefined });
         deps.ledger.recordEvent("plan_hold_released", { folder: plan.folder, data: { planId: plan.id, path: plan.path, reason: "card not posted" } });
       })
       .finally(() => inFlight.delete(track));
     inFlight.add(track);
     if (awaiting(plan) && (opts.mayHold?.() ?? true)) {
-      if (plan.heldAt === undefined) plan = deps.ledger.upsertPlan({ ...plan, heldAt: now() });
+      plan = deps.ledger.transaction(() => {
+        const row = plan.heldAt === undefined ? deps.ledger.upsertPlan({ ...plan, heldAt: now() }) : plan;
+        deps.ledger.recordEvent("plan_held", { folder: row.folder, orderId: run().orderId, data: { project: row.project, planId: row.id, path: row.path } });
+        return row;
+      });
       held = plan.id;
       everHeld.add(plan.id);
-      deps.ledger.recordEvent("plan_held", { folder: plan.folder, orderId: run().orderId, data: { project: plan.project, planId: plan.id, path: plan.path } });
       faults.guard("planWatch.onHold", () => opts.onHold?.(plan));
     } else if (held === plan.id) {
       release();
@@ -136,7 +149,7 @@ export function createPlanWatch(
 
   const steerAction = (access: "read" | "plan" | "control" | "work"): string | undefined => {
     const plan = holding();
-    return plan && access === "work" ? stopReason(deps, plan) : undefined;
+    return plan && access === "work" ? stopReason(deps, plan, opts.keepUnpostedHold && plan.sentSha256 !== plan.sha256) : undefined;
   };
 
   return {
@@ -199,7 +212,7 @@ export function createPlanWatch(
 }
 
 /** What a held worker is told on every denied call. */
-function stopReason(deps: PlanDeps, plan: PlanRow): string {
+function stopReason(deps: PlanDeps, plan: PlanRow, unposted = false): string {
   let why = "";
   try {
     why = classifyPlan((deps.readPlan ?? readPlan)(plan.folder, plan.path, deps.cfg.maxBytes) ?? "", deps.cfg).reasons.join("; ");
@@ -208,7 +221,8 @@ function stopReason(deps: PlanDeps, plan: PlanRow): string {
   }
   return (
     `STOP — ${plan.path} is a big plan${why ? ` (${why})` : ""}: it needs the operator's approval before any implementation. ` +
-    "Its card is with the operator now. Do not build or change code. End your turn now with a one-line summary of the plan. " +
+    (unposted ? "Neo still needs to send this version's review card. " : "Its card is with the operator now. ") +
+    "Do not build or change code. End your turn now with a one-line summary of the plan. " +
     "Approve & build resumes you to build it; Changes sends you their notes to revise the plan."
   );
 }

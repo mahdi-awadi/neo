@@ -121,7 +121,7 @@ export function readWizardIndex(ledger: Ledger): Array<z.infer<typeof indexRow>>
   return saved ? index.parse(saved.value) : [];
 }
 
-export function readWizard(ledger: Ledger, id: string): WizardState | undefined {
+export function readWizard(ledger: Pick<Ledger, "getMeta">, id: string): WizardState | undefined {
   const saved = ledger.getMeta(draftKey(id), { strict: true });
   if (!saved) return;
   const row = stored.parse(saved.value);
@@ -166,7 +166,7 @@ const receiptSchema = z.strictObject({
 export type WizardPlanReceipt = z.infer<typeof receiptSchema>;
 const receiptKey = (planId: number) => "workspace:wizard:plan:" + planId;
 
-export function storedWizardPlan(ledger: Ledger, planId: number) {
+export function storedWizardPlan(ledger: Pick<Ledger, "getMeta">, planId: number) {
   try {
     const raw = ledger.getMeta(receiptKey(planId), { strict: true });
     if (!raw) return;

@@ -24,11 +24,13 @@ observe the focused failure first, then verify the repair and inspect its diff.
 - [ ] Reproduce the original failing cases in a clean checkout of `33225759`.
   Match each failure by name and assertion to the `cd7b99e9` log. Keep the
   same install and runtime conditions and record differences.
-- [ ] In `tests/dispatch-main-workspace.test.ts`, exercise the normal edit,
-  failed refresh and end-of-run recovery. Assert the exact Neo version, hold,
-  blocked write and withheld ready result. In `src/engine/dispatch.ts` pass
-  both contents to `PlanWatch.written` from the private mutation observer.
-  Keep the path-only handler separate. Run the affected dispatch tests.
+- [ ] In `tests/dispatch-main-workspace.test.ts`, exercise a normal write,
+  failed refresh, unavailable card and end of run. Pass both contents to
+  `PlanWatch.written` from the private mutation observer and keep path-only
+  discovery separate. Keep the recovered todo on its existing review
+  through the queue's settlement and restart paths. In `tests/todo-retry.test.ts`
+  assert it stays blocked and cancellation preserves the document without
+  starting work. A lost confined writer requires cancellation and a fresh review.
 - [ ] In `tests/plan-provenance.test.ts` and `tests/plan-execute.test.ts`,
   pin legacy refusal, historical preservation, changed bytes and redirect
   handling. In `src/engine/plans.ts` require exact evidence before authorizing

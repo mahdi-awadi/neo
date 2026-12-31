@@ -7,7 +7,7 @@ import { tmpdir } from "node:os";
 import { createHash, createHmac, randomBytes } from "node:crypto";
 import { createWebApp, type WebAppDeps } from "../../src/frontends/web";
 import { loadConfig } from "../../src/config";
-import { reviewHash } from "../../src/engine/plans";
+import { exactPlanHash, recordPlanReview, reviewHash } from "../../src/engine/plans";
 import { openLedger } from "../../src/engine/ledger";
 import { openAdminStore } from "../../src/engine/admin";
 import { createRegistry } from "../../src/engine/registry";
@@ -113,7 +113,11 @@ function seedCards(ledger: ConsoleDemo["ledger"], work: string, now: number): De
   // A decision with options, and a plan waiting for approval.
   const options = ledger.openDecision({ kind: "decision", question: "Which payment provider should eticket use for refunds?", options: ["Qi Card", "ZainCash", "Both"], folder: project, project: "eticket-v3", orderId: crypto.randomUUID() }, now - 3_600_000);
   const card = ledger.openDecision({ kind: "decision", question: `Plan waiting for your approval: ${planPath} — Cut browser memory`, folder: project, project: "neo" }, now - 600_000);
-  const plan = ledger.upsertPlan({ project: "neo", folder: project, path: planPath, title: "Cut browser memory", sha256: reviewHash(readFileSync(join(project, planPath), "utf8")), stepsTotal: 3, stepsDone: 0, status: "sent", gate: "approval", version: 1, decisionId: card } as never);
+  const content = readFileSync(join(project, planPath), "utf8");
+  const plan = ledger.upsertPlan({ project: "neo", folder: project, path: planPath, title: "Cut browser memory",
+    sha256: reviewHash(content), exactSha256: exactPlanHash(content), source: "neo",
+    stepsTotal: 3, stepsDone: 0, status: "sent", gate: "approval", version: 1, decisionId: card });
+  recordPlanReview(ledger, plan, content);
 
   // ADR-0072: one project's queue with each size — a running standard todo, a quick order the guard moved to
   // big (back at the head of the queue), and a queued quick fix the operator sized.

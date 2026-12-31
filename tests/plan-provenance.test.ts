@@ -81,15 +81,18 @@ test("verified writes survive restart while external edits and concurrent writes
       launcher: () => ({ deps: {}, replyChat: 1 }),
       submit: async (request: Parameters<TodoQueue["submit"]>[0]) => {
         submits.push(request);
-        ledger.addTodo({ project: run.project, folder, brief: request.brief, workClass: "interactive",
+        const todo = ledger.addTodo({ project: run.project, folder, brief: request.brief, workClass: "interactive",
           createdBy: "operator", planId: request.planId });
+        ledger.upsertPlan({ ...approved, status: "executing", todoId: todo.id });
+        request.onMainAccepted?.(todo.id);
         return "Queued";
       },
     } as unknown as TodoQueue;
     expect((await applyPlanAction({ ...deps(), todo }, approved.id, "approve", undefined, operator)).ok).toBe(false);
     expect((await applyPlanAction({ ...deps(), todo }, approved.id, "approve", approved.version, operator)).ok).toBe(true);
     expect(submits).toHaveLength(1);
-    expect(submits[0]?.planApproval).toEqual({ path, sha256: approved.exactSha256!, version: approved.version });
+    expect(submits[0]?.planApproval).toEqual({ planId: approved.id, project: run.project, folder, path,
+      sha256: approved.exactSha256!, version: approved.version });
   } finally {
     ledger.close?.();
     rmSync(folder, { recursive: true, force: true });
@@ -109,7 +112,7 @@ test("cancelling a Neo plan archives a verified copy and retains the original", 
   const folder = mkdtempSync(join(tmpdir(), "neo-plan-cancel-"));
   const file = join(folder, path);
   const ledger = openLedger(":memory:");
-  const deps = { ledger, cfg: DEFAULT_PLANS_CFG };
+  const deps = { ledger, cfg: DEFAULT_PLANS_CFG, postPlan: async () => ({ chatId: 1, messageId: 3 }) };
   const run = { project: "synthetic", folder, chatId: 1, forceApproval: true };
   try {
     mkdirSync(join(file, ".."), { recursive: true });
@@ -149,6 +152,37 @@ test("migration preserves a legacy approval and cancellation keeps its unverifie
     expect(approved.source).toBeUndefined();
     expect((await applyPlanAction(deps, approved.id, "drop", 2, operator)).ok).toBe(true);
     expect(readFileSync(file, "utf8")).toBe(content);
+  } finally {
+    ledger.close?.();
+    rmSync(folder, { recursive: true, force: true });
+  }
+});
+
+test("legacy unapproved cards require candidate review and a separate exact approval", async () => {
+  const folder = mkdtempSync(join(tmpdir(), "neo-plan-renew-review-"));
+  const file = join(folder, path);
+  const ledger = openLedger(":memory:");
+  const submissions: unknown[] = [];
+  const deps = { ledger, cfg: DEFAULT_PLANS_CFG, todo: {
+    launcher: () => ({ deps: {}, replyChat: 1 }),
+    submit: async (approval: unknown) => { submissions.push(approval); return "queued"; },
+  } as unknown as TodoQueue };
+  try {
+    mkdirSync(join(file, ".."), { recursive: true });
+    writeFileSync(file, content);
+    for (const action of ["approve", "execute", "anyway", "after"] as const) {
+      const legacy = ledger.upsertPlan({ project: "synthetic", folder, path, title: "Legacy",
+        sha256: reviewHash(content), status: "sent", gate: "approval", stepsDone: 0, stepsTotal: 1,
+        version: 2, sentSha256: reviewHash(content) });
+      expect((await applyPlanAction(deps, legacy.id, action, legacy.version, operator)).ok).toBe(false);
+    }
+    expect(submissions).toEqual([]);
+    await onRunEndPlans(deps, { project: "synthetic", folder, chatId: 1 }, { paths: [path] });
+    const candidate = ledger.planByPath(folder, path)!;
+    expect(candidate).toMatchObject({ source: "external", version: 3, status: "draft" });
+    expect((await applyPlanAction(deps, candidate.id, "adopt", candidate.version, operator)).ok).toBe(true);
+    expect(submissions).toEqual([]);
+    expect(ledger.planById(candidate.id)).toMatchObject({ source: "adopted", version: 4, status: "sent" });
   } finally {
     ledger.close?.();
     rmSync(folder, { recursive: true, force: true });

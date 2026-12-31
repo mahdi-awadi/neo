@@ -42,7 +42,9 @@ import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { spawnSync } from "node:child_process";
 import { openLedger } from "../src/engine/ledger";
-import { applyPlanAction, type PlanDeps, type PostPlan, type EditPlanCard } from "../src/engine/plans";
+import { applyPlanAction, claimHeldPlanApproval, type PlanDeps, type PostPlan, type EditPlanCard } from "../src/engine/plans";
+import { createCardActions } from "../src/engine/card-actions";
+import { createEscalationDesk } from "../src/engine/escalation";
 import { createPlanWatch } from "../src/engine/plan-watch";
 import { createRegistry } from "../src/engine/registry";
 import type { TodoQueue } from "../src/engine/todo-queue";
@@ -77,7 +79,7 @@ function rig(o: { mayHold?: () => boolean; forceApproval?: boolean } = {}) {
 /** A live session in the rig's folder, with the given plan as the one it is held on (undefined: busy elsewhere). */
 function holdSession(r: ReturnType<typeof rig>, heldPlan: string | undefined, status: "running" | "idle" = "running") {
   r.deps.registry ??= createRegistry();
-  const s = r.deps.registry.add({ id: "o-writer", source: "neo", folder: r.dir, task: "write the plan", chatId: 42, createdAt: 0 }, 0);
+  const s = r.deps.registry.add({ id: "o1", source: "neo", folder: r.dir, task: "write the plan", chatId: 42, createdAt: 0 }, 0);
   r.deps.registry.attachControl(s.id, { followUp: () => {}, interrupt: async () => {}, held: () => heldPlan });
   r.deps.registry.setStatus(s.id, status);
   return s;
@@ -89,11 +91,19 @@ function queueRig(r: ReturnType<typeof rig>) {
     submit: async (p: Parameters<TodoQueue["submit"]>[0]) => {
       submitted.push(p);
       const t = r.ledger.addTodo({ project: p.project, folder: p.project, brief: p.brief, workClass: p.workClass, createdBy: "operator", cause: p.cause, planId: p.planId });
+      if (p.planId !== undefined) r.ledger.upsertPlan({ ...r.ledger.planById(p.planId)!, status: "executing", todoId: t.id, heldAt: undefined });
+      p.onMainAccepted?.(t.id);
       return `→ dispatching (todo #${t.id})`;
     },
     launcher: () => ({ deps: {} as DispatchDeps, replyChat: 42 }),
   } as unknown as TodoQueue;
   return submitted;
+}
+
+function cardsFor(r: ReturnType<typeof rig>) {
+  const registry = r.deps.registry!;
+  const desk = createEscalationDesk({ ledger: r.ledger, consoleLive: () => true, announce: () => {} });
+  return createCardActions({ ledger: r.ledger, registry, desk, plans: () => r.deps, answers: { worker: "subscription" } });
 }
 
 test("step 5 / 1: Approve & build resumes only a session still held on exactly this plan", async () => {
@@ -153,8 +163,9 @@ test("AC3: a big plan written mid-run is sent at once and holds the worker until
   expect(r.watch.steer("Edit", { file_path: join(r.dir, PLAN) })).toBeUndefined();
   // Approve & build: the frontend resumes the held worker; the hold lifts.
   holdSession(r, PLAN);
-  const res = await applyPlanAction(r.deps, plan.id, "approve", 1, { canResume: true });
-  expect(res).toMatchObject({ ok: true, resume: { decisionId: plan.decisionId, answer: expect.stringContaining(`Approved by the operator. Execute the plan at ${PLAN}`) } });
+  const res = await cardsFor(r).apply({ kind: "plan", id: plan.id, version: 1, action: "approve" }, { surface: "web", operatorId: 1 });
+  expect(res).toMatchObject({ ok: true, detail: "Approved — the worker that wrote it builds it now" });
+  expect(r.ledger.decisionById(plan.decisionId!)?.answer).toContain(`Approved by the operator. Execute the plan at ${PLAN}`);
   expect(r.ledger.planById(plan.id)).toMatchObject({ status: "executing" });
   expect(r.ledger.planById(plan.id)!.heldAt).toBeUndefined(); // a later version is a plain review again
   expect(r.edits.at(-1)).toMatchObject({ messageId: 501, actions: ["done", "drop"], caption: expect.stringContaining("🔨 building") });
@@ -356,7 +367,8 @@ test("plans() lists the plans the watch registered; approvedHeld() is true once 
   expect(r.watch.plans()).toEqual([r.ledger.planByPath(r.dir, "docs/superpowers/plans/a.md")!.id, plan.id]);
   expect(r.watch.approvedHeld()).toBe(false);
   holdSession(r, PLAN);
-  await applyPlanAction(r.deps, plan.id, "approve", 1, { canResume: true });
+  const result = await applyPlanAction(r.deps, plan.id, "approve", 1, { canResume: true });
+  expect(claimHeldPlanApproval(r.deps, plan.id, plan.version, result.resume!)).toBeDefined();
   expect(r.ledger.planById(plan.id)!.status).toBe("executing");
   expect(r.watch.approvedHeld()).toBe(true);
 });
@@ -380,4 +392,54 @@ test("an edit after the card was sent cannot resume a held worker", async () => 
   expect(res.resume).toBeUndefined();
   expect(r.ledger.planById(plan.id)!.heldAt).toBe(plan.heldAt);
   expect(submitted).toEqual([]);
+});
+
+test("the held decision still requires exact bytes at the final claim", async () => {
+  const r = rig();
+  await r.write(PLAN, BIG);
+  const plan = r.ledger.planByPath(r.dir, PLAN)!;
+  holdSession(r, PLAN);
+  const prepared = await applyPlanAction(r.deps, plan.id, "approve", plan.version, { canResume: true });
+  expect(prepared.resume).toBeDefined();
+  writeFileSync(join(r.dir, PLAN), BIG.replace("[ ]", "[x]"));
+  expect(claimHeldPlanApproval(r.deps, plan.id, plan.version, prepared.resume!)).toBeUndefined();
+  expect(r.ledger.decisionById(plan.decisionId!)?.status).toBe("open");
+  expect(r.watch.steer("Write", { file_path: join(r.dir, "src/x.ts") })).toStartWith("STOP");
+});
+
+test("only the exact private writer receives a matching held approval", async () => {
+  const r = rig();
+  await r.write(PLAN, BIG);
+  const plan = r.ledger.planByPath(r.dir, PLAN)!;
+  const registry = r.deps.registry = createRegistry();
+  const projectFolder = join(r.dir, "project");
+  const todo = r.ledger.addTodo({ project: "gold", folder: projectFolder, brief: "write the plan", createdBy: "operator", workClass: "interactive" });
+  const binding = { rootTodoId: todo.id, currentTodoId: todo.id, projectFolder, path: r.dir,
+    branch: "neo/todo-held", baseSha: "a".repeat(40) };
+  const workspace = r.ledger.reserveMainWorkspace({ ...binding, baseBranch: "dev", ports: [40000], namespace: "neo-todo-held",
+    at: 1, projectCapacity: 1, hostCapacity: 2, activeProjectRuns: 0, activeHostRuns: 0 });
+  expect(workspace).not.toHaveProperty("refused");
+  const writer = registry.add({ id: "o1", source: "neo", folder: r.dir, task: todo.brief, chatId: 42, createdAt: 0 }, 0,
+    { mainWorkspace: { ...binding, generation: 1, env: {} } });
+  let bytes = BIG.replace("[ ]", "[x]");
+  const delivered: string[] = [];
+  registry.attachControl(writer.id, { followUp: text => { delivered.push(text); }, interrupt: async () => {},
+    held: () => r.watch.held(), heldPlanFiles: { refresh: async () => {}, read: () => bytes } });
+  expect(registry.findByFolder(r.dir)).toBeUndefined();
+  const unrelated = registry.add({ id: "unrelated", source: "neo", folder: r.dir, task: "unrelated turn", chatId: 77, createdAt: 0 });
+  const unrelatedMessages: string[] = [];
+  registry.attachControl(unrelated.id, { followUp: text => { unrelatedMessages.push(text); }, interrupt: async () => {} });
+  const cards = cardsFor(r);
+  const actor = { surface: "web" as const, operatorId: 1 };
+  const approval = { kind: "plan" as const, id: plan.id, version: plan.version, action: "approve" as const };
+  expect((await cards.apply(approval, actor)).ok).toBe(false);
+  expect(delivered).toEqual([]);
+  expect(r.watch.steer("Write", { file_path: join(r.dir, "src/x.ts") })).toStartWith("STOP");
+  bytes = BIG;
+  expect((await cards.apply(approval, actor)).ok).toBe(true);
+  expect((await cards.apply(approval, actor)).ok).toBe(false);
+  expect(delivered).toEqual([expect.stringContaining(`Execute the plan at ${PLAN}`)]);
+  expect(unrelatedMessages).toEqual([]);
+  expect(registry.list().map(row => row.id)).toEqual([writer.id, unrelated.id]);
+  expect(r.watch.steer("Write", { file_path: join(r.dir, "src/x.ts") })).toBeUndefined();
 });

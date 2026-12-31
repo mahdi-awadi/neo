@@ -117,6 +117,7 @@ export const WAIT_REASONS: Readonly<Record<string, WaitGuide>> = {
   order_finalization: g("Neo can record the new task in the ledger", "check the ledger if the next retry fails"),
   customer_history: g("you cancel this todo: it does not clear by itself", "cancel it and send it again as a side lane"),
   plan_held: g("you answer the plan card", "approve or drop the plan"),
+  plan_version_changed: g("this build was cancelled", "review the current plan and approve its exact version"),
   tool_approval: g("the current run finishes after its approval request is resolved", "check the original approval request in Neo"),
   background_task: g("the background task and the current run finish", "check the project's background work in /list"),
   customer_fence: g("never: the customer fence refused it", "cancel the todo; it cannot run as written"),

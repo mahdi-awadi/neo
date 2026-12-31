@@ -107,6 +107,13 @@ test("a plan: rendered from /md-file?view=html, a Download link, Approve & build
   expect(p).toContain('dl.hidden = true');
 });
 
+test("candidate dismissal and adoption each use their own confirmation and card action", () => {
+  const p = fn("planBlock");
+  expect(p).toMatch(/if \(actions\.includes\("dismiss"\)\)[\s\S]*?confirm\(tx\("item\.plan\.confirmDismiss"\)\)\) take\("dismiss"\)\(b\)/);
+  expect(p).toMatch(/if \(actions\.includes\("adopt"\)\)[\s\S]*?confirm\(tx\("item\.plan\.confirmAdopt"\)\)\) review\("adopt", b\)/);
+  expect(p).toContain('planAction(pl.id, a, pl.version, b, { stamp: pl.stamp })');
+});
+
 test("an attention item: the project page's own renderer and buttons, plus the decision it is about", () => {
   const r = fn("renderItemSheet");
   expect(r).toContain("attentionItemHtml(");
@@ -156,7 +163,9 @@ test("every dynamic key exists in EN and AR, and AR is translated", () => {
     ...["plan", "decision", "alert", "todo", "attention", "escalation"].map((k) => `pins.kind.${k}`),
     ...["review", "answer", "acknowledge", "retry", "open"].map((k) => `pins.action.${k}`),
     "item.notFound", "item.submit", "item.reply.label", "item.reply.placeholder", "item.reply.send", "item.answered", "item.closed", "item.question",
-    "item.plan.download", "item.plan.loading", "item.plan.missing", "item.plan.confirmDrop", "item.about", "threads.planAction.drop",
+    "item.plan.download", "item.plan.loading", "item.plan.missing", "item.plan.previewChanged", "item.plan.reviewRequired", "item.about",
+    "item.plan.confirmDrop", "item.plan.confirmDismiss", "item.plan.confirmAdopt",
+    "threads.planAction.drop", "threads.planAction.dismiss", "threads.planAction.adopt", "threads.planAction.review",
     ...["queued", "running", "retry", "waiting", "failed", "done", "cancelled"].map((k) => `todoDetail.status.${k}`),
     "pins.pinned", "pins.unpinned", "pins.hidden",
     "pins.title", "pins.more", "pins.less", "pins.hide", "pins.pin", "pins.unpin", "pins.toggle", "pins.noProject",

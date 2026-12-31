@@ -1,7 +1,7 @@
 import { DEFAULT_WORKER_TOOL_OUTPUT } from "../src/engine/worker-tool-output";
 import { test, expect } from "bun:test";
 import { reconcile } from "../src/engine/attention";
-import { existsSync, mkdirSync, mkdtempSync, realpathSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, symlinkSync, writeFileSync } from "node:fs";
 import { withAttachments } from "../src/engine/files";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
@@ -17,6 +17,7 @@ import { createSessionStore } from "../src/engine/web-session";
 import { consoleHeaders, csrfOf } from "./helpers/console-headers";
 import { openTrustStore } from "../src/engine/trust";
 import { createTrace } from "../src/engine/trace";
+import { exactPlanHash, recordPlanReview, reviewHash } from "../src/engine/plans";
 import type { NeoConfig } from "../src/config";
 import { DEFAULT_FAULTS, DEFAULT_HEALTH, DEFAULT_MODELS, DEFAULT_UPDATES, DEFAULT_WORKER_SHELL } from "../src/config";
 import { fakeStart } from "./helpers/fake-start";
@@ -491,7 +492,15 @@ test("GET /stream sends an SSE id per event and resumes after Last-Event-ID", as
 test("POST /api/card-action applies a plan action through the one path; a bad body is a 400", async () => {
   const a = app();
   const cookie = cookieFrom(await a.instance.fetch(new Request(loginUrl(555))));
-  const plan = a.ledger.upsertPlan({ project: "gold", folder: "/home/gold", path: "plans/a.md", title: "A", sha256: "s", status: "sent", stepsTotal: 0, stepsDone: 0, version: 1 });
+  const folder = scratch();
+  const path = "plans/a.md";
+  const content = "# A\n";
+  mkdirSync(join(folder, "plans"));
+  writeFileSync(join(folder, path), content);
+  const plan = a.ledger.upsertPlan({ project: "gold", folder, path, title: "A",
+    sha256: reviewHash(content), exactSha256: exactPlanHash(content), source: "adopted",
+    status: "sent", stepsTotal: 0, stepsDone: 0, version: 1 });
+  recordPlanReview(a.ledger, plan, content);
   const post = (body: unknown) =>
     a.instance.fetch(new Request("http://neo.test/api/card-action", { method: "POST", headers: a.h(cookie), body: JSON.stringify(body) }));
   const stale = await (await post({ kind: "plan", id: plan.id, action: "approve", version: 2 })).json();
@@ -500,12 +509,37 @@ test("POST /api/card-action applies a plan action through the one path; a bad bo
   expect(await (await post({ kind: "plan", id: plan.id, action: "approve", version: 1 })).json()).toMatchObject({ ok: false, detail: "the todo queue is unavailable — Execute needs it" });
   const ok = await post({ kind: "plan", id: plan.id, action: "drop", version: 1 });
   expect(ok.status).toBe(200);
-  expect(await ok.json()).toMatchObject({ ok: true, outcome: "applied", detail: "Dropped" });
+  expect(await ok.json()).toMatchObject({ ok: true, outcome: "applied", detail: "Plan cancelled. The file remains in place." });
   expect(a.ledger.planById(plan.id)!.status).toBe("abandoned");
+  expect(readFileSync(join(folder, path), "utf8")).toBe(content);
   expect((await post({ kind: "plan", id: plan.id, action: "explode", version: 1 })).status).toBe(400);
   expect((await post({ kind: "plan", action: "drop", version: 1 })).status).toBe(400);
   // "Changes" needs the operator's text (ADR-0102): without it, refused, not guessed.
   expect(await (await post({ kind: "plan", id: plan.id, action: "changes", version: 1 })).json()).toMatchObject({ ok: false, detail: "Changes needs your text" });
+});
+
+test("POST /api/card-action dismisses a candidate at the reviewed version and retains its file", async () => {
+  const a = app();
+  const cookie = cookieFrom(await a.instance.fetch(new Request(loginUrl(555))));
+  const folder = scratch();
+  const path = "plans/candidate.md";
+  const content = "# Candidate\n";
+  mkdirSync(join(folder, "plans"));
+  writeFileSync(join(folder, path), content);
+  const plan = a.ledger.upsertPlan({ project: "gold", folder, path, title: "Candidate",
+    sha256: reviewHash(content), exactSha256: exactPlanHash(content), source: "external",
+    status: "sent", gate: "approval", stepsTotal: 0, stepsDone: 0, version: 2 });
+  const post = async (action: "drop" | "dismiss", version: number) => {
+    const body = JSON.stringify({ kind: "plan", id: plan.id, action, version, stamp: "candidate" });
+    const response = await a.instance.fetch(new Request("http://neo.test/api/card-action", { method: "POST", headers: a.h(cookie), body }));
+    return response.json();
+  };
+  expect(await post("dismiss", 1)).toMatchObject({ ok: false, code: "changed" });
+  expect(await post("drop", 2)).toMatchObject({ ok: false, code: "refused" });
+  expect(a.ledger.planById(plan.id)).toMatchObject({ source: "external", status: "sent", version: 2 });
+  expect(await post("dismiss", 2)).toMatchObject({ ok: true, outcome: "applied", detail: "Candidate dismissed. The file remains in place." });
+  expect(a.ledger.planById(plan.id)).toMatchObject({ source: "external", status: "abandoned", version: 2 });
+  expect(readFileSync(join(folder, path), "utf8")).toBe(content);
 });
 
 // ADR-0018: an attention item's one-tap actions on the web console use the same engine rules as a tap.
@@ -826,6 +860,41 @@ test("GET /md-file?view=html renders the plan with the console's safe renderer, 
   expect((await view(p)).status).toBe(401);
   const evs = a.ledger.listEvents({ kind: "md_file", limit: 20 });
   expect(evs.some((e) => e.data?.view === true && e.data?.status === 200)).toBe(true);
+});
+
+test("a plan card preview and download serve only the current version's exact document", async () => {
+  const { a, root, get } = mdApp();
+  const folder = join(root, "learning");
+  const path = "notes/plan.md";
+  const file = join(folder, path);
+  const content = "# Wire review\n\n- [ ] Verify.\n";
+  writeFileSync(file, content);
+  a.cfg.mdFiles!.maxBytes = 1024;
+  a.cfg.mdFiles!.viewMaxBytes = 1024;
+  const cookie = cookieFrom(await a.instance.fetch(new Request(loginUrl(555))));
+  const decisionId = a.ledger.openDecision({ kind: "decision", project: "learning", folder, question: "Review plan" });
+  const plan = a.ledger.upsertPlan({ project: "learning", folder, path, title: "Wire review",
+    sha256: reviewHash(content), exactSha256: exactPlanHash(content), source: "neo",
+    status: "sent", gate: "approval", stepsTotal: 1, stepsDone: 0, version: 2, decisionId });
+  recordPlanReview(a.ledger, plan, content);
+  const attached = (version: number, view = false, filePath = file) => {
+    const url = `http://neo.test/md-file?path=${encodeURIComponent(filePath)}&plan=${plan.id}&version=${version}${view ? "&view=html" : ""}`;
+    return a.instance.fetch(new Request(url, { headers: { cookie } }));
+  };
+  expect(await (await attached(2)).text()).toBe(content);
+  expect(await (await attached(2, true)).json()).toMatchObject({ html: expect.stringContaining("Wire review") });
+  expect((await attached(1, true)).status).toBe(409);
+  const detail = await a.instance.fetch(new Request(`http://neo.test/api/item?ref=dec:${decisionId}`, { headers: { cookie } }));
+  expect(await detail.json()).toMatchObject({ type: "plan", plan: { id: plan.id, version: 2, exactPreview: true } });
+  const other = join(folder, "notes/copy.md");
+  writeFileSync(other, content);
+  expect((await attached(2, false, other)).status).toBe(409);
+  // Progress ticks leave the review hash unchanged. The card still names its previous exact bytes.
+  const changed = content.replace("[ ]", "[x]");
+  writeFileSync(file, changed);
+  expect((await attached(2, true)).status).toBe(409);
+  expect((await attached(2)).status).toBe(409);
+  expect(await (await get(file, cookie)).text()).toBe(changed);
 });
 
 test("GET /api/item returns the item a pin names; a bad ref is 400 and a gone one 404; no session is 401", async () => {

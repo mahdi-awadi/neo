@@ -23,8 +23,9 @@ export function findMdPaths(text: string): MdPathMatch[] {
   return [...text.matchAll(new RegExp(MD_PATH))].map((m) => ({ start: m.index!, end: m.index! + m[0].length, path: m[0] }));
 }
 
-export function mdFileHref(path: string): string {
-  return `/md-file?path=${encodeURIComponent(path)}`;
+export function mdFileHref(path: string, plan?: { id: number; version: number }): string {
+  const href = `/md-file?path=${encodeURIComponent(path)}`;
+  return plan ? href + `&plan=${plan.id}&version=${plan.version}` : href;
 }
 
 /** A small download arrow (inline SVG, so it never depends on a font). */

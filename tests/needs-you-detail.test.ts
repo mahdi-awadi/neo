@@ -51,6 +51,7 @@ test("itemDetail: a plan card names the plan, its state, its actions and the abs
   expect(d).toMatchObject({ type: "plan", decisionId: card, plan: { id: plan.id, version: plan.version, title: "P", project: "p", file: "/home/p/docs/p.md" } });
   expect((d as { plan: { actions: string[] } }).plan.actions).toContain("approve");
   expect((d as { plan: { actions: string[] } }).plan.actions).toContain("drop");
+  expect((d as { plan: unknown }).plan).not.toHaveProperty("exactPreview");
 });
 
 test("itemDetail: an attention item, explained, with its own actions; a decision_stale one carries the decision to answer", () => {

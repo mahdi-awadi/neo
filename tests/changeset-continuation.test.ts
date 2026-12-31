@@ -104,8 +104,15 @@ test("Approve & build of a leg worker's plan: the build todo carries the leg", a
   const planner = ledger.addTodo({ project: "shop", folder: dir, brief: "leg brief", workClass: "background", createdBy: "company", changesetLegId: legId } as never, 1);
   ledger.updateTodo(planner.id, { orderId: "o-plan", status: "waiting" });
   const todo = {
-    submit: async (p: { project: string; brief: string; workClass: "interactive"; planId?: number }) => {
-      const t = ledger.addTodo({ project: p.project, folder: dir, brief: p.brief, workClass: p.workClass, createdBy: "operator", planId: p.planId } as never);
+    submit: async (p: Parameters<TodoQueue["submit"]>[0]) => {
+      const t = ledger.transaction(() => {
+        const plan = ledger.planById(p.planId!)!;
+        const added = ledger.addTodo({ project: plan.project, folder: p.project, brief: p.brief, workClass: p.workClass,
+          createdBy: "operator", planId: plan.id });
+        ledger.upsertPlan({ ...plan, status: "executing", todoId: added.id });
+        return added;
+      });
+      p.onMainAccepted?.(t.id);
       return `dispatching (todo #${t.id})`;
     },
     launcher: () => ({ deps: {} as never, replyChat: 42 }),
@@ -115,7 +122,7 @@ test("Approve & build of a leg worker's plan: the build todo carries the leg", a
   await notePlanWritten(deps, run, PLAN, { writtenContent: content, previousContent: null, stream: false })?.sent;
   await onRunEndPlans(deps, run);
   const row = ledger.planByPath(dir, PLAN)!;
-  const r = await applyPlanAction(deps, row.id, "execute");
+  const r = await applyPlanAction(deps, row.id, "execute", row.version);
   expect(r.ok).toBe(true);
   const build = ledger.todoForPlan(row.id)!;
   expect(ledger.openTodoForLeg(legId)?.id).toBe(build.id);

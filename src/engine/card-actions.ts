@@ -9,7 +9,7 @@
 //
 // `apply` never throws (ADR-0010): a fault is the result `unavailable`. Every call writes one journal row, with
 // no free text: never a command, a reason, a draft or an answer.
-import type { Provider } from "../types";
+import type { Provider, SessionControl } from "../types";
 import type { AnswerVia, CardActionRow, Cause, DecisionRow, Ledger, PlanRow } from "./ledger";
 import type { Registry } from "./registry";
 import type { EscalationDesk } from "./escalation";
@@ -17,7 +17,7 @@ import type { CardChange, OperatorBus } from "./operator-bus";
 import type { Trace } from "./trace";
 import type { Priority } from "./priority";
 import type { TodoQueue } from "./todo-queue";
-import { applyPlanAction, isPlanAction, PLAN_LABELS, planState, type PlanAction, type PlanDeps } from "./plans";
+import { applyPlanAction, claimHeldPlanApproval, heldPlanControl, isPlanAction, PLAN_LABELS, planState, refreshCard, type PlanAction, type PlanDeps } from "./plans";
 import { applyAttentionAction, isAttentionAction, type AttentionAction, type AttentionActionDeps } from "./attention-actions";
 import { controlTool, type ToolControlDeps } from "./tool-control";
 import { answerEngineDecision, type EngineDecisionDeps } from "./engine-decisions";
@@ -404,10 +404,10 @@ export function createCardActions(deps: CardActionsDeps): CardActions {
 
   /** After a claim was won: route the answer (an engine handler, a loop, a parked todo, or a seeded resume of the
    *  folder) and run a resume brief on the home chat's surface, detached (spec §3.4 decision rules 7-8). */
-  const commit = (row: DecisionRow, text: string, action: string, actor: CardActor): HandlerResult => {
+  const commit = (row: DecisionRow, text: string, action: string, actor: CardActor, privateWriter?: SessionControl): HandlerResult => {
     const { worker, todo, engine } = deps.answers;
     const fallbackChat = actor.chatId ?? (actor.surface === "web" ? WEB_CHAT : row.chatId ?? 0);
-    const routed = routeAnswer(
+    const routed = privateWriter ? undefined : routeAnswer(
       { registry: deps.registry, ledger, now, worker, ...(todo ? { parked: (d, ans) => !!todo.decisionAnswered(d.id, d.question, ans) } : {}), ...(engine ? { engine: (d, ans) => answerEngineDecision(engine, d, ans) } : {}) },
       row,
       text,
@@ -424,9 +424,10 @@ export function createCardActions(deps: CardActionsDeps): CardActions {
       if (resumer) faults.contain("cards.resume", () => resumer.run(routed.brief, routed.homeChat, cause), { project: row.project });
       else faults.report("cards.resume", new Error("no surface registered to resume the project"), { project: row.project });
     }
+    if (privateWriter) faults.guard("cards.resumePrivatePlan", () => privateWriter.followUp(text, "steer", cause), { project: row.project });
     if (actor.surface === "web") deps.bus?.mirror("web", { kind: "notice", text: tEn("card.notice.answered", { project: row.project ?? "Neo", question: row.question.slice(0, 120) }) });
     const fact: AnswerFact = { subject: `dec:${row.id}`, action, text: text.slice(0, ANSWER_FACT_CHARS), via: actor.surface, at: now() };
-    return routed
+    return routed || privateWriter
       ? { outcome: "applied", code: "resuming", params: { project: row.project ?? "the project" }, drop: true, answer: fact }
       : { outcome: "applied", code: "answered", drop: true, answer: fact };
   };
@@ -459,9 +460,14 @@ export function createCardActions(deps: CardActionsDeps): CardActions {
       if (!text) return fail("invalid", "invalid", "Changes needs your text");
       if (state !== "awaiting") return fail("refused", "refused", `a plan that is ${state} cannot be changed here`);
       if (!dec || dec.status !== "open") return fail("refused", "refused", "This plan's review is closed.");
+      const privatePlan = ledger.mainWorkspaceAtPath(p.folder);
+      const privateWriter = privatePlan ? heldPlanControl(plans, p) : undefined;
+      if (privatePlan && !privateWriter) {
+        return fail("refused", "refused", "The private writer is unavailable. Cancel this plan and request a fresh review in the project.");
+      }
       const claim = ledger.claimDecision(dec.id, text, by, { from: ["open"] });
       if (!claim.won) return claim.row ? alreadyFrom(claim.row) : fail("gone", "gone");
-      const r = commit(dec, text, "changes", actor);
+      const r = commit(dec, text, "changes", actor, privateWriter);
       return { ...r, stamp: planStamp(p) };
     }
     const builds = a.action === "approve" || a.action === "execute" || a.action === "anyway" || a.action === "after";
@@ -474,11 +480,10 @@ export function createCardActions(deps: CardActionsDeps): CardActions {
     const r = await applyPlanAction(plans, a.id, a.action, a.version, { canResume: true, by });
     if (!r.ok) return { outcome: "refused", code: "refused", detail: r.text, ...(r.offer ? { offer: r.offer } : {}) };
     if (r.resume) {
-      const held = ledger.decisionById(r.resume.decisionId);
-      if (held) {
-        const claim = ledger.claimDecision(held.id, r.resume.answer, by, { from: ["open", "expired"] });
-        if (claim.won) commit(held, r.resume.answer, a.action, actor);
-      }
+      const claimed = claimHeldPlanApproval(plans, a.id, a.version, r.resume, by);
+      if (!claimed) return fail("refused", "refused", "The held plan changed. Review the current version before building.");
+      commit(claimed.decision, r.resume.answer, a.action, actor, claimed.privateWriter);
+      await refreshCard(plans, claimed.building, by);
     }
     const after = ledger.planById(a.id);
     return { outcome: "applied", code: "done", detail: r.text, ...(r.offer ? { offer: r.offer } : {}), ...(after && !["draft", "awaiting", "approved", "building", "info"].includes(planState(after)) ? { drop: true } : {}) };

@@ -5,7 +5,7 @@
 import { browserTests } from "./browser-process";
 import { switchToArabic } from "./helpers/console-language";
 import { expect, beforeAll, afterAll, beforeEach, afterEach } from "bun:test";
-import { existsSync, mkdirSync } from "node:fs";
+import { existsSync, mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { chromium, type Browser, type Page } from "playwright-core";
 import { startConsoleDemo, type ConsoleDemo } from "../tools/console-demo/demo";
@@ -118,8 +118,18 @@ check(
     expect(ab.y + ab.height).toBeLessThanOrEqual(844);
     await sheet.locator(".plandoc").evaluate((el) => el.scrollIntoView({ block: "end" }));
     await shot(page, "plan-review-actions-390");
+    const cancel = sheet.getByRole("button", { name: "Cancel plan" });
+    expect(await sheet.getByRole("button", { name: "Dismiss candidate" }).count()).toBe(0);
+    page.once("dialog", (d) => void d.dismiss());
+    await cancel.tap();
+    expect(await sheet.isVisible()).toBe(true);
+    expect(demo.ledger.planById(demo.ids.planId)!.status).toBe("sent");
+    const submitted = page.waitForRequest((request) => request.method() === "POST" && new URL(request.url()).pathname === "/api/card-action");
     page.once("dialog", (d) => void d.accept());
-    await sheet.locator(".acts.stick button", { hasText: "Cancel plan" }).tap();
+    await cancel.tap();
+    expect((await submitted).postDataJSON()).toMatchObject({
+      kind: "plan", id: demo.ids.planId, action: "drop", version: 1, stamp: "awaiting",
+    });
     await page.waitForFunction(() => !(document.getElementById("tdsheet") as HTMLDialogElement).open);
     expect(demo.ledger.planById(demo.ids.planId)!.status).toBe("abandoned");
     await page.close();
@@ -225,6 +235,47 @@ check("a plan cannot start work while its preview is pending or unavailable", as
   } finally { gate.resolve(); await page.close(); }
 }, 60_000);
 
+check("a plan cannot enable approval from a preview of changed bytes", async () => {
+  const page = await phone();
+  try {
+    const plan = demo.ledger.planById(demo.ids.planId)!;
+    writeFileSync(join(plan.folder, plan.path), "# A draft for different work\n");
+    const preview = page.waitForResponse(response => {
+      const url = new URL(response.url());
+      return url.pathname === "/md-file" && url.searchParams.get("view") === "html";
+    });
+    await row(page, "Plan waiting for your approval").locator(".pinact").click();
+    expect((await preview).status()).toBe(409);
+    const sheet = page.locator("#tdsheet");
+    await sheet.locator(".plandoc", { hasText: "Review the current version" }).waitFor();
+    expect(await sheet.getByRole("button", { name: "Approve & build" }).isDisabled()).toBe(true);
+    expect(await sheet.getByRole("button", { name: "Cancel plan" }).isEnabled()).toBe(true);
+    expect(await sheet.locator("a.mdl").isVisible()).toBe(false);
+  } finally { await page.close(); }
+}, 60_000);
+
+check("an old plan can request a new review, then adopt the candidate without queuing a build", async () => {
+  const plan = demo.ledger.planById(demo.ids.planId)!;
+  demo.ledger.upsertPlan({ ...plan, version: plan.version + 1, source: undefined, exactSha256: undefined });
+  const page = await phone();
+  try {
+    await row(page, "Plan waiting for your approval").locator(".pinact").click();
+    const sheet = page.locator("#tdsheet");
+    await sheet.locator(".plandoc h3.mh").first().waitFor();
+    expect(await sheet.getByRole("button", { name: "Approve & build" }).isDisabled()).toBe(true);
+    await sheet.getByRole("button", { name: "Request new review" }).click();
+    const adopt = sheet.getByRole("button", { name: "Adopt version" });
+    await adopt.waitFor();
+    expect(demo.ledger.planById(plan.id)?.source).toBe("external");
+    expect(demo.ledger.todoForPlan(plan.id)).toBeUndefined();
+    page.once("dialog", dialog => void dialog.accept());
+    await adopt.click();
+    await sheet.getByRole("button", { name: "Approve & build" }).and(sheet.locator("button:enabled")).waitFor();
+    expect(demo.ledger.planById(plan.id)?.source).toBe("adopted");
+    expect(demo.ledger.todoForPlan(plan.id)).toBeUndefined();
+  } finally { await page.close(); }
+}, 60_000);
+
 check("a large plan offers download before enabling approval", async () => {
   const page = await phone();
   try {
@@ -236,8 +287,8 @@ check("a large plan offers download before enabling approval", async () => {
     const approve = sheet.locator(".acts.stick button", { hasText: "Approve & build" });
     await sheet.locator(".plandoc", { hasText: "download required" }).waitFor();
     expect(await approve.isDisabled()).toBe(true);
-    const failOnce = /\/md-file\?path=[^&]+$/;
-    await page.route(failOnce, route => route.fulfill({ status: 404 }), { times: 1 });
+    const downloadRequest = (url: URL) => url.pathname === "/md-file" && !url.searchParams.has("view");
+    await page.route(downloadRequest, route => route.fulfill({ status: 404 }), { times: 1 });
     await sheet.locator("a.mdl").click();
     await sheet.locator(".plandoc", { hasNotText: "download required" }).waitFor();
     expect(await approve.isDisabled()).toBe(true);
