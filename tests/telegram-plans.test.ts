@@ -31,7 +31,7 @@ test("planKeyboard: the engine's actions, each a plan:<id>:<version>:<action> ca
 test("PLAN_LABELS equal the console's English catalogue (one label per action, everywhere)", () => {
   expect(en.threads.planAction).toEqual(PLAN_LABELS);
   expect(Object.keys(ar.threads.planAction).sort()).toEqual(Object.keys(PLAN_LABELS).sort());
-  expect(Object.keys(en.threads.planState).sort()).toEqual(["approved", "awaiting", "building", "candidate", "dismissed", "done", "draft", "dropped", "info"]);
+  expect(Object.keys(en.threads.planState).sort()).toEqual(["approved", "awaiting", "building", "candidate", "dismissed", "done", "draft", "dropped", "info", "reconciliation", "reconciliation-blocked", "verification-blocked"]);
   expect(Object.keys(ar.threads.planState).sort()).toEqual(Object.keys(en.threads.planState).sort());
 });
 
