@@ -2111,6 +2111,39 @@ test("the resume-replay path keeps each message's priority when a dead resume id
   expect(replayed.find((m) => m.content === "second")?.priority).toBe("next");
 });
 
+for (const stale of [false, true]) test(`Claude ${stale ? "refuses stale" : "accepts current"} review on cold resume replacement`, async () => {
+  const entered = Promise.withResolvers<void>();
+  const rejectResume = Promise.withResolvers<void>();
+  const resumes: Array<string | undefined> = [];
+  let reviewCurrent = true;
+  let checks = 0;
+  const query = ({ options }: { options: { resume?: string } }) => {
+    resumes.push(options.resume);
+    return (async function* () {
+      if (options.resume) {
+        entered.resolve();
+        await rejectResume.promise;
+        throw new Error("No conversation found with session ID: dead");
+      }
+      yield { type: "result", subtype: "success", result: "done", total_cost_usd: 0, session_id: "fresh" };
+    })();
+  };
+  const run = startOrder(order(), { onMessage: () => {}, onEscalation: async () => "deny" }, {
+    query: query as never, resume: "dead",
+    beforeSdkStart: () => {
+      checks++;
+      return reviewCurrent ? undefined : { reason: "plan_version_changed", text: "Review the current plan." };
+    },
+  });
+  await entered.promise;
+  reviewCurrent = !stale;
+  rejectResume.resolve();
+  if (stale) await expect(run.done).rejects.toMatchObject({ reason: "plan_version_changed" });
+  else expect(await run.done).toMatchObject({ ok: true, sessionId: "fresh" });
+  expect(resumes).toEqual(stale ? ["dead"] : ["dead", undefined]);
+  expect(checks).toBe(2);
+});
+
 test("Codex cannot steer: steersMidTurn is not set and the timing is ignored", async () => {
   const run = startOrder(order("x"), { onMessage: () => {}, onEscalation: async () => "deny" }, {
     provider: "codex",

@@ -147,6 +147,16 @@ test("the real versioned card queues one approved wizard task and rechecks it on
       body: JSON.stringify({ kind: "plan", id: plan!.id, version, stamp, action: "approve" }),
     }));
     const planFile = review.preview!.artifacts.find(a => a.kind === "plan")!;
+    let failedVersion: number | undefined;
+    await onRunEndPlans({ ledger: f.ledger, cfg: DEFAULT_PLANS_CFG, postPlan: async delivery => {
+      failedVersion = delivery.version;
+      return undefined;
+    } }, { project, folder, orderId: "fixture-delivery", chatId: 1 }, { paths: [planFile.path] });
+    expect(failedVersion).toBe(1);
+    const stillPrepared = await f.draft({ kind: "open", id: open.id });
+    expect(stillPrepared.plan).toMatchObject({ version: 0, state: "draft", canApprove: true });
+    expect(stillPrepared.preview?.hash).toBe(review.preview!.hash);
+    expect(readFileSync(join(folder, planFile.path), "utf8")).toBe(planFile.content!);
     await onRunEndPlans({ ledger: f.ledger, cfg: DEFAULT_PLANS_CFG, postPlan: async () => ({ chatId: 1, messageId: 2 }) },
       { project, folder, orderId: "fixture-delivery", chatId: 1 }, { paths: [planFile.path] });
     expect((await f.draft({ kind: "open", id: open.id })).plan).toMatchObject({ version: 1, state: "awaiting", canApprove: true });

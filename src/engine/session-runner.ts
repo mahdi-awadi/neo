@@ -2458,7 +2458,7 @@ function startClaudeOrder(
   let stopped: RunStop | undefined; // set only by interrupt(stop), ADR-0167
   const withStop = (result: RunResult): RunResult => (stopped ? { ...result, stopped } : result);
 
-  const open = async (d: RunDeps, first: boolean) => {
+  const open = async (d: RunDeps) => {
     handlers.onEvent?.("session_start", { folder: order.folder, resume: !!d.resume });
     // Long-running sessions need the CLI's settled signal (see tracked.onSessionState above).
     const withState: RunDeps = { ...d, env: { ...(d.env ?? {}), [SESSION_STATE_EVENTS_ENV]: "1" } };
@@ -2474,13 +2474,13 @@ function startClaudeOrder(
       }
       if (closeRequested) return heldResult("interrupted");
     }
-    if (first) assertSdkStartAllowed(d.beforeSdkStart);
+    assertSdkStartAllowed(d.beforeSdkStart);
     queryObj = query({ prompt: channel.iterator, options });
     return consumeStream(queryObj, { ...tracked, onTurnComplete: (result) => tracked.onTurnComplete?.(withStop(result)) }, d);
   };
 
   const done = (async () => {
-    const first = await open(deps, true);
+    const first = await open(deps);
     if (!first.resumeMissing || !deps.resume) {
       channel.stopRecording();
       return first;
@@ -2502,7 +2502,7 @@ function startClaudeOrder(
     clearIdleGrace();
     clearBgWait();
     toolCalls = createToolCalls();
-    return open({ ...deps, resume: undefined }, false);
+    return open({ ...deps, resume: undefined });
   })().finally(() => {
     inTurn = false; // the run is over — it cannot still be processing a turn
     clearBgWait();

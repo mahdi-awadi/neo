@@ -666,14 +666,16 @@ async function postVersion(deps: PlanDeps, snapshot: PlanRow, run: PlanRun, post
       current.exactSha256 !== snapshot.exactSha256 || current.sha256 !== snapshot.sha256 || !unsent(deps, current)) return "off";
   const reviewedContent = matchingCardContent(deps, current);
   if (reviewedContent === undefined) return "off";
-  // A retry can reuse a reserved version for these bytes only.
+  // Ordinary uploads reserve their version before posting. The wizard's
+  // immutable prepared review advances only when delivery succeeds.
   const key = `plan-unpublished:${current.id}`;
-  const plan = ledger.getMeta(key)?.value === current.version ? current : ledger.transaction(() => {
+  const wizard = storedWizardPlan(ledger, current.id) !== undefined;
+  const plan = wizard || ledger.getMeta(key)?.value === current.version ? current : ledger.transaction(() => {
     const issued = ledger.upsertPlan({ ...current, version: current.version + 1 });
     ledger.setMeta(key, issued.version, Date.now());
     return issued;
   });
-  const { version } = plan;
+  const version = wizard ? plan.version + 1 : plan.version;
   const status = plan.status === "draft" ? "sent" : plan.status;
   const shown = { ...plan, status, threadId: plan.threadId ?? cause?.threadId };
   const caption = cardCaption(deps, shown, version, more);
@@ -711,7 +713,7 @@ async function postVersion(deps: PlanDeps, snapshot: PlanRow, run: PlanRun, post
       version,
     });
     recordPlanReview(ledger, row, reviewedContent);
-    ledger.deleteMeta(key);
+    if (!wizard) ledger.deleteMeta(key);
     return row;
   });
   const decisionId = sent.decisionId;
