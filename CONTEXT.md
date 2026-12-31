@@ -174,6 +174,11 @@ The session that made a dispatch: the company. It gets a progress digest while t
 and the dispatch's final result when it ends (ADR-0007).
 _Avoid_: main agent, parent, caller
 
+**Company**:
+The operator's default dispatcher. It interprets orders, plans, inspects bounded evidence and
+reports. The named project worker implements code changes, including changes to Neo itself.
+_Avoid_: project worker, Neo project
+
 **Settled**:
 A worker session at rest. The SDK reports `idle`, and no background agent or task is still
 running. A `result` only ends a turn. While background agents work, the session is not settled,
@@ -707,10 +712,14 @@ _Avoid_: last activity, last reply
 
 **Turn**:
 One brief handed to a session and worked to its conclusion. A session works one turn at a time.
-An operator's follow-up waits inside the session behind the turn in flight. A dispatched brief for
-a busy project does not: it waits in the project's **todo queue** until the current task is
-**settled**.
+An **after-turn message** waits inside the session until the turn in flight ends. A dispatched
+brief for a busy project waits in the project's **todo queue** until the current task is **settled**.
 _Avoid_: request, job, run
+
+**Operator control message**:
+A correction from the operator to the session doing the work. It takes effect at an available
+safe point ahead of ordinary after-turn messages. A protected operation can delay it.
+_Avoid_: project message, after-turn message, feedback note
 
 **In-turn / between-turns**:
 Whether a turn is being worked *right now*. Orthogonal to whether the session is open: a session
