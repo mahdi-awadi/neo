@@ -16,12 +16,15 @@ a safe checkpoint. Persist accepted inputs in the existing SQLite ledger
 with their identity, originating message and owning work. Drain the interrupted
 stream and turn resources, then start a fresh turn in the same SDK thread.
 Preserve the relative order of inputs within each priority and the existing
-normal after-turn path. Claude retains its own next-step delivery.
+normal after-turn path. Explicitly urgent Claude input uses native next-step delivery.
 
-The standard `handleMessage` path assigns explicit operator origin to an
-operator message addressed to a busy session. It requires no new command.
-Project notes, dispatcher wake, `project_message` and after-turn traffic
-cannot acquire that origin.
+Make ordinary Send after-turn for both SDKs, including messages addressed to a
+busy session and API requests that omit timing.
+Use a distinct one-message urgent intent in the web composers and `POST /msg`,
+with explicit opt-in on Telegram where available. Authenticate the operator,
+validate the selected session and bind the request to a stable input ID.
+Project notes, dispatcher wake, `project_message` and ordinary traffic cannot
+acquire urgent intent. Confirm acceptance only after durable admission.
 
 The SDK abort signal is allowed only after the control message is durable,
 the thread is known and the engine has affirmative evidence that there is no

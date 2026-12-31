@@ -717,8 +717,8 @@ brief for a busy project waits in the project's **todo queue** until the current
 _Avoid_: request, job, run
 
 **Operator control message**:
-A correction from the operator to the session doing the work. It takes effect at an available
-safe point ahead of ordinary after-turn messages. A protected operation can delay it.
+An explicitly urgent correction from the operator to a particular session. It takes effect at
+an available safe point ahead of ordinary after-turn messages. A protected operation can delay it.
 _Avoid_: project message, after-turn message, feedback note
 
 **In-turn / between-turns**:

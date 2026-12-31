@@ -21,7 +21,12 @@ reproduction showed that the company selects Codex and that a company-folder
 alias can be queued as engineering work. The separate `neo` project queued
 successfully. These results establish the starting behavior for Step 1.
 
-After approval, inspect the local stash commit `0ce4e0b2f64b666ed46fc155e36355e5084ea91f` with `git stash show -p --include-untracked <sha>` and restore with `git stash apply <sha>` only if the base still matches. It contains failing company regression tests and three passing SQLite store tests. Integration is pending.
+For reference after approval, inspect local stash commit
+`0ce4e0b2f64b666ed46fc155e36355e5084ea91f` with
+`git stash show -p --include-untracked <sha>`. The old role tests assumed a
+Claude-only company and are superseded. The three passing SQLite store tests
+are an unintegrated sketch. Review individual pieces against this revision
+before reusing them.
 
 ## Global constraints
 
@@ -33,13 +38,15 @@ After approval, inspect the local stash commit `0ce4e0b2f64b666ed46fc155e36355e5
 
 ## Review focus
 
-- A manager resumed while the operator selects Codex still has company authority.
+- A company launch, resume or wake preserves provider, account and billing.
+- A claimed restricted Codex launch cannot write through a built-in edit tool
+  or use helpers even when ambient configuration normally enables them.
 - A differently spelled path to the company cannot become an engineering target.
 - A duplicate delivery ID and two identical messages with different IDs diverge.
 - A correction during active concurrent tools waits until all relevant items finish.
 - A process exit around SDK acceptance preserves the input and stops blind replay.
 
-## Step 1 — Enforce company authority
+## Step 1 — Prove and enforce company authority
 
 Own the company-policy changes in `src/engine/codex-own-work.ts`,
 `src/engine/worker-network.ts`, `src/engine/worker-profile.ts`,
@@ -47,15 +54,28 @@ Own the company-policy changes in `src/engine/codex-own-work.ts`,
 `src/engine/dispatch.ts` and directly related tests. Release shared source
 files before Step 3 or Step 4 changes them.
 
-- [ ] In `tests/session-runner.test.ts`, cover a Codex-selected company and both
-  permission callbacks. Assert ordinary write, shell, helper and foreign-tool
-  denial with management dispatch preserved.
+- [ ] Add failing company permission tests to `tests/session-runner.test.ts`.
+  Exercise both Claude governor callbacks, including trusted project rules,
+  and assert denial of shell, writes, helpers and foreign tools while company
+  dispatch remains available.
+- [ ] Add a launch-adapter seam that runs the actual installed 0.180.0 SDK and
+  CLI in an isolated disposable context. Verify the effective native policy
+  with shell execution, built-in edit and helper denial checks, foreign and
+  ambient tool denial, and successful allowlisted Neo dispatch. Verify that
+  ignoring user configuration preserves selected account auth. Exercise
+  helper denial with multi-agent features enabled; `--no-subagents` alone
+  is insufficient. Verify refusal even if an edit tool remains exposed.
+  Until this executable proof passes, keep the company Codex path held.
 - [ ] In `tests/pipeline.test.ts` and the nearest dispatch test, cover plain
   company selection, the real named `neo` dispatch, the company-directory alias
-  denial and resume with the effective provider. Cover a Solo Codex pin and
-  assert a truthful company hold with no Claude or Codex launch.
-- [ ] Restrict the company at provider selection, run configuration and the
-  tool governor. Preserve existing project and Solo admission.
+  denial and both selected providers across launch, resume and automatic wake.
+  Check provider/account/thread compatibility, unchanged billing and Solo
+  restrictions. With Codex selected and Claude rate-limited, assert zero Claude
+  launches. Assert a specific cause and safe remediation with no fallback when
+  restrictions are unavailable or provider policy rejects the selection.
+- [ ] Wire company restrictions through provider selection, run configuration
+  and the tool governor. Use the role-specific Codex exception only after the
+  capability proof, preserving ADR 0172 for engineering work.
 - [ ] Run the directly affected runner, pipeline and dispatch tests and record
   exact failing and passing commands.
 
@@ -81,7 +101,8 @@ interface from Step 2. Carry stable delivery identity through runner callbacks.
 
 - [ ] Add red tests using gated SDK streams. Cover normal order, priority before
   queued ordinary work, concurrent tool holds, production holds, existing stop
-  and writer-conflict behavior, and Claude next-step and after-turn timing.
+  and writer-conflict behavior, and Claude urgent next-step and ordinary
+  after-turn timing.
 - [ ] Persist before preemption, then use the existing Codex per-turn abort
   mechanism at a safe checkpoint. Close the prior resources before continuing
   on the known thread. Preserve pending follow-ups and input attribution.
@@ -89,23 +110,29 @@ interface from Step 2. Carry stable delivery identity through runner callbacks.
 
 ## Step 4 — Wire operator input and safe recovery
 
-Own `src/engine/pipeline.ts`, `src/engine/dispatch.ts`,
-`src/engine/registry.ts`, `src/engine/reload.ts`, `src/daemon.ts` and the
-corresponding tests and localized notices. Wait for any earlier edits to these
-files. Use the runner's chosen input identity and the ledger's ownership rules.
+Own `src/engine/pipeline.ts`, `src/engine/dispatch.ts`, `src/engine/registry.ts`,
+`src/engine/reload.ts` and `src/daemon.ts`, with the related tests. Include
+`src/frontends/web/composer.ts`, the composer paths in `src/frontends/web/app.ts`,
+`src/frontends/web.ts` (`POST /msg`), `src/engine/web-channel.ts`,
+`src/frontends/telegram.ts` and existing localization catalogues. Wait for
+earlier owners of these files and use the ledger's ownership rules.
 
-- [ ] Add red tests for operator-only priority, cause handling when priority
-  changes order, truthful operator notices and recovery after ledger reopen.
-  Through normal `handleMessage`, address a busy Codex session with an ordinary
-  operator message and assert explicit origin and priority. Assert that project
-  notes, dispatcher wake, `project_message` and after-turn traffic never
-  acquire operator origin or preempt the turn.
-  Exercise recovery twice and cover failed preparation, already delivered
+- [ ] Add red tests for ordinary Send to both busy SDKs, omitted `POST /msg`
+  timing, one-message urgent intent across the web composers and API, and explicit Telegram
+  opt-in where available. Cover actor and target refusal, attachment ownership
+  and stable input deduplication. Engine notes, dispatcher wakes,
+  `project_message` and ordinary traffic cannot trigger preemption.
+- [ ] Add a receipt test at HTTP and channel admission. Today `POST /msg`
+  responds before the asynchronous channel send settles. Urgent success must
+  wait for a committed acceptance and stable input ID, and failed admission
+  must preserve composer text and attachments. A receipt indicates acceptance.
+- [ ] Set ordinary Send and omitted API timing to after-turn for both SDKs.
+  Use native Claude next-step or a safe Codex checkpoint only for validated
+  urgent input. Consume cause by delivered identity, including
+  when priority changes order. Emit accurate checkpoint, protected hold,
+  native next-step and after-turn notices in English and Arabic.
+- [ ] Exercise recovery twice and cover failed preparation, already delivered
   input and indeterminate provider acceptance.
-- [ ] Keep project notes and engine follow-ups on their existing paths. Pass
-  operator origin and input identity at message admission and consume cause
-  by delivered identity.
-  Emit accurate checkpoint, hold and after-turn notices in English and Arabic.
 - [ ] Restore inputs through the owning session or todo and its ordinary
   admission path. Use durable SDK evidence to reconcile ambiguous acceptance.
   Keep an unresolved claim visible and recoverable without replay.
