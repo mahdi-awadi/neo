@@ -4,7 +4,7 @@
 
 Issue #20 asks for scans that match the risk of a change, and for no heavy scan beside a heavy test run. An audit
 showed that the first part existed already. Worker #2387 had a full test run and scans on the host together: two runs
-failed on different timed tests, and two of the three files that failed last passed alone.
+failed on different tests, and two of the three files that failed last passed alone. That fits contention but does not prove it.
 
 ## What existed
 
