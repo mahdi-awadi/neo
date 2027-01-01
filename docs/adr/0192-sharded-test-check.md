@@ -21,12 +21,16 @@ Settings: `tests/shards.json`.
 | Complete run, all files passed | Wall | CPU |
 |---|---:|---:|
 | Before: 2 lanes, all browser files in one batch | 1175 s | 1413 s |
-| After: 3 lanes | 290 s | 817 s |
+| After: 3 lanes, in an ordinary shell | 490 s | 744 s |
+| After: 3 lanes, in a control group of its own | 281 and 290 s | 813 and 817 s |
+
+Compare 1175 s with 490 s: both ran in an ordinary shell. In its own control group the check does not share its part of the
+CPU with the other work in the session. The time inside Neo's own service was not measured.
 
 Peak memory after, temp files included: 1.8 GB. It was not measured before.
 
 ## Limits
 
-- A complete run in a few seconds is not possible here: 817 s of CPU on about 4 cores is more than 3 minutes.
+- A complete run in a few seconds is not possible here: 750 to 820 s of CPU on about 4 cores is more than 3 minutes.
 - There is no quick partial check. One small test file already loads 97 source files, so a choice by imports saves little.
   A choice by executed lines needs its own design and a proof with planted defects.

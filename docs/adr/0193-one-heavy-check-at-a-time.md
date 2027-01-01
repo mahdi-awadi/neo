@@ -38,8 +38,21 @@ The lock is in the commands and not in a hook, so Claude and Codex workers get t
 - **Scan results are not reused.** A wrong reuse would hide a finding, and no measurement shows repeated deep scans of
   the same commit.
 - **A plain `bun test` takes no lock.** Neo's own gate runs that command until the operator accepts the new check of #18.
-- **Measurement open:** the sample of tests alone, beside a deep scan, and with the lock. Until then the gain is an
-  expectation from worker #2387's runs, not a measured result.
+
+## Measured
+
+39 ordinary test files in one process, and a `full` scan of this repo (2027-01-01):
+
+| Run | Tests | Scan |
+|---|---:|---:|
+| Alone | 27.9 and 26.3 s | 180 s |
+| At the same time, no lock | 27.0 s | 186 s |
+| With the lock | 23.7 s | 198 s, with the wait |
+
+All tests passed in each run. **This sample shows no gain from the lock:** the scan did not slow the tests. The sample is
+small: one test process, and the scan had no merged Semgrep rules in this checkout, so it did less work than an installed
+kit. The complete test check beside a complete scan was not measured. The lock stays as a guard for that case. If it
+makes people wait without a gain, set `NEO_HEAVY_WAIT_SEC=0` or remove it.
 
 ## Consequences
 
