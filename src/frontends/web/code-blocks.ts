@@ -24,6 +24,9 @@ export const HIGHLIGHT_MAX = 20_000;
  *  so one long heredoc or query result does not push the rest of the feed off a phone screen. */
 export const COLLAPSE_LINES = 16;
 
+/** Bubbles from a fold toggle after the block changed height, so a scroll area can re-read its position. */
+export const FOLD_EVENT = "neo:fold";
+
 /** The block's line count (a trailing newline does not start a line). */
 export function lineCount(text: string): number {
   return text.replace(/\n$/, "").split("\n").length;
@@ -124,6 +127,7 @@ export function createCodeEnhancer(label: (key: string, vars?: Record<string, nu
     foldLabel(btn, open);
     // Folding a block taller than the screen would leave the reader far below it: bring it back.
     if (!open) wrap.scrollIntoView({ block: "nearest" });
+    btn.dispatchEvent(new CustomEvent(FOLD_EVENT, { bubbles: true }));
   });
 
   const forget = (root: ParentNode) => {

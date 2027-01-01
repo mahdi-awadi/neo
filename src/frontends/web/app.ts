@@ -18,7 +18,7 @@ import { INSTALL_DISMISSED_KEY, installMode, isIos } from "./pwa";
 import { CONFIRM_WINDOW_MS, armedFor, confirmTap } from "./confirm";
 import { stopLabel } from "./stop-label";
 import { type DetailView, backAction, enterAction, popDetail, staleOnLoad } from "./nav";
-import { createCodeEnhancer } from "./code-blocks";
+import { createCodeEnhancer, FOLD_EVENT } from "./code-blocks";
 import { linkMdPaths, mdFileHref } from "./md-links";
 import { keyboardInset } from "./viewport";
 import { type Attachment, formatSize } from "./attachments";
@@ -61,6 +61,8 @@ const enhanceCode = (root: HTMLElement): void => {
 };
 
 const FEED_WINDOW = Number(root.dataset.feedWindow) || 500;
+/** The most rows the feed ever holds: above the window only while trimming would move a reader (ADR-0014). */
+const FEED_HARD_CAP = 2 * FEED_WINDOW;
 // Enough recent events for the initial view. Earlier text loads without holding up live replies.
 const FIRST_FEED_ROWS = 12;
 const HISTORY_FRAME_MS = 6; // On fast links, leave time for layout and input within each frame.
@@ -951,6 +953,7 @@ function reducedMotion(): boolean {
 function stickyList(area: HTMLElement) {
   const ctl = createStickyScroll(area, { reducedMotion });
   new ResizeObserver(() => ctl.resized()).observe(area);
+  area.addEventListener(FOLD_EVENT, () => ctl.reposition());
   const btn = area.parentElement!.querySelector<HTMLButtonElement>(".jump")!;
   bindJumpButton(btn, btn.querySelector<HTMLElement>(".jbadge")!, ctl, {
     toLatest: tx("scroll.toLatest"),
@@ -1076,20 +1079,38 @@ function clearFilter(): void {
   filterProject = null;
   refreshFeed(true);
 }
-// O(1) for an in-order append (ADR-0014): style only the new row, keep at most FEED_WINDOW rows (a pending
-// escalation card is never dropped), and scroll at most once per animation frame (scheduleTail).
+// O(1) for an in-order append (ADR-0014): style only the new row, and trim and scroll at most once per
+// animation frame (scheduleTail). The oldest rows are trimmed to FEED_WINDOW only while following: above the
+// bottom, removing them would move the text being read. FEED_HARD_CAP holds on every push (a long read, or a
+// background browser tab with no frames). A pending escalation card is never dropped.
 /** True only while earlier history is drawn: those rows are old, never "new". */
 let replayingEarlier = false;
 let tailQueued = false;
 let tailAdded = 0;
-function scheduleTail(): void {
-  tailAdded++;
+function trimFeed(limit: number): void {
+  let droppedVisible = false;
+  while (feedNodes.length > limit) {
+    const i = feedNodes.findIndex((o) => o._kind !== "esc");
+    if (i < 0) break;
+    const [o] = feedNodes.splice(i, 1);
+    o!.remove();
+    code.forget(o!);
+    droppedVisible ||= nodeVisible(o!);
+  }
+  // Once per trim, not per row: a trim can drop a whole window.
+  if (droppedVisible && !feedNodes.some(nodeVisible)) ph.style.display = "";
+}
+/** `added`: how many of the new rows count for a reader above the bottom. */
+function scheduleTail(added = 1): void {
+  tailAdded += added;
   if (tailQueued) return;
   tailQueued = true;
   requestAnimationFrame(() => {
     tailQueued = false;
     const n = tailAdded;
     tailAdded = 0;
+    // Trim and follow in one task: the controller knows the new position before any scroll event.
+    if (feedScroll.state().atBottom) trimFeed(FEED_WINDOW);
     feedScroll.contentAdded(n);
   });
 }
@@ -1106,18 +1127,9 @@ function pushFeed(node: FeedNode, kind: string, project: string | null | undefin
   while (at && feedNodes[at - 1]!._feedId! > node._feedId) at--;
   feed.insertBefore(node, feedNodes[at] ?? null);
   feedNodes.splice(at, 0, node);
-  if (feedNodes.length > FEED_WINDOW) {
-    const i = feedNodes.findIndex((o) => o._kind !== "esc");
-    if (i >= 0) {
-      const [o] = feedNodes.splice(i, 1);
-      o!.remove();
-      code.forget(o!);
-      if (nodeVisible(o!) && !feedNodes.some(nodeVisible)) ph.style.display = "";
-    }
-  }
-  // Any visible live row is new, also one that sorts before a later (maybe hidden) row. A very late one
-  // may already have left the full window.
+  trimFeed(FEED_HARD_CAP);
   if (v && !replayingEarlier && node.isConnected) scheduleTail();
+  else if (feedNodes.length > FEED_WINDOW) scheduleTail(0);
 }
 /** A feed row. `html` is safe markup (escaped here, or rendered by the server); `tone` colours it. */
 function feedMsg(html: string, kind: string, project: string | null | undefined, tone?: string, at: number = Date.now(), id?: number): HTMLElement {

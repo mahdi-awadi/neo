@@ -201,6 +201,36 @@ test("scroll anchoring is off while following and back on while reading above", 
   expect(el.style.overflowAnchor).toBe("none");
 });
 
+test("reposition: content that grew below the reader stops following without scrolling, until they are back", () => {
+  const { el, ctl } = mk();
+  el.userScroll(500);
+  const seen: boolean[] = [];
+  ctl.subscribe((s) => seen.push(s.atBottom));
+  const calls = el.calls.length;
+  el.scrollHeight = 1800; // a block in the last row was unfolded: no scroll event
+  ctl.reposition();
+  expect(ctl.state()).toEqual({ atBottom: false, unread: 0 });
+  expect(el.style.overflowAnchor).toBe("");
+  ctl.contentAdded();
+  expect(el.scrollTop).toBe(500);
+  expect(ctl.state()).toEqual({ atBottom: false, unread: 1 });
+  el.scrollHeight = 1000; // folded again
+  ctl.reposition();
+  expect(ctl.state()).toEqual({ atBottom: true, unread: 0 });
+  expect(el.calls.length).toBe(calls);
+  expect(seen).toEqual([true, false, false, true]);
+});
+
+test("reposition on a hidden list changes nothing", () => {
+  const { el, ctl } = mk();
+  el.userScroll(0);
+  ctl.contentAdded(2);
+  el.clientHeight = 0;
+  el.scrollHeight = 0;
+  ctl.reposition();
+  expect(ctl.state()).toEqual({ atBottom: false, unread: 2 });
+});
+
 test("the jump button: hidden at the bottom, shown with a count when up", () => {
   const { el, ctl } = mk();
   const btn = {

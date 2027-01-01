@@ -36,6 +36,8 @@ export interface StickyScroll {
   reset(): void;
   /** The view changed size (keyboard, rotation, panel, tab shown): no scroll event tells the list. */
   resized(): void;
+  /** Content grew or shrank under the reader (a block unfolded): re-read the position, never scroll. */
+  reposition(): void;
   state(): StickyState;
   /** Called after every change of the state. */
   subscribe(fn: (s: StickyState) => void): void;
@@ -116,6 +118,13 @@ export function createStickyScroll(el: ScrollEl, opts: StickyOpts): StickyScroll
         unread = 0;
         emit();
       }
+    },
+    reposition() {
+      if (!el.clientHeight) return;
+      sticky = nearBottom();
+      if (sticky) unread = 0;
+      lastTop = el.scrollTop;
+      emit();
     },
     state,
     subscribe(fn) {

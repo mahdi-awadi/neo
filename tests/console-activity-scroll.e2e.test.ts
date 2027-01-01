@@ -365,3 +365,134 @@ check("reduced motion: the jump is instant and the feed follows again", async ()
   await atBottom(page);
   await page.context().close();
 });
+
+/** Rows in the feed, and the window the server configured for it. */
+const feedSize = (page: Page) =>
+  page.evaluate(() => ({ rows: document.querySelectorAll("#feed .row").length, window: Number(document.documentElement.dataset.feedWindow) }));
+
+check("a full window: a reader above keeps the reading row while the Activity tab is hidden", async () => {
+  const page = await open();
+  const next = await fill(page);
+  await scrollUp(page, 900);
+  const before = await reading(page);
+  await page.locator('.tab[data-v="recent"]').click();
+  await send(page, many(next, 20, { tall: 3 }));
+  await page.locator('.tab[data-v="activity"]').click();
+  await frames(page, 6);
+  expect((await view(page)).unread).toBe(20);
+  await stays(page, before);
+  await page.context().close();
+}, 60_000);
+
+check("a full window: a reader above keeps the reading row without scroll anchoring", async () => {
+  const page = await open();
+  // A browser without scroll anchoring (iOS Safari).
+  await page.addStyleTag({ content: "#feed, #feed * { overflow-anchor: none !important }" });
+  const next = await fill(page);
+  await scrollUp(page, 900);
+  expect(await page.evaluate(() => getComputedStyle(document.querySelector("#feed .row")!).overflowAnchor)).toBe("none");
+  const before = await reading(page);
+  await send(page, many(next, 10, { tall: 8 }));
+  expect((await view(page)).unread).toBe(10);
+  await stays(page, before);
+  await page.context().close();
+}, 60_000);
+
+check("a window exceeded while reading above is trimmed to size once the reader follows again", async () => {
+  const page = await open();
+  const next = await fill(page);
+  await scrollUp(page, 900);
+  await send(page, many(next, 10));
+  const held = await feedSize(page);
+  expect(held.rows).toBeGreaterThan(held.window);
+  await page.locator("#vactivity .jump").click();
+  await page.waitForFunction(() => {
+    const f = document.getElementById("feed")!;
+    return f.scrollHeight - f.scrollTop - f.clientHeight <= 1;
+  });
+  await send(page, many(next + 10, 1));
+  expect((await feedSize(page)).rows).toBe(held.window);
+  await atBottom(page);
+  await page.context().close();
+}, 60_000);
+
+check("the feed never holds more than twice its window, even before a frame runs", async () => {
+  const page = await open();
+  await send(page, many(BASE, 20));
+  await scrollUp(page);
+  // A background tab: rows arrive and no animation frame runs, so the count is read in the same task.
+  const { most, size } = await page.evaluate((base) => {
+    const es = (window as unknown as Win).__streams.live!;
+    const size = Number(document.documentElement.dataset.feedWindow);
+    let most = 0;
+    for (let i = 0; i < 2 * size + 50; i++) {
+      es.dispatchEvent(new MessageEvent("message", {
+        data: JSON.stringify({ type: "message", project: "alpha", text: `row-${base + i}`, at: Date.now() }),
+        lastEventId: String(base + i),
+      }));
+      most = Math.max(most, document.getElementById("feed")!.getElementsByClassName("row").length);
+    }
+    return { most, size };
+  }, BASE + 100);
+  expect(most).toBe(2 * size);
+  await page.context().close();
+}, 60_000);
+
+check("filtered and full: a hidden row's eviction never reads as the reader scrolling up", async () => {
+  const page = await open();
+  await filterTo(page, "alpha");
+  const size = (await feedSize(page)).window;
+  await send(page, many(BASE, size + 5, { tall: 8 }));
+  await atBottom(page);
+  // A hidden row inside a frame; then a tall visible one after that frame's layout, before the next scroll events.
+  const lost = await page.evaluate((from) => new Promise<number>((done) => {
+    const es = (window as unknown as Win).__streams.live!;
+    const jump = document.querySelector<HTMLButtonElement>("#vactivity .jump")!;
+    let id = from;
+    const msg = (project: string, tall: number) => es.dispatchEvent(new MessageEvent("message", {
+      data: JSON.stringify({ type: "message", project, text: `row-${id} ` + Array.from({ length: tall }, () => "line").join("<br>"), at: Date.now() }),
+      lastEventId: String(id++),
+    }));
+    let i = 0;
+    let lost = 0;
+    const step = () => {
+      if (!jump.hidden) lost++;
+      if (i++ === 6) return done(lost);
+      msg("beta", 1);
+      const channel = new MessageChannel();
+      channel.port1.onmessage = () => {
+        msg("alpha", 30);
+        requestAnimationFrame(() => requestAnimationFrame(step));
+      };
+      channel.port2.postMessage(0);
+    };
+    requestAnimationFrame(step);
+  }), BASE + size + 5);
+  expect(lost).toBe(0);
+  await atBottom(page);
+  await page.context().close();
+}, 60_000);
+
+check("unfolding a code block in the last row stops following: the next row does not move the reader", async () => {
+  const page = await open();
+  await send(page, many(BASE, 20, { tall: 3 }));
+  await page.evaluate((id) => {
+    const code = Array.from({ length: 60 }, (_, i) => `code line ${i}`).join("\n");
+    (window as unknown as Win).__streams.live!.dispatchEvent(new MessageEvent("message", {
+      data: JSON.stringify({ type: "message", project: "alpha", text: `row-${id} <pre class="code"><code>${code}</code></pre>`, at: Date.now() }),
+      lastEventId: String(id),
+    }));
+  }, BASE + 20);
+  await page.locator("#feed button.more").waitFor();
+  await frames(page);
+  await atBottom(page);
+  const top = () => page.evaluate(() => document.getElementById("feed")!.scrollTop);
+  await page.locator("#feed button.more").click();
+  await frames(page, 6);
+  expect((await view(page)).following).toBe(false);
+  const held = await top();
+  await send(page, many(BASE + 21, 1));
+  expect(await top()).toBe(held);
+  expect((await view(page)).unread).toBe(1);
+  await page.context().close();
+});

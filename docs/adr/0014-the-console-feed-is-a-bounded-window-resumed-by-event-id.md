@@ -40,6 +40,15 @@ between frames. A receipt also reserves its place before the reply
 tail. Inserting a late row can shift later entries within the bounded window.
 Both paths trim the oldest ordinary row and keep pending approvals.
 
+## Reading above the bottom · 1 January 2027
+
+Removing the oldest row moves the text under a reader unless the browser anchors
+the view. A hidden tab has no anchoring, and not all browsers have it. So the page
+trims in the animation frame that follows the bottom, not on each event. While the
+reader is above the bottom it trims nothing. A hard limit of twice the window
+still applies on each event. It also covers a background browser tab, where
+animation frames stop. Past that limit the reading position can move.
+
 ## Considered options
 
 - **Persist the feed and page through it.** Rejected: the feed is a live view. The ledger and
