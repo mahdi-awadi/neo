@@ -30,22 +30,22 @@ export function fileWait(command: string): "multiple" | "single" | undefined {
   return found;
 }
 
-const WAIT_READ_ONLY = new Set([
+export const WAIT_READ_ONLY = new Set([
   "[", "[[", "test", "grep", "egrep", "fgrep", "rg", "ls", "stat", "cat", "tail", "head", "wc", "pgrep", "pidof", "ps",
 ]);
-const WAIT_SLEEP = /^sleep\s+(?:\d+(?:\.\d+)?[smhd]?|\$\w+)$/;
+export const WAIT_SLEEP = /^sleep\s+(?:\d+(?:\.\d+)?[smhd]?|\$\w+)$/;
 const OUTPUT_TOKEN = /[^\s"'`;|&<>()=]{0,200}\.output\b/g;
 
-function conditionCommand(part: string): string {
+export function conditionCommand(part: string): string {
   const word = part.replace(/^!\s*/, "").split(/\s+/)[0] ?? "";
   return word.replace(/^(?:\/usr)?\/bin\//, "");
 }
 
 /** Parts that may sit before or after a wait loop without being "real work". */
 const WAIT_HARMLESS = new Set(["cd", "echo", "printf", "tail", "cat", "head", "wc", "ls", "grep", "stat", "true"]);
-const WAIT_LOOP_CONDITION = /\b(?:until|while)\b([\s\S]*?)(?:;|\n)\s*do\b/;
+export const WAIT_LOOP_CONDITION = /\b(?:until|while)\b([\s\S]*?)(?:;|\n)\s*do\b/;
 
-interface LoopSpan {
+export interface LoopSpan {
   start: number;
   end: number;
   cond: string[];
@@ -82,7 +82,7 @@ export function waitLoop(command: string): { names: string[] } | undefined {
   return { names: [...names] };
 }
 
-function loopAt(parts: string[], i: number): LoopSpan | undefined {
+export function loopAt(parts: string[], i: number): LoopSpan | undefined {
   const head = /^(?:until|while)\s+(.+)$/.exec(parts[i]!);
   if (!head) return;
   let j = i;

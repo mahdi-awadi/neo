@@ -21,6 +21,7 @@
 // CODEX_API_KEY or saved local auth). See README + docs/CONFIG.md.
 import { nativeHold } from "./native-lock";
 import { createSleepPollWatch, type SleepPollWatch } from "./sleep-poll";
+import { createDuplicateWaits, type DuplicateWaits } from "./duplicate-wait";
 import { createReadWatch, type ReadWatch } from "./read-guard";
 import { MAX_TIMER_MS, engineTimeouts, limitMs, startLimitTimer, stopHookTimeoutS } from "./limits";
 import { randomUUID } from "node:crypto";
@@ -699,6 +700,8 @@ export interface CallGovernance {
   sleepPolls?: SleepPollWatch;
   /** Plan P2 2.8: this query's read watch (`workerToolOutput.reads`); it answers allowed calls only. */
   readWatch?: ReadWatch;
+  /** ADR-0191: this query's waits; an allowed call that repeats a wait of its own batch is not started. */
+  waits?: DuplicateWaits;
 }
 
 // The governance hook: governor decides; risky tools escalate to the human. The allow
@@ -852,6 +855,8 @@ export function buildGovernorHook(folder: string, outOfFolderWrites: OutOfFolder
         hint = undefined;
       }
       if ("allow" in verdict) {
+        const duplicate = duplicateWait(more?.waits, input, toolUseId, at ?? folder);
+        if (duplicate) return { hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "deny", permissionDecisionReason: duplicate } };
         // Plan P2 2.8: an allowed Read may be answered with an outline or "unchanged"; a shell search gets a hint.
         // The watch never throws (any error = no opinion) and never changes a governor deny or ask.
         const read = more?.readWatch?.onCall((input as { agent_id?: string }).agent_id ?? "main", input.tool_name, input.tool_input, (input as { cwd?: string }).cwd ?? at ?? folder, folder);
@@ -872,6 +877,21 @@ export function buildGovernorHook(folder: string, outOfFolderWrites: OutOfFolder
     const marked = markedBash(input.tool_name, input.tool_input, toolUseId)?.hookSpecificOutput.updatedInput;
     return { hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "ask", permissionDecisionReason: reason, ...(marked ? { updatedInput: marked } : {}) } };
   };
+}
+
+/** ADR-0191: why this allowed call is a repeated wait. A throwing watch has no opinion: the call runs. */
+function duplicateWait(waits: DuplicateWaits | undefined, input: HookInput, id: string | undefined, folder: string): string | undefined {
+  const call = input as { agent_id?: string; tool_name: string; tool_input: unknown };
+  try {
+    return waits?.onCall(call.agent_id ?? "main", folder, call.tool_name, call.tool_input, id);
+  } catch {
+    return undefined;
+  }
+}
+
+/** One query's duplicate-wait watch; each refusal is an event (ids only). */
+function newWaits(handlers: RunHandlers): DuplicateWaits {
+  return createDuplicateWaits({ onDuplicate: (e) => observe(() => handlers.onEvent?.("wait_deduplicated", { ...e })) });
 }
 
 /** The W4 per-run facts `sdkOptions` needs from the deps. */
@@ -1013,12 +1033,21 @@ function sdkOptions(
   };
 }
 
-/** The handlers with the stream observers told each call's shell folder, and the record dropped on the result. */
-function withShellFolders(handlers: RunHandlers, shells: ShellFolderLog, projectFolder: string): RunHandlers {
+/** The handlers with the stream observers told each call's shell folder (the record is dropped on the result), and the
+ *  duplicate-wait watch told what the stream showed. */
+function withCallFacts(handlers: RunHandlers, shells: ShellFolderLog, waits: DuplicateWaits, projectFolder: string): RunHandlers {
   return {
     ...handlers,
-    onToolUse: (id, name, input, _shellFolder, mainThread) => handlers.onToolUse?.(id, name, input, shells.of(id) ?? projectFolder, mainThread),
+    onToolUse: (id, name, input, _shellFolder, mainThread) => {
+      waits.onToolUse(id);
+      handlers.onToolUse?.(id, name, input, shells.of(id) ?? projectFolder, mainThread);
+    },
+    onTurnComplete: (result) => {
+      waits.turnEnd();
+      handlers.onTurnComplete?.(result);
+    },
     onToolResult: (id, isError, text, mainThread) => {
+      waits.onToolResult(id, isError, text);
       handlers.onToolResult?.(id, isError, text, mainThread);
       shells.drop(id);
     },
@@ -2117,8 +2146,9 @@ async function runClaudeOrder(
     if (d.claudeAuth?.mode === "api") handlers.onEvent?.("worker_claude_auth", { mode: "api", apiKeyEnv: d.claudeAuth.apiKeyEnv });
     handlers.onEvent?.("session_start", { folder: order.folder, resume: !!d.resume });
     const shells = createShellFolderLog();
-    const h = withShellFolders(handlers, shells, order.folder);
-    const options = sdkOptions(order, h, withLaunchSkills(runConfig(d), d.mainWorkspace?.sdkCwd ?? order.folder),d.outOfFolderWrites, d.projectFence, d.lane, d.causeGate, { shells, blockOutsideWrites: d.blockOutsideWrites, sandbox: claudeWorkerSandbox(order, d), ...runExtras(d), ...(d.instructionFiles ? { instructionFiles: d.instructionFiles, approvedInstructions: d.approvedInstructions } : {}) });
+    const waits = newWaits(handlers);
+    const h = withCallFacts(handlers, shells, waits, order.folder);
+    const options = sdkOptions(order, h, withLaunchSkills(runConfig(d), d.mainWorkspace?.sdkCwd ?? order.folder),d.outOfFolderWrites, d.projectFence, d.lane, d.causeGate, { shells, waits, blockOutsideWrites: d.blockOutsideWrites, sandbox: claudeWorkerSandbox(order, d), ...runExtras(d), ...(d.instructionFiles ? { instructionFiles: d.instructionFiles, approvedInstructions: d.approvedInstructions } : {}) });
     if (d.abortController) options.abortController = d.abortController;
     if (soloEnabled()) await verifySoloLaunch(order, d, options.env as Record<string, string>);
     if (soloEnabled() && d.abortController?.signal.aborted) throw new SoloHold("interrupted");
@@ -2317,6 +2347,7 @@ function startClaudeOrder(
   // The running tool calls and their SDK tasks (ADR-0058): /stop, /bg and the console strip act on them.
   let toolCalls = createToolCalls();
   let shells = createShellFolderLog(); // one per query(): a restart starts a new one
+  let waits = newWaits(handlers); // likewise
   // K.3: the first `idle` comes right after the turn that started a background shell task, before the task's
   // notification wakes the session. Settle only when no backgrounded call is live; the woken turn's idle settles.
   // A task that never ends is bounded by the worker shell's background wait ceiling (`bgWaitCeilingMs`, 0 = no bound).
@@ -2407,10 +2438,12 @@ function startClaudeOrder(
     onToolUse: (id, name, input, _shellFolder, mainThread) => {
       clearIdleGrace();
       toolCalls.onToolUse(id, name, input);
+      waits.onToolUse(id);
       handlers.onToolUse?.(id, name, input, shells.of(id) ?? order.folder, mainThread);
     },
     onToolResult: (id, isError, text, mainThread) => {
       toolCalls.onToolResult(id, text);
+      waits.onToolResult(id, isError, text);
       checkIdleGrace();
       handlers.onToolResult?.(id, isError, text, mainThread);
       shells.drop(id);
@@ -2421,6 +2454,7 @@ function startClaudeOrder(
       if (m.subtype !== "background_tasks_changed") handlers.onTask?.(m);
     },
     onTurnComplete: (result) => {
+      waits.turnEnd();
       if (!stateEvents) inTurn = false;
       handlers.onTurnComplete?.(result);
       if (!stateEvents) {
@@ -2463,7 +2497,8 @@ function startClaudeOrder(
     // Long-running sessions need the CLI's settled signal (see tracked.onSessionState above).
     const withState: RunDeps = { ...d, env: { ...(d.env ?? {}), [SESSION_STATE_EVENTS_ENV]: "1" } };
     shells = createShellFolderLog();
-    const options = sdkOptions(order, tracked, withLaunchSkills(runConfig(withState), withState.mainWorkspace?.sdkCwd ?? order.folder), withState.outOfFolderWrites, withState.projectFence, withState.lane, withState.causeGate, { shells, blockOutsideWrites: withState.blockOutsideWrites, sandbox: claudeWorkerSandbox(order, withState), ...runExtras(withState), ...(withState.instructionFiles ? { instructionFiles: withState.instructionFiles, approvedInstructions: withState.approvedInstructions } : {}) });
+    waits = newWaits(handlers);
+    const options = sdkOptions(order, tracked, withLaunchSkills(runConfig(withState), withState.mainWorkspace?.sdkCwd ?? order.folder), withState.outOfFolderWrites, withState.projectFence, withState.lane, withState.causeGate, { shells, waits, blockOutsideWrites: withState.blockOutsideWrites, sandbox: claudeWorkerSandbox(order, withState), ...runExtras(withState), ...(withState.instructionFiles ? { instructionFiles: withState.instructionFiles, approvedInstructions: withState.approvedInstructions } : {}) });
     if (soloEnabled()) {
       try { await verifySoloLaunch(order, d, options.env as Record<string, string>); }
       catch (err) {

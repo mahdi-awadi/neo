@@ -6,6 +6,13 @@ eticket-v3; local edits/tests/commits only in this task. See `docs/release-polic
 Do not push, trigger/retry workflows, publish artifacts, deploy or alter remote CI configuration on the
 strength of an old handoff or automatic main-release workflow. Preserve work and safe migration handling.
 
+## One wait per batch (GitHub #19) · 2027-01-01
+
+Built on branch `fix/19-duplicate-waits`, not merged, not live (ADR-0054). No push, no CI/CD; #19 is still open.
+- A Claude worker's wait that repeats a wait of its own batch is refused before it starts (ADR-0191).
+- Open for #19: Codex has no hook for this, and polling across turns stays until the operator decides on
+  `briefs.waitRule: "per-provider"` (ADR-0055 asks for live wake probes and the golden-set comparison first).
+
 ## Activity feed auto-scroll (GitHub #17) · 2027-01-01
 
 Built on `dev`, not live until the next reload (ADR-0054). No push, no CI/CD; #17 is still open on GitHub.
