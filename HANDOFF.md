@@ -6,6 +6,16 @@ eticket-v3; local edits/tests/commits only in this task. See `docs/release-polic
 Do not push, trigger/retry workflows, publish artifacts, deploy or alter remote CI configuration on the
 strength of an old handoff or automatic main-release workflow. Preserve work and safe migration handling.
 
+## Activity feed auto-scroll (GitHub #17) · 2027-01-01
+
+Built on `dev`, not live until the next reload (ADR-0054). No push, no CI/CD; #17 is still open on GitHub.
+- The feed follows new visible rows only at the bottom; above it, the reading position and the new-item count stay.
+  A filter change reopens at the bottom, also when the new filter shows no rows. Real-browser cases:
+  `tests/console-activity-scroll.e2e.test.ts`. Bounded window: ADR-0014 note.
+- The Telegram plan-state catalogue test now expects `reconciliation`, `reconciliation-blocked` and
+  `verification-blocked` (the operator ordered this change to a check file).
+- Not tested on real iOS Safari. Above the 2x window cap the reading position can drift without browser anchoring.
+
 ## Waiting card with no button · 2026-12-30
 
 Todo #2343. Built on `dev` (`3ead584e`), not live until the next reload (ADR-0054). No push, no CI/CD.
