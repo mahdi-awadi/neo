@@ -264,7 +264,8 @@ run_tests() {
   echo "[security] security tests: $cmd"
   # No fixed limit (#1194): NEO_SCAN_TESTCMD_TIMEOUT_S (whole seconds, 0/unset/invalid = none) bounds the test command.
   local tl="${NEO_SCAN_TESTCMD_TIMEOUT_S:-0}" tt=(); [[ "$tl" =~ ^[0-9]{1,7}$ ]] || tl=0; ((tl > 0)) && tt=(timeout "$tl")
-  (cd "$repo" && "${tt[@]}" bash -c "$cmd") || { echo "[security] BLOCK: security tests failed ($cmd)"; return 1; }
+  # A server that the command leaves behind must not keep the heavy check lock.
+  ([[ -z "$sec_heavy_fd" ]] || exec {sec_heavy_fd}>&-; cd "$repo" && "${tt[@]}" bash -c "$cmd") || { echo "[security] BLOCK: security tests failed ($cmd)"; return 1; }
 }
 
 report() { # label

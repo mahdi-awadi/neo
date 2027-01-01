@@ -86,8 +86,10 @@ sec_scannable() {
 
 # One heavy check at a time on this host (#20): a deep scan and a full test check (tools/test-shards.ts) take the same
 # lock, because together they make timed tests fail. It only sets the order: after the wait limit, or when there is no
-# lock to take, the caller runs anyway. NEO_HEAVY_HELD=1 means that a parent holds it. The lock ends with the process.
+# lock to take, the caller runs anyway. NEO_HEAVY_HELD=1 means that a parent holds it or has waited.
+# A scanner that outlives a killed scan keeps the lock, because it is still heavy. Close $sec_heavy_fd for anything else.
 #   NEO_HEAVY_LOCK (default /tmp/neo-heavy-check.lock), NEO_HEAVY_WAIT_SEC (default 3600, 0 = do not wait)
+sec_heavy_fd=""
 sec_heavy_lock() {
   [[ "${NEO_HEAVY_HELD:-}" == 1 ]] && return 0
   local wait="${NEO_HEAVY_WAIT_SEC:-3600}" fd
@@ -99,8 +101,9 @@ sec_heavy_lock() {
     echo "[security] waiting for another heavy check on this host (up to ${wait}s)"
     if ! flock -w "$wait" "$fd"; then
       exec {fd}>&-
-      echo "[security] another heavy check is still running after ${wait}s, running anyway"; return 0
+      echo "[security] another heavy check is still running after ${wait}s, running anyway"; fd=""
     fi
   fi
+  sec_heavy_fd="$fd"
   export NEO_HEAVY_HELD=1
 }

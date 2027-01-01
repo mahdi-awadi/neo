@@ -20,8 +20,9 @@ function setup(env: Record<string, string | undefined> = {}) {
   git("commit", "-qm", "init");
   const bin = join(dir, "bin");
   mkdirSync(bin);
-  // Docker answers and every scanner gives no output: each part is recorded as missing at once, and the scan ends.
-  writeFileSync(join(bin, "docker"), '#!/bin/sh\n[ "$1" = exec ] && [ "$2" = -i ] && cat >/dev/null\nexit 0\n');
+  // Docker answers. Semgrep reports one high finding, and every other scanner gives no output.
+  const found = JSON.stringify({ results: [{ check_id: "r.x", path: "src/a.ts", start: { line: 1 }, extra: { severity: "ERROR", message: "m", lines: "x" } }] });
+  writeFileSync(join(bin, "docker"), `#!/bin/sh\n[ "$1" = exec ] && [ "$2" = -i ] && cat >/dev/null\ncase " $* " in *" -w "*" semgrep "*) echo '${found}'; exit 1;; esac\nexit 0\n`);
   chmodSync(join(bin, "docker"), 0o755);
   const lock = join(dir, "heavy.lock");
   const scan = (mode: string, ...args: string[]) =>
@@ -59,6 +60,10 @@ test.each(["push", "full", "baseline"])("%s waits for the holder, says so, and r
   expect(r.text).toContain(WAITING);
   expect(r.text).not.toContain(ANYWAY);
   expect(r.exit).toBe(free.exit);
+  expect(free.exit).toBe(mode === "baseline" ? 0 : 1);
+  const findings = (text: string) => text.split("\n").filter((l) => l && !l.includes(WAITING));
+  if (mode !== "baseline") expect(free.text).toContain("r.x");
+  expect(findings(r.text)).toEqual(findings(free.text));
 }, 60_000);
 
 test("after the wait limit the scan runs anyway and says so", async () => {
@@ -67,7 +72,7 @@ test("after the wait limit the scan runs anyway and says so", async () => {
   const r = await done(s.scan("full"));
   await h.release();
   expect(r.text).toContain(ANYWAY);
-  expect(r.exit).toBe(0);
+  expect(r.text).toContain("r.x");
 }, 60_000);
 
 test("the file scan, the commit scan and the scope question never wait", async () => {
@@ -92,5 +97,35 @@ test("a lock file that cannot be opened gives a warning, and the scan runs", asy
   const s = setup({ NEO_HEAVY_LOCK: "/proc/no-such/lock" });
   const r = await done(s.scan("full"));
   expect(r.text).toContain("heavy check lock not available");
-  expect(r.exit).toBe(0);
+  expect(r.text).toContain("r.x");
 }, 60_000);
+
+const LIB = join(import.meta.dir, "..", "tools", "security", "lib.sh");
+const lib = (script: string, lock: string) => Bun.spawnSync(["bash", "-c", `source "${LIB}"; ${script}`], { env: { ...process.env, NEO_HEAVY_LOCK: lock, NEO_HEAVY_HELD: undefined, NEO_HEAVY_WAIT_SEC: "1" } });
+
+test("without flock the scan says so and goes on", () => {
+  const r = lib("PATH=/nonexistent; sec_heavy_lock; echo ran", join(mkdtempSync(join(tmpdir(), "neo-heavy-")), "l"));
+  expect(r.stderr.toString()).toContain("heavy check lock not available");
+  expect(r.stdout.toString()).toContain("ran");
+});
+
+test("a server that the project's test command leaves behind does not keep the lock", async () => {
+  const s = setup();
+  mkdirSync(join(s.repo, ".security"));
+  const pidFile = join(s.dir, "pid");
+  writeFileSync(join(s.repo, ".security", "config.json"), JSON.stringify({ testCmd: `sleep 30 >/dev/null 2>&1 & echo $! > ${pidFile}` }));
+  await done(s.scan("push", "HEAD"));
+  const pid = Number(await Bun.file(pidFile).text());
+  expect(process.kill(pid, 0)).toBe(true);
+  expect(Bun.spawnSync(["flock", "-n", s.lock, "true"]).exitCode).toBe(0);
+  process.kill(pid);
+}, 60_000);
+
+test("after the wait limit a check inside this one does not wait again", async () => {
+  const lock = join(mkdtempSync(join(tmpdir(), "neo-heavy-")), "l");
+  const h = await hold(lock);
+  const r = lib("sec_heavy_lock; bash -c 'echo held=$NEO_HEAVY_HELD'", lock);
+  await h.release();
+  expect(r.stdout.toString()).toContain(ANYWAY);
+  expect(r.stdout.toString()).toContain("held=1");
+});

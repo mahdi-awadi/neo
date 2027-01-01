@@ -31,7 +31,7 @@
 
 ## Review Focus
 
-- The holder is killed: the lock must be free at once, also when a grandchild lives on (`flock -o`).
+- The holder is killed: the lock must be free at once. A scanner that lives on keeps it (it is still heavy); a server left by `testCmd` does not.
 - A test clears the environment and calls `scan.sh full`: it must not wait for its own parent.
 - `flock` is missing: the job runs, with a warning.
 - The lock file cannot be opened (another user owns it): the job runs, with a warning.

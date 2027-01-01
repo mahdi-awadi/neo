@@ -3,19 +3,22 @@
 // the run with exit 0, and a file with no tests is silent. Any doubt is exit 1. Settings: tests/shards.json.
 //   bun tools/test-shards.ts
 import { Glob } from "bun";
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { mkdtempSync, readFileSync, realpathSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, relative } from "node:path";
 import { DEFAULT_RUN_COMMAND_CFG, runCommand, setRunCommandCfg } from "../src/engine/run-command";
 
 const CFG_PATH = "tests/shards.json";
 /** The names Bun takes for test files (bunfig.toml sets the root to tests/). */
-const TEST_FILES = new Glob("tests/**/*{.,_}{test,spec}.{ts,tsx,js,jsx,mts,cts,mjs,cjs}");
+const TEST_FILE = /[._](test|spec)\.[mc]?[jt]sx?$/i;
 const MAX_LANES = 16;
 /** Small enough that the lanes end together, large enough that starting Bun costs little. */
 const BATCH_FILES = 32;
 const TEST_TIMEOUT_MS = 30_000;
 const SLOWEST = 10;
+/** The engine keeps the first 200,000 characters of a check: the names go first, then the end of each failed batch. */
+const MAX_BATCH_OUTPUT = 20_000_000;
+const SHOWN_OUTPUT = 40_000;
 /** The exit code that `flock` gives when another process has the lock. */
 const LOCK_TAKEN = 75;
 /** Shorter than the engine's own grace, so a stopped check has killed its batches before the engine kills it. */
@@ -43,8 +46,11 @@ export function readShardCfg(text: string): ShardCfg {
   return { lanes: n, together };
 }
 
+/** The real paths, because Bun reports a linked file under its real path. */
 export function listTests(root: string): string[] {
-  return [...TEST_FILES.scanSync({ cwd: root })].filter((f) => !f.split("/").includes("node_modules")).sort();
+  const base = realpathSync(root);
+  const found = [...new Glob("tests/**/*").scanSync({ cwd: root, dot: true, followSymlinks: true })].filter((f) => TEST_FILE.test(f) && !f.split("/").includes("node_modules"));
+  return [...new Set(found.map((f) => relative(base, realpathSync(join(root, f)))))].sort();
 }
 
 /** The batches, the one of `together` first: it is the longest. */
@@ -115,8 +121,9 @@ export async function runShards(o: { root: string; cfg: ShardCfg; batch?: number
   const env = Object.fromEntries(Object.entries(process.env).filter((e): e is [string, string] => e[1] !== undefined));
   const bunTest = async (name: string, list: string[]) => {
     const xml = join(tmp, `${name}.xml`);
-    const cmd = [process.execPath, "test", "--timeout", String(TEST_TIMEOUT_MS), "--only-failures", "--reporter=junit", `--reporter-outfile=${xml}`, ...list.map((f) => `./${f}`)];
-    const r = await runCommand(cmd, { cwd: o.root, timeoutMs: 0, env, ...(o.signal ? { signal: o.signal } : {}) });
+    // A batch is its own process group. setpriv ends it also when this process is killed and cannot stop it.
+    const cmd = [...(Bun.which("setpriv") ? ["setpriv", "--pdeathsig", "KILL", "--"] : []), process.execPath, "test", "--timeout", String(TEST_TIMEOUT_MS), "--only-failures", "--reporter=junit", `--reporter-outfile=${xml}`, ...list.map((f) => `./${f}`)];
+    const r = await runCommand(cmd, { cwd: o.root, timeoutMs: 0, maxOutputChars: MAX_BATCH_OUTPUT, env, ...(o.signal ? { signal: o.signal } : {}) });
     let report: string | undefined;
     try {
       report = readFileSync(xml, "utf8");
@@ -143,16 +150,23 @@ export async function runShards(o: { root: string; cfg: ShardCfg; batch?: number
     }
     const reports = runs.map((r) => r.report);
     const c = checkCoverage(files, reports);
+    const names = (): void => {
+      if (c.failed.length) o.out(`failed: ${c.failed.join(", ")}`);
+      if (c.missing.length) o.out(`no result: ${c.missing.join(", ")}`);
+      if (c.repeated.length) o.out(`ran more than once: ${c.repeated.join(", ")}`);
+      if (c.unexpected.length) o.out(`not in the list of test files: ${c.unexpected.join(", ")}`);
+    };
+    const show = (r: { stdout: string; stderr: string }): void => o.out(`${r.stdout}\n${r.stderr}`.trim().slice(-SHOWN_OUTPUT));
+    names();
     o.out(`slowest: ${slowest(reports).join(", ")}`);
-    for (const r of runs) if (r.exit !== 0) o.out(`${r.stdout}\n${r.stderr}`.trim());
     // The second run only helps to find the cause. It never changes the result.
     for (const f of c.failed) {
       const again = await bunTest("again", [f]);
+      if (again.exit !== 0) show(again);
       o.out(`${f}: ${again.exit === 0 ? "passed alone: check for shared state or load" : "failed again alone"}`);
     }
-    if (c.missing.length) o.out(`no result: ${c.missing.join(", ")}`);
-    if (c.repeated.length) o.out(`ran more than once: ${c.repeated.join(", ")}`);
-    if (c.unexpected.length) o.out(`not in the list of test files: ${c.unexpected.join(", ")}`);
+    for (const r of runs) if (r.exit !== 0) show(r);
+    names();
     o.out(`tests: ${files.length} files, ${files.length - c.missing.length} ran, ${c.failed.length} failed`);
     return runs.every((r) => r.exit === 0) && Object.values(c).every((l) => l.length === 0) ? 0 : 1;
   } finally {
@@ -169,6 +183,7 @@ async function takeHeavyLock(signal: AbortSignal, out: (line: string) => void): 
   const wait = /^\d{1,7}$/.test(env.NEO_HEAVY_WAIT_SEC ?? "") ? env.NEO_HEAVY_WAIT_SEC! : "3600";
   let release = (): void => {};
   const take = async (...how: string[]): Promise<boolean> => {
+    if (signal.aborted) return false;
     const p = Bun.spawn(["flock", "-E", String(LOCK_TAKEN), ...how, env.NEO_HEAVY_LOCK || "/tmp/neo-heavy-check.lock", "sh", "-c", "echo held; exec cat"], { stdin: "pipe", stdout: "pipe", stderr: "ignore" });
     const stop = () => p.kill();
     signal.addEventListener("abort", stop, { once: true });
@@ -186,10 +201,9 @@ async function takeHeavyLock(signal: AbortSignal, out: (line: string) => void): 
       out(`waiting for another heavy check on this host (up to ${wait}s)`);
       if (!(await take("-w", wait))) {
         if (!signal.aborted) out(`another heavy check is still running after ${wait}s, running anyway`);
-        return release;
       }
     }
-    env.NEO_HEAVY_HELD = "1"; // for the tests, and for every scan that they start
+    env.NEO_HEAVY_HELD = "1"; // nothing inside this check waits (again)
   } catch {
     out("heavy check lock not available, running without it");
   }
@@ -199,7 +213,7 @@ async function takeHeavyLock(signal: AbortSignal, out: (line: string) => void): 
 if (import.meta.main) {
   setRunCommandCfg({ ...DEFAULT_RUN_COMMAND_CFG, killGraceMs: KILL_GRACE_MS });
   const stop = new AbortController();
-  for (const s of ["SIGTERM", "SIGINT"] as const) process.on(s, () => stop.abort());
+  for (const s of ["SIGTERM", "SIGINT", "SIGHUP"] as const) process.on(s, () => stop.abort());
   const root = process.cwd();
   const release = await takeHeavyLock(stop.signal, console.log);
   process.exitCode = await runShards({ root, cfg: readShardCfg(readFileSync(join(root, CFG_PATH), "utf8")), signal: stop.signal, out: console.log });

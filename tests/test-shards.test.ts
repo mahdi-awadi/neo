@@ -1,6 +1,6 @@
 // The sharded test check (GitHub #18): every test file runs once, or the check fails.
 import { expect, test } from "bun:test";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { checkCoverage, listTests, readShardCfg, runShards, splitTests } from "../tools/test-shards";
@@ -16,6 +16,20 @@ function project(files: Record<string, string>): string {
   }
   return root;
 }
+
+test("the inventory is the list that Bun itself finds: hidden files, links and any letter case too", async () => {
+  const body = 'import { test } from "bun:test"; test("t", () => {});';
+  const root = project({ "tests/a.test.ts": body, "tests/.dot.test.ts": body, "tests/Up.TEST.ts": body, "tests/sub/b_spec.tsx": body, "tests/helper.ts": "", "other/linked.ts": body, "bunfig.toml": '[test]\nroot = "tests"\n' });
+  symlinkSync(join(root, "other", "linked.ts"), join(root, "tests", "link.test.ts"));
+  const r = Bun.spawnSync([process.execPath, "test", "--reporter=junit", "--reporter-outfile=r.xml"], { cwd: root });
+  expect(r.exitCode).toBe(0);
+  const ran = [...new Set([...readFileSync(join(root, "r.xml"), "utf8").matchAll(/ file="([^"]+)"/g)].map((m) => m[1]!))].sort();
+  expect(ran).toHaveLength(5);
+  expect(listTests(root)).toEqual(ran);
+  const lines: string[] = [];
+  expect(await runShards({ root, cfg: { lanes: 2, together: [] }, out: (l) => lines.push(l) })).toBe(0);
+  expect(lines.at(-1)).toBe("tests: 5 files, 5 ran, 0 failed");
+});
 
 test("every file lands in exactly one batch, and a new file needs no list", () => {
   const files = ["tests/a.test.ts", "tests/b.test.ts", "tests/c-browser.test.ts", "tests/d.e2e.test.ts", "tests/new.test.ts"];
@@ -171,7 +185,7 @@ test("the tests see that their check holds the lock (#20)", async () => {
   expect(await c.start().exited).toBe(0);
 }, 30_000);
 
-test("a stop while the command waits ends it with exit 1; a killed command frees the lock (#20)", async () => {
+test("a stop while the command waits ends it with exit 1 (#20)", async () => {
   const c = command();
   const release = await hold(c.lock);
   const p = c.start();
@@ -181,4 +195,38 @@ test("a stop while the command waits ends it with exit 1; a killed command frees
   await release();
   await Bun.sleep(200);
   expect(free(c.lock)).toBe(true);
+}, 30_000);
+
+test("noise does not hide which file failed or why, also in the first part of the output", async () => {
+  const noise = 'import { expect, test } from "bun:test"; test("noise", () => { for (let i = 0; i < 4000; i++) console.log("x".repeat(100)); });';
+  const r = await run({ "tests/a.test.ts": noise, "tests/bad.test.ts": 'import { expect, test } from "bun:test"; test("is wrong", () => expect("left").toBe("right"));' });
+  expect(r.exit).toBe(1);
+  expect(r.text.slice(0, 2_000)).toContain("failed: tests/bad.test.ts");
+  expect(r.text).toContain("is wrong");
+  expect(r.text).toContain('"right"');
+  expect(r.text.length).toBeLessThan(200_000);
+});
+
+test.each(["SIGKILL", "SIGHUP"] as const)("%s on a running command frees the lock and leaves no test process (#20)", async (signal) => {
+  const c = command();
+  const root = join(c.lock, "..");
+  writeFileSync(join(root, "tests", "b.test.ts"), 'import { test } from "bun:test"; import { writeFileSync } from "node:fs"; test("waits", async () => { writeFileSync("pid", String(process.pid)); await Bun.sleep(60_000); }, 90_000);');
+  const p = c.start();
+  const end = Date.now() + 15_000;
+  while (!existsSync(join(root, "pid")) && Date.now() < end) await Bun.sleep(50);
+  const pid = Number(readFileSync(join(root, "pid"), "utf8"));
+  expect(free(c.lock)).toBe(false);
+  p.kill(signal);
+  await p.exited;
+  await Bun.sleep(500);
+  expect(free(c.lock)).toBe(true);
+  expect(() => process.kill(pid, 0)).toThrow();
+}, 30_000);
+
+test("without flock the command says so and runs (#20)", async () => {
+  const c = command({ PATH: "/nonexistent" });
+  const p = c.start();
+  const text = await new Response(p.stdout).text();
+  expect(await p.exited).toBe(0);
+  expect(text).toContain("heavy check lock not available");
 }, 30_000);
