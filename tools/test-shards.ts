@@ -3,7 +3,7 @@
 // the run with exit 0, and a file with no tests is silent. Any doubt is exit 1. Settings: tests/shards.json.
 //   bun tools/test-shards.ts
 import { Glob } from "bun";
-import { mkdtempSync, readFileSync, realpathSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statfsSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, relative } from "node:path";
 import { DEFAULT_RUN_COMMAND_CFG, runCommand, setRunCommandCfg } from "../src/engine/run-command";
@@ -27,23 +27,28 @@ const KILL_GRACE_MS = 2_000;
 export interface ShardCfg {
   /** Batches that run at the same time. */
   lanes: number;
-  /** Globs of files that share one batch, so they never run beside each other (browser suites). */
-  together: string[];
+  /** Globs of files that get a process of their own, the longest first. In a shared process each browser test starts one
+   *  more Bun and one more browser (tests/browser-process.ts). One lane always stays free of them while other files wait. */
+  alone: string[];
+  /** Temp files go to `dir` (a memory file system) when it and the host both have `freeMb` free, else to the disk. */
+  memoryTmp?: { dir: string; freeMb: number };
 }
 
 export function readShardCfg(text: string): ShardCfg {
-  let c: { lanes?: unknown; together?: unknown } | null = null;
+  let c: { lanes?: unknown; alone?: unknown; memoryTmp?: { dir?: unknown; freeMb?: unknown } } | null = null;
   try {
     c = JSON.parse(text);
   } catch {
     // reported below
   }
   const n = c?.lanes;
-  const together = c?.together;
-  if (typeof n !== "number" || !Number.isInteger(n) || n < 1 || n > MAX_LANES || !Array.isArray(together) || !together.every((g) => typeof g === "string")) {
-    throw new Error(`${CFG_PATH}: needs "lanes" (1 to ${MAX_LANES}) and "together" (a list of globs)`);
+  const alone = c?.alone;
+  const m = c?.memoryTmp;
+  const memoryOk = m === undefined || (typeof m?.dir === "string" && m.dir.startsWith("/") && typeof m.freeMb === "number" && m.freeMb >= 0);
+  if (typeof n !== "number" || !Number.isInteger(n) || n < 1 || n > MAX_LANES || !Array.isArray(alone) || !alone.every((g) => typeof g === "string") || !memoryOk) {
+    throw new Error(`${CFG_PATH}: needs "lanes" (1 to ${MAX_LANES}) and "alone" (a list of globs); "memoryTmp" is optional ("dir": an absolute path, "freeMb": a number)`);
   }
-  return { lanes: n, together };
+  return { lanes: n, alone, ...(m ? { memoryTmp: { dir: m.dir as string, freeMb: m.freeMb as number } } : {}) };
 }
 
 /** The real paths, because Bun reports a linked file under its real path. */
@@ -53,14 +58,36 @@ export function listTests(root: string): string[] {
   return [...new Set(found.map((f) => relative(base, realpathSync(join(root, f)))))].sort();
 }
 
-/** The batches, the one of `together` first: it is the longest. */
-export function splitTests(files: string[], together: string[], size: number): string[][] {
-  const globs = together.map((g) => new Glob(g));
-  const first = files.filter((f) => globs.some((g) => g.match(f)));
-  const rest = files.filter((f) => !first.includes(f));
-  const batches = first.length ? [first] : [];
+/** The batches: first one for each file that runs alone, in the order of `alone`, then the others in groups of `size`. */
+export function splitTests(files: string[], alone: string[], size: number): string[][] {
+  const own = [...new Set(alone.map((g) => new Glob(g)).flatMap((g) => files.filter((f) => g.match(f))))];
+  const rest = files.filter((f) => !own.includes(f));
+  const batches = own.map((f) => [f]);
   for (let i = 0; i < rest.length; i += size) batches.push(rest.slice(i, i + size));
   return batches;
+}
+
+const TMP_PREFIX = "neo-test-shards-";
+
+/** The folder for everything this run writes. Memory is not cleaned by the host's /tmp rule, so a run first removes what a killed run left. */
+function makeTmp(cfg: ShardCfg, out: (line: string) => void): string {
+  const name = `${TMP_PREFIX}${process.pid}-`;
+  const m = cfg.memoryTmp;
+  if (!m) return mkdtempSync(join(tmpdir(), name));
+  try {
+    for (const d of readdirSync(m.dir)) {
+      const pid = d.startsWith(TMP_PREFIX) ? /^(\d+)-/.exec(d.slice(TMP_PREFIX.length))?.[1] : undefined;
+      if (pid && !existsSync(`/proc/${pid}`)) rmSync(join(m.dir, d), { recursive: true, force: true });
+    }
+    const fs = statfsSync(m.dir);
+    const host = Number(/^MemAvailable:\s+(\d+) kB/m.exec(readFileSync("/proc/meminfo", "utf8"))?.[1] ?? 0) / 1024;
+    const free = Math.floor(Math.min((fs.bavail * fs.bsize) / 2 ** 20, host));
+    if (free >= m.freeMb) return mkdtempSync(join(m.dir, name));
+    out(`temp files go on disk: ${m.dir} has ${free} MB of memory free, ${m.freeMb} MB is the limit`);
+  } catch (e) {
+    out(`temp files go on disk: ${e instanceof Error ? e.message : e}`);
+  }
+  return mkdtempSync(join(tmpdir(), name));
 }
 
 export interface Coverage {
@@ -117,8 +144,8 @@ export async function runShards(o: { root: string; cfg: ShardCfg; batch?: number
     o.out("tests: no test files found");
     return 1;
   }
-  const tmp = mkdtempSync(join(tmpdir(), "neo-test-shards-"));
-  const env = Object.fromEntries(Object.entries(process.env).filter((e): e is [string, string] => e[1] !== undefined));
+  const tmp = makeTmp(o.cfg, o.out);
+  const env = { ...Object.fromEntries(Object.entries(process.env).filter((e): e is [string, string] => e[1] !== undefined)), TMPDIR: tmp };
   const bunTest = async (name: string, list: string[]) => {
     const xml = join(tmp, `${name}.xml`);
     // A batch is its own process group. setpriv ends it also when this process is killed and cannot stop it.
@@ -133,13 +160,20 @@ export async function runShards(o: { root: string; cfg: ShardCfg; batch?: number
     return { ...r, report };
   };
   try {
-    const batches = splitTests(files, o.cfg.together, o.batch ?? BATCH_FILES);
+    const batches = splitTests(files, o.cfg.alone, o.batch ?? BATCH_FILES);
+    const alone = o.cfg.alone.map((g) => new Glob(g));
+    const isAlone = (b: string[]) => alone.some((g) => g.match(b[0]!));
     const runs: Array<Awaited<ReturnType<typeof bunTest>>> = [];
-    let next = 0;
+    const long = batches.flatMap((b, i) => (isAlone(b) ? [i] : []));
+    const short = batches.flatMap((b, i) => (isAlone(b) ? [] : [i]));
+    let longNow = 0;
     const lane = async (): Promise<void> => {
-      while (next < batches.length && !o.signal?.aborted) {
-        const i = next++;
+      while ((long.length || short.length) && !o.signal?.aborted) {
+        const isLong = long.length > 0 && (short.length === 0 || longNow < Math.max(1, o.cfg.lanes - 1));
+        const i = (isLong ? long : short).shift()!;
+        longNow += Number(isLong);
         const r = (runs[i] = await bunTest(String(i + 1), batches[i]!));
+        longNow -= Number(isLong);
         o.out(`batch ${i + 1}/${batches.length}: ${batches[i]!.length} files, ${(r.durationMs / 1000).toFixed(1)}s, exit ${r.exit ?? r.spawnError ?? "stopped"}`);
       }
     };

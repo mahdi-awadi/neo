@@ -1,1 +1,16 @@
-{ "lanes": 2, "together": ["tests/*browser*.test.ts", "tests/*.e2e.test.ts"] }
+{
+  "lanes": 3,
+  "alone": [
+    "tests/workspace-browser.test.ts",
+    "tests/console-activity-scroll.e2e.test.ts",
+    "tests/security-scan.test.ts",
+    "tests/*browser*.test.ts",
+    "tests/*.e2e.test.ts",
+    "tests/delivery-loop.test.ts",
+    "tests/delivery-wizard-lineage.test.ts",
+    "tests/operations-delivery.test.ts",
+    "tests/portfolio-delivery.test.ts",
+    "tests/support-workflow-delivery.test.ts"
+  ],
+  "memoryTmp": { "dir": "/dev/shm", "freeMb": 4096 }
+}

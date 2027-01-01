@@ -1,6 +1,6 @@
 // The sharded test check (GitHub #18): every test file runs once, or the check fails.
 import { expect, test } from "bun:test";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { checkCoverage, listTests, readShardCfg, runShards, splitTests } from "../tools/test-shards";
@@ -27,18 +27,18 @@ test("the inventory is the list that Bun itself finds: hidden files, links and a
   expect(ran).toHaveLength(5);
   expect(listTests(root)).toEqual(ran);
   const lines: string[] = [];
-  expect(await runShards({ root, cfg: { lanes: 2, together: [] }, out: (l) => lines.push(l) })).toBe(0);
+  expect(await runShards({ root, cfg: { lanes: 2, alone: [] }, out: (l) => lines.push(l) })).toBe(0);
   expect(lines.at(-1)).toBe("tests: 5 files, 5 ran, 0 failed");
 });
 
 test("every file lands in exactly one batch, and a new file needs no list", () => {
   const files = ["tests/a.test.ts", "tests/b.test.ts", "tests/c-browser.test.ts", "tests/d.e2e.test.ts", "tests/new.test.ts"];
   const batches = splitTests(files, ["tests/*browser*.test.ts", "tests/*.e2e.test.ts"], 2);
-  expect(batches).toEqual([["tests/c-browser.test.ts", "tests/d.e2e.test.ts"], ["tests/a.test.ts", "tests/b.test.ts"], ["tests/new.test.ts"]]);
+  expect(batches).toEqual([["tests/c-browser.test.ts"], ["tests/d.e2e.test.ts"], ["tests/a.test.ts", "tests/b.test.ts"], ["tests/new.test.ts"]]);
 });
 
-test("files that stay together are one batch of any size; no batch is empty", () => {
-  expect(splitTests(["tests/a.e2e.test.ts", "tests/b.e2e.test.ts", "tests/c.e2e.test.ts"], ["tests/*.e2e.test.ts"], 2)).toHaveLength(1);
+test("the files that run alone keep the order of the list, so the longest can start first; no batch is empty", () => {
+  expect(splitTests(["tests/a.e2e.test.ts", "tests/b.e2e.test.ts", "tests/c.e2e.test.ts"], ["tests/c.*", "tests/*.e2e.test.ts"], 2)).toEqual([["tests/c.e2e.test.ts"], ["tests/a.e2e.test.ts"], ["tests/b.e2e.test.ts"]]);
   expect(splitTests(["tests/a.test.ts"], [], 2)).toEqual([["tests/a.test.ts"]]);
   expect(splitTests([], [], 2)).toEqual([]);
 });
@@ -58,8 +58,8 @@ test("a suite with failures is failed; nested suites of one file count once; esc
 });
 
 test("the shard file is checked: 1 to 16 lanes and string globs", () => {
-  expect(readShardCfg('{"lanes":4,"together":["tests/*.e2e.test.ts"]}')).toEqual({ lanes: 4, together: ["tests/*.e2e.test.ts"] });
-  for (const bad of ["", "{}", '{"lanes":0,"together":[]}', '{"lanes":17,"together":[]}', '{"lanes":1.5,"together":[]}', '{"lanes":2,"together":[1]}', '{"lanes":2}']) expect(() => readShardCfg(bad)).toThrow("tests/shards.json");
+  expect(readShardCfg('{"lanes":4,"alone":["tests/*.e2e.test.ts"]}')).toEqual({ lanes: 4, alone: ["tests/*.e2e.test.ts"] });
+  for (const bad of ["", "{}", '{"lanes":0,"alone":[]}', '{"lanes":17,"alone":[]}', '{"lanes":1.5,"alone":[]}', '{"lanes":2,"alone":[1]}', '{"lanes":2}']) expect(() => readShardCfg(bad)).toThrow("tests/shards.json");
 });
 
 test("the inventory has each test file name that Bun runs, and nothing else", () => {
@@ -71,7 +71,7 @@ const OK = 'import { test } from "bun:test"; test("ok", () => {});';
 const run = async (files: Record<string, string>) => {
   const root = project({ "tests/a.test.ts": OK, "tests/b.test.ts": OK, ...files });
   const lines: string[] = [];
-  const exit = await runShards({ root, cfg: { lanes: 2, together: [] }, out: (l) => lines.push(l) });
+  const exit = await runShards({ root, cfg: { lanes: 2, alone: [] }, out: (l) => lines.push(l) });
   return { exit, text: lines.join("\n"), last: lines.at(-1) };
 };
 
@@ -98,7 +98,7 @@ test("a file with no tests, and a file that throws while loading, fail the check
 });
 
 test("no test files at all is a failure", async () => {
-  expect(await runShards({ root: project({ "src/x.ts": "" }), cfg: { lanes: 2, together: [] }, out: () => {} })).toBe(1);
+  expect(await runShards({ root: project({ "src/x.ts": "" }), cfg: { lanes: 2, alone: [] }, out: () => {} })).toBe(1);
 });
 
 test("a failing test fails the check, shows why, and runs once more alone", async () => {
@@ -120,7 +120,7 @@ test("a test that passes alone still fails the check, and keeps its first error"
 test("a stop ends every process and fails the check", async () => {
   const stop = new AbortController();
   const root = project({ "tests/long.test.ts": 'import { test } from "bun:test"; import { writeFileSync } from "node:fs"; test("waits", async () => { const p = Bun.spawn(["sleep", "300"]); writeFileSync("pids", `${process.pid} ${p.pid}`); await p.exited; }, 300000);' });
-  const done = runShards({ root, cfg: { lanes: 1, together: [] }, out: () => {}, signal: stop.signal });
+  const done = runShards({ root, cfg: { lanes: 1, alone: [] }, out: () => {}, signal: stop.signal });
   const end = Date.now() + 20_000;
   while (!existsSync(join(root, "pids")) && Date.now() < end) await Bun.sleep(50);
   const pids = readFileSync(join(root, "pids"), "utf8").split(" ").map(Number);
@@ -133,16 +133,44 @@ test("a stop ends every process and fails the check", async () => {
 test("no more batches run at once than there are lanes", async () => {
   const body = 'import { test } from "bun:test"; import { appendFileSync } from "node:fs"; test("t", async () => { appendFileSync("log", "+"); await Bun.sleep(150); appendFileSync("log", "-"); });';
   const root = project(Object.fromEntries(["a", "b", "c", "d"].map((n) => [`tests/${n}.test.ts`, body])));
-  expect(await runShards({ root, cfg: { lanes: 2, together: [] }, batch: 1, out: () => {} })).toBe(0);
+  expect(await runShards({ root, cfg: { lanes: 2, alone: [] }, batch: 1, out: () => {} })).toBe(0);
   let now = 0;
   let most = 0;
   for (const ch of readFileSync(join(root, "log"), "utf8")) most = Math.max(most, (now += ch === "+" ? 1 : -1));
   expect(most).toBe(2);
 });
 
+test("the temp files go to memory when it has room, else to the disk; nothing stays behind", async () => {
+  const memory = mkdtempSync(join(tmpdir(), "neo-shm-"));
+  const where = 'import { test } from "bun:test"; import { appendFileSync } from "node:fs"; import { tmpdir } from "node:os"; test("t", () => appendFileSync("tmp", tmpdir()));';
+  for (const [freeMb, inMemory] of [[1, true], [1e9, false]] as const) {
+    const root = project({ "tests/a.test.ts": where });
+    const lines: string[] = [];
+    expect(await runShards({ root, cfg: { lanes: 1, alone: [], memoryTmp: { dir: memory, freeMb } }, out: (l) => lines.push(l) })).toBe(0);
+    expect(readFileSync(join(root, "tmp"), "utf8").startsWith(memory + "/")).toBe(inMemory);
+    expect(lines.join("\n").includes("on disk")).toBe(!inMemory);
+    expect(readdirSync(memory)).toEqual([]);
+  }
+});
+
+test("a run removes the memory of a killed run, and keeps the folder of a live one and every other file", async () => {
+  const memory = mkdtempSync(join(tmpdir(), "neo-shm-"));
+  const dead = Bun.spawnSync(["true"]).pid;
+  for (const d of [`neo-test-shards-${dead}-a`, `neo-test-shards-${process.pid}-b`, "neo-test-shards-x", "other"]) mkdirSync(join(memory, d));
+  expect(await runShards({ root: project({ "tests/a.test.ts": OK }), cfg: { lanes: 1, alone: [], memoryTmp: { dir: memory, freeMb: 1 } }, out: () => {} })).toBe(0);
+  expect(readdirSync(memory).sort()).toEqual([`neo-test-shards-${process.pid}-b`, "neo-test-shards-x", "other"]);
+});
+
+test("one lane at least is free of the files that run alone, as long as others wait", async () => {
+  const body = (c: string) => `import { test } from "bun:test"; import { appendFileSync } from "node:fs"; test("t", async () => { appendFileSync("log", "${c}"); await Bun.sleep(150); appendFileSync("log", "-${c}"); });`;
+  const root = project(Object.fromEntries([...["a", "b", "c"].map((n) => [`tests/${n}.e2e.test.ts`, body("B")]), ["tests/x.test.ts", body("s")]]));
+  expect(await runShards({ root, cfg: { lanes: 2, alone: ["tests/*.e2e.test.ts"] }, batch: 1, out: () => {} })).toBe(0);
+  expect(readFileSync(join(root, "log"), "utf8").slice(0, 3)).toMatch(/^(Bs|sB)/); // the small file started beside the first long one
+});
+
 const TOOL = join(import.meta.dir, "..", "tools", "test-shards.ts");
 function command(env: Record<string, string> = {}) {
-  const root = project({ "tests/a.test.ts": OK, "tests/shards.json": '{"lanes":1,"together":[]}' });
+  const root = project({ "tests/a.test.ts": OK, "tests/shards.json": '{"lanes":1,"alone":[]}' });
   const lock = join(root, "heavy.lock");
   const start = () => Bun.spawn([process.execPath, "--no-env-file", TOOL], { cwd: root, env: { ...process.env, NEO_HEAVY_LOCK: lock, NEO_HEAVY_HELD: "", ...env }, stdout: "pipe", stderr: "pipe" });
   return { lock, start };
