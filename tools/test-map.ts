@@ -44,12 +44,18 @@ export function readMap(root: string): TestMap | undefined {
   }
 }
 
-/** The lines of the old side that a `git diff -U0` changes. An insertion counts as both lines around it. */
-export function parseHunks(diff: string): number[] {
-  return [...diff.matchAll(/^@@ -(\d+)(?:,(\d+))? \+/gm)].flatMap((m) => {
+/** A line that changes nothing when it changes: blank, a comment or a type import. */
+const INERT = /^\s*(\/\/.*|\/?\*(\s.*|\*.*|\/.*)?|import type .*)?$/;
+
+/** For each part of a `git diff -U0`, the lines of the old side that it changes. An insertion counts as both lines around it. */
+export function parseHunks(diff: string, code: boolean): number[][] {
+  return diff.split(/^(?=@@ -)/m).flatMap((part) => {
+    const m = /^@@ -(\d+)(?:,(\d+))? \+/.exec(part);
+    if (!m) return [];
+    if (code && part.split("\n").slice(1).every((l) => !/^[-+]/.test(l) || INERT.test(l.slice(1)))) return [];
     const from = Number(m[1]);
     const n = m[2] === undefined ? 1 : Number(m[2]);
-    return n === 0 ? [from, from + 1] : Array.from({ length: n }, (_, i) => from + i);
+    return [n === 0 ? [from, from + 1] : Array.from({ length: n }, (_, i) => from + i)];
   });
 }
 
@@ -123,12 +129,22 @@ export function chooseTests(root: string): Choice {
       continue;
     }
     const uses = (file: string) => group.filter(([, r]) => r.lines[file]);
-    /** The tests that run one of `lines`; a line that no test runs (a type, a comment) stands for its nearest ones. */
-    const running = (file: string, lines: number[], why: string): void => {
+    /** The tests that run a changed line. A part that no test runs (a type, an import) stands for the lines next to it. */
+    const running = (file: string, hunks: number[][], why: string): void => {
       const users = uses(file);
       const marks = users.flatMap(([, r]) => r.lines[file]!);
-      const near = lines.flatMap((l) => (users.some(([, r]) => has(r.lines[file]!, l)) ? [l] : [Math.max(...marks.filter((m) => m < l)), Math.min(...marks.filter((m) => m > l))]));
-      for (const [t, r] of users) if (near.some((l) => has(r.lines[file]!, l))) add(t, size(r.lines[file]!), why);
+      // What every one of them runs is the loading of the file. A line in it is no sign that a test uses the file, so such
+      // a line runs the tests that run more than that. It can miss a test that uses only a constant: see ADR-0194.
+      const least = Math.min(...users.map(([, r]) => size(r.lines[file]!)));
+      const real = users.filter(([, r]) => size(r.lines[file]!) > least);
+      for (const hunk of hunks) {
+        const ran = hunk.filter((l) => users.some(([, r]) => has(r.lines[file]!, l)));
+        const near = ran.length ? ran : [Math.max(...marks.filter((m) => m < hunk[0]!)), Math.min(...marks.filter((m) => m > hunk.at(-1)!))];
+        for (const l of near) {
+          const hit = users.filter(([, r]) => has(r.lines[file]!, l));
+          for (const [t, r] of hit.length === users.length && real.length ? real : hit) add(t, size(r.lines[file]!), why);
+        }
+      }
     };
     /** Tests reached through the code that names `file`. False: nothing names it. */
     const seen = new Set<string>();
@@ -141,7 +157,7 @@ export function chooseTests(root: string): Choice {
         else if (uses(l.from).length) {
           found = true;
           if (l.kind === "import") for (const [t, r] of uses(l.from)) add(t, size(r.lines[l.from]!), why);
-          else running(l.from, [l.line], why);
+          else running(l.from, [[l.line]], why);
         } else if (through(l.from, why)) found = true;
       }
       return found;
@@ -162,7 +178,7 @@ export function chooseTests(root: string): Choice {
         continue;
       }
       if (uses(file).length) {
-        running(file, untracked.includes(file) ? [1] : parseHunks(git(root, "diff", "-U0", "--no-renames", "--no-ext-diff", at, "--", file)), file);
+        running(file, untracked.includes(file) ? [[1]] : parseHunks(git(root, "diff", "-U0", "--no-renames", "--no-ext-diff", at, "--", file), /\.(tsx?|mjs|js)$/.test(file)), file);
         started(file, file);
       } else if (file.startsWith("tests/") && /\.test\.tsx?$/.test(file)) continue; // a deleted test
       else {
@@ -176,7 +192,8 @@ export function chooseTests(root: string): Choice {
   return { tests: order.map(([t]) => t), why: order.map(([, c]) => c.why) };
 }
 
-/** Lines that ran, by file, from Bun's coverage report. */
+/** Lines that ran, by file, from Bun's coverage report. Bun 1.3 counts characters, not runs: a 1 is the end of a function
+ *  that did not run. tests/test-map.test.ts fails when a Bun version counts in another way. */
 function readCoverage(path: string): Record<string, number[]> | undefined {
   if (!existsSync(path)) return undefined;
   const lines: Record<string, number[]> = {};
@@ -186,7 +203,7 @@ function readCoverage(path: string): Record<string, number[]> | undefined {
     if (l.startsWith("SF:")) (file = l.slice(3)), (last = 0);
     else if (l.startsWith("DA:") && !file.startsWith("..") && !file.startsWith("/")) {
       const [n, hits] = l.slice(3).split(",").map(Number) as [number, number];
-      if (!(hits > 0)) continue;
+      if (!(hits > 1)) continue;
       const r = (lines[file] ??= []);
       if (r.length && n === last + 1) r[r.length - 1] = n;
       else r.push(n, n);

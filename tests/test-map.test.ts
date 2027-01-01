@@ -17,12 +17,11 @@ const put = (root: string, files: Record<string, string>) => {
   }
 };
 const T = (imports: string, body: string) => `import { expect, test } from "bun:test";\n${imports}\ntest("t", async () => { ${body} });\n`;
-// Bun marks the last line of a function also when the function did not run, so the line that matters is never the last.
-const MATH = "export function add(a: number, b: number) {\n  const sum = a + b;\n  return sum;\n}\n\nexport function sub(a: number, b: number) {\n  const rest = a - b;\n  return rest;\n}\n";
+const MATH = "export const UNIT = 1;\nexport function add(a: number, b: number) {\n  return a + b;\n}\n\n// The rest.\nexport function sub(a: number, b: number) {\n  return a - b;\n}\n";
 const FILES = {
   "src/math.ts": MATH,
   "src/more.ts": 'import { add } from "./math";\nexport function twice(a: number) {\n  const sum = add(a, a);\n  return sum;\n}\n',
-  "src/page.ts": 'import { readFileSync } from "node:fs";\nexport function page() {\n  const css = readFileSync(import.meta.dir + "/style.css", "utf8");\n  return css;\n}\nexport function other() {\n  return 1;\n}\n',
+  "src/page.ts": 'import { readFileSync } from "node:fs";\nexport function page() {\n  return readFileSync(import.meta.dir + "/style.css", "utf8");\n}\nexport function other() {\n  return 1;\n}\n',
   "src/style.css": "a{}\n",
   "src/deep.ts": "export const deep = () => 7;\n",
   "src/program.ts": 'import { deep } from "./deep";\nconsole.log(deep());\n',
@@ -37,6 +36,7 @@ const FILES = {
   "tests/sub.test.ts": T('import { sub } from "../src/math";', "expect(sub(3, 2)).toBe(1);"),
   "tests/twice.test.ts": T('import { twice } from "../src/more";', "expect(twice(2)).toBe(4);"),
   "tests/page.test.ts": T('import { page } from "../src/page";', 'expect(page()).toContain("a");'),
+  "tests/load.test.ts": T('import * as math from "../src/math";', "expect(math).toBeDefined();"),
   "tests/other.test.ts": T('import { other } from "../src/page";', "expect(other()).toBe(1);"),
   "tests/program.test.ts": T("", 'const r = Bun.spawnSync([process.execPath, import.meta.dir + "/../src/program.ts"]); expect(r.stdout.toString()).toBe("7\\n");'),
   "tests/doc.test.ts": T('import { readFileSync } from "node:fs";', 'expect(readFileSync(import.meta.dir + "/../docs/read.md", "utf8")).toBeTruthy();'),
@@ -65,8 +65,10 @@ const after = async (files: Record<string, string>) => {
   return names(chooseTests(root));
 };
 
-test("the old side of a diff: changed lines, and both neighbours of an insertion", () => {
-  expect(parseHunks("--- a/x\n+++ b/x\n@@ -3,2 +3 @@ f\n-a\n@@ -9 +8,2 @@\n@@ -12,0 +14,3 @@\n")).toEqual([3, 4, 9, 12, 13]);
+test("the old side of a diff: changed lines, both neighbours of an insertion, and no comments or blank lines", () => {
+  const diff = "--- a/x\n+++ b/x\n@@ -3,2 +3 @@ f\n-a\n-b\n+c\n@@ -9 +8,2 @@\n-a\n+b\n+c\n@@ -12,0 +14,2 @@\n+a\n+b\n@@ -20 +22 @@\n-// old\n+// new\n@@ -30,0 +33,2 @@\n+\n+ * words\n";
+  expect(parseHunks(diff, true)).toEqual([[3, 4], [9], [12, 13]]);
+  expect(parseHunks(diff, false)).toHaveLength(5); // `#` and `//` mean other things in other files
 });
 
 test("nothing changed: nothing to run", async () => {
@@ -76,6 +78,15 @@ test("nothing changed: nothing to run", async () => {
 test("a changed line runs the tests that run that line, the one that uses most of the file first", async () => {
   expect(await after({ "src/math.ts": MATH.replace("a + b", "b + a") })).toEqual(["add", "twice"]);
   expect(await after({ "src/math.ts": MATH.replace("a - b", "b - a") })).toEqual(["sub"]);
+}, 60_000);
+
+test("a comment runs nothing; a line that runs while the file loads runs the tests that use the file, not all that load it", async () => {
+  expect(await after({ "src/math.ts": MATH.replace("// The rest.", "// All the rest.") })).toEqual([]);
+  expect(await after({ "src/math.ts": MATH.replace("UNIT = 1", "UNIT = 2") })).toEqual(["add", "sub", "twice"]);
+}, 60_000);
+
+test("a file with load-time code only runs every test that loads it", async () => {
+  expect(await after({ "tests/setup.ts": "export const ready = [2];\n" })).toHaveLength(8);
 }, 60_000);
 
 test("a committed change counts as well as an open one", async () => {
@@ -143,7 +154,7 @@ test("--quick runs the chosen tests, says that it is not complete, and fails on 
   expect(await recordMap({ root, cfg: CFG, out: () => {} })).toBe(0);
   put(root, { "src/math.ts": MATH.replace("a - b", "0 + a - b") });
   const ok = quick(root);
-  expect(ok.text).toContain("quick check: 1 of 7 test files");
+  expect(ok.text).toContain("quick check: 1 of 8 test files");
   expect(ok.text).toContain("not the complete check");
   expect(ok.exit).toBe(0);
   put(root, { "src/math.ts": MATH.replace("a - b", "a * b") });
