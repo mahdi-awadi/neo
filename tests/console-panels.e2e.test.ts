@@ -15,8 +15,8 @@ const PHONE = { viewport: { width: 390, height: 844 }, deviceScaleFactor: 2, isM
 /** The visible height with the on-screen keyboard open: the console follows the visual viewport. */
 const KEYBOARD = { width: 390, height: 500 };
 const LANDSCAPE = { width: 844, height: 390 };
-/** Longer than the console's 15 s poll: one auto-update always comes inside it. */
-const POLL_WAIT = 20_000;
+/** The console's poll interval (POLL_MS in app.ts). The page's own clock jumps over it: the real timer fires, without the wait. */
+const POLL_MS = 15_000;
 
 // The panels' two real polling checks pass alone but can hang after the engine suite's long-lived
 // fake workers and browser fixtures. Keep every browser assertion in a clean Bun process.
@@ -60,6 +60,7 @@ async function phone(lang: "en" | "ar" = "en"): Promise<Page> {
       return new Response(JSON.stringify({ ...body, running: list.slice(0, w.__running) }), { status: res.status, headers: res.headers });
     }) as typeof window.fetch;
   }, calls(7));
+  await page.clock.install();
   await page.goto(demo.loginUrl);
   if (lang === "ar") await switchToArabic(page);
   await page.locator("#pins .pinr").first().waitFor();
@@ -130,20 +131,23 @@ test.skipIf(!run)("each panel keeps its own state across a reload and the consol
   await expect(page.locator("#pinh").getAttribute("aria-expanded")).resolves.toBe("true");
   // An auto-update rebuilds the panel: still shut, with the new number.
   await page.evaluate(() => ((window as unknown as { __running: number }).__running = 3));
-  await page.waitForFunction(() => document.querySelector("#runh .n")?.textContent === "3", undefined, { timeout: POLL_WAIT });
+  await page.clock.fastForward(POLL_MS);
+  await page.waitForFunction(() => document.querySelector("#runh .n")?.textContent === "3");
   await expect(page.locator("#runh").getAttribute("aria-expanded")).resolves.toBe("false");
   await expect(page.locator("#runl").isVisible()).resolves.toBe(false);
   await page.context().close();
-}, POLL_WAIT + 10_000); // The test deadline must include the real 15-second console poll.
+});
 
 test.skipIf(!run)("an auto-update keeps the place in a scrolled list", async () => {
   const page = await phone();
   await page.locator("#runl").evaluate((el) => (el.scrollTop = 60));
-  await page.waitForRequest("**/api/state*", { timeout: POLL_WAIT });
+  const polled = page.waitForRequest("**/api/state*");
+  await page.clock.fastForward(POLL_MS);
+  await polled;
   await page.waitForTimeout(300);
   expect(await page.locator("#runl").evaluate((el) => el.scrollTop)).toBeGreaterThan(30);
   await page.context().close();
-}, POLL_WAIT + 10_000);
+});
 
 test.skipIf(!run)("both expanded, the message box stays on screen and the lists scroll inside: phone, keyboard open, landscape", async () => {
   const page = await phone();
