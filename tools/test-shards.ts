@@ -1,7 +1,9 @@
 // The required test check (GitHub #18): run every file under tests/ in small `bun test` batches, a few at a time, then prove from
 // Bun's JUnit reports that each file ran once. `bun test` alone cannot prove it: a test that calls `process.exit(0)` ends
 // the run with exit 0, and a file with no tests is silent. Any doubt is exit 1. Settings: tests/shards.json.
-//   bun tools/test-shards.ts
+//   bun tools/test-shards.ts            the complete check
+//   bun tools/test-shards.ts --quick    only the tests that use the changed lines (tools/test-map.ts)
+//   bun tools/test-shards.ts --record   measure which lines each test uses, for --quick
 import { Glob } from "bun";
 import { existsSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statfsSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -23,6 +25,9 @@ const SHOWN_OUTPUT = 40_000;
 const LOCK_TAKEN = 75;
 /** Shorter than the engine's own grace, so a stopped check has killed its batches before the engine kills it. */
 const KILL_GRACE_MS = 2_000;
+/** Small batches, so that the tests most likely to fail report first. */
+const QUICK_BATCH_FILES = 8;
+const SHOWN_CHOICES = 20;
 
 export interface ShardCfg {
   /** Batches that run at the same time. */
@@ -137,9 +142,26 @@ function slowest(reports: Array<string | undefined>): string[] {
   return [...time].sort((a, b) => b[1] - a[1]).slice(0, SLOWEST).map(([f, s]) => `${s.toFixed(1)}s ${f}`);
 }
 
+export interface RunOptions {
+  root: string;
+  cfg: ShardCfg;
+  /** The files to run, the most important first. Default: every test file. */
+  files?: string[];
+  batch?: number;
+  signal?: AbortSignal;
+  out: (line: string) => void;
+  /** More arguments for the Bun process of a batch. */
+  args?: (batch: string) => string[];
+  onBatch?: (batch: string, files: string[], exit: number | null | undefined) => void;
+  /** Run a failed file again to help find the cause. Default: yes. */
+  rerun?: boolean;
+  /** Start no more batches after a failed one. */
+  failFast?: boolean;
+}
+
 /** Returns the exit code: 0 only when each test file ran once and every batch passed. */
-export async function runShards(o: { root: string; cfg: ShardCfg; batch?: number; signal?: AbortSignal; out: (line: string) => void }): Promise<number> {
-  const files = listTests(o.root);
+export async function runShards(o: RunOptions): Promise<number> {
+  const files = o.files ?? listTests(o.root);
   if (files.length === 0) {
     o.out("tests: no test files found");
     return 1;
@@ -149,7 +171,7 @@ export async function runShards(o: { root: string; cfg: ShardCfg; batch?: number
   const bunTest = async (name: string, list: string[]) => {
     const xml = join(tmp, `${name}.xml`);
     // A batch is its own process group. setpriv ends it also when this process is killed and cannot stop it.
-    const cmd = [...(Bun.which("setpriv") ? ["setpriv", "--pdeathsig", "KILL", "--"] : []), process.execPath, "test", "--timeout", String(TEST_TIMEOUT_MS), "--only-failures", "--reporter=junit", `--reporter-outfile=${xml}`, ...list.map((f) => `./${f}`)];
+    const cmd = [...(Bun.which("setpriv") ? ["setpriv", "--pdeathsig", "KILL", "--"] : []), process.execPath, "test", "--timeout", String(TEST_TIMEOUT_MS), "--only-failures", "--reporter=junit", `--reporter-outfile=${xml}`, ...(o.args?.(name) ?? []), ...list.map((f) => `./${f}`)];
     const r = await runCommand(cmd, { cwd: o.root, timeoutMs: 0, maxOutputChars: MAX_BATCH_OUTPUT, env, ...(o.signal ? { signal: o.signal } : {}) });
     let report: string | undefined;
     try {
@@ -167,13 +189,16 @@ export async function runShards(o: { root: string; cfg: ShardCfg; batch?: number
     const long = batches.flatMap((b, i) => (isAlone(b) ? [i] : []));
     const short = batches.flatMap((b, i) => (isAlone(b) ? [] : [i]));
     let longNow = 0;
+    let broken = false;
     const lane = async (): Promise<void> => {
-      while ((long.length || short.length) && !o.signal?.aborted) {
+      while ((long.length || short.length) && !o.signal?.aborted && !(broken && o.failFast)) {
         const isLong = long.length > 0 && (short.length === 0 || longNow < Math.max(1, o.cfg.lanes - 1));
         const i = (isLong ? long : short).shift()!;
         longNow += Number(isLong);
         const r = (runs[i] = await bunTest(String(i + 1), batches[i]!));
         longNow -= Number(isLong);
+        broken ||= r.exit !== 0;
+        o.onBatch?.(String(i + 1), batches[i]!, r.exit);
         o.out(`batch ${i + 1}/${batches.length}: ${batches[i]!.length} files, ${(r.durationMs / 1000).toFixed(1)}s, exit ${r.exit ?? r.spawnError ?? "stopped"}`);
       }
     };
@@ -182,7 +207,8 @@ export async function runShards(o: { root: string; cfg: ShardCfg; batch?: number
       o.out("tests: stopped");
       return 1;
     }
-    const reports = runs.map((r) => r.report);
+    const done = runs.filter(Boolean); // with `failFast` some batches never started
+    const reports = done.map((r) => r.report);
     const c = checkCoverage(files, reports);
     const names = (): void => {
       if (c.failed.length) o.out(`failed: ${c.failed.join(", ")}`);
@@ -194,15 +220,15 @@ export async function runShards(o: { root: string; cfg: ShardCfg; batch?: number
     names();
     o.out(`slowest: ${slowest(reports).join(", ")}`);
     // The second run only helps to find the cause. It never changes the result.
-    for (const f of c.failed) {
+    for (const f of o.rerun === false ? [] : c.failed) {
       const again = await bunTest("again", [f]);
       if (again.exit !== 0) show(again);
       o.out(`${f}: ${again.exit === 0 ? "passed alone: check for shared state or load" : "failed again alone"}`);
     }
-    for (const r of runs) if (r.exit !== 0) show(r);
+    for (const r of done) if (r.exit !== 0) show(r);
     names();
     o.out(`tests: ${files.length} files, ${files.length - c.missing.length} ran, ${c.failed.length} failed`);
-    return runs.every((r) => r.exit === 0) && Object.values(c).every((l) => l.length === 0) ? 0 : 1;
+    return done.length === batches.length && done.every((r) => r.exit === 0) && Object.values(c).every((l) => l.length === 0) ? 0 : 1;
   } finally {
     rmSync(tmp, { recursive: true, force: true });
   }
@@ -249,7 +275,23 @@ if (import.meta.main) {
   const stop = new AbortController();
   for (const s of ["SIGTERM", "SIGINT", "SIGHUP"] as const) process.on(s, () => stop.abort());
   const root = process.cwd();
-  const release = await takeHeavyLock(stop.signal, console.log);
-  process.exitCode = await runShards({ root, cfg: readShardCfg(readFileSync(join(root, CFG_PATH), "utf8")), signal: stop.signal, out: console.log });
-  release();
+  const run = { root, cfg: readShardCfg(readFileSync(join(root, CFG_PATH), "utf8")), signal: stop.signal, out: console.log };
+  const mode = process.argv[2];
+  if (mode !== undefined && mode !== "--quick" && mode !== "--record") throw new Error(`unknown option ${mode}: use --quick, --record or nothing`);
+  const { chooseTests, recordMap } = await import("./test-map");
+  const choice = mode === "--quick" ? chooseTests(root) : undefined;
+  if (choice && "tests" in choice) {
+    // Small work, like the quick scan: it does not wait for a heavy check.
+    console.log(`quick check: ${choice.tests.length} of ${listTests(root).length} test files use the change`);
+    for (const [i, t] of choice.tests.slice(0, SHOWN_CHOICES).entries()) console.log(`  ${t} (${choice.why[i]})`);
+    if (choice.tests.length > SHOWN_CHOICES) console.log(`  and ${choice.tests.length - SHOWN_CHOICES} more`);
+    const batch = Math.min(QUICK_BATCH_FILES, Math.ceil(choice.tests.length / run.cfg.lanes));
+    process.exitCode = choice.tests.length ? await runShards({ ...run, files: choice.tests, batch, rerun: false, failFast: true }) : 0;
+    console.log("this is not the complete check: run bun tools/test-shards.ts before a merge");
+  } else {
+    if (choice) console.log(`quick check: running every test, because ${choice.full}`);
+    const release = await takeHeavyLock(stop.signal, console.log);
+    process.exitCode = mode === "--record" ? await recordMap(run) : await runShards(run);
+    release();
+  }
 }
