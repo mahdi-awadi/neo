@@ -130,15 +130,19 @@ test("a stop ends every process and fails the check", async () => {
   for (const pid of pids) expect(() => process.kill(pid, 0)).toThrow();
 }, 30_000);
 
+/** A test that writes `mark` to the log, waits until the log holds `need`, and writes the end mark. The wait, not a fixed
+ *  time, makes two files overlap: a busy host can start the second one late. */
+const meets = (mark: string, end: string, need: string) =>
+  `import { test } from "bun:test"; import { appendFileSync, readFileSync } from "node:fs"; test("t", async () => { appendFileSync("log", "${mark}"); const stop = Date.now() + 8_000; while (!${need}.test(readFileSync("log", "utf8"))) { if (Date.now() > stop) throw new Error("nothing ran beside this file"); await Bun.sleep(10); } await Bun.sleep(100); appendFileSync("log", "${end}"); }, 10_000);`;
+
 test("no more batches run at once than there are lanes", async () => {
-  const body = 'import { test } from "bun:test"; import { appendFileSync } from "node:fs"; test("t", async () => { appendFileSync("log", "+"); await Bun.sleep(150); appendFileSync("log", "-"); });';
-  const root = project(Object.fromEntries(["a", "b", "c", "d"].map((n) => [`tests/${n}.test.ts`, body])));
+  const root = project(Object.fromEntries(["a", "b", "c", "d"].map((n) => [`tests/${n}.test.ts`, meets("+", "-", "/[+].*[+]/")])));
   expect(await runShards({ root, cfg: { lanes: 2, alone: [] }, batch: 1, out: () => {} })).toBe(0);
   let now = 0;
   let most = 0;
   for (const ch of readFileSync(join(root, "log"), "utf8")) most = Math.max(most, (now += ch === "+" ? 1 : -1));
   expect(most).toBe(2);
-});
+}, 30_000);
 
 test("the temp files go to memory when it has room, else to the disk; nothing stays behind", async () => {
   const memory = mkdtempSync(join(tmpdir(), "neo-shm-"));
@@ -162,11 +166,10 @@ test("a run removes the memory of a killed run, and keeps the folder of a live o
 });
 
 test("one lane at least is free of the files that run alone, as long as others wait", async () => {
-  const body = (c: string) => `import { test } from "bun:test"; import { appendFileSync } from "node:fs"; test("t", async () => { appendFileSync("log", "${c}"); await Bun.sleep(150); appendFileSync("log", "-${c}"); });`;
-  const root = project(Object.fromEntries([...["a", "b", "c"].map((n) => [`tests/${n}.e2e.test.ts`, body("B")]), ["tests/x.test.ts", body("s")]]));
+  // Each long file waits for the small one. With both lanes full of long files it never starts, and the run fails.
+  const root = project(Object.fromEntries([...["a", "b", "c"].map((n) => [`tests/${n}.e2e.test.ts`, meets("B", "b", "/s/")]), ["tests/x.test.ts", meets("s", "e", "/B/")]]));
   expect(await runShards({ root, cfg: { lanes: 2, alone: ["tests/*.e2e.test.ts"] }, batch: 1, out: () => {} })).toBe(0);
-  expect(readFileSync(join(root, "log"), "utf8").slice(0, 3)).toMatch(/^(Bs|sB)/); // the small file started beside the first long one
-});
+}, 60_000);
 
 const TOOL = join(import.meta.dir, "..", "tools", "test-shards.ts");
 function command(env: Record<string, string> = {}) {
