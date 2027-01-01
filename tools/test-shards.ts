@@ -1,4 +1,4 @@
-// The required test check (GitHub #18): run every file under tests/ in parallel `bun test` processes, then prove from
+// The required test check (GitHub #18): run every file under tests/ in small `bun test` batches, a few at a time, then prove from
 // Bun's JUnit reports that each file ran once. `bun test` alone cannot prove it: a test that calls `process.exit(0)` ends
 // the run with exit 0, and a file with no tests is silent. Any doubt is exit 1. Settings: tests/shards.json.
 //   bun tools/test-shards.ts
@@ -11,45 +11,48 @@ import { DEFAULT_RUN_COMMAND_CFG, runCommand, setRunCommandCfg } from "../src/en
 const CFG_PATH = "tests/shards.json";
 /** The names Bun takes for test files (bunfig.toml sets the root to tests/). */
 const TEST_FILES = new Glob("tests/**/*{.,_}{test,spec}.{ts,tsx,js,jsx,mts,cts,mjs,cjs}");
-const MAX_SHARDS = 16;
+const MAX_LANES = 16;
+/** Small enough that the lanes end together, large enough that starting Bun costs little. */
+const BATCH_FILES = 32;
 const TEST_TIMEOUT_MS = 30_000;
 const SLOWEST = 10;
-/** Shorter than the engine's own grace, so a stopped check has killed its shards before the engine kills it. */
+/** Shorter than the engine's own grace, so a stopped check has killed its batches before the engine kills it. */
 const KILL_GRACE_MS = 2_000;
 
 export interface ShardCfg {
-  shards: number;
-  /** Globs of files that share one shard, so they never run beside each other (browser suites). */
+  /** Batches that run at the same time. */
+  lanes: number;
+  /** Globs of files that share one batch, so they never run beside each other (browser suites). */
   together: string[];
 }
 
 export function readShardCfg(text: string): ShardCfg {
-  let c: { shards?: unknown; together?: unknown } | null = null;
+  let c: { lanes?: unknown; together?: unknown } | null = null;
   try {
     c = JSON.parse(text);
   } catch {
     // reported below
   }
-  const n = c?.shards;
+  const n = c?.lanes;
   const together = c?.together;
-  if (typeof n !== "number" || !Number.isInteger(n) || n < 1 || n > MAX_SHARDS || !Array.isArray(together) || !together.every((g) => typeof g === "string")) {
-    throw new Error(`${CFG_PATH}: needs "shards" (1 to ${MAX_SHARDS}) and "together" (a list of globs)`);
+  if (typeof n !== "number" || !Number.isInteger(n) || n < 1 || n > MAX_LANES || !Array.isArray(together) || !together.every((g) => typeof g === "string")) {
+    throw new Error(`${CFG_PATH}: needs "lanes" (1 to ${MAX_LANES}) and "together" (a list of globs)`);
   }
-  return { shards: n, together };
+  return { lanes: n, together };
 }
 
 export function listTests(root: string): string[] {
   return [...TEST_FILES.scanSync({ cwd: root })].filter((f) => !f.split("/").includes("node_modules")).sort();
 }
 
-export function splitTests(files: string[], cfg: ShardCfg): string[][] {
-  if (cfg.shards === 1) return files.length ? [files] : [];
-  const globs = cfg.together.map((g) => new Glob(g));
-  const together = files.filter((f) => globs.some((g) => g.match(f)));
-  const rest = files.filter((f) => !together.includes(f));
-  const lanes = cfg.shards - (together.length ? 1 : 0);
-  const shards = Array.from({ length: lanes }, (_, lane) => rest.filter((_f, i) => i % lanes === lane));
-  return [together, ...shards].filter((s) => s.length > 0);
+/** The batches, the one of `together` first: it is the longest. */
+export function splitTests(files: string[], together: string[], size: number): string[][] {
+  const globs = together.map((g) => new Glob(g));
+  const first = files.filter((f) => globs.some((g) => g.match(f)));
+  const rest = files.filter((f) => !first.includes(f));
+  const batches = first.length ? [first] : [];
+  for (let i = 0; i < rest.length; i += size) batches.push(rest.slice(i, i + size));
+  return batches;
 }
 
 export interface Coverage {
@@ -65,7 +68,7 @@ const attr = (tag: string, name: string): string => {
   return v.replace(/&(lt|gt|quot|apos|amp);/g, (_, e: string) => ({ lt: "<", gt: ">", quot: '"', apos: "'", amp: "&" })[e]!);
 };
 
-/** `reports`: one JUnit text per shard, undefined when the shard wrote none. */
+/** `reports`: one JUnit text per batch, undefined when the batch wrote none. */
 export function checkCoverage(expected: string[], reports: Array<string | undefined>): Coverage {
   const runs = new Map<string, number>();
   const failed = new Set<string>();
@@ -99,8 +102,8 @@ function slowest(reports: Array<string | undefined>): string[] {
   return [...time].sort((a, b) => b[1] - a[1]).slice(0, SLOWEST).map(([f, s]) => `${s.toFixed(1)}s ${f}`);
 }
 
-/** Returns the exit code: 0 only when each test file ran once and every shard passed. */
-export async function runShards(o: { root: string; cfg: ShardCfg; signal?: AbortSignal; out: (line: string) => void }): Promise<number> {
+/** Returns the exit code: 0 only when each test file ran once and every batch passed. */
+export async function runShards(o: { root: string; cfg: ShardCfg; batch?: number; signal?: AbortSignal; out: (line: string) => void }): Promise<number> {
   const files = listTests(o.root);
   if (files.length === 0) {
     o.out("tests: no test files found");
@@ -121,12 +124,17 @@ export async function runShards(o: { root: string; cfg: ShardCfg; signal?: Abort
     return { ...r, report };
   };
   try {
-    const shards = splitTests(files, o.cfg);
-    const runs = await Promise.all(shards.map(async (list, i) => {
-      const r = await bunTest(String(i + 1), list);
-      o.out(`shard ${i + 1}/${shards.length}: ${list.length} files, ${(r.durationMs / 1000).toFixed(1)}s, exit ${r.exit ?? r.spawnError ?? "stopped"}`);
-      return r;
-    }));
+    const batches = splitTests(files, o.cfg.together, o.batch ?? BATCH_FILES);
+    const runs: Array<Awaited<ReturnType<typeof bunTest>>> = [];
+    let next = 0;
+    const lane = async (): Promise<void> => {
+      while (next < batches.length && !o.signal?.aborted) {
+        const i = next++;
+        const r = (runs[i] = await bunTest(String(i + 1), batches[i]!));
+        o.out(`batch ${i + 1}/${batches.length}: ${batches[i]!.length} files, ${(r.durationMs / 1000).toFixed(1)}s, exit ${r.exit ?? r.spawnError ?? "stopped"}`);
+      }
+    };
+    await Promise.all(Array.from({ length: o.cfg.lanes }, lane));
     if (o.signal?.aborted) {
       o.out("tests: stopped");
       return 1;

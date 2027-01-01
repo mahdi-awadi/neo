@@ -17,20 +17,19 @@ function project(files: Record<string, string>): string {
   return root;
 }
 
-test("every file lands in exactly one shard, and a new file needs no list", () => {
+test("every file lands in exactly one batch, and a new file needs no list", () => {
   const files = ["tests/a.test.ts", "tests/b.test.ts", "tests/c-browser.test.ts", "tests/d.e2e.test.ts", "tests/new.test.ts"];
-  const shards = splitTests(files, { shards: 3, together: ["tests/*browser*.test.ts", "tests/*.e2e.test.ts"] });
-  expect(shards).toHaveLength(3);
-  expect(shards.flat().sort()).toEqual(files);
-  expect(shards.filter((s) => s.some((f) => /browser|e2e/.test(f)))).toEqual([["tests/c-browser.test.ts", "tests/d.e2e.test.ts"]]);
+  const batches = splitTests(files, ["tests/*browser*.test.ts", "tests/*.e2e.test.ts"], 2);
+  expect(batches).toEqual([["tests/c-browser.test.ts", "tests/d.e2e.test.ts"], ["tests/a.test.ts", "tests/b.test.ts"], ["tests/new.test.ts"]]);
 });
 
-test("more shards than files leaves no empty shard; one shard takes all", () => {
-  expect(splitTests(["tests/a.test.ts"], { shards: 4, together: [] })).toEqual([["tests/a.test.ts"]]);
-  expect(splitTests(["tests/a.test.ts", "tests/b.e2e.test.ts"], { shards: 1, together: ["tests/*.e2e.test.ts"] })).toEqual([["tests/a.test.ts", "tests/b.e2e.test.ts"]]);
+test("files that stay together are one batch of any size; no batch is empty", () => {
+  expect(splitTests(["tests/a.e2e.test.ts", "tests/b.e2e.test.ts", "tests/c.e2e.test.ts"], ["tests/*.e2e.test.ts"], 2)).toHaveLength(1);
+  expect(splitTests(["tests/a.test.ts"], [], 2)).toEqual([["tests/a.test.ts"]]);
+  expect(splitTests([], [], 2)).toEqual([]);
 });
 
-test("a file without a result is missing; a shard without a report misses all its files", () => {
+test("a file without a result is missing; a batch without a report misses all its files", () => {
   const a = report(suite("tests/a.test.ts"));
   expect(checkCoverage(["tests/a.test.ts", "tests/b.test.ts"], [a, undefined]).missing).toEqual(["tests/b.test.ts"]);
   expect(checkCoverage(["tests/a.test.ts"], [a, a]).repeated).toEqual(["tests/a.test.ts"]);
@@ -44,9 +43,9 @@ test("a suite with failures is failed; nested suites of one file count once; esc
   expect(checkCoverage(["tests/a&b.test.ts"], [nested])).toEqual({ missing: [], repeated: [], unexpected: [], failed: [] });
 });
 
-test("the shard file is checked: 1 to 16 shards and string globs", () => {
-  expect(readShardCfg('{"shards":4,"together":["tests/*.e2e.test.ts"]}')).toEqual({ shards: 4, together: ["tests/*.e2e.test.ts"] });
-  for (const bad of ["", "{}", '{"shards":0,"together":[]}', '{"shards":17,"together":[]}', '{"shards":1.5,"together":[]}', '{"shards":2,"together":[1]}', '{"shards":2}']) expect(() => readShardCfg(bad)).toThrow("tests/shards.json");
+test("the shard file is checked: 1 to 16 lanes and string globs", () => {
+  expect(readShardCfg('{"lanes":4,"together":["tests/*.e2e.test.ts"]}')).toEqual({ lanes: 4, together: ["tests/*.e2e.test.ts"] });
+  for (const bad of ["", "{}", '{"lanes":0,"together":[]}', '{"lanes":17,"together":[]}', '{"lanes":1.5,"together":[]}', '{"lanes":2,"together":[1]}', '{"lanes":2}']) expect(() => readShardCfg(bad)).toThrow("tests/shards.json");
 });
 
 test("the inventory has each test file name that Bun runs, and nothing else", () => {
@@ -58,7 +57,7 @@ const OK = 'import { test } from "bun:test"; test("ok", () => {});';
 const run = async (files: Record<string, string>) => {
   const root = project({ "tests/a.test.ts": OK, "tests/b.test.ts": OK, ...files });
   const lines: string[] = [];
-  const exit = await runShards({ root, cfg: { shards: 2, together: [] }, out: (l) => lines.push(l) });
+  const exit = await runShards({ root, cfg: { lanes: 2, together: [] }, out: (l) => lines.push(l) });
   return { exit, text: lines.join("\n"), last: lines.at(-1) };
 };
 
@@ -85,7 +84,7 @@ test("a file with no tests, and a file that throws while loading, fail the check
 });
 
 test("no test files at all is a failure", async () => {
-  expect(await runShards({ root: project({ "src/x.ts": "" }), cfg: { shards: 2, together: [] }, out: () => {} })).toBe(1);
+  expect(await runShards({ root: project({ "src/x.ts": "" }), cfg: { lanes: 2, together: [] }, out: () => {} })).toBe(1);
 });
 
 test("a failing test fails the check, shows why, and runs once more alone", async () => {
@@ -107,7 +106,7 @@ test("a test that passes alone still fails the check, and keeps its first error"
 test("a stop ends every process and fails the check", async () => {
   const stop = new AbortController();
   const root = project({ "tests/long.test.ts": 'import { test } from "bun:test"; import { writeFileSync } from "node:fs"; test("waits", async () => { const p = Bun.spawn(["sleep", "300"]); writeFileSync("pids", `${process.pid} ${p.pid}`); await p.exited; }, 300000);' });
-  const done = runShards({ root, cfg: { shards: 1, together: [] }, out: () => {}, signal: stop.signal });
+  const done = runShards({ root, cfg: { lanes: 1, together: [] }, out: () => {}, signal: stop.signal });
   const end = Date.now() + 20_000;
   while (!existsSync(join(root, "pids")) && Date.now() < end) await Bun.sleep(50);
   const pids = readFileSync(join(root, "pids"), "utf8").split(" ").map(Number);
@@ -116,3 +115,13 @@ test("a stop ends every process and fails the check", async () => {
   await Bun.sleep(200);
   for (const pid of pids) expect(() => process.kill(pid, 0)).toThrow();
 }, 30_000);
+
+test("no more batches run at once than there are lanes", async () => {
+  const body = 'import { test } from "bun:test"; import { appendFileSync } from "node:fs"; test("t", async () => { appendFileSync("log", "+"); await Bun.sleep(150); appendFileSync("log", "-"); });';
+  const root = project(Object.fromEntries(["a", "b", "c", "d"].map((n) => [`tests/${n}.test.ts`, body])));
+  expect(await runShards({ root, cfg: { lanes: 2, together: [] }, batch: 1, out: () => {} })).toBe(0);
+  let now = 0;
+  let most = 0;
+  for (const ch of readFileSync(join(root, "log"), "utf8")) most = Math.max(most, (now += ch === "+" ? 1 : -1));
+  expect(most).toBe(2);
+});

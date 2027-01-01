@@ -1,1 +1,1 @@
-{ "shards": 4, "together": ["tests/*browser*.test.ts", "tests/*.e2e.test.ts"] }
+{ "lanes": 2, "together": ["tests/*browser*.test.ts", "tests/*.e2e.test.ts"] }
