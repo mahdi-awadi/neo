@@ -6,6 +6,12 @@ eticket-v3; local edits/tests/commits only in this task. See `docs/release-polic
 Do not push, trigger/retry workflows, publish artifacts, deploy or alter remote CI configuration on the
 strength of an old handoff or automatic main-release workflow. Preserve work and safe migration handling.
 
+## One heavy check at a time (GitHub #20) · 2027-01-01
+
+Built on branch `feat/20-one-heavy-check` (it contains the #18 test runner), not merged, not live. No push, no CI/CD.
+- A deep scan and `tools/test-shards.ts` wait for each other; `install.ts --check` reports an old kit (ADR-0193).
+- Open: the contention measurement, the full suite on the final code, and a kit install on the host by the operator.
+
 ## One wait per batch (GitHub #19) · 2027-01-01
 
 Built on `dev` (`c2f54189`), not live until the next reload (ADR-0054). No push, no CI/CD; #19 is still open.
