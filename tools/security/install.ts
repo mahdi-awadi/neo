@@ -2,13 +2,15 @@
 // ~/.claude/security, add its two hooks to ~/.claude/settings.json and the /security-scan command
 // to ~/.claude/commands (named so it never shadows Claude Code's built-in /security-review). Running it again changes nothing. Other hooks and settings are kept.
 //
-//   bun tools/security/install.ts [--claude-dir ~/.claude] [--no-rules] [--host-env dev|prod]
+//   bun tools/security/install.ts [--claude-dir ~/.claude] [--no-rules] [--host-env dev|prod] | --check
 //   (--no-rules: skip downloading the semgrep packs; the scans warn until update-rules.sh runs)
 //   (--host-env: what this server is, written to <kit>/host.json; without it the file is kept, and
 //    no file means prod. On a dev host the guard lets workers write secret files — ADR-0039.)
-import { cpSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+//   (--check: change nothing; list the kit files that are missing or differ from this repo, exit 1 when there are any.
+//    The kit does not update itself: an old one sends small changes to the deep scan, #20.)
+import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
-import { basename, join } from "node:path";
+import { basename, join, relative } from "node:path";
 import { type HostEnv, hostEnvAt } from "./guard";
 
 type Json = Record<string, unknown>;
@@ -34,6 +36,19 @@ const OURS = /\/security\/hooks\/(guard|post-edit)\.sh$/;
  *  (a stray host.json or ssh-identities.json in the source must never overwrite the host's own
  *  setting; ADR-0039, ADR-0070). */
 const NOT_INSTALLED = new Set(["WIP.md", "host.json", "ssh-identities.json"]);
+
+/** Rule packs that update-rules.sh downloads into a kit: they change without a change in the repo. */
+const DOWNLOADED = /^rules\/(registry|merged)\//;
+
+/** The files of the source kit that the installed kit lacks or holds in another version. Reads only. */
+export function kitDiff(src: string, claudeDir: string): string[] {
+  const read = (path: string) => (existsSync(path) ? readFileSync(path, "utf8") : undefined);
+  return readdirSync(src, { recursive: true, withFileTypes: true })
+    .filter((e) => e.isFile() && !NOT_INSTALLED.has(e.name))
+    .map((e) => relative(src, join(e.parentPath, e.name)))
+    .filter((f) => !DOWNLOADED.test(f) && read(join(src, f)) !== read(join(claudeDir, "security", f)))
+    .sort();
+}
 
 const isOurs = (e: HookEntry) => e.hooks?.some((h) => OURS.test(h.command ?? "")) ?? false;
 
@@ -97,6 +112,11 @@ if (import.meta.main) {
   const args = process.argv.slice(2);
   const at = args.indexOf("--claude-dir");
   const claudeDir = at >= 0 ? args[at + 1]! : join(homedir(), ".claude");
+  if (args.includes("--check")) {
+    const old = kitDiff(import.meta.dir, claudeDir);
+    console.log(old.length ? `[security] the installed kit differs from this repo: ${old.join(", ")} (to update it: bun tools/security/install.ts)` : "[security] the installed kit matches this repo");
+    process.exit(old.length ? 1 : 0);
+  }
   const he = args.findIndex((a) => a === "--host-env" || a.startsWith("--host-env="));
   const heValue = he < 0 ? undefined : args[he]!.includes("=") ? args[he]!.slice("--host-env=".length) : (args[he + 1] ?? "");
   const { dest, settingsChanged, hostEnv } = installKit({ src: import.meta.dir, claudeDir, hostEnv: heValue as HostEnv | undefined });

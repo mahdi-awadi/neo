@@ -70,6 +70,8 @@ exception. A missing or bad file means no exceptions. This host allows prod-ops 
 bun tools/security/install.ts            # kit → ~/.claude/security, hooks → ~/.claude/settings.json,
                                          # /security-scan → ~/.claude/commands; downloads the rules
 bun tools/security/install.ts --host-env dev   # the same, and mark this host dev (ADR-0039)
+bun tools/security/install.ts --check    # changes nothing; exit 1 and the file names when the installed
+                                         # kit differs from this repo (it does not update itself)
 bun ~/.claude/security/init.ts <repo>    # git hooks (chains existing ones), .security/config.json,
                                          # baseline, .gitignore lines
 bash ~/.claude/security/scan.sh file|staged|push|full|baseline <repo> [...]
@@ -82,6 +84,12 @@ The git hooks find the kit at `$NEO_SECURITY_KIT`, default `~/.claude/security`.
 warn and still run any hook they chain. A chained hook (for example `.githooks/pre-commit.pre-neo`)
 that is missing or not executable fails the hook with exit 1 (ADR-0051): commit it, or re-run
 `init.ts`, which drops a chained hook that is gone.
+
+**One heavy check at a time (#20).** A deep push scan, `full`, `baseline` and the full test check
+(`tools/test-shards.ts`) take one host lock. The second one prints that it waits, and then runs in full. File, commit
+and quick scans never wait. After `NEO_HEAVY_WAIT_SEC` seconds (default 3600, `0` = do not wait), or when the lock file
+cannot be used, the check runs anyway and says so. `NEO_HEAVY_LOCK` sets the file (default
+`/tmp/neo-heavy-check.lock`). `NEO_HEAVY_HELD=1` tells a check that its parent holds the lock.
 
 **How much a push scans is the operator's host setting** (ADR-0024 amendment 2026-11-12). `pushScan` in
 `~/.claude/security/host.json` (the host's own file, kept by the installer): unset or `"auto"` scales to the change (below); `"deep"` runs every push
