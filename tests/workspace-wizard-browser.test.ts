@@ -5,7 +5,7 @@ import { chromium, type Browser } from "playwright-core";
 import { type WizardCommand, type WizardDraft, WIZARD_FLOWS } from "../src/engine/workspace-wizard-types";
 import en from "../apps/web/en.json";
 import ar from "../apps/web/ar.json";
-import { browserTests } from "./browser-process";
+import { browserTests, launchTestBrowser } from "./browser-process";
 import { workspaceFixture } from "./workspace-fixture";
 
 const shots = process.env.NEO_SHOTS_DIR;
@@ -13,7 +13,7 @@ const exe = chromium.executablePath();
 const axe = join(import.meta.dir, "../apps/web/node_modules/axe-core/axe.min.js");
 let browser: Browser;
 const { check, run } = browserTests(import.meta.path, existsSync(exe) && existsSync(axe));
-beforeAll(async () => { if (run) browser = await chromium.launch({ executablePath: exe }); });
+beforeAll(async () => { if (run) browser = await launchTestBrowser(); });
 afterAll(async () => { await browser?.close(); });
 
 test("wizard catalogues cover all flows and have matching translation keys", () => {

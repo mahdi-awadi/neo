@@ -1,6 +1,6 @@
 // Review fixes seen in a real browser (local Chromium, the console demo): a deploy row's Answer offers a way on, an
 // approval never moves the operator off their tab, and an approval's line breaks stay. Skipped without the browser.
-import { browserTests } from "./browser-process";
+import { browserTests, launchTestBrowser } from "./browser-process";
 import { expect, beforeAll, afterAll, beforeEach, afterEach } from "bun:test";
 import { existsSync } from "node:fs";
 import { chromium, type Browser, type Page } from "playwright-core";
@@ -12,7 +12,7 @@ let demo: ConsoleDemo;
 let browser: Browser;
 
 beforeAll(async () => {
-  if (run) browser = await chromium.launch({ executablePath: exe });
+  if (run) browser = await launchTestBrowser();
 });
 afterAll(async () => {
   await browser?.close();

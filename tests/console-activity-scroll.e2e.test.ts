@@ -6,7 +6,7 @@ import { expect, beforeAll, afterAll } from "bun:test";
 import { existsSync } from "node:fs";
 import { chromium, type Browser, type BrowserContextOptions, type Page } from "playwright-core";
 import { startConsoleDemo, type ConsoleDemo } from "../tools/console-demo/demo";
-import { browserTests } from "./browser-process";
+import { browserTests, launchTestBrowser } from "./browser-process";
 
 const exe = chromium.executablePath();
 const { run, check } = browserTests(import.meta.path, existsSync(exe));
@@ -21,7 +21,7 @@ let demo: ConsoleDemo;
 let browser: Browser;
 beforeAll(async () => {
   if (!run) return;
-  browser = await chromium.launch({ executablePath: exe });
+  browser = await launchTestBrowser();
   demo = startConsoleDemo(0, { activity: HISTORY });
 });
 afterAll(async () => {

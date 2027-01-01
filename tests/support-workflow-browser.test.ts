@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { chromium } from "playwright-core";
 import en from "../src/frontends/web/locales/en/console.json";
 import ar from "../src/frontends/web/locales/ar/console.json";
-import { browserTests } from "./browser-process";
+import { browserTests, launchTestBrowser } from "./browser-process";
 import { report, supportFixture } from "./fixtures/support/workflow";
 
 const executable = chromium.executablePath();
@@ -25,7 +25,7 @@ for (const lang of ["en", "ar"] as const) {
     const labels = (lang === "en" ? en : ar).support;
     const server = Bun.serve({ hostname: "127.0.0.1", port: 0, idleTimeout: 0, fetch: req => f.app.fetch(req) });
     const url = "http://127.0.0.1:" + server.port;
-    const browser = await chromium.launch({ executablePath: executable });
+    const browser = await launchTestBrowser();
     try {
       const assign = async (messageId: string, priority: string, kind: string) => {
         const { caseId } = await (await f.ingest(messageId)).json();

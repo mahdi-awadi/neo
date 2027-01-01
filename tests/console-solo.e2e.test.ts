@@ -1,5 +1,5 @@
 // N06–07. Use two real tabs, the normal web endpoints and a fresh in-memory ledger per case.
-import { browserTests } from "./browser-process";
+import { browserTests, launchTestBrowser } from "./browser-process";
 import { switchToArabic } from "./helpers/console-language";
 import { afterAll, beforeAll, expect, spyOn, test } from "bun:test";
 import { existsSync, mkdirSync, writeFileSync } from "node:fs";
@@ -13,7 +13,7 @@ const { check, run } = browserTests(import.meta.path, existsSync(exe));
 const shots = process.env.NEO_SHOTS_DIR;
 let browser: Browser;
 beforeAll(async () => {
-  if (run) browser = await chromium.launch({ executablePath: exe });
+  if (run) browser = await launchTestBrowser();
 });
 afterAll(async () => { await browser?.close(); });
 

@@ -2,7 +2,7 @@
 // answered by typing; a plan pin shows the plan, rendered, with a Download link, before Approve or Drop.
 // Runs the real console (tools/console-demo) on 127.0.0.1 with Chromium from the local Playwright cache;
 // skipped when that browser is not installed. NEO_SHOTS_DIR=<dir> also saves the screenshots.
-import { browserTests } from "./browser-process";
+import { browserTests, launchTestBrowser } from "./browser-process";
 import { switchToArabic } from "./helpers/console-language";
 import { expect, beforeAll, afterAll, beforeEach, afterEach } from "bun:test";
 import { existsSync, mkdirSync, writeFileSync } from "node:fs";
@@ -19,7 +19,7 @@ let demo: ConsoleDemo;
 let browser: Browser;
 
 beforeAll(async () => {
-  if (run) browser = await chromium.launch({ executablePath: exe });
+  if (run) browser = await launchTestBrowser();
 });
 afterAll(async () => {
   await browser?.close();

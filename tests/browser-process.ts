@@ -1,5 +1,20 @@
 import { expect, test } from "bun:test";
+import { chromium, type Browser, type LaunchOptions } from "playwright-core";
 import { runCommandBaseEnv } from "../src/engine/run-command";
+
+/** The browser of every test: Playwright's own headless build of the same Chromium version. The full build paints at
+ * screen speed also when nobody looks, so its pages wait two to three times longer. It is used when the headless build
+ * is not installed, or with NEO_TEST_BROWSER=full. */
+export async function launchTestBrowser(opts: LaunchOptions = {}): Promise<Browser> {
+  if (process.env.NEO_TEST_BROWSER !== "full") {
+    try {
+      return await chromium.launch(opts);
+    } catch (e) {
+      if (!String(e).includes("Executable doesn't exist")) throw e;
+    }
+  }
+  return chromium.launch({ ...opts, executablePath: chromium.executablePath() });
+}
 
 // In a long Bun run a prior browser can leave the next one disconnected
 // without resolving Playwright's pending calls. Keep the affected demos,
@@ -39,6 +54,7 @@ export function runBrowserProcess(file: string, timeout: number, expected: numbe
       ...runCommandBaseEnv(),
       NEO_BROWSER_TEST_FILE: file,
       ...(process.env.PLAYWRIGHT_BROWSERS_PATH ? { PLAYWRIGHT_BROWSERS_PATH: process.env.PLAYWRIGHT_BROWSERS_PATH } : {}),
+      ...(process.env.NEO_TEST_BROWSER ? { NEO_TEST_BROWSER: process.env.NEO_TEST_BROWSER } : {}),
       ...(process.env.NEO_SHOTS_DIR ? { NEO_SHOTS_DIR: process.env.NEO_SHOTS_DIR } : {}),
     },
   });

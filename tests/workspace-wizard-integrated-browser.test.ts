@@ -5,13 +5,13 @@ import { chromium, type Browser } from "playwright-core";
 import en from "../apps/web/en.json";
 import { createTodoQueue } from "../src/engine/todo-queue";
 import type { WizardDraft } from "../src/engine/workspace-wizard-types";
-import { browserTests } from "./browser-process";
+import { browserTests, launchTestBrowser } from "./browser-process";
 import { workspaceFixture } from "./workspace-fixture";
 
 const executablePath = chromium.executablePath();
 const { run, check } = browserTests(import.meta.path, existsSync(executablePath));
 let browser: Browser;
-beforeAll(async () => { if (run) browser = await chromium.launch({ executablePath }); });
+beforeAll(async () => { if (run) browser = await launchTestBrowser(); });
 afterAll(async () => { await browser?.close(); });
 
 check("Workspace reviews, prepares and approves one real local wizard plan in the browser", async () => {

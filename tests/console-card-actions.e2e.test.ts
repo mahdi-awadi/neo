@@ -2,7 +2,7 @@
 // console (tools/console-demo) on 127.0.0.1 with Chromium from the local Playwright cache — a desk, the card
 // actions and a fake Telegram surface that records the card edits — and is skipped when that browser is missing.
 // NEO_SHOTS_DIR=<dir> also saves the screenshots.
-import { browserTests } from "./browser-process";
+import { browserTests, launchTestBrowser } from "./browser-process";
 import { switchToArabic } from "./helpers/console-language";
 import { expect, beforeAll, afterAll, beforeEach, afterEach } from "bun:test";
 import { existsSync, mkdirSync } from "node:fs";
@@ -21,7 +21,7 @@ let demo: ConsoleDemo;
 let browser: Browser;
 
 beforeAll(async () => {
-  if (run) browser = await chromium.launch({ executablePath: exe });
+  if (run) browser = await launchTestBrowser();
 });
 afterAll(async () => {
   await browser?.close();

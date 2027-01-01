@@ -6,7 +6,7 @@ import { test, expect, beforeAll, afterAll } from "bun:test";
 import { existsSync } from "node:fs";
 import { chromium, type Browser, type Page } from "playwright-core";
 import { startConsoleDemo, type ConsoleDemo } from "../tools/console-demo/demo";
-import { inBrowserProcess, runBrowserProcess } from "./browser-process";
+import { inBrowserProcess, runBrowserProcess, launchTestBrowser } from "./browser-process";
 import { switchToArabic } from "./helpers/console-language";
 
 const exe = chromium.executablePath();
@@ -31,7 +31,7 @@ let browser: Browser;
 // One console for the whole file: these tests change only each browser context's local storage, never the ledger.
 beforeAll(async () => {
   if (!run) return;
-  browser = await chromium.launch({ executablePath: exe });
+  browser = await launchTestBrowser();
   demo = startConsoleDemo(0);
 });
 afterAll(async () => {
