@@ -125,3 +125,60 @@ test("no more batches run at once than there are lanes", async () => {
   for (const ch of readFileSync(join(root, "log"), "utf8")) most = Math.max(most, (now += ch === "+" ? 1 : -1));
   expect(most).toBe(2);
 });
+
+const TOOL = join(import.meta.dir, "..", "tools", "test-shards.ts");
+function command(env: Record<string, string> = {}) {
+  const root = project({ "tests/a.test.ts": OK, "tests/shards.json": '{"lanes":1,"together":[]}' });
+  const lock = join(root, "heavy.lock");
+  const start = () => Bun.spawn([process.execPath, "--no-env-file", TOOL], { cwd: root, env: { ...process.env, NEO_HEAVY_LOCK: lock, NEO_HEAVY_HELD: "", ...env }, stdout: "pipe", stderr: "pipe" });
+  return { lock, start };
+}
+async function hold(lock: string): Promise<() => Promise<void>> {
+  const p = Bun.spawn(["flock", lock, "sh", "-c", "echo held; read x"], { stdin: "pipe", stdout: "pipe" });
+  await p.stdout.getReader().read();
+  return async () => { p.stdin.end(); await p.exited; };
+}
+const free = (lock: string) => Bun.spawnSync(["flock", "-n", lock, "true"]).exitCode === 0;
+
+test("the command waits for another heavy check, runs after it, and frees the lock (#20)", async () => {
+  const c = command();
+  const release = await hold(c.lock);
+  const p = c.start();
+  expect(await Promise.race([p.exited, Bun.sleep(1_000).then(() => "waits")])).toBe("waits");
+  await release();
+  const text = await new Response(p.stdout).text();
+  expect(await p.exited).toBe(0);
+  expect(text).toContain("waiting for another heavy check");
+  expect(text).toContain("tests: 1 files, 1 ran, 0 failed");
+  expect(free(c.lock)).toBe(true);
+}, 30_000);
+
+test("after the wait limit the command runs anyway and says so; inside a heavy check it does not wait (#20)", async () => {
+  for (const [env, says] of [[{ NEO_HEAVY_WAIT_SEC: "1" }, "running anyway"], [{ NEO_HEAVY_HELD: "1" }, "tests: 1 files"]] as const) {
+    const c = command(env);
+    const release = await hold(c.lock);
+    const p = c.start();
+    const text = await new Response(p.stdout).text();
+    expect(await p.exited).toBe(0);
+    expect(text).toContain(says);
+    await release();
+  }
+}, 30_000);
+
+test("the tests see that their check holds the lock (#20)", async () => {
+  const c = command();
+  writeFileSync(join(c.lock, "..", "tests", "b.test.ts"), 'import { expect, test } from "bun:test"; test("held", () => { expect(process.env.NEO_HEAVY_HELD).toBe("1"); expect(Bun.spawnSync(["flock", "-n", process.env.NEO_HEAVY_LOCK!, "true"]).exitCode).toBe(1); });');
+  expect(await c.start().exited).toBe(0);
+}, 30_000);
+
+test("a stop while the command waits ends it with exit 1; a killed command frees the lock (#20)", async () => {
+  const c = command();
+  const release = await hold(c.lock);
+  const p = c.start();
+  await p.stdout.getReader().read(); // the waiting line
+  p.kill("SIGTERM");
+  expect(await p.exited).toBe(1);
+  await release();
+  await Bun.sleep(200);
+  expect(free(c.lock)).toBe(true);
+}, 30_000);

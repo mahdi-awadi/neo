@@ -45,12 +45,13 @@ const done = async (p: ReturnType<ReturnType<typeof setup>["scan"]>) => {
   return { text: out + err, exit };
 };
 
-test.each([["push", "HEAD"], ["full"], ["baseline"]])("%s waits for the holder, says so, and runs after it", async (mode, ...args) => {
+test.each(["push", "full", "baseline"])("%s waits for the holder, says so, and runs after it", async (mode) => {
+  const args = mode === "push" ? ["HEAD"] : [];
   const s = setup();
-  const free = await done(s.scan(mode!, ...args));
+  const free = await done(s.scan(mode, ...args));
   expect(free.text).not.toContain(WAITING);
   const h = await hold(s.lock);
-  const p = s.scan(mode!, ...args);
+  const p = s.scan(mode, ...args);
   const early = await Promise.race([p.exited, Bun.sleep(1_500).then(() => "waits")]);
   expect(early).toBe("waits");
   await h.release();

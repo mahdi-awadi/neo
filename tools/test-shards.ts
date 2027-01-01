@@ -16,6 +16,8 @@ const MAX_LANES = 16;
 const BATCH_FILES = 32;
 const TEST_TIMEOUT_MS = 30_000;
 const SLOWEST = 10;
+/** The exit code that `flock` gives when another process has the lock. */
+const LOCK_TAKEN = 75;
 /** Shorter than the engine's own grace, so a stopped check has killed its batches before the engine kills it. */
 const KILL_GRACE_MS = 2_000;
 
@@ -158,10 +160,48 @@ export async function runShards(o: { root: string; cfg: ShardCfg; batch?: number
   }
 }
 
+/** One heavy check at a time on this host (#20), with the lock, settings and words of `sec_heavy_lock` in
+ *  tools/security/lib.sh. Resolves when this check may run, with the release. `flock` keeps the lock while its child reads our pipe, so
+ *  the lock ends with this process, also when it is killed. */
+async function takeHeavyLock(signal: AbortSignal, out: (line: string) => void): Promise<() => void> {
+  const env = process.env;
+  if (env.NEO_HEAVY_HELD === "1") return () => {};
+  const wait = /^\d{1,7}$/.test(env.NEO_HEAVY_WAIT_SEC ?? "") ? env.NEO_HEAVY_WAIT_SEC! : "3600";
+  let release = (): void => {};
+  const take = async (...how: string[]): Promise<boolean> => {
+    const p = Bun.spawn(["flock", "-E", String(LOCK_TAKEN), ...how, env.NEO_HEAVY_LOCK || "/tmp/neo-heavy-check.lock", "sh", "-c", "echo held; exec cat"], { stdin: "pipe", stdout: "pipe", stderr: "ignore" });
+    const stop = () => p.kill();
+    signal.addEventListener("abort", stop, { once: true });
+    const { done } = await p.stdout.getReader().read();
+    signal.removeEventListener("abort", stop);
+    if (!done) {
+      release = () => void p.stdin.end();
+      return true;
+    }
+    if ((await p.exited) !== LOCK_TAKEN && !signal.aborted) throw new Error("flock failed");
+    return false;
+  };
+  try {
+    if (!(await take("-n"))) {
+      out(`waiting for another heavy check on this host (up to ${wait}s)`);
+      if (!(await take("-w", wait))) {
+        if (!signal.aborted) out(`another heavy check is still running after ${wait}s, running anyway`);
+        return release;
+      }
+    }
+    env.NEO_HEAVY_HELD = "1"; // for the tests, and for every scan that they start
+  } catch {
+    out("heavy check lock not available, running without it");
+  }
+  return release;
+}
+
 if (import.meta.main) {
   setRunCommandCfg({ ...DEFAULT_RUN_COMMAND_CFG, killGraceMs: KILL_GRACE_MS });
   const stop = new AbortController();
   for (const s of ["SIGTERM", "SIGINT"] as const) process.on(s, () => stop.abort());
   const root = process.cwd();
+  const release = await takeHeavyLock(stop.signal, console.log);
   process.exitCode = await runShards({ root, cfg: readShardCfg(readFileSync(join(root, CFG_PATH), "utf8")), signal: stop.signal, out: console.log });
+  release();
 }
