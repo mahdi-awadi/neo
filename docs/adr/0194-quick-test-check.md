@@ -13,8 +13,9 @@ Date: 2027-01-01 · GitHub #18 · extends ADR-0192
 - **Order, without AI:** new and changed tests first, then the tests that run most of the changed file. The run stops after
   the first failed batch.
 - **Files with no recorded lines** (styles, scripts, programs that a test starts): the code that names the file decides.
+- **Documents:** only a test that names the document counts, because code often means the document of another project.
 - **Complete check instead:** no map, a changed package, lock or compiler file, or a file that nothing names. A Markdown
-  file that nothing names runs nothing.
+  file that no test names runs nothing.
 
 ## Jev was tried and left out
 

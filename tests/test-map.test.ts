@@ -26,6 +26,8 @@ const FILES = {
   "src/deep.ts": "export const deep = () => 7;\n",
   "src/program.ts": 'import { deep } from "./deep";\nconsole.log(deep());\n',
   "docs/note.md": "x\n",
+  "HANDOFF.md": "x\n",
+  "src/handoff.ts": 'export const handoff = (folder: string) => {\n  return folder + "/HANDOFF.md";\n};\n',
   "docs/read.md": "x\n",
   "package.json": "{}\n",
   "data.bin": "x\n",
@@ -37,6 +39,7 @@ const FILES = {
   "tests/twice.test.ts": T('import { twice } from "../src/more";', "expect(twice(2)).toBe(4);"),
   "tests/page.test.ts": T('import { page } from "../src/page";', 'expect(page()).toContain("a");'),
   "tests/load.test.ts": T('import * as math from "../src/math";', "expect(math).toBeDefined();"),
+  "tests/handoff.test.ts": T('import { handoff } from "../src/handoff";', 'expect(handoff("/p")).toBe("/p/" + "HANDOFF" + ".md");'),
   "tests/other.test.ts": T('import { other } from "../src/page";', "expect(other()).toBe(1);"),
   "tests/program.test.ts": T("", 'const r = Bun.spawnSync([process.execPath, import.meta.dir + "/../src/program.ts"]); expect(r.stdout.toString()).toBe("7\\n");'),
   "tests/doc.test.ts": T('import { readFileSync } from "node:fs";', 'expect(readFileSync(import.meta.dir + "/../docs/read.md", "utf8")).toBeTruthy();'),
@@ -86,7 +89,7 @@ test("a comment runs nothing; a line that runs while the file loads runs the tes
 }, 60_000);
 
 test("a file with load-time code only runs every test that loads it", async () => {
-  expect(await after({ "tests/setup.ts": "export const ready = [2];\n" })).toHaveLength(8);
+  expect(await after({ "tests/setup.ts": "export const ready = [2];\n" })).toHaveLength(9);
 }, 60_000);
 
 test("a committed change counts as well as an open one", async () => {
@@ -100,6 +103,7 @@ test("a file that no test runs stands for the code that names it", async () => {
   expect(await after({ "src/style.css": "b{}\n" })).toEqual(["page"]); // not "other": it does not run the naming line
   expect(await after({ "docs/read.md": "y\n" })).toEqual(["doc"]);
   expect(await after({ "docs/note.md": "y\n" })).toEqual([]);
+  expect(await after({ "HANDOFF.md": "y\n" })).toEqual([]); // the code writes a file of that name in other projects
 }, 60_000);
 
 test("a change inside a program that a test starts runs that test", async () => {
@@ -154,7 +158,7 @@ test("--quick runs the chosen tests, says that it is not complete, and fails on 
   expect(await recordMap({ root, cfg: CFG, out: () => {} })).toBe(0);
   put(root, { "src/math.ts": MATH.replace("a - b", "0 + a - b") });
   const ok = quick(root);
-  expect(ok.text).toContain("quick check: 1 of 8 test files");
+  expect(ok.text).toContain("quick check: 1 of 9 test files");
   expect(ok.text).toContain("not the complete check");
   expect(ok.exit).toBe(0);
   put(root, { "src/math.ts": MATH.replace("a - b", "a * b") });

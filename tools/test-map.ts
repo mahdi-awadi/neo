@@ -154,6 +154,7 @@ export function chooseTests(root: string): Choice {
       let found = false;
       for (const l of linksTo(file)) {
         if (now.includes(l.from)) add(l.from, 0, why), (found = true);
+        else if (PROSE.test(file)) continue; // code that names a document mostly means the one of another project
         else if (uses(l.from).length) {
           found = true;
           if (l.kind === "import") for (const [t, r] of uses(l.from)) add(t, size(r.lines[l.from]!), why);
