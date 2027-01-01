@@ -15,6 +15,7 @@ function fakeEl(content: number, view = 500) {
     scrollHeight: content,
     clientHeight: view,
     calls: [] as Array<{ top?: number; behavior?: string }>,
+    style: { overflowAnchor: "" },
     addEventListener(_t: "scroll", fn: () => void) {
       listeners.push(fn);
     },
@@ -85,6 +86,16 @@ test("content prepended above keeps the visible line (scrollTop shifts by the de
   expect(ctl.state().unread).toBe(0);
 });
 
+test("content prepended above is compensated once, also when the browser's anchoring already moved the view", () => {
+  const { el, ctl } = mk();
+  el.userScroll(100);
+  ctl.preserve(() => {
+    el.scrollHeight = 1400;
+    el.scrollTop = 500; // scroll anchoring applied the 400px itself
+  });
+  expect(el.scrollTop).toBe(500);
+});
+
 test("preserve at the bottom stays at the bottom", () => {
   const { el, ctl } = mk();
   el.userScroll(500);
@@ -132,6 +143,62 @@ test("scrolling back to the bottom by hand clears unread", () => {
   ctl.contentAdded(2);
   el.userScroll(500);
   expect(ctl.state()).toEqual({ atBottom: true, unread: 0 });
+});
+
+test("resized while following: a shrunk view goes back to the latest line, instantly", () => {
+  const { el, ctl } = mk();
+  el.userScroll(500);
+  el.clientHeight = 200; // the keyboard opens: no scroll event
+  ctl.resized();
+  expect(el.scrollTop).toBe(800);
+  expect(el.calls.at(-1)?.behavior).toBe("instant");
+  expect(ctl.state()).toEqual({ atBottom: true, unread: 0 });
+});
+
+test("resized while reading above: the view does not move, unread stays", () => {
+  const { el, ctl } = mk();
+  el.userScroll(0);
+  ctl.contentAdded(3);
+  el.clientHeight = 300;
+  ctl.resized();
+  expect(el.scrollTop).toBe(0);
+  expect(ctl.state()).toEqual({ atBottom: false, unread: 3 });
+});
+
+test("resized so that the reader is now at the bottom: follows again, unread cleared", () => {
+  const { el, ctl } = mk();
+  el.userScroll(100);
+  ctl.contentAdded(3);
+  el.clientHeight = 900;
+  const seen: boolean[] = [];
+  ctl.subscribe((s) => seen.push(s.atBottom));
+  ctl.resized();
+  expect(ctl.state()).toEqual({ atBottom: true, unread: 0 });
+  expect(seen).toEqual([false, true]);
+});
+
+test("a hidden list (no height) changes nothing on resize or scroll", () => {
+  const { el, ctl } = mk();
+  el.userScroll(0);
+  ctl.contentAdded(2);
+  el.clientHeight = 0;
+  el.scrollHeight = 0;
+  ctl.resized();
+  el.userScroll(0);
+  expect(ctl.state()).toEqual({ atBottom: false, unread: 2 });
+});
+
+test("scroll anchoring is off while following and back on while reading above", () => {
+  const { el, ctl } = mk();
+  el.userScroll(500);
+  expect(el.style.overflowAnchor).toBe("none");
+  el.userScroll(0);
+  expect(el.style.overflowAnchor).toBe("");
+  ctl.jumpToLatest();
+  expect(el.style.overflowAnchor).toBe("none");
+  el.userScroll(0);
+  ctl.reset();
+  expect(el.style.overflowAnchor).toBe("none");
 });
 
 test("the jump button: hidden at the bottom, shown with a count when up", () => {

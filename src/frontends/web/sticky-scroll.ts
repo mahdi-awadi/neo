@@ -10,6 +10,8 @@ export interface ScrollEl {
   scrollTop: number;
   readonly scrollHeight: number;
   readonly clientHeight: number;
+  /** When present, the browser's scroll anchoring is switched off while the list follows the bottom. */
+  readonly style?: { overflowAnchor: string };
   addEventListener(type: "scroll", fn: () => void): void;
   scrollTo(o: { top?: number; behavior?: "smooth" | "instant" }): void;
 }
@@ -32,6 +34,8 @@ export interface StickyScroll {
   jumpToLatest(): void;
   /** A full re-render (opening a thread, a new filter): bottom, sticky, no unread. */
   reset(): void;
+  /** The view changed size (keyboard, rotation, panel, tab shown): no scroll event tells the list. */
+  resized(): void;
   state(): StickyState;
   /** Called after every change of the state. */
   subscribe(fn: (s: StickyState) => void): void;
@@ -45,12 +49,22 @@ export function createStickyScroll(el: ScrollEl, opts: StickyOpts): StickyScroll
   let lastTop = el.scrollTop;
   const subs: Array<(s: StickyState) => void> = [];
   const state = (): StickyState => ({ atBottom: sticky, unread });
-  const emit = (): void => subs.forEach((f) => f(state()));
+  // While following, anchoring must not move the view: when a full list drops its oldest row it lowers
+  // scrollTop, which reads as the reader scrolling away. Above the bottom it keeps the reading position.
+  const anchor = (): void => {
+    if (el.style) el.style.overflowAnchor = sticky ? "none" : "";
+  };
+  const emit = (): void => {
+    anchor();
+    subs.forEach((f) => f(state()));
+  };
+  anchor();
   const toBottom = (behavior: "smooth" | "instant"): void => {
     el.scrollTo({ top: el.scrollHeight, behavior });
     lastTop = el.scrollTop;
   };
   el.addEventListener("scroll", () => {
+    if (!el.clientHeight) return; // hidden: it has no position, and would read as "at the bottom"
     const top = el.scrollTop;
     const near = nearBottom();
     const before = state();
@@ -72,10 +86,12 @@ export function createStickyScroll(el: ScrollEl, opts: StickyOpts): StickyScroll
     },
     preserve(change) {
       const h = el.scrollHeight;
+      const top = el.scrollTop;
       change();
       if (sticky) toBottom("instant");
       else {
-        el.scrollTop += el.scrollHeight - h;
+        // From the position before the change: the browser's anchoring may already have moved it once.
+        el.scrollTop = top + el.scrollHeight - h;
         lastTop = el.scrollTop;
       }
       emit();
@@ -91,6 +107,15 @@ export function createStickyScroll(el: ScrollEl, opts: StickyOpts): StickyScroll
       unread = 0;
       toBottom("instant");
       emit();
+    },
+    resized() {
+      if (!el.clientHeight) return;
+      if (sticky) toBottom("instant");
+      else if (nearBottom()) {
+        sticky = true;
+        unread = 0;
+        emit();
+      }
     },
     state,
     subscribe(fn) {

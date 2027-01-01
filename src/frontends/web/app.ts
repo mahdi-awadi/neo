@@ -440,6 +440,9 @@ function panelFrame(box: HTMLElement, p: { key: string; head: string; list: stri
   head.append(element("span", "", p.title), count, arrow);
   const list = element("div", "pinl");
   list.id = p.list;
+  // Filled before it is attached: an empty list laid out for a moment would grow the feed below, move its
+  // scroll position, and read as the reader scrolling up.
+  fill(list);
   box.replaceChildren(head, list);
   head.onclick = () => {
     localStorage.setItem(p.key, shut ? "0" : "1");
@@ -447,7 +450,6 @@ function panelFrame(box: HTMLElement, p: { key: string; head: string; list: stri
     render();
   };
   if (focused) head.focus();
-  fill(list);
   list.scrollTop = top;
 }
 /** "Running now" (ADR-0058): every running tool call, newest first, with Stop (confirmed) and
@@ -948,6 +950,7 @@ function reducedMotion(): boolean {
  *  place the console follows new lines; the button is the `.jump` next to the area in its `.scrollbox`. */
 function stickyList(area: HTMLElement) {
   const ctl = createStickyScroll(area, { reducedMotion });
+  new ResizeObserver(() => ctl.resized()).observe(area);
   const btn = area.parentElement!.querySelector<HTMLButtonElement>(".jump")!;
   bindJumpButton(btn, btn.querySelector<HTMLElement>(".jbadge")!, ctl, {
     toLatest: tx("scroll.toLatest"),
@@ -1069,11 +1072,14 @@ function setFilter(p: string): void {
   refreshFeed(true);
 }
 function clearFilter(): void {
+  if (filterProject === null) return; // nothing changes: the Activity tab must not move a reader
   filterProject = null;
   refreshFeed(true);
 }
 // O(1) for an in-order append (ADR-0014): style only the new row, keep at most FEED_WINDOW rows (a pending
 // escalation card is never dropped), and scroll at most once per animation frame (scheduleTail).
+/** True only while earlier history is drawn: those rows are old, never "new". */
+let replayingEarlier = false;
 let tailQueued = false;
 let tailAdded = 0;
 function scheduleTail(): void {
@@ -1109,7 +1115,9 @@ function pushFeed(node: FeedNode, kind: string, project: string | null | undefin
       if (nodeVisible(o!) && !feedNodes.some(nodeVisible)) ph.style.display = "";
     }
   }
-  if (v && node === feedNodes.at(-1)) scheduleTail();
+  // Any visible live row is new, also one that sorts before a later (maybe hidden) row. A very late one
+  // may already have left the full window.
+  if (v && !replayingEarlier && node.isConnected) scheduleTail();
 }
 /** A feed row. `html` is safe markup (escaped here, or rendered by the server); `tone` colours it. */
 function feedMsg(html: string, kind: string, project: string | null | undefined, tone?: string, at: number = Date.now(), id?: number): HTMLElement {
@@ -2845,10 +2853,15 @@ function earlierFeed(before: number): void {
     feedScroll.preserve(() => {
       const until = performance.now() + HISTORY_FRAME_MS;
       let n = 0;
-      do {
-        const { id, e } = rows[n++]!;
-        receiveFeed(e, id, true);
-      } while (n < rows.length && performance.now() < until);
+      replayingEarlier = true;
+      try {
+        do {
+          const { id, e } = rows[n++]!;
+          receiveFeed(e, id, true);
+        } while (n < rows.length && performance.now() < until);
+      } finally {
+        replayingEarlier = false;
+      }
       rows.splice(0, n);
     });
     if (rows.length) requestAnimationFrame(draw);
