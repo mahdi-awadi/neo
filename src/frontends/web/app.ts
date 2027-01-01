@@ -1070,7 +1070,7 @@ function refreshFeed(reopen: boolean): void {
     clear.dataset.act = "clear-filter";
     fbar.replaceChildren(tx("feed.showing") + " ", element("b", "", filterProject), clear);
   }
-  if (any && reopen) feedScroll.reset();
+  if (reopen) feedScroll.reset();
 }
 function setFilter(p: string): void {
   filterProject = p;

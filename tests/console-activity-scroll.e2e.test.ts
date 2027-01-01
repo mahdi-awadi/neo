@@ -515,3 +515,27 @@ check("a filter change trims an over-full feed first: the rows it shows do not v
   expect(await shown()).toEqual(before);
   await page.context().close();
 }, 60_000);
+
+/** The reader at the very top with unread rows: emptying the view there moves nothing, so no scroll event follows. */
+async function readAtTop(page: Page, from: number): Promise<void> {
+  await scrollUp(page, 1_000_000);
+  await send(page, many(from, 10));
+  expect(await page.evaluate(() => document.getElementById("feed")!.scrollTop)).toBe(0);
+  expect((await view(page)).unread).toBe(10);
+}
+
+// beta's only row is removed by the trim of the filter change; or beta has no row at all.
+for (const [name, oldest] of [["its rows are trimmed by the change", "beta"], ["it had no rows", "alpha"]] as const) {
+  check(`a filter change to an empty view reopens it and follows: ${name}`, async () => {
+    const page = await open();
+    await filterTo(page, "alpha");
+    const size = (await feedSize(page)).window;
+    await send(page, [{ id: BASE, project: oldest }, ...many(BASE + 1, size - 1)]);
+    await readAtTop(page, BASE + size);
+    await filterTo(page, "beta");
+    expect(await page.locator("#feed .row:visible").count()).toBe(0);
+    await send(page, many(BASE + size + 10, 40, { project: "beta" }));
+    await atBottom(page);
+    await page.context().close();
+  }, 60_000);
+}
