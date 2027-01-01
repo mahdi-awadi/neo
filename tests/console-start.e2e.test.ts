@@ -1,5 +1,5 @@
 // A signed-in operator can issue a command while the rest of the console is still downloading.
-import { browserTests } from "./browser-process";
+import { browserTests, launchTestBrowser } from "./browser-process";
 import { afterAll, beforeAll, expect } from "bun:test";
 import { existsSync } from "node:fs";
 import { chromium, type Browser, type Page } from "playwright-core";
@@ -10,7 +10,7 @@ import ar from "../src/frontends/web/locales/ar/console.json";
 const exe = chromium.executablePath();
 const { check, run } = browserTests(import.meta.path, existsSync(exe));
 let browser: Browser;
-beforeAll(async () => { if (run) browser = await chromium.launch({ executablePath: exe }); });
+beforeAll(async () => { if (run) browser = await launchTestBrowser(); });
 afterAll(async () => { await browser?.close(); });
 
 async function duringBoot(lang: "en" | "ar", run: (page: Page, finish: () => Promise<void>) => Promise<void>, delayStyle = false) {

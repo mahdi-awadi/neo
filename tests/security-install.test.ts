@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { installKit, mergeHooks } from "../tools/security/install";
@@ -122,4 +122,26 @@ describe("security kit install", () => {
     installKit({ src, claudeDir: claude });
     expect(readFileSync(ids, "utf8")).toBe("{}\n");
   });
+});
+
+test("--check lists what differs from the repo, changes nothing, and ignores the host's own files (#20)", () => {
+  const src = join(import.meta.dir, "..", "tools", "security");
+  const claudeDir = mkdtempSync(join(tmpdir(), "neo-sec-check-"));
+  const check = () => {
+    const r = Bun.spawnSync([process.execPath, "--no-env-file", join(src, "install.ts"), "--check", "--claude-dir", claudeDir]);
+    return { exit: r.exitCode, text: r.stdout.toString() + r.stderr.toString() };
+  };
+  expect(check().exit).toBe(1);
+  expect(readdirSync(claudeDir)).toEqual([]);
+  installKit({ src, claudeDir });
+  writeFileSync(join(claudeDir, "security", "host.json"), '{"pushScan":"off"}');
+  expect(check()).toEqual({ exit: 0, text: "[security] the installed kit matches this repo\n" });
+  writeFileSync(join(claudeDir, "security", "scope.ts"), "old");
+  rmSync(join(claudeDir, "security", "lib.sh"));
+  const old = check();
+  expect(old.exit).toBe(1);
+  expect(old.text).toContain("scope.ts");
+  expect(old.text).toContain("lib.sh");
+  expect(old.text).not.toContain("host.json");
+  expect(readFileSync(join(claudeDir, "security", "scope.ts"), "utf8")).toBe("old");
 });

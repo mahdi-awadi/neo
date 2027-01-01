@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { join, relative } from "node:path";
 import { chromium, type Page } from "playwright-core";
+import { launchTestBrowser } from "../../browser-process";
 import type { SdkMcpToolDefinition } from "@anthropic-ai/claude-agent-sdk";
 import type { NeoConfig } from "../../../src/config";
 import { acceptanceDigest, mergeProposal, operatorCriteria, type AcceptanceItem } from "../../../src/engine/acceptance";
@@ -124,7 +125,7 @@ async function readApi(url: string, units = 5) {
 }
 
 async function usingBrowser<T>(url: string, run: (page: Page) => Promise<T>): Promise<T> {
-  const browser = await chromium.launch({ executablePath: chromium.executablePath(), timeout: 10_000 });
+  const browser = await launchTestBrowser({ timeout: 10_000 });
   try {
     const context = await browser.newContext({ serviceWorkers: "block" });
     await context.route("**/*", route => new URL(route.request().url()).origin === url ? route.continue() : route.abort());

@@ -1,4 +1,4 @@
-import { browserTests } from "./browser-process";
+import { browserTests, launchTestBrowser } from "./browser-process";
 import { afterAll, beforeAll, expect, test } from "bun:test";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -15,7 +15,7 @@ const exe = chromium.executablePath();
 const axe = join(import.meta.dir, "../apps/web/node_modules/axe-core/axe.min.js");
 let browser: Browser;
 const { check, run } = browserTests(import.meta.path, existsSync(exe) && existsSync(axe));
-beforeAll(async () => { if (run) browser = await chromium.launch({ executablePath: exe }); });
+beforeAll(async () => { if (run) browser = await launchTestBrowser(); });
 afterAll(async () => { await browser?.close(); });
 
 test("workspace language keys match", () => {

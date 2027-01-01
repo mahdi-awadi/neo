@@ -6,6 +6,15 @@ eticket-v3; local edits/tests/commits only in this task. See `docs/release-polic
 Do not push, trigger/retry workflows, publish artifacts, deploy or alter remote CI configuration on the
 strength of an old handoff or automatic main-release workflow. Preserve work and safe migration handling.
 
+## Faster complete test check and one heavy check at a time (GitHub #18, #20) · 2027-01-01
+
+Merged into local `dev`, not live until the next reload (ADR-0054). No push, no CI/CD; both issues are still open.
+- `bun tools/test-shards.ts` runs every test file and proves it: 1175 s before, 490 s now in an ordinary shell (ADR-0192).
+- A deep scan and that check wait for each other. A small measurement showed no gain from it (ADR-0193).
+- Operator decisions: use the new check in `.neo/checks.json`; install the security kit again (`install.ts --check` shows
+  the difference). Until then Neo's gate runs the old command and the installed scans do not wait.
+- Idea on trial: run only the tests that use the changed lines, and the complete check once before a merge.
+
 ## One wait per batch (GitHub #19) · 2027-01-01
 
 Built on `dev` (`c2f54189`), not live until the next reload (ADR-0054). No push, no CI/CD; #19 is still open.

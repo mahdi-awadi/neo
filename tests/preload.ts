@@ -1,5 +1,6 @@
 // Load the fixed argv recorder before installing the global SDK guard.
 import "./record-worker-args";
+import "./fast-ledger";
 import { afterAll, mock } from "bun:test";
 import * as claude from "@anthropic-ai/claude-agent-sdk";
 import * as codex from "@openai/codex-sdk";
@@ -34,3 +35,10 @@ afterAll(() => rmSync(root, { recursive: true, force: true }));
 
 // Neo's handoff notes go to a throwaway dir, never the repo's data/handoffs (ADR-0029).
 setNeoNotesDir(mkdtempSync(join(tmpdir(), "neo-notes-")));
+
+// A test that runs a deep scan never waits for a real heavy check on this host, nor for the check it runs in (#20).
+process.env.NEO_HEAVY_HELD = "1";
+
+// The tests must not depend on the shell that starts them: an agent's shell sets GIT_EDITOR, and Neo then reads Git in
+// a slower way that some tests do not expect. A test that needs one of these sets it itself.
+for (const name of ["GIT_EDITOR", "GIT_SEQUENCE_EDITOR", "GIT_PAGER"]) delete process.env[name];

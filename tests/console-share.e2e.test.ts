@@ -1,4 +1,4 @@
-import { browserTests } from "./browser-process";
+import { browserTests, launchTestBrowser } from "./browser-process";
 import { expect } from "bun:test";
 import { existsSync } from "node:fs";
 import { chromium } from "playwright-core";
@@ -7,7 +7,7 @@ import { startConsoleDemo } from "../tools/console-demo/demo";
 const { check } = browserTests(import.meta.path, existsSync(chromium.executablePath()));
 
 check("installed console previews a share once and uploads only on confirmation", async () => {
-  const browser = await chromium.launch({ executablePath: chromium.executablePath() });
+  const browser = await launchTestBrowser();
   const demo = startConsoleDemo();
   try {
     const page = await browser.newPage({ viewport: { width: 390, height: 844 } });
@@ -63,7 +63,7 @@ check("installed console previews a share once and uploads only on confirmation"
 }, 60_000);
 
 check("a signed-out share stays local through login and opens once in Arabic", async () => {
-  const browser = await chromium.launch({ executablePath: chromium.executablePath() });
+  const browser = await launchTestBrowser();
   const demo = startConsoleDemo();
   try {
     const page = await browser.newPage({ viewport: { width: 390, height: 844 } });

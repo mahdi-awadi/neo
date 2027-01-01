@@ -264,7 +264,8 @@ run_tests() {
   echo "[security] security tests: $cmd"
   # No fixed limit (#1194): NEO_SCAN_TESTCMD_TIMEOUT_S (whole seconds, 0/unset/invalid = none) bounds the test command.
   local tl="${NEO_SCAN_TESTCMD_TIMEOUT_S:-0}" tt=(); [[ "$tl" =~ ^[0-9]{1,7}$ ]] || tl=0; ((tl > 0)) && tt=(timeout "$tl")
-  (cd "$repo" && "${tt[@]}" bash -c "$cmd") || { echo "[security] BLOCK: security tests failed ($cmd)"; return 1; }
+  # A server that the command leaves behind must not keep the heavy check lock.
+  ([[ -z "$sec_heavy_fd" ]] || exec {sec_heavy_fd}>&-; cd "$repo" && "${tt[@]}" bash -c "$cmd") || { echo "[security] BLOCK: security tests failed ($cmd)"; return 1; }
 }
 
 report() { # label
@@ -360,6 +361,7 @@ case "$mode" in
       SEC_DEEP=1 run_semgrep "${files[@]}"; run_gitleaks_git "$range"
       report push; exit $?
     fi
+    sec_heavy_lock
     # Resolve and materialize before starting any scanner; a bad publication subject blocks.
     bun "$SEC_KIT/push-snapshots.ts" "$repo" "$work/push-trees" "${logargs[@]}" > "$work/push-trees.manifest" || exit 1
     if ! git -C "$repo" log -z --name-only --format= --diff-filter=ACMR "${logargs[@]}" > "$work/changed.paths" 2>/dev/null; then
@@ -383,6 +385,7 @@ case "$mode" in
     "$go_changed" && run_gosec
     rc=0; report push || rc=1; run_tests || rc=1; exit $rc ;;
   full|baseline)
+    sec_heavy_lock
     if ! tracked_inventory; then label=nightly; [[ "$mode" == baseline ]] && label=baseline; report "$label"; exit $?; fi
     all=("${tracked[@]}")
     mapfile -d '' -t keep < <(scannable "${all[@]}")
