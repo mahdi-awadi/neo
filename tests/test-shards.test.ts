@@ -1,9 +1,9 @@
 // The sharded test check (GitHub #18): every test file runs once, or the check fails.
 import { expect, test } from "bun:test";
-import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { checkCoverage, listTests, readShardCfg, splitTests } from "../tools/test-shards";
+import { checkCoverage, listTests, readShardCfg, runShards, splitTests } from "../tools/test-shards";
 
 const suite = (file: string, tests = 1, failures = 0) => `<testsuite name="${file}" file="${file}" tests="${tests}" failures="${failures}"></testsuite>`;
 const report = (...s: string[]) => `<?xml version="1.0"?><testsuites name="bun test">${s.join("")}</testsuites>`;
@@ -53,3 +53,66 @@ test("the inventory has each test file name that Bun runs, and nothing else", ()
   const root = project({ "tests/a.test.ts": "", "tests/sub/b_test.tsx": "", "tests/c.spec.js": "", "tests/d_spec.mjs": "", "tests/helper.ts": "", "tests/node_modules/x.test.ts": "", "src/e.test.ts": "" });
   expect(listTests(root)).toEqual(["tests/a.test.ts", "tests/c.spec.js", "tests/d_spec.mjs", "tests/sub/b_test.tsx"]);
 });
+
+const OK = 'import { test } from "bun:test"; test("ok", () => {});';
+const run = async (files: Record<string, string>) => {
+  const root = project({ "tests/a.test.ts": OK, "tests/b.test.ts": OK, ...files });
+  const lines: string[] = [];
+  const exit = await runShards({ root, cfg: { shards: 2, together: [] }, out: (l) => lines.push(l) });
+  return { exit, text: lines.join("\n"), last: lines.at(-1) };
+};
+
+test("all pass: exit 0 and one line that counts the files; a skipped test counts as run", async () => {
+  const r = await run({ "tests/skip.test.ts": 'import { test } from "bun:test"; test.skip("later", () => {});' });
+  expect(r.exit).toBe(0);
+  expect(r.last).toBe("tests: 3 files, 3 ran, 0 failed");
+});
+
+test("a test that ends its process with exit 0 fails the check and is named", async () => {
+  const r = await run({ "tests/quit.test.ts": 'import { test } from "bun:test"; test("quits", () => process.exit(0));' });
+  expect(r.exit).toBe(1);
+  expect(r.text).toMatch(/no result: .*tests\/quit\.test\.ts/);
+});
+
+test("a file with no tests, and a file that throws while loading, fail the check and are named", async () => {
+  const empty = await run({ "tests/none.test.ts": "export {};" });
+  expect(empty.exit).toBe(1);
+  expect(empty.text).toContain("no result: tests/none.test.ts");
+  const broken = await run({ "tests/broken.test.ts": 'throw new Error("cannot load this");' });
+  expect(broken.exit).toBe(1);
+  expect(broken.text).toContain("no result: tests/broken.test.ts");
+  expect(broken.text).toContain("cannot load this");
+});
+
+test("no test files at all is a failure", async () => {
+  expect(await runShards({ root: project({ "src/x.ts": "" }), cfg: { shards: 2, together: [] }, out: () => {} })).toBe(1);
+});
+
+test("a failing test fails the check, shows why, and runs once more alone", async () => {
+  const r = await run({ "tests/bad.test.ts": 'import { expect, test } from "bun:test"; test("is wrong", () => expect("left").toBe("right"));' });
+  expect(r.exit).toBe(1);
+  expect(r.text).toContain("is wrong");
+  expect(r.text).toContain('"right"');
+  expect(r.text).toContain("tests/bad.test.ts: failed again alone");
+  expect(r.last).toBe("tests: 3 files, 3 ran, 1 failed");
+});
+
+test("a test that passes alone still fails the check, and keeps its first error", async () => {
+  const r = await run({ "tests/once.test.ts": 'import { test } from "bun:test"; import { existsSync, writeFileSync } from "node:fs"; test("first run only", () => { if (!existsSync("ran")) { writeFileSync("ran", ""); throw new Error("only the first time"); } });' });
+  expect(r.exit).toBe(1);
+  expect(r.text).toContain("tests/once.test.ts: passed alone: check for shared state or load");
+  expect(r.text).toContain("only the first time");
+});
+
+test("a stop ends every process and fails the check", async () => {
+  const stop = new AbortController();
+  const root = project({ "tests/long.test.ts": 'import { test } from "bun:test"; import { writeFileSync } from "node:fs"; test("waits", async () => { const p = Bun.spawn(["sleep", "300"]); writeFileSync("pids", `${process.pid} ${p.pid}`); await p.exited; }, 300000);' });
+  const done = runShards({ root, cfg: { shards: 1, together: [] }, out: () => {}, signal: stop.signal });
+  const end = Date.now() + 20_000;
+  while (!existsSync(join(root, "pids")) && Date.now() < end) await Bun.sleep(50);
+  const pids = readFileSync(join(root, "pids"), "utf8").split(" ").map(Number);
+  stop.abort();
+  expect(await done).toBe(1);
+  await Bun.sleep(200);
+  for (const pid of pids) expect(() => process.kill(pid, 0)).toThrow();
+}, 30_000);
