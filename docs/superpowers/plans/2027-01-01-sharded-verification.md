@@ -10,6 +10,8 @@
 
 **Spec:** GitHub issue #18. Related: #19 (ADR-0191), #20, ADR-0085, ADR-0113.
 
+> Later change: `together` (one shared batch) became `alone` (one process for each file). See ADR-0192.
+
 ## What was measured (1 Jan 2027)
 
 | Fact | Evidence |
