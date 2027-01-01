@@ -13,7 +13,8 @@ Merged into local `dev`, not live until the next reload (ADR-0054). No push, no 
 - A deep scan and that check wait for each other. A small measurement showed no gain from it (ADR-0193).
 - Operator decisions: use the new check in `.neo/checks.json`; install the security kit again (`install.ts --check` shows
   the difference). Until then Neo's gate runs the old command and the installed scans do not wait.
-- Idea on trial: run only the tests that use the changed lines, and the complete check once before a merge.
+- `bun tools/test-shards.ts --quick` runs only the tests that use the changed lines: 23 to 44 s for two changes (ADR-0194).
+  Run `--record` now and then to refresh its map. It does not replace the complete check before a merge.
 
 ## One wait per batch (GitHub #19) · 2027-01-01
 

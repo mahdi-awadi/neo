@@ -32,5 +32,4 @@ Peak memory after, temp files included: 1.8 GB. It was not measured before.
 ## Limits
 
 - A complete run in a few seconds is not possible here: 750 to 820 s of CPU on about 4 cores is more than 3 minutes.
-- There is no quick partial check. One small test file already loads 97 source files, so a choice by imports saves little.
-  A choice by executed lines needs its own design and a proof with planted defects.
+- The quick partial check is a separate decision: ADR-0194.
