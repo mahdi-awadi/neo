@@ -34,3 +34,6 @@ afterAll(() => rmSync(root, { recursive: true, force: true }));
 
 // Neo's handoff notes go to a throwaway dir, never the repo's data/handoffs (ADR-0029).
 setNeoNotesDir(mkdtempSync(join(tmpdir(), "neo-notes-")));
+
+// A test that runs a deep scan never waits for a real heavy check on this host, nor for the check it runs in (#20).
+process.env.NEO_HEAVY_HELD = "1";

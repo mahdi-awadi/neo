@@ -360,6 +360,7 @@ case "$mode" in
       SEC_DEEP=1 run_semgrep "${files[@]}"; run_gitleaks_git "$range"
       report push; exit $?
     fi
+    sec_heavy_lock
     # Resolve and materialize before starting any scanner; a bad publication subject blocks.
     bun "$SEC_KIT/push-snapshots.ts" "$repo" "$work/push-trees" "${logargs[@]}" > "$work/push-trees.manifest" || exit 1
     if ! git -C "$repo" log -z --name-only --format= --diff-filter=ACMR "${logargs[@]}" > "$work/changed.paths" 2>/dev/null; then
@@ -383,6 +384,7 @@ case "$mode" in
     "$go_changed" && run_gosec
     rc=0; report push || rc=1; run_tests || rc=1; exit $rc ;;
   full|baseline)
+    sec_heavy_lock
     if ! tracked_inventory; then label=nightly; [[ "$mode" == baseline ]] && label=baseline; report "$label"; exit $?; fi
     all=("${tracked[@]}")
     mapfile -d '' -t keep < <(scannable "${all[@]}")
