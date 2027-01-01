@@ -496,3 +496,22 @@ check("unfolding a code block in the last row stops following: the next row does
   expect((await view(page)).unread).toBe(1);
   await page.context().close();
 });
+
+check("a filter change trims an over-full feed first: the rows it shows do not vanish on the next row", async () => {
+  const page = await open();
+  const size = (await feedSize(page)).window;
+  await send(page, [{ id: BASE, project: "beta" }, ...many(BASE + 1, size - 1)]);
+  await scrollUp(page);
+  await send(page, many(BASE + size, 10));
+  expect((await feedSize(page)).rows).toBeGreaterThan(size);
+  await filterTo(page, "beta");
+  const shown = () => page.evaluate(() => ({
+    rows: [...document.querySelectorAll<HTMLElement>("#feed .row")].filter((r) => r.style.display !== "none").map((r) => r.textContent),
+    placeholder: document.getElementById("ph")!.style.display !== "none",
+  }));
+  const before = await shown();
+  expect((await feedSize(page)).rows).toBe(size);
+  await send(page, many(BASE + size + 10, 1));
+  expect(await shown()).toEqual(before);
+  await page.context().close();
+}, 60_000);

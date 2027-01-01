@@ -1053,6 +1053,8 @@ function nodeVisible(n: FeedNode): boolean {
 }
 /** `reopen`: a full re-render (a new filter) goes to the bottom; a card that just left does not move the view. */
 function refreshFeed(reopen: boolean): void {
+  // The view reopens at the bottom: trim first, so no row is shown that the next push would remove.
+  if (reopen) trimFeed(FEED_WINDOW);
   let any = false;
   for (const n of feedNodes) {
     if (!n.isConnected) continue;
